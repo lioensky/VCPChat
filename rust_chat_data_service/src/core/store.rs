@@ -2,6 +2,7 @@
 //! 由该话题唯一的所有者串行写入。不含地址、密钥与请求内容。
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
@@ -10,6 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use super::group::{Mode, Speaker};
 use crate::{domain::TopicKey, ingest::sha256_hex};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,76 @@ pub struct Entry {
     /// 提交方给组装方的参数，核心不解读，在 `prepare` 里原样带回。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Box<RawValue>>,
+    /// 群聊：指定发言者（邀请、重做）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speakers: Option<Vec<String>>,
+    /// 群聊重做：这位发言者的请求发出时，只换掉这一条。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<String>,
+    /// JEV 群：开场或继续。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening: Option<Opening>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Opening {
+    /// 随机一位开场。
+    Random,
+    /// 强制再裁决一次。
+    Continue,
+}
+
+/// 邀请或重做带来的、只属于这一位发言者的东西。
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    /// 重做：要换掉的那条消息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+/// 一轮群聊：谁还要发言。只在群话题里出现。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Round {
+    pub id: String,
+    pub mode: Mode,
+    /// 触发本轮的消息；邀请、开场、继续没有。
+    pub answers: Option<String>,
+    /// 尚未发言的成员，队首是下一位。
+    pub plan: Vec<Speaker>,
+    /// 本轮各成员已发言次数（JEV 裁决用）。
+    #[serde(default)]
+    pub spoken: BTreeMap<String, u32>,
+    /// JEV 已连续自主裁决的次数，与开轮时读到的上限。
+    #[serde(default)]
+    pub autonomous: u32,
+    #[serde(default)]
+    pub max_autonomous: u32,
+    /// JEV“继续”：下一次裁决不得收场。
+    #[serde(default)]
+    pub force_continue: bool,
+    /// 只停后续：当前回复结束后收场。
+    #[serde(default)]
+    pub closing: bool,
+    /// 正在等的裁决标识。
+    #[serde(default)]
+    pub deciding: Option<String>,
+    /// 由非用户消息触发。
+    #[serde(default)]
+    pub automatic: bool,
+    /// 触发本轮的意图带的组装参数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Box<RawValue>>,
+    /// 计划里受邀成员各自的附带项，按成员标识。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub invites: BTreeMap<String, Invite>,
+    /// 上一次裁决之后受邀发过言的成员，告诉裁决方这一次由邀请引起。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invited: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -67,6 +139,12 @@ pub struct ReplyRecord {
     /// 这条回复要换掉的消息（重新回复）：请求真正发出时才从历史里移除。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<String>,
+    /// 群聊：这条回复是哪位成员的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// 群聊：这位是受邀发言的；请求没发出时连同附带项放回计划。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<Invite>,
 }
 
 /// 一次带回执的提交当时得到的答复：同一个键再来时原样给出，哪怕那项意图早已处理完。
@@ -95,16 +173,19 @@ pub struct Record {
     /// 最近的回执，按时间先后；条数与保留时间都有上限。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub receipts: Vec<Receipt>,
+    /// 群聊进行中的一轮。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<Round>,
 }
 
 impl Record {
     pub fn new(topic: TopicKey) -> Self {
-        Self { topic, queue: vec![], returned: vec![], reply: None, receipts: vec![] }
+        Self { topic, queue: vec![], returned: vec![], reply: None, receipts: vec![], round: None }
     }
 
     /// 没有进行中的事务。回执不算：只剩回执的话题不需要所有者。
     pub fn is_empty(&self) -> bool {
-        self.queue.is_empty() && self.returned.is_empty() && self.reply.is_none()
+        self.queue.is_empty() && self.returned.is_empty() && self.reply.is_none() && self.round.is_none()
     }
 }
 

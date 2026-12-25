@@ -40,7 +40,7 @@ use crate::{
     ingest::Reconciler,
     search::SearchRuntime,
 };
-use topic::{Edit, Import, Prepared, Submit, Topics};
+use topic::{Edit, Import, Prepared, StopScope, Submit, Topics};
 use view::{Cursor, Scope};
 
 /// 请求体含图片等附件的内联数据。
@@ -63,10 +63,12 @@ impl ChatCore {
         view_token: String,
         closing: CancellationToken,
     ) -> anyhow::Result<Self> {
-        let store = store::Store::new(reconciler.config().app_data.join("databases").join("chat_core"));
+        let config = reconciler.config();
+        let store = store::Store::new(config.app_data.join("databases").join("chat_core"));
+        let groups = topic::Groups::new(config.app_data.clone(), config.agents_dir.clone());
         let history = history::History::new(reconciler, search, reconcile_lock);
         Ok(Self {
-            topics: Topics::new(history, store, closing.clone())?,
+            topics: Topics::new(history, store, groups, closing.clone())?,
             view_token: Arc::from(view_token),
             closing,
         })
@@ -148,6 +150,9 @@ struct Stop {
     /// 这条回复由用户消息触发、且该消息入场至今不超过这么久（毫秒，按核心的时钟）时，连同提问撤回到输入框。
     #[serde(default)]
     retract_within_ms: Option<u64>,
+    /// 群聊：`round` 只停后续，`reply` 只停当前这一位；缺省 `all`。
+    #[serde(default)]
+    scope: StopScope,
 }
 
 #[derive(Deserialize)]
@@ -185,7 +190,7 @@ async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> An
 }
 
 async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
-    core.topics.stop(&target.topic, target.retract_within_ms.map(Duration::from_millis)).await?;
+    core.topics.stop_within(&target.topic, target.scope, target.retract_within_ms.map(Duration::from_millis)).await?;
     Ok(OK)
 }
 

@@ -3,8 +3,9 @@
 //! 每个话题至多一个任务，空闲即退出。所有持久状态在 [`Record`] 里，视图由它派生。
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     panic::AssertUnwindSafe,
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -21,14 +22,15 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 use super::{
+    group::{self, Line, Mode, Roster, Speaker},
     history::{keep_timestamp, message_id, message_role, next_timestamp, position, with_timestamp, History, Messages},
     reply::{js, Outcome, Reply},
-    store::{topic_key, Entry, Receipt, Record, ReplyRecord, Store, Trigger},
+    store::{topic_key, Entry, Invite, Opening, Receipt, Record, ReplyRecord, Round, Store, Trigger},
     upstream::{Incoming, Transport, Upstream},
     view::{Phase, Views},
 };
 use crate::{
-    domain::TopicKey,
+    domain::{OwnerType, TopicKey},
     error::{ServiceError, ServiceResult},
     storage::now_ms,
 };
@@ -60,6 +62,10 @@ const RECEIPT_DAYS: i64 = 30;
 const MAX_RECEIPT_CHARS: usize = 256;
 const TARGET_GONE: &str = "要替换的消息已不在历史里，未作改动";
 const TOPIC_GONE: &str = "话题不存在或已删除";
+const GROUP_ONLY: &str = "speakers、remove、opening 只用于群聊话题";
+const REDO_GONE: &str = "要重做的消息已不在历史里，或不是这位成员的回复";
+/// 自然随机模式回看的条数，另加触发消息本身。
+const SCENE_LINES: usize = 8;
 const CLOSED: &str = "程序已退出";
 const RESTARTED: &str = "程序曾退出，排队已保留";
 
@@ -81,6 +87,25 @@ pub struct Submit {
     pub options: Option<Box<RawValue>>,
     /// 调用方的幂等凭据：同一个 `key` 再来时给出第一次的答复。
     pub receipt: Option<ReceiptKey>,
+    /// 群聊：指定发言者（邀请）。一轮进行中则插到计划最前，否则开一轮只有他们。
+    pub speakers: Option<Vec<String>>,
+    /// 群聊重做：换掉这一条（须是 `speakers` 那一位的回复），新回复落在末尾。
+    pub remove: Option<String>,
+    /// JEV 群：随机一位开场，或强制再裁决一次。
+    pub opening: Option<Opening>,
+}
+
+/// 停止的范围。单聊只有 `all`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StopScope {
+    /// 中止当前回复，清空计划，排队里的用户消息退回。
+    #[default]
+    All,
+    /// 当前回复说完，清空计划并退回排队。
+    Round,
+    /// 只中止当前这一位，计划继续。
+    Reply,
 }
 
 #[derive(Clone, Deserialize)]
@@ -134,6 +159,28 @@ pub struct Prepared {
     pub id: String,
     pub error: Option<String>,
     pub request: Option<PreparedRequest>,
+    /// 对 `kind: "plan"` 的答复：JEV 裁决出的下一批发言者，或收场。
+    pub plan: Option<Plan>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    #[serde(default)]
+    pub speakers: Vec<String>,
+    /// 收场的原因；给了就结束这一轮。
+    pub stop: Option<String>,
+}
+
+/// 群聊回复的作者，随终稿写进历史。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Author {
+    pub agent_id: String,
+    pub avatar_url: Option<String>,
+    pub avatar_color: Option<String>,
+    pub model: Option<String>,
+    pub model_source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +192,8 @@ pub struct PreparedRequest {
     /// 回复之前的历史估算 token 数，随用量一起保存。
     pub prefix_estimate: Option<u64>,
     pub budget: Option<Budget>,
+    /// 群聊：这条回复是谁说的。
+    pub author: Option<Author>,
 }
 
 #[derive(Deserialize)]
@@ -193,7 +242,7 @@ type Answer<T> = oneshot::Sender<ServiceResult<T>>;
 
 enum Command {
     Submit(Submit, Answer<Submitted>),
-    Stop(Option<Duration>, Answer<()>),
+    Stop(StopScope, Option<Duration>, Answer<()>),
     Discard(Answer<()>),
     Hold(Answer<String>),
     Release(String, Answer<()>),
@@ -221,13 +270,28 @@ struct Shared {
     crashed: Mutex<HashSet<String>>,
     tasks: TaskTracker,
     closing: CancellationToken,
+    groups: Groups,
+}
+
+/// 群配置的位置与选人用的随机数来源。
+pub struct Groups {
+    pub app_data: PathBuf,
+    pub agents_dir: PathBuf,
+    /// 取值 [0,1)；测试里换成按次序回放的。
+    pub chance: Mutex<Box<dyn FnMut() -> f64 + Send>>,
+}
+
+impl Groups {
+    pub fn new(app_data: PathBuf, agents_dir: PathBuf) -> Self {
+        Self { app_data, agents_dir, chance: Mutex::new(Box::new(rand::random::<f64>)) }
+    }
 }
 
 #[derive(Clone)]
 pub struct Topics(Arc<Shared>);
 
 impl Topics {
-    pub fn new(history: History, store: Store, closing: CancellationToken) -> anyhow::Result<Self> {
+    pub fn new(history: History, store: Store, groups: Groups, closing: CancellationToken) -> anyhow::Result<Self> {
         Ok(Self(Arc::new(Shared {
             views: Views::default(),
             history,
@@ -238,6 +302,7 @@ impl Topics {
             crashed: Mutex::default(),
             tasks: TaskTracker::new(),
             closing,
+            groups,
         })))
     }
 
@@ -336,8 +401,20 @@ impl Topics {
     }
 
     /// `retract_within`：回复由用户消息触发、且该消息入场不超过这么久时，连同那条消息一起撤回到输入框。
+    #[cfg(test)]
     pub async fn stop(&self, topic: &TopicKey, retract_within: Option<Duration>) -> ServiceResult<()> {
-        self.ask(topic, |answer| Command::Stop(retract_within, answer)).await
+        self.stop_within(topic, StopScope::All, retract_within).await
+    }
+
+    /// 群聊另有两种范围：只停后续（`Round`）、只停当前这一位（`Reply`）。
+    pub async fn stop_within(&self, topic: &TopicKey, scope: StopScope, retract_within: Option<Duration>) -> ServiceResult<()> {
+        self.ask(topic, |answer| Command::Stop(scope, retract_within, answer)).await
+    }
+
+    /// 测试里让选人的抽签可重复。
+    #[cfg(test)]
+    pub fn set_chance(&self, chance: impl FnMut() -> f64 + Send + 'static) {
+        *self.0.groups.chance.lock() = Box::new(chance);
     }
 
     /// 话题即将被删除：停下回复且不保存，排队、待退回的消息与记录一并丢弃。可以重复调用。
@@ -438,6 +515,7 @@ fn launch(shared: &Arc<Shared>, owner: Owner, respawned: bool) {
 struct Live {
     transport: Transport,
     name: Option<String>,
+    author: Option<Author>,
     prefix_estimate: Option<u64>,
     reply: Reply,
     incoming: mpsc::Receiver<Incoming>,
@@ -535,10 +613,10 @@ impl Owner {
         match owner.record.reply.take() {
             Some(reply) if reply.sent => {
                 owner.started_at = now_ms();
-                owner.shared.views.open(&reply.id, &owner.record.topic);
+                owner.shared.views.open(&reply.id, &owner.record.topic, reply.speaker.as_deref());
                 owner.record.reply = Some(reply);
                 if owner.record.reply.as_ref().is_some_and(|reply| reply.message.is_none()) {
-                    let message = owner.compose(&Reply::default(), Outcome::Failed(CLOSED), Phase::Failed, None, None);
+                    let message = owner.compose(&Reply::default(), Outcome::Failed(CLOSED), Phase::Failed, None, None, None);
                     owner.record.reply.as_mut().expect("reply was just set").message = Some(message);
                 }
                 owner.unsaved = Some(Unsaved { phase: Phase::Failed, error: Some(CLOSED.into()), recovered: true, facts: String::new() });
@@ -549,15 +627,69 @@ impl Owner {
                 // 所有者意外终止后接管时，视图里还留着这条没发出的回复。
                 owner.shared.views.close_prepare(&reply.id);
                 owner.shared.views.set_phase(&reply.id, Phase::Failed, Some(RESTARTED.into()));
-                owner.record.queue.insert(0, again(reply.entry));
+                owner.put_back(reply);
             }
             None => {}
         }
+        // 等着的裁决随上次运行一起没了；没人要说、也不用裁决的一轮其实已经结束。
+        let over = |round: &mut Round| {
+            round.deciding = None;
+            round.closing || (round.plan.is_empty() && round.mode != Mode::Jev)
+        };
+        if owner.record.round.as_mut().is_some_and(over) {
+            owner.record.round = None;
+        }
         owner.redo = owner.record.queue.iter().map(|entry| entry.id.clone()).collect();
-        if !owner.record.queue.is_empty() {
+        if !owner.record.queue.is_empty() || owner.record.round.is_some() {
             owner.paused = Some(RESTARTED.into());
         }
         owner
+    }
+
+    fn group(&self) -> bool {
+        self.record.topic.owner_type == OwnerType::Group
+    }
+
+    /// 请求没有发出的回复：单聊的意图回到队首，群聊的成员回到计划最前。
+    fn put_back(&mut self, reply: ReplyRecord) {
+        match (reply.speaker, &mut self.record.round) {
+            (Some(speaker), Some(round)) => {
+                round.plan.retain(|waiting| waiting.agent_id != speaker);
+                round.plan.insert(0, Speaker { agent_id: speaker.clone(), invited: reply.invite.is_some() });
+                round.invited.retain(|invited| *invited != speaker);
+                if let Some(invite) = reply.invite {
+                    round.invites.insert(speaker, invite);
+                }
+            }
+            // 这一轮已经被停掉。
+            (Some(_), None) => {}
+            (None, _) => self.record.queue.insert(0, again(reply.entry)),
+        }
+    }
+
+    /// 等着的裁决作废；迟到的答复会被拒绝。
+    fn abandon_plan(&mut self) {
+        if let Some(id) = self.record.round.as_mut().and_then(|round| round.deciding.take()) {
+            self.shared.views.close_prepare(&id);
+            self.prepare_until = None;
+        }
+    }
+
+    fn end_round(&mut self) {
+        self.abandon_plan();
+        self.record.round = None;
+    }
+
+    async fn roster(&self) -> ServiceResult<Roster> {
+        let groups = &self.shared.groups;
+        let (app_data, agents_dir, id) = (groups.app_data.clone(), groups.agents_dir.clone(), self.record.topic.owner_id.clone());
+        let read = tokio::task::spawn_blocking(move || group::config::roster(&app_data, &agents_dir, &id)).await;
+        read.map_err(ServiceError::internal)?.map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => ServiceError::NotFound("群不存在或已删除".into()),
+            // 游戏群：发言只由对局运行时发起。
+            std::io::ErrorKind::Unsupported => ServiceError::Conflict(error.to_string()),
+            _ => ServiceError::internal(error),
+        })
     }
 
     fn reply_id(&self) -> String {
@@ -672,17 +804,38 @@ impl Owner {
                 .collect()
         }
         #[derive(Serialize)]
+        struct Turns<'a> {
+            id: &'a str,
+            mode: Mode,
+            speaking: Option<&'a str>,
+            plan: Vec<&'a str>,
+            deciding: bool,
+            closing: bool,
+        }
+        #[derive(Serialize)]
         struct State<'a> {
             queue: Vec<Item<'a>>,
             returned: Vec<Item<'a>>,
             paused: Option<&'a str>,
+            /// 只有群话题给出；`null` 表示没有进行中的一轮。
+            #[serde(skip_serializing_if = "Option::is_none")]
+            round: Option<Option<Turns<'a>>>,
         }
+        let round = self.record.round.as_ref().map(|round| Turns {
+            id: &round.id,
+            mode: round.mode,
+            speaking: self.record.reply.as_ref().and_then(|reply| reply.speaker.as_deref()),
+            plan: round.plan.iter().map(|speaker| speaker.agent_id.as_str()).collect(),
+            deciding: round.deciding.is_some(),
+            closing: round.closing,
+        });
         // 马上就会入场的不算排队，免得界面闪一下“等待中”。
         let waiting = self.record.reply.is_some() || self.paused.is_some() || self.dirty;
         let state = State {
             queue: if waiting { items(&self.record.queue, false) } else { vec![] },
             returned: items(&self.record.returned, true),
             paused: self.paused.as_deref(),
+            round: self.group().then_some(round),
         };
         self.shared.views.set_queue(&self.record.topic, serde_json::to_string(&state).unwrap_or_default());
     }
@@ -720,8 +873,8 @@ impl Owner {
                 self.project();
                 let _ = answer.send(result);
             }
-            Command::Stop(retract_within, answer) => {
-                let result = self.stop(retract_within).await;
+            Command::Stop(scope, retract_within, answer) => {
+                let result = self.stop(scope, retract_within).await;
                 self.project();
                 let _ = answer.send(result);
             }
@@ -754,7 +907,8 @@ impl Owner {
                 let _ = answer.send(result);
             }
             Command::Preparing(id, answer) => {
-                if self.prepare_until.is_some() && self.reply_id() == id {
+                let deciding = self.record.round.as_ref().and_then(|round| round.deciding.as_ref());
+                if self.prepare_until.is_some() && (self.reply_id() == id || deciding == Some(&id)) {
                     self.prepare_until = Some(Instant::now() + COMPRESS_WAIT);
                 }
                 let _ = answer.send(Ok(()));
@@ -843,6 +997,9 @@ impl Owner {
                     answers: None,
                     takeover: false,
                     options: None,
+                    speakers: None,
+                    remove: None,
+                    opening: None,
                 };
                 let list = if back { &mut self.record.returned } else { &mut self.record.queue };
                 list.push(entry);
@@ -860,8 +1017,35 @@ impl Owner {
         Ok(())
     }
 
+    /// 群聊才有的字段，在接受之前核对：被拒的意图当场告诉调用方，不留到轮到它时。
+    async fn check_group(&self, submit: &Submit) -> ServiceResult<()> {
+        let invalid = |reason: &str| Err(ServiceError::InvalidRequest(reason.into()));
+        if !self.group() {
+            let plain = submit.speakers.is_none() && submit.remove.is_none() && submit.opening.is_none();
+            return if plain { Ok(()) } else { invalid(GROUP_ONLY) };
+        }
+        if submit.remove_from.is_some() {
+            return invalid("群聊话题的重做用 remove 与 speakers");
+        }
+        // 群已不在、或是游戏群（发言只由对局发起）：当场拒绝。
+        let roster = self.roster().await?;
+        let member = |id: &String| roster.members.iter().any(|member| member.id == *id);
+        let speakers = submit.speakers.as_deref();
+        if speakers.is_some_and(|speakers| speakers.is_empty() || !speakers.iter().all(member)) {
+            return invalid("指定的发言者不是这个群的活跃成员");
+        }
+        if submit.remove.is_some() && (speakers.map_or(0, <[String]>::len) != 1 || submit.message.is_some()) {
+            return invalid("重做须指定一位发言者，且不带消息");
+        }
+        if submit.opening.is_some() && (roster.mode != Mode::Jev || submit.message.is_some() || speakers.is_some()) {
+            return invalid("opening 只用于 JEV 群，且不带消息与发言者");
+        }
+        Ok(())
+    }
+
     async fn accept(&mut self, submit: Submit) -> ServiceResult<Submitted> {
-        let busy = self.record.reply.is_some() || !self.record.queue.is_empty();
+        self.check_group(&submit).await?;
+        let busy = self.record.reply.is_some() || !self.record.queue.is_empty() || self.record.round.is_some();
         if submit.immediate && busy {
             return Err(ServiceError::Conflict("话题正在回复或有待处理的消息".into()));
         }
@@ -897,6 +1081,13 @@ impl Owner {
                 return Err(ServiceError::Conflict(TARGET_GONE.into()));
             }
         }
+        // 重做：空闲时当场核对那条消息还在、且是这位成员说的。
+        if let (false, Some(target), Some(agent)) = (busy, submit.remove.clone(), submit.speakers.as_ref().and_then(|all| all.first().cloned())) {
+            let lost = move |messages: &mut Messages| Ok(!spoken_by(messages, &target, &agent));
+            if self.shared.history.mutate(&self.record.topic, lost).await? {
+                return Err(ServiceError::Conflict(REDO_GONE.into()));
+            }
+        }
         let user = message.and_then(message_role).as_deref() == Some("user");
         let preview = message.and_then(preview);
         let entry = Entry {
@@ -911,6 +1102,9 @@ impl Owner {
             takeover: false,
             preview,
             options: submit.options,
+            speakers: submit.speakers,
+            remove: submit.remove,
+            opening: submit.opening,
         };
         let entry_id = entry.id.clone();
         self.record.queue.push(entry);
@@ -924,10 +1118,29 @@ impl Owner {
     }
 
     /// 停止当前回复；没入场的用户消息退回输入框，别处来的消息照常入场但不再触发回复。
-    async fn stop(&mut self, retract_within: Option<Duration>) -> ServiceResult<()> {
+    ///
+    /// 群聊另有两种范围：`Round` 让当前这位说完、后面的不再说；`Reply` 只中止当前这一位，计划照常继续。
+    async fn stop(&mut self, scope: StopScope, retract_within: Option<Duration>) -> ServiceResult<()> {
+        let group = self.group();
+        if !group && scope != StopScope::All {
+            return Err(ServiceError::InvalidRequest("单聊话题只能整体停止".into()));
+        }
         let in_flight = self.unsaved.is_none() && self.record.reply.is_some();
-        // 按核心自己的时钟算：窗口的计时会随重新订阅而重来。
-        let retract = retract_within.is_some_and(|within| self.asked_at.is_some_and(|at| at.elapsed() <= within));
+        if scope == StopScope::Reply {
+            if in_flight {
+                self.interrupt();
+                if self.record.reply.as_ref().is_some_and(|reply| reply.sent) {
+                    self.settle(Phase::Cancelled, None).await;
+                } else {
+                    // 请求还没发出：不留消息。
+                    self.drop_reply(Phase::Cancelled);
+                    let _ = self.persist().await;
+                }
+            }
+            return Ok(());
+        }
+        // 按核心自己的时钟算：窗口的计时会随重新订阅而重来。群聊不撤回提问：它可能已经有人回应过。
+        let retract = !group && retract_within.is_some_and(|within| self.asked_at.is_some_and(|at| at.elapsed() <= within));
         let admitted = self.admitted_before().await;
         // 只撤回由用户消息直接触发的回复：重新回复、续写与来信没有可以放回输入框的提问。
         let question = self.record.reply.as_ref().filter(|_| retract && in_flight).and_then(|reply| {
@@ -951,17 +1164,24 @@ impl Owner {
         }
         self.record.queue = kept;
         self.paused = None;
+        if let (StopScope::Round, true, Some(round)) = (scope, in_flight, &mut self.record.round) {
+            // 当前这位说完就收场。
+            round.plan.clear();
+            round.invites.clear();
+            round.closing = true;
+            let _ = self.persist().await;
+            return Ok(());
+        }
+        self.end_round();
         if !in_flight {
             let _ = self.persist().await;
             return Ok(());
         }
-        if let Some(live) = &self.live {
-            let request = serde_json::json!({ "requestId": self.reply_id() });
-            self.shared.upstream.notify(&self.shared.tasks, &live.transport, request);
-        }
-        // 还没发出的接续与重新回复什么都没收到：历史保持原样，不添一条空的“已中止”。
+        self.interrupt();
+        // 还没发出的接续、重新回复与群聊发言什么都没收到：历史保持原样，不添一条空的“已中止”。
         let reply = self.record.reply.as_ref();
-        if reply.is_some_and(|reply| !reply.sent && reply.entry.message.is_none() && (reply.entry.continuation || reply.entry.remove_from.is_some())) {
+        let bare = |reply: &ReplyRecord| reply.entry.continuation || reply.entry.remove_from.is_some() || reply.speaker.is_some();
+        if reply.is_some_and(|reply| !reply.sent && reply.entry.message.is_none() && bare(reply)) {
             self.drop_reply(Phase::Cancelled);
             let _ = self.persist().await;
             return Ok(());
@@ -972,6 +1192,14 @@ impl Owner {
                 self.settle(Phase::Cancelled, None).await;
                 Ok(())
             }
+        }
+    }
+
+    /// 通知后端中断正在收流的请求。
+    fn interrupt(&self) {
+        if let Some(live) = &self.live {
+            let request = serde_json::json!({ "requestId": self.reply_id() });
+            self.shared.upstream.notify(&self.shared.tasks, &live.transport, request);
         }
     }
 
@@ -1006,6 +1234,7 @@ impl Owner {
         if self.record.reply.is_some() {
             self.drop_reply(Phase::Cancelled);
         }
+        self.end_round();
         self.record.queue.clear();
         self.record.returned.clear();
         self.record.receipts.clear();
@@ -1153,9 +1382,9 @@ impl Owner {
         queued.chain(self.record.returned.iter().filter_map(|entry| item(entry, "returned"))).collect()
     }
 
-    /// 暂停只对排队有意义。
+    /// 暂停只对排队和进行中的一轮有意义。
     fn settle_pause(&mut self) {
-        if self.record.queue.is_empty() {
+        if self.record.queue.is_empty() && self.record.round.is_none() {
             self.paused = None;
         }
     }
@@ -1163,10 +1392,12 @@ impl Owner {
     // ---- 一轮回复 ----
 
     /// 空闲时推进排队：依次入场，直到一条需要回复的意图。
+    /// 群话题的次序：排队先入场（可能换掉计划），再请计划里的下一位，JEV 群计划空了请主进程裁决，否则这一轮结束。
     async fn advance(&mut self) {
+        let group = self.group();
         while self.record.reply.is_none() && self.paused.is_none() && !self.dirty {
-            let Some(entry) = self.record.queue.first().cloned() else { return };
-            let (after, fresh, replaced, stamp) = match self.admit(&entry, self.redo.contains(&entry.id)).await {
+            let Some(entry) = self.record.queue.first().cloned() else { break };
+            let (after, fresh, replaced, stamp, scene) = match self.admit(&entry, self.redo.contains(&entry.id), group).await {
                 Ok(admitted) => admitted,
                 Err(ServiceError::NotFound(_)) => {
                     // 话题已删除，留着也无处可写。
@@ -1179,14 +1410,24 @@ impl Owner {
                     return;
                 }
             };
+            if scene.as_ref().is_some_and(|scene| scene.void) {
+                // 要重做的消息已经不在：这项意图作废。
+                self.record.queue.remove(0);
+                let _ = self.persist().await;
+                continue;
+            }
+            // 历史变了，等着的裁决作废，之后重新请求。
+            self.abandon_plan();
             let user = entry.message.as_deref().and_then(message_role).as_deref() == Some("user");
             if user {
                 self.rounds = 0;
             }
             self.record.queue.remove(0);
-            // 后面还有来信时合在一轮里回应，直到用户消息为止。
+            // 后面还有来信时合在一轮里回应，直到用户消息为止。邀请与开场各是各的，不并进后面的消息。
             let more = !user
                 && !entry.continuation
+                && entry.speakers.is_none()
+                && entry.opening.is_none()
                 && self.record.queue.first().is_some_and(|next| next.message.is_some() && next.remove_from.is_none());
             let automatic = !user && !entry.continuation && entry.message.is_some();
             // 消息早已在历史里、又不是上次运行留下的：是重复提交，已经回复过。
@@ -1212,7 +1453,10 @@ impl Owner {
                     self.paused = Some(error.to_string());
                 }
             }
-            if reply {
+            if let (true, Some(scene)) = (reply, scene) {
+                self.rounds += u32::from(automatic);
+                self.open_round(&entry, scene, automatic).await;
+            } else if reply {
                 self.rounds += u32::from(automatic);
                 // 回复的时间不早于它的提问。
                 self.started_at = stamp;
@@ -1227,6 +1471,8 @@ impl Owner {
                     sent: false,
                     message: None,
                     replaced,
+                    speaker: None,
+                    invite: None,
                 });
             }
             // 没记下也照常进行：重启后重复入场会被消息标识挡住，尚未发出的请求只会暂停等待。
@@ -1236,6 +1482,176 @@ impl Owner {
                 return;
             }
         }
+        if group && self.record.reply.is_none() && self.paused.is_none() && !self.dirty {
+            self.next_speaker().await;
+        }
+    }
+
+    /// 群话题里一项要回复的意图入场：定出谁来说。新一轮取代旧计划里还没发言的人，受邀的留在最前。
+    async fn open_round(&mut self, entry: &Entry, scene: Scene, automatic: bool) {
+        let mut roster = match self.roster().await {
+            Ok(roster) => roster,
+            Err(error) => {
+                tracing::warn!(%error, "group roster unreadable, nobody speaks");
+                return;
+            }
+        };
+        // 发信的成员不回应自己。
+        roster.members.retain(|member| scene.author.as_ref() != Some(&member.id));
+        // 只停后续的那一轮到此为止。
+        if self.record.round.as_ref().is_some_and(|round| round.closing) {
+            self.record.round = None;
+        }
+        let fresh = |plan: Vec<Speaker>, answers: Option<String>| Round {
+            id: format!("round_{}", Uuid::new_v4().simple()),
+            mode: roster.mode,
+            answers,
+            plan,
+            spoken: BTreeMap::new(),
+            autonomous: 0,
+            max_autonomous: roster.max_autonomous,
+            force_continue: false,
+            closing: false,
+            deciding: None,
+            automatic,
+            options: entry.options.clone(),
+            invites: BTreeMap::new(),
+            invited: vec![],
+        };
+        if let Some(opening) = entry.opening {
+            if roster.mode != Mode::Jev {
+                return;
+            }
+            match (opening, &mut self.record.round) {
+                // 用户要求继续：自主裁决的次数重新算。
+                (Opening::Continue, Some(round)) => (round.force_continue, round.autonomous) = (true, 0),
+                (Opening::Continue, None) => self.record.round = Some(Round { force_continue: true, ..fresh(vec![], None) }),
+                (Opening::Random, _) => {
+                    let first = group::schedule::opening(&roster, &mut *self.shared.groups.chance.lock());
+                    self.record.round = first.map(|agent_id| fresh(vec![Speaker { agent_id, invited: false }], None));
+                }
+            }
+            return;
+        }
+        if let Some(speakers) = &entry.speakers {
+            let round = self.record.round.get_or_insert_with(|| fresh(vec![], None));
+            let member = |id: &&String| roster.members.iter().any(|member| member.id == **id);
+            for id in speakers.iter().rev().filter(member) {
+                group::schedule::invite(&mut round.plan, id);
+                round.invites.insert(id.clone(), Invite { replaces: entry.remove.clone(), prompt: entry.prompt.clone() });
+            }
+            return;
+        }
+        let tail: Vec<Line> = scene.tail.iter().map(|(role, agent, text)| Line { role, agent_id: agent.as_deref(), text }).collect();
+        let chosen = group::schedule::plan(&roster, &tail, scene.last_assistant.as_deref(), &scene.trigger, &mut *self.shared.groups.chance.lock());
+        let answers = entry.answers.clone().or_else(|| entry.message.as_deref().and_then(message_id));
+        let mut round = fresh(vec![], answers);
+        if let Some(old) = self.record.round.take() {
+            // 邀请是用户明说的，不随旧计划一起丢。
+            round.plan = old.plan.into_iter().filter(|speaker| speaker.invited).collect();
+            round.invites = old.invites;
+        }
+        let invited = |id: &String| round.plan.iter().any(|speaker| speaker.agent_id == *id);
+        let rest: Vec<Speaker> = chosen.into_iter().filter(|id| !invited(id)).map(|agent_id| Speaker { agent_id, invited: false }).collect();
+        round.plan.extend(rest);
+        // 没有人要说：不开这一轮。JEV 群交给裁决。
+        if !round.plan.is_empty() || round.mode == Mode::Jev {
+            self.record.round = Some(round);
+        }
+    }
+
+    /// 没有回复在进行、排队也都入场了：请计划里的下一位。
+    async fn next_speaker(&mut self) {
+        let Some(round) = &self.record.round else { return };
+        if round.deciding.is_some() {
+            return;
+        }
+        if round.closing || round.plan.is_empty() {
+            let decide = !round.closing && round.mode == Mode::Jev && (round.force_continue || round.autonomous < round.max_autonomous);
+            if decide {
+                self.ask_plan();
+            } else {
+                self.record.round = None;
+            }
+            let _ = self.persist().await;
+            return;
+        }
+        // 回复排在此刻历史的最后一条之后，时间也不早于它。
+        let (after, stamp) = match self.replace(vec![]).await {
+            Ok(place) => place,
+            Err(ServiceError::NotFound(_)) => {
+                // 话题已删除。
+                self.record.queue.clear();
+                self.end_round();
+                let _ = self.persist().await;
+                return;
+            }
+            Err(error) => {
+                self.paused = Some(error.to_string());
+                return;
+            }
+        };
+        let round = self.record.round.as_mut().expect("checked above");
+        let speaker = round.plan.remove(0);
+        let invite = speaker.invited.then(|| round.invites.remove(&speaker.agent_id).unwrap_or_default());
+        if invite.is_some() {
+            round.invited.push(speaker.agent_id.clone());
+        }
+        let automatic = round.automatic;
+        self.started_at = stamp;
+        self.asked_at = None;
+        self.record.reply = Some(ReplyRecord {
+            id: format!("reply_{}", Uuid::new_v4().simple()),
+            entry: Entry {
+                id: Uuid::new_v4().to_string(),
+                message: None,
+                remove_from: None,
+                trigger: Trigger::Reply,
+                prompt: invite.as_ref().and_then(|invite| invite.prompt.clone()),
+                continuation: false,
+                compress: false,
+                answers: round.answers.clone(),
+                takeover: false,
+                preview: None,
+                options: round.options.clone(),
+                speakers: None,
+                remove: None,
+                opening: None,
+            },
+            after,
+            sent: false,
+            message: None,
+            // 重做：请求发出时才换掉那一条。
+            replaced: invite.as_ref().and_then(|invite| invite.replaces.clone()).into_iter().collect(),
+            speaker: Some(speaker.agent_id),
+            invite,
+        });
+        let _ = self.persist().await;
+        self.project();
+        self.ask_prepare(automatic);
+    }
+
+    /// JEV 群的计划空了：请主进程裁决下一批发言者，或收场。
+    fn ask_plan(&mut self) {
+        let Some(round) = &mut self.record.round else { return };
+        let id = format!("plan_{}", Uuid::new_v4().simple());
+        let json = serde_json::json!({
+            "kind": "plan",
+            "topic": self.record.topic,
+            "id": id,
+            "round": round.id,
+            "answers": round.answers,
+            "autonomous": round.autonomous,
+            "forceContinue": round.force_continue,
+            "spoken": round.spoken,
+            // 上一次裁决之后受邀发过言的成员：他们总是先说完才裁决，主进程据此知道这次裁决由邀请引起。
+            "invited": round.invited,
+        });
+        round.deciding = Some(id.clone());
+        // 先让视图知道在等裁决，再发请求：主进程看到请求时，`round` 已是这次裁决的样子。
+        self.project();
+        self.shared.views.ask_prepare(&id, json.to_string());
+        self.prepare_until = Some(Instant::now() + PREPARE_WAIT);
     }
 
     /// 把意图写进历史，返回此时历史的最后一条。可以安全重做：`redone` 的意图来自上次运行，
@@ -1243,14 +1659,20 @@ impl Owner {
     ///
     /// 要替换的消息此时不动，只返回它们的标识：请求真正发出时才移除，发不出去就什么都没丢。
     /// 最后一项是回复可用的时间，不早于历史里最晚的一条。
-    async fn admit(&self, entry: &Entry, redone: bool) -> ServiceResult<(Option<String>, bool, Vec<String>, i64)> {
+    ///
+    /// 群话题另给出选人要用的历史尾部，免得再读一次；要重做的消息不符时这项意图作废（`void`）。
+    async fn admit(&self, entry: &Entry, redone: bool, group: bool) -> ServiceResult<(Option<String>, bool, Vec<String>, i64, Option<Scene>)> {
         let topic = &self.record.topic;
         let (message, remove_from) = (entry.message.clone(), entry.remove_from.clone());
-        let (after, replaced, stored, stamp) = self
+        let redo = entry.remove.clone().zip(entry.speakers.as_ref().and_then(|all| all.first().cloned()));
+        let (after, replaced, stored, stamp, scene) = self
             .shared
             .history
             .mutate(topic, move |messages| {
                 let id = message.as_deref().and_then(message_id);
+                if redo.as_ref().is_some_and(|(target, agent)| !spoken_by(messages, target, agent)) {
+                    return Ok((None, vec![], None, 0, Some(Scene { void: true, ..Scene::default() })));
+                }
                 if !redone && target_gone(messages, remove_from.as_deref(), id.as_deref()) {
                     // 照做就会把消息或回复接在不相干的位置上。
                     return Err(ServiceError::Conflict(TARGET_GONE.into()));
@@ -1265,14 +1687,15 @@ impl Owner {
                         stored = Some(message);
                     }
                 }
-                Ok((messages.last().and_then(|message| message_id(message)), replaced, stored, next_timestamp(messages)))
+                let scene = group.then(|| Scene::of(messages, id.as_deref()));
+                Ok((messages.last().and_then(|message| message_id(message)), replaced, stored, next_timestamp(messages), scene))
             })
             .await?;
         let fresh = stored.is_some() || entry.message.is_none();
         if let Some(message) = stored {
             self.shared.views.upserted(topic, &message, None);
         }
-        Ok((after, fresh, replaced, stamp))
+        Ok((after, fresh, replaced, stamp, scene))
     }
 
     /// 把要替换的消息从历史里移除，返回此后历史的最后一条与回复可用的时间。可以重做。
@@ -1291,9 +1714,9 @@ impl Owner {
 
     fn ask_prepare(&mut self, automatic: bool) {
         let reply = self.record.reply.as_ref().expect("a reply was just opened");
-        self.shared.views.open(&reply.id, &self.record.topic);
+        self.shared.views.open(&reply.id, &self.record.topic, reply.speaker.as_deref());
         self.shared.views.set_replaces(&reply.id, &reply.replaced);
-        let json = serde_json::json!({
+        let mut json = serde_json::json!({
             "topic": self.record.topic,
             "id": reply.id,
             "answers": reply.entry.answers,
@@ -1305,29 +1728,70 @@ impl Owner {
             // 这些消息还在历史里，请求发出时才移除：组装时当它们不存在。
             "replaces": reply.replaced,
         });
+        if let Some(speaker) = &reply.speaker {
+            // 群聊：这一次请谁说。单聊的请求不带 `kind`，视为 `reply`。
+            json["kind"] = "reply".into();
+            json["speaker"] = speaker.as_str().into();
+            json["round"] = self.record.round.as_ref().map(|round| round.id.as_str()).into();
+            json["invited"] = reply.invite.is_some().into();
+        }
         self.shared.views.ask_prepare(&reply.id, json.to_string());
         let wait = if reply.entry.compress { COMPRESS_WAIT } else { PREPARE_WAIT };
         self.prepare_until = Some(Instant::now() + wait);
     }
 
     /// 请求没有发出：意图回到队首，用户继续时重来。
+    /// 群聊：成员回到计划最前；等着的裁决作废，计划原样保留。都暂停，用户继续时重来。
     fn requeue(&mut self, reason: String) {
         self.prepare_until = None;
-        let Some(reply) = self.record.reply.take() else { return };
+        let deciding = self.record.round.as_ref().is_some_and(|round| round.deciding.is_some());
+        let Some(reply) = self.record.reply.take() else {
+            if deciding {
+                self.abandon_plan();
+                self.paused = Some(reason);
+            }
+            return;
+        };
         self.shared.views.close_prepare(&reply.id);
         self.shared.views.set_phase(&reply.id, Phase::Failed, Some(reason.clone()));
-        self.record.queue.insert(0, again(reply.entry));
+        self.put_back(reply);
         self.paused = Some(reason);
+        self.settle_pause();
+    }
+
+    /// 主进程对裁决的答复：下一批发言者，或收场。
+    async fn planned(&mut self, prepared: Prepared) -> ServiceResult<()> {
+        self.abandon_plan();
+        let round = self.record.round.as_mut().expect("checked by the caller");
+        match (prepared.plan, prepared.error) {
+            (Some(plan), None) if plan.stop.is_none() && !plan.speakers.is_empty() => {
+                round.plan = plan.speakers.into_iter().map(|agent_id| Speaker { agent_id, invited: false }).collect();
+                round.autonomous += 1;
+                round.force_continue = false;
+                round.invited.clear();
+            }
+            // 收场，或没有人可说。
+            (Some(_), None) => self.record.round = None,
+            (_, error) => self.paused = Some(error.unwrap_or_else(|| "裁决失败".into())),
+        }
+        self.persist().await
     }
 
     async fn prepared(&mut self, prepared: Prepared) -> ServiceResult<()> {
         let stale = || ServiceError::Conflict("这条回复不再需要请求".into());
+        if self.record.round.as_ref().is_some_and(|round| round.deciding.as_deref() == Some(prepared.id.as_str())) {
+            return self.planned(prepared).await;
+        }
         if self.live.is_some() || self.unsaved.is_some() || self.reply_id() != prepared.id || prepared.id.is_empty() {
             return Err(stale());
         }
         let checked = match (prepared.request, prepared.error) {
             (Some(request), None) => {
                 let valid = request.transport.validate().and_then(|()| check_body(&request.body, &prepared.id));
+                // 群聊：答复里的作者须是这次请的那一位。
+                let speaker = self.record.reply.as_ref().and_then(|reply| reply.speaker.as_ref());
+                let ours = request.author.as_ref().is_none_or(|author| speaker == Some(&author.agent_id));
+                let valid = valid.and_then(|stream| if ours { Ok(stream) } else { Err(ServiceError::InvalidRequest("author 须是这条回复的发言者".into())) });
                 valid.map(|stream| (request, stream)).map_err(|error| error.to_string())
             }
             (_, error) => Err(error.unwrap_or_else(|| "请求组装失败".into())),
@@ -1369,13 +1833,15 @@ impl Owner {
         if !stream {
             reply.expect_whole();
         }
-        if let Some(Budget { base, limit }) = request.budget {
+        // 群聊第一波不做上下文预算。
+        if let (Some(Budget { base, limit }), false) = (request.budget, self.group()) {
             reply.set_budget(base, limit);
         }
         let (incoming, connection) = self.shared.upstream.open(&self.shared.tasks, &request.transport, request.body);
         self.live = Some(Live {
             transport: request.transport,
             name: request.name,
+            author: request.author,
             prefix_estimate: request.prefix_estimate,
             reply,
             incoming,
@@ -1425,8 +1891,9 @@ impl Owner {
         }
     }
 
+    /// 群聊第一波不在工具返回处让出：消息等当前成员说完再入场。
     fn has_waiting(&self) -> bool {
-        self.paused.is_none() && self.record.queue.iter().any(|entry| entry.message.is_some())
+        !self.group() && self.paused.is_none() && self.record.queue.iter().any(|entry| entry.message.is_some())
     }
 
     /// 排队或预算变化时，告诉支持的后端在下一个工具返回处让出，或收回。
@@ -1501,7 +1968,7 @@ impl Owner {
         if live.checkpoint.is_some_and(|at| at <= now) {
             live.checkpoint = None;
             let live = self.live.as_ref().expect("checked above");
-            let message = self.compose(&live.reply, Outcome::Failed(CLOSED), Phase::Failed, live.name.as_deref(), None);
+            let message = self.compose(&live.reply, Outcome::Failed(CLOSED), Phase::Failed, live.name.as_deref(), live.author.as_ref(), None);
             if let Some(reply) = &mut self.record.reply {
                 reply.message = Some(message);
             }
@@ -1516,10 +1983,10 @@ impl Owner {
         self.shared.views.close_prepare(&id);
         let live = self.live.take();
         let mut reply = Reply::default();
-        let (mut name, mut prefix) = (None, None);
+        let (mut name, mut author, mut prefix) = (None, None, None);
         if let Some(live) = live {
             reply = live.reply;
-            (name, prefix) = (live.name, live.prefix_estimate);
+            (name, author, prefix) = (live.name, live.author, live.prefix_estimate);
             if let Some(relay) = live.relay.filter(|_| phase == Phase::Completed) {
                 self.continue_after(relay.compress);
             }
@@ -1532,7 +1999,7 @@ impl Owner {
             (Phase::Cancelled, _) => Outcome::Cancelled,
             _ => Outcome::Completed,
         };
-        let message = self.compose(&reply, outcome, phase, name.as_deref(), prefix);
+        let message = self.compose(&reply, outcome, phase, name.as_deref(), author.as_ref(), prefix);
         if let Some(record) = &mut self.record.reply {
             if !record.sent {
                 // 请求没有发出：不替换任何消息。
@@ -1540,8 +2007,12 @@ impl Owner {
             }
             record.sent = true;
             record.message = Some(message);
+            if let (Phase::Completed, Some(speaker), Some(round)) = (phase, &record.speaker, &mut self.record.round) {
+                *round.spoken.entry(speaker.clone()).or_default() += 1;
+            }
         }
-        if phase == Phase::Failed && !self.record.queue.is_empty() {
+        // 群聊里一位成员失败不停下这一轮，后面的人照常说。
+        if phase == Phase::Failed && !self.record.queue.is_empty() && !self.group() {
             self.paused = Some(format!("上一轮未完成：{}", error.as_deref().unwrap_or("未知错误")));
         }
         // 先落盘再写历史：之后任何时候退出，重启都能补上。
@@ -1573,6 +2044,9 @@ impl Owner {
                 takeover: false,
                 preview: None,
                 options,
+                speakers: None,
+                remove: None,
+                opening: None,
             }),
         }
     }
@@ -1611,6 +2085,7 @@ impl Owner {
             Err(ServiceError::NotFound(gone)) => {
                 // 话题已被删除：回复随之作废，不重建目录。
                 self.shared.views.set_phase(&id, Phase::Failed, Some(gone));
+                self.end_round();
                 self.record.queue.clear();
                 self.record.returned.clear();
             }
@@ -1638,20 +2113,49 @@ impl Owner {
     }
 
     /// 写进历史的消息；内容规则同 `streamTerminalPayload.js`。
-    fn compose(&self, reply: &Reply, outcome: Outcome, phase: Phase, name: Option<&str>, prefix: Option<u64>) -> Box<RawValue> {
+    ///
+    /// 群聊的回复写发言的成员，字段次序照旧版群聊（`buildGroupAssistantHistoryEntry`），便于对照旧文件。
+    fn compose(&self, reply: &Reply, outcome: Outcome, phase: Phase, name: Option<&str>, author: Option<&Author>, prefix: Option<u64>) -> Box<RawValue> {
         let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
+        let maybe = |text: Option<&String>| text.map_or_else(|| "null".to_owned(), |text| quote(text));
         let topic = &self.record.topic;
-        let mut out = format!(
-            "{{\"id\":{},\"role\":\"assistant\",\"agentId\":{},\"topicId\":{}",
-            quote(&self.reply_id()),
-            quote(&topic.owner_id),
-            quote(&topic.topic_id),
-        );
-        if let Some(name) = name {
-            out.push_str(&format!(",\"name\":{}", quote(name)));
+        let mut out;
+        if let Some(speaker) = self.record.reply.as_ref().and_then(|record| record.speaker.as_deref()) {
+            out = "{\"role\":\"assistant\"".to_owned();
+            if let Some(name) = name {
+                out.push_str(&format!(",\"name\":{}", quote(name)));
+            }
+            out.push_str(&format!(",\"agentId\":{}", quote(speaker)));
+            if let Some(model) = author.and_then(|author| author.model.as_deref()) {
+                let source = author.and_then(|author| author.model_source.as_ref());
+                out.push_str(&format!(",\"model\":{},\"modelSource\":{}", quote(model), maybe(source)));
+            }
+            out.push(',');
+            reply.write_content(&mut out, outcome);
+            out.push_str(&format!(
+                ",\"timestamp\":{},\"id\":{},\"isGroupMessage\":true,\"groupId\":{},\"topicId\":{}",
+                self.started_at,
+                quote(&self.reply_id()),
+                quote(&topic.owner_id),
+                quote(&topic.topic_id),
+            ));
+            if let Some(author) = author {
+                out.push_str(&format!(",\"avatarUrl\":{},\"avatarColor\":{}", maybe(author.avatar_url.as_ref()), maybe(author.avatar_color.as_ref())));
+            }
+            out.push_str(",\"isThinking\":false");
+        } else {
+            out = format!(
+                "{{\"id\":{},\"role\":\"assistant\",\"agentId\":{},\"topicId\":{}",
+                quote(&self.reply_id()),
+                quote(&topic.owner_id),
+                quote(&topic.topic_id),
+            );
+            if let Some(name) = name {
+                out.push_str(&format!(",\"name\":{}", quote(name)));
+            }
+            out.push_str(&format!(",\"timestamp\":{},\"isThinking\":false,", self.started_at));
+            reply.write_content(&mut out, outcome);
         }
-        out.push_str(&format!(",\"timestamp\":{},\"isThinking\":false,", self.started_at));
-        reply.write_content(&mut out, outcome);
         let reason = match phase {
             Phase::Completed => "completed",
             Phase::Cancelled => "cancelled",
@@ -1697,6 +2201,53 @@ fn preview(message: &RawValue) -> Option<String> {
         Content::Object(part) => part.text?,
     };
     Some(text.chars().take(PREVIEW_CHARS).collect())
+}
+
+/// 群话题里选人要看的那一段历史。
+#[derive(Default)]
+struct Scene {
+    /// 要重做的消息不在了，或不是那位成员说的：这项意图作废。
+    void: bool,
+    /// 触发消息之前最近几条：角色、作者、正文。
+    tail: Vec<(String, Option<String>, String)>,
+    /// 触发消息的正文；没有触发消息时为空。
+    trigger: String,
+    /// 触发消息是哪位成员发来的。
+    author: Option<String>,
+    /// 触发消息之前最后一条回复的作者。
+    last_assistant: Option<String>,
+}
+
+impl Scene {
+    fn of(messages: &Messages, trigger: Option<&str>) -> Self {
+        let at = trigger.and_then(|id| position(messages, id));
+        let before = &messages[..at.unwrap_or(messages.len())];
+        let (role, author, text) = at.map(|at| said(&messages[at])).unwrap_or_default();
+        let assistant = |message: &&Box<RawValue>| message_role(message).as_deref() == Some("assistant");
+        Self {
+            void: false,
+            tail: before[before.len().saturating_sub(SCENE_LINES)..].iter().map(|message| said(message)).collect(),
+            trigger: text,
+            author: author.filter(|_| role == "assistant"),
+            last_assistant: before.iter().rev().find(assistant).and_then(|message| said(message).1),
+        }
+    }
+}
+
+/// 一条消息的角色、作者与正文。正文是字符串，或窗口写法里的 `content.text`。
+fn said(message: &RawValue) -> (String, Option<String>, String) {
+    let value: serde_json::Value = serde_json::from_str(message.get()).unwrap_or_default();
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+    let content = text(&value["content"]).or_else(|| text(&value["content"]["text"]));
+    (text(&value["role"]).unwrap_or_default(), text(&value["agentId"]), content.unwrap_or_default())
+}
+
+/// 这条消息在历史里，且是这位成员的回复。
+fn spoken_by(messages: &Messages, id: &str, agent: &str) -> bool {
+    position(messages, id).is_some_and(|at| {
+        let (role, author, _) = said(&messages[at]);
+        role == "assistant" && author.as_deref() == Some(agent)
+    })
 }
 
 /// 要替换的消息不在历史里，而这项意图也还没入场（它的消息不在历史里）。
