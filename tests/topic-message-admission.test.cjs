@@ -782,3 +782,33 @@ test('the idle topic barrier refuses busy and staged topics, and serializes new 
     await move;
     await rejected;
 });
+
+test('withdraw returns only the selected user draft, durably until receipt', async () => {
+    const { service, disk } = await fixture();
+    await service.acquire(scope, 'busy');
+    const message = { ...msg('draft', 'user'), attachments: [{ name: 'x' }] };
+    const { entryId } = await service.submit({ scope, message });
+    const ai = await service.submit({ scope, message: msg('letter') });
+    await service.submit({ scope, message: msg('keep', 'user') });
+    await service.withdraw(scope, ai.entryId);
+    assert.deepEqual(service.returnedMessages(), []);
+    assert.equal((await service.withdraw(scope, entryId)).success, true);
+    assert.deepEqual(service.snapshot().map(e => e.message.id), ['keep']);
+    assert.equal((await service.withdraw(scope, entryId)).code, 'NOT_PENDING');
+    const expected = [{ entryId, scope, message }];
+    assert.deepEqual(service.returnedMessages(), expected);
+    const restarted = await fixture({ saved: disk() });
+    assert.deepEqual(restarted.service.returnedMessages(), expected);
+    await restarted.service.confirmReturned([entryId]);
+    assert.deepEqual(restarted.service.returnedMessages(), []);
+});
+
+test('failed withdrawal save does not publish a duplicate draft', async () => {
+    const { service } = await fixture();
+    await service.acquire(scope, 'busy');
+    const { entryId } = await service.submit({ scope, message: msg('keep', 'user') });
+    service.store.save = async () => { throw new Error('disk full'); };
+    await assert.rejects(service.withdraw(scope, entryId), /disk full/);
+    assert.deepEqual(service.returnedMessages(), []);
+    assert.equal(service.snapshot()[0].entryId, entryId);
+});

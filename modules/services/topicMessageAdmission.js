@@ -200,23 +200,24 @@ class TopicMessageAdmission {
         return false;
     }
 
-    writeJournal(entries, leases, receipts = [...this.dispatchReceipts.values()]) {
-        if (this.returned.length) entries = [...entries, ...this.returned];
+    writeJournal(entries, leases, receipts = [...this.dispatchReceipts.values()], returned = this.returned) {
+        if (returned.length) entries = [...entries, ...returned];
         // A store may opt in only if it captures an isolated snapshot synchronously.
         // Other stores still get their own detached copy; never lend out mutable state.
         if (this.store.snapshotsBeforeAwait === true) return this.store.save(entries, leases, receipts);
         return this.store.save(copy(entries), copy(leases), copy(receipts));
     }
 
-    async save(next, standaloneLeases = this.standaloneLeases, dispatchReceipt = null) {
+    async save(next, standaloneLeases = this.standaloneLeases, dispatchReceipt = null, returned = this.returned) {
         this.savingEntries = next;
         try {
             await this.writeJournal(next, standaloneLeases,
-                dispatchReceipt ? [...this.dispatchReceipts.values(), dispatchReceipt] : undefined);
+                dispatchReceipt ? [...this.dispatchReceipts.values(), dispatchReceipt] : undefined, returned);
         }
         finally { this.savingEntries = null; }
         if (dispatchReceipt) this.dispatchReceipts.set(dispatchReceipt.key, dispatchReceipt);
         this.entries = next;
+        this.returned = returned;
         this.standaloneLeases = standaloneLeases;
         const retainedIds = new Set(next.map(entry => entry.entryId));
         for (const id of this.cancelledEntryIds) {
@@ -417,8 +418,11 @@ class TopicMessageAdmission {
             // 已在聊天记录里、停着等继续的，撤回只是不再推进，记录不动。
             const paused = entry.committed && ['recovered', 'failed'].includes(entry.state);
             if (!paused && (entry.committed || entry.commitStarted)) return refuse('ALREADY_COMMITTED');
-            // Draining and withdrawal use the same serial authority.
-            await this.save(this.entries.filter(item => item !== entry));
+            // 移出和交还同一次落盘，写失败时仍只在队列里。
+            const returned = !entry.committed && entry.message.role === 'user'
+                ? [...this.returned, { entryId, scope: entry.scope, message: entry.message, state: 'returned' }]
+                : this.returned;
+            await this.save(this.entries.filter(item => item !== entry), this.standaloneLeases, null, returned);
             this.schedule(scope);
             return { success: true };
         });
