@@ -30,6 +30,7 @@ import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmission
 import { createReturnedMessageReceiver } from './modules/renderer/returnedMessages.js';
 import { prepareCoreReply } from './modules/chat/coreReplyRequest.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
+import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
 import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
@@ -1950,8 +1951,18 @@ mainChatSettingsPresentationOwner.configureStartup({
         returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
         onActivity: event => window.itemListManager?.consumeStreamActivityEvent?.(event),
         onChange: () => mainChatSendOwner.update(),
+        onLive: event => chatCoreFinishEffects.onLive(event),
     });
     window.chatCoreClient = chatCoreClient;
+    // 回复结束后的命名、心流锁、通知、表情、话题条数与上下文读数。
+    const chatCoreFinishEffects = createChatCoreFinishEffects({
+        api: chatAPI, chatManager, repository: chatRepository,
+        getSelectedItem: currentSelectedItemRef.get, getTopicId: currentTopicIdRef.get,
+        getFlowlock: () => window.flowlockManager,
+        getTopicList: () => window.topicListManager,
+        getPressure: () => composerContextPressureController,
+    });
+    ownedRendererSubscriptions.add(chatCoreFinishEffects);
     const answerCorePrepare = request => {
         prepareCoreReply({
             request, api: chatAPI, settings: mainChatSettingsOwner.get(),

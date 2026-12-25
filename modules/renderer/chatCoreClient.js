@@ -23,7 +23,7 @@ async function* readFrames(body) {
 }
 
 export function createChatCoreClient({
-    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, reportError = console.error,
+    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, onLive, reportError = console.error,
 }) {
     const turns = new Map(); // 回复标识 -> { context, started, terminal }
     const restored = new Set();
@@ -36,14 +36,21 @@ export function createChatCoreClient({
     const command = (name, body) => api.chatCoreCommand(name, body);
 
     function forget() {
-        for (const [id, state] of turns) if (state.started) stream.discardStreamingMessage(id);
+        for (const [id, state] of turns) {
+            if (!state.started) continue;
+            stream.discardStreamingMessage(id);
+            onLive?.({ type: 'discard', messageId: id });
+        }
         turns.clear();
     }
 
     async function applyTurn(turn, scope) {
         const id = turn.id;
         if (turn.gone) {
-            if (turns.get(id)?.started) stream.discardStreamingMessage(id);
+            if (turns.get(id)?.started) {
+                stream.discardStreamingMessage(id);
+                onLive?.({ type: 'discard', messageId: id });
+            }
             turns.delete(id);
             await history.sync(scope);
             return;
@@ -62,11 +69,14 @@ export function createChatCoreClient({
                 content: '', isThinking: true, timestamp: Date.now(), context, streamOperationId: id,
             });
             state.started = true;
+            onLive?.({ type: 'start', messageId: id, context });
             onChange?.();
         }
         for (const item of turn.append || []) {
-            if (typeof item.text === 'string') stream.appendStreamChunk(id, item.text, context, id);
-            else if (item.calls) stream.appendStreamChunk(id, { vcpHostedToolCalls: item.calls }, context, id);
+            if (typeof item.text === 'string') {
+                stream.appendStreamChunk(id, item.text, context, id);
+                onLive?.({ type: 'data', messageId: id, context, chunk: item.text });
+            } else if (item.calls) stream.appendStreamChunk(id, { vcpHostedToolCalls: item.calls }, context, id);
         }
         if (state.started && 'draft' in turn) {
             const preview = turn.draft ? { replace: true, parts: turn.draft } : null;
@@ -86,6 +96,7 @@ export function createChatCoreClient({
             stream.discardStreamingMessage(id);
             history.remove(id);
         } else if (message) await history.sync(scope);
+        if (state.started) onLive?.({ type: turn.phase === 'failed' ? 'error' : 'end', messageId: id, context });
         onChange?.();
     }
 
