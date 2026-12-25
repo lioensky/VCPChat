@@ -38,7 +38,7 @@ const realFs = require('fs-extra');
 replace('fs-extra', new Proxy(realFs, { get(target, key) {
     if (key === 'pathExists') return async () => true;
     if (key === 'readJson') return async () => ({});
-    if (key === 'readJsonSync') return () => ({ mainChatStreamHost: world.enabled });
+    if (key === 'readJsonSync') return () => ({ mainChatStreamHost: world.enabled, sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false });
     return target[key];
 } }));
 replace('../../modules/services/topicMessageAdmissionStore.js', { createTopicMessageAdmissionStore: () => world.store });

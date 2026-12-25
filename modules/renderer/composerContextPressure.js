@@ -678,7 +678,7 @@ export function mountComposerContextPressure({
         for (const stream of liveStreams.values()) {
             if (matchesLiveConversation(stream, selectedItem, topicId)) liveStream = stream;
         }
-        if (liveStream && settings.contextPressureStreamFacts === true) {
+        if (liveStream && settings.contextPressureStreamFacts !== false) {
             liveStream = { ...liveStream, tokens: readReplyTokens(liveStream) };
         }
         const snapshot = computeContextPressureSnapshot({

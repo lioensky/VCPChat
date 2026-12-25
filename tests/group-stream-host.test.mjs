@@ -45,7 +45,7 @@ async function fixture({ entries = ALL, mode = 'sequential', members = ['a'], hi
     const userData = path.join(root, 'UserData'), agents = path.join(root, 'Agents');
     const json = (file, value) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(value)); };
     json(path.join(root, 'settings.json'), { vcpServerUrl: 'http://controlled.invalid/v1/chat/completions', vcpApiKey: 'test', userName: '用户',
-        ...(entries ? { groupChatStreamHost: entries } : {}) });
+        groupChatStreamHost: entries || false });
     for (const id of members) json(path.join(agents, id, 'config.json'), { name: `成员${id}`, model: 'test-model', systemPrompt: '测试', streamOutput: stream });
     json(path.join(root, 'AgentGroups', scope.itemId, 'config.json'), { id: scope.itemId, name: '群', members, mode, topics: [{ id: scope.topicId, name: '已命名的话题' }] });
     const historyFile = path.join(userData, scope.itemId, 'topics', scope.topicId, 'history.json');

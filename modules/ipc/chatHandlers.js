@@ -494,14 +494,15 @@ function initialize(mainWindow, context) {
     }
 
     // 只在启动时读一次：同一次运行里归属规则不变，新旧两条提交路径不会混用。
-    const hosted = {}; // 入口 → 是否归宿主，每个入口单独开关
-    try {
-        const saved = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json'));
-        hosted.main = saved.mainChatStreamHost === true && Boolean(contextService?.queuePreview);
-        hosted.side = saved.sideChatStreamHost === true;
-        hosted.assistant = saved.assistantStreamHost === true;
-        hosted.voice = saved.voiceStreamHost === true;
-    } catch { /* 首次运行没有设置文件，保持关闭 */ }
+    // 默认全部打开，设置里写 false 才走旧路径；首次运行没有设置文件，同样按打开处理。
+    let saved = {};
+    try { saved = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json')) || {}; } catch { /* 没有设置文件 */ }
+    const hosted = { // 入口 → 是否归宿主，每个入口单独开关
+        main: saved.mainChatStreamHost !== false && Boolean(contextService?.queuePreview),
+        side: saved.sideChatStreamHost !== false,
+        assistant: saved.assistantStreamHost !== false,
+        voice: saved.voiceStreamHost !== false,
+    };
     let entries;
     if (Object.values(hosted).includes(true)) {
         const { createChatStreamHost, STREAM_ENTRIES } = require('../services/chatStreamHost');
@@ -1838,7 +1839,7 @@ function initialize(mainWindow, context) {
         } catch (e) {
             console.error(`[Main - sendToVCP] Error reading settings: ${e.message}. Using the standard chat route.`);
         }
-        if (settings.chatWindowStreamFacts === true) {
+        if (settings.chatWindowStreamFacts !== false) {
             windowFacts = { streamFacts: true };
             if (entry && !entry.durable) streamTask.windowFacts = windowFacts;
         }
@@ -2089,7 +2090,7 @@ function initialize(mainWindow, context) {
                         })
                             .then(result => { if (!result?.success) settle(); }, settle);
                     },
-                    facts: settings.mainChatStreamFacts === true,
+                    facts: settings.mainChatStreamFacts !== false,
                     factsShadow: settings.mainChatStreamFactsShadow === true,
                 });
                 if (owner.hosted) streamHost.connect(owner, lane.session);
