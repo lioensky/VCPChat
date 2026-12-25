@@ -1,6 +1,6 @@
 import { createStreamObserver } from '../chat/streamObserver.js';
 
-const ACK_DELAY_MS = 12; // 与 Main 数据通道的合批间隔一致
+export const ACK_DELAY_MS = 12; // 与 Main 数据通道的合批间隔一致
 
 /**
  * 归应用级宿主的运行，主进程只推状态（start / 用量 / 工具返回决定 / 终态），正文由这里按需订阅，

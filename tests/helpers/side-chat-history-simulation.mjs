@@ -75,8 +75,15 @@ export async function createWorld({ history = oldHistory(), onWrite = null, lag 
                         return item;
                     },
                     removeMessageById(id) { node(id)?.remove(); live.set(live.get().filter(message => message.id !== id)); },
-                    updateMessageContent() {}, updateMessageUI() {}, appendStreamChunk: () => true,
-                    async startStreamingMessage(message) { await transient.prepare(message, message.context, { visible: true }); return true; },
+                    updateMessageContent() {}, updateMessageUI() {},
+                    appendStreamChunk(id, chunk) { if (typeof chunk === 'string') node(id).dataset.text += chunk; return true; },
+                    discardStreamingMessage: id => transient.discard(id),
+                    async startStreamingMessage(message) {
+                        await transient.prepare(message, message.context, { visible: true });
+                        const item = node(message.id) || await renderer.renderMessage(message);
+                        item.dataset.text = '';
+                        return item;
+                    },
                     async projectStreamTerminal(messageId, finishReason, context, payload) {
                         const result = await transient.finalize({ messageId, context, content: payload.fullResponse, assistantSegments: payload.assistantSegments,
                             finishReason, terminalMessage: payload.terminalMessage, visible: true });
@@ -262,6 +269,8 @@ export async function simulate(seed, { steps = 45, trace = false, slow = 0 } = {
         if (world.page.busy()) violate('界面一直忙');
         const disk = world.file.read().map(message => message.id).join(), live = world.page.live().map(message => message.id).join();
         if (live !== disk) violate('界面与磁盘不同', live, '|', disk);
+        const bubbles = [...world.page.doc.querySelectorAll('.message-item')].map(item => item.dataset.messageId).join();
+        if (bubbles !== disk) violate('气泡与磁盘不同', bubbles, '|', disk);
         for (const stream of streams) if (stream.text && !stream.stopped && !stream.forgiven && !landed.has(stream.text)) violate('丢失', `整条 ${stream.n}`, stream.text);
     } finally { await world.close(); }
     return { violations, log, replies: streams.length };
