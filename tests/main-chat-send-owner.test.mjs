@@ -67,7 +67,7 @@ test('send owner projects interrupt mode and dispatches the matching agent reque
     await owner.handleAction();
     // 单聊的停止只交给聊天核心，收尾与撤气泡由它的视图驱动
     assert.deepEqual(calls, [
-        ['core', 'stop', { topic: { ownerType: 'agent', ownerId: 'agent-a', topicId: 'topic-a' } }],
+        ['core', 'stop', { topic: { ownerType: 'agent', ownerId: 'agent-a', topicId: 'topic-a' }, retractWithinMs: 3000 }],
     ]);
 });
 
@@ -216,7 +216,7 @@ test('user Stop addresses the reply own topic even if the view switches right af
         notify: () => assert.fail('confirmed stop is silent'),
     });
     assert.equal(await owner.interrupt(), true);
-    assert.deepEqual(events, [['stop', { topic: { ownerType: 'agent', ownerId: 'a', topicId: 't' } }]]);
+    assert.deepEqual(events, [['stop', { topic: { ownerType: 'agent', ownerId: 'a', topicId: 't' }, retractWithinMs: 3000 }]]);
     owner.dispose();
 });
 
