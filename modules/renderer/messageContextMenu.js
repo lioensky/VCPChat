@@ -1594,6 +1594,10 @@ async function handleRegenerateResponseOwned(originalAssistantMessage, admission
 
         const context = {
             agentId: currentSelectedItemVal.id,
+            // 终稿由主进程保存时，署名和头像取自这里
+            agentName: regenerationThinkingMessage.name,
+            avatarUrl: regenerationThinkingMessage.avatarUrl,
+            avatarColor: regenerationThinkingMessage.avatarColor,
             topicId: currentTopicIdVal,
             isGroupMessage: false,
             ...(admissionToken ? { admissionToken } : {}),
