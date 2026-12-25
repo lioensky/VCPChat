@@ -72,6 +72,26 @@ pub fn next_timestamp(messages: &Messages) -> i64 {
 
 /// 只改时间戳，其余字段的顺序与写法不变。
 pub fn with_timestamp(message: &RawValue, timestamp: i64) -> Result<Box<RawValue>, serde_json::Error> {
+    set_timestamp(message, RawValue::from_string(timestamp.to_string())?)
+}
+
+/// 改写历史里已有的消息时沿用原来的时间：消息进历史的时间由核心定（入场时不早于此前最晚的一条），
+/// 改写方手里的往往是入场之前的那份。
+pub fn keep_timestamp(old: &RawValue, new: &RawValue) -> Box<RawValue> {
+    #[derive(Deserialize)]
+    struct Stamp {
+        timestamp: Option<Box<RawValue>>,
+    }
+    let stamp = |message: &RawValue| serde_json::from_str::<Stamp>(message.get()).ok().and_then(|stamp| stamp.timestamp);
+    match (stamp(old), stamp(new)) {
+        (Some(kept), given) if given.as_ref().map(|given| given.get()) != Some(kept.get()) => {
+            set_timestamp(new, kept).unwrap_or_else(|_| new.to_owned())
+        }
+        _ => new.to_owned(),
+    }
+}
+
+fn set_timestamp(message: &RawValue, value: Box<RawValue>) -> Result<Box<RawValue>, serde_json::Error> {
     struct Fields(Vec<(String, Box<RawValue>)>);
     impl<'de> Deserialize<'de> for Fields {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -93,7 +113,6 @@ pub fn with_timestamp(message: &RawValue, timestamp: i64) -> Result<Box<RawValue
         }
     }
     let Fields(mut fields) = serde_json::from_str(message.get())?;
-    let value = RawValue::from_string(timestamp.to_string())?;
     match fields.iter_mut().find(|(key, _)| key == "timestamp") {
         Some((_, current)) => *current = value,
         None => fields.push(("timestamp".into(), value)),

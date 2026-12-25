@@ -1430,12 +1430,13 @@ if (!gotTheLock) {
         topicSubmission = createTopicSubmission({
             groupAdmission: topicAdmissionHost.service, getChatCore: () => chatCoreHost,
         });
-        // 【待接通：聊天核心接收旧排队】旧版本留在 TopicMessageQueue/pending.json 里的单聊排队原样保留在日志里，
-        // 核心提供导入命令后在这里交给它，成功的再用 forgetLegacyAgentEntries 从日志去掉（见交接报告）。
-        const legacyAgentEntries = topicAdmissionHost.service.legacyAgentEntries();
-        if (legacyAgentEntries.length) {
-            console.warn(`[Admission] ${legacyAgentEntries.length} 条旧版单聊排队等待聊天核心接收，暂留在日志中`);
-        }
+        // 旧版本留在 TopicMessageQueue/pending.json 里的单聊排队交给聊天核心，接收成功的才从日志去掉；
+        // 核心按消息标识认，重复交不会多出一份。没交成的留在日志里，下次启动再交。
+        void require('./modules/services/legacyQueueImport').importLegacyAgentQueue({
+            entries: topicAdmissionHost.service.legacyAgentEntries(),
+            command: (name, body) => chatCoreHost.command(name, body),
+            forget: ids => topicAdmissionHost.service.forgetLegacyAgentEntries(ids),
+        }).catch(error => console.warn('[Admission] 旧版单聊排队未能交给聊天核心，暂留在日志中:', error?.message || error));
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
             submission: topicSubmission,

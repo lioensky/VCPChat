@@ -40,7 +40,7 @@ use crate::{
     ingest::Reconciler,
     search::SearchRuntime,
 };
-use topic::{Edit, Prepared, Submit, Topics};
+use topic::{Edit, Import, Prepared, Submit, Topics};
 use view::{Cursor, Scope};
 
 /// 请求体含图片等附件的内联数据。
@@ -88,6 +88,9 @@ pub fn command_routes() -> Router<ChatCore> {
         .route("/v1/chat/submit", post(submit))
         .route("/v1/chat/stop", post(stop))
         .route("/v1/chat/discard", post(discard))
+        .route("/v1/chat/hold", post(hold))
+        .route("/v1/chat/release", post(release))
+        .route("/v1/chat/import", post(import))
         .route("/v1/chat/withdraw", post(withdraw))
         .route("/v1/chat/resume", post(resume))
         .route("/v1/chat/preparing", post(preparing))
@@ -120,6 +123,9 @@ struct Accepted {
     /// 提交时话题正忙，消息在排队。
     #[serde(skip_serializing_if = "Option::is_none")]
     queued: Option<bool>,
+    /// 占住空闲话题的凭据。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lease: Option<String>,
     /// 历史文件改动后的版本。
     #[serde(skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
@@ -127,7 +133,7 @@ struct Accepted {
     waiting: Option<Vec<Box<serde_json::value::RawValue>>>,
 }
 
-const OK: Json<Accepted> = Json(Accepted { ok: true, id: None, message_id: None, replayed: None, queued: None, revision: None, waiting: None });
+const OK: Json<Accepted> = Json(Accepted { ok: true, id: None, message_id: None, replayed: None, queued: None, lease: None, revision: None, waiting: None });
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +170,13 @@ struct OneEntry {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Lease {
+    topic: TopicKey,
+    lease: String,
+}
+
 type Answer = ServiceResult<Json<Accepted>>;
 
 async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> Answer {
@@ -178,6 +191,21 @@ async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer 
 
 async fn discard(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
     core.topics.discard(&target.topic).await?;
+    Ok(OK)
+}
+
+async fn hold(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
+    let lease = core.topics.hold(&target.topic).await?;
+    Ok(Json(Accepted { lease: Some(lease), ..OK.0 }))
+}
+
+async fn release(State(core): State<ChatCore>, Json(target): Json<Lease>) -> Answer {
+    core.topics.release(&target.topic, target.lease).await?;
+    Ok(OK)
+}
+
+async fn import(State(core): State<ChatCore>, Json(request): Json<Import>) -> Answer {
+    core.topics.import(request).await?;
     Ok(OK)
 }
 

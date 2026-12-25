@@ -1230,7 +1230,7 @@ async fn replacing_from_a_message_that_is_gone_is_refused() {
         options: None,
     };
     let store = Store::new(rig.dir.path().join("databases/chat_core"));
-    store.save(&Record { topic: topic("r"), queue: vec![left], returned: vec![], reply: None }).unwrap();
+    store.save(&Record { queue: vec![left], ..Record::new(topic("r")) }).unwrap();
     rig.restart();
     rig.wait("暂停", || rig.queue("r")["paused"].is_string()).await;
     rig.core.topics.resume(&topic("r")).await.unwrap();
@@ -1403,4 +1403,174 @@ async fn a_message_submitted_again_after_a_timeout_is_not_a_second_message() {
     }
     assert!(rig.asked_within("t", 20).await.is_none());
     assert_eq!((rig.ids("t"), rig.backend.requests.lock().len(), rig.records()), (vec!["u1".to_owned(), one, "u2".to_owned(), two], 2, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_topic_can_be_held_and_submits_wait_for_it() {
+    let rig = rig().await;
+    for id in ["t", "busy", "moved"] {
+        rig.write(id, "[]");
+    }
+    let later = |topic_id: &'static str, id: &'static str| {
+        let (core, submit) = (rig.core.clone(), rig.submit_as(topic_id, json!({ "message": message(id, "user") })));
+        tokio::spawn(async move { core.topics.submit(submit).await })
+    };
+    // 有回复、排队或待退回消息的话题占不住。
+    rig.send("busy", "u0").await;
+    rig.asked("busy").await;
+    assert!(matches!(rig.core.topics.hold(&topic("busy")).await, Err(ServiceError::Conflict(_))));
+    rig.core.topics.stop(&topic("busy"), QUICK).await.unwrap();
+    assert!(matches!(rig.core.topics.hold(&topic("busy")).await, Err(ServiceError::Conflict(_))), "还有待退回的消息");
+    // 占住期间来的提交等着：不拒绝，也不入场。
+    let lease = rig.core.topics.hold(&topic("t")).await.unwrap();
+    assert!(matches!(rig.core.topics.hold(&topic("t")).await, Err(ServiceError::Conflict(_))), "不能占两次");
+    let first = later("t", "u1");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let second = later("t", "u2");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!first.is_finished() && rig.ids("t").is_empty() && rig.records() == 1);
+    rig.core.topics.release(&topic("t"), "别人的凭据".into()).await.unwrap();
+    assert!(!first.is_finished());
+    rig.core.topics.release(&topic("t"), lease.clone()).await.unwrap();
+    let (first, second) = (first.await.unwrap().unwrap(), second.await.unwrap().unwrap());
+    assert_eq!((first.queued, second.queued), (false, true), "按到达的先后处理");
+    assert_eq!(rig.asked("t").await["answers"], "u1");
+    rig.core.topics.release(&topic("t"), lease).await.unwrap();
+    // 持有方没有放开：到时限自动放开，等着的提交照常处理。
+    rig.write("slow", "[]");
+    rig.core.topics.hold(&topic("slow")).await.unwrap();
+    let waited = later("slow", "u3");
+    assert!(waited.await.unwrap().is_ok());
+    assert_eq!(rig.asked("slow").await["answers"], "u3");
+    // 占住期间话题被搬走：等着的提交不被接受，原文留在调用方；不重建目录。
+    let lease = rig.core.topics.hold(&topic("moved")).await.unwrap();
+    let lost = later("moved", "u4");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    std::fs::remove_dir_all(rig.path("moved").parent().unwrap()).unwrap();
+    rig.core.topics.release(&topic("moved"), lease).await.unwrap();
+    assert!(matches!(lost.await.unwrap(), Err(ServiceError::NotFound(_))));
+    assert!(!rig.path("moved").parent().unwrap().exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_gives_the_first_answer_again() {
+    let mut rig = rig().await;
+    rig.write("t", "[]");
+    let feed = rig.feed();
+    async fn dispatch(rig: &Rig, key: &str, fingerprint: &str, id: &str) -> ServiceResult<Submitted> {
+        let fields = json!({ "message": message(id, "assistant"), "trigger": "reply", "receipt": { "key": key, "fingerprint": fingerprint } });
+        rig.core.topics.submit(rig.submit_as("t", fields)).await
+    }
+    let first = dispatch(&rig, "k1", "f1", "task").await.unwrap();
+    assert_eq!((first.message_id.as_deref(), first.replayed, first.queued), (Some("task"), false, false));
+    let again = Submitted { replayed: true, ..first.clone() };
+    assert_eq!(dispatch(&rig, "k1", "f1", "task").await.unwrap(), again);
+    let different = dispatch(&rig, "k1", "f2", "task").await;
+    assert!(matches!(different, Err(ServiceError::Conflict(_))), "同一个键、内容不同");
+    for wrong in [json!({ "key": "", "fingerprint": "f" }), json!({ "key": "k", "fingerprint": "f".repeat(300) })] {
+        let fields = json!({ "message": message("x", "assistant"), "receipt": wrong });
+        assert!(matches!(rig.core.topics.submit(rig.submit_as("t", fields)).await, Err(ServiceError::InvalidRequest(_))));
+    }
+    // 那项意图处理完、离开排队之后，重启之后，答复都还是当时那一份。
+    let id = rig.dispatch("t").await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    rig.wait("话题空闲", || rig.core.topics.views().phase(&id) == Some(Phase::Completed) && rig.queue("t")["queue"] == json!([])).await;
+    assert_eq!(dispatch(&rig, "k1", "f1", "task").await.unwrap(), again);
+    rig.restart();
+    assert_eq!(dispatch(&rig, "k1", "f1", "task").await.unwrap(), again);
+    // 换了消息标识也认键：不会多写一条。
+    assert_eq!(dispatch(&rig, "k1", "f1", "task-again").await.unwrap(), again);
+    assert!(rig.asked_within("t", 20).await.is_none());
+    assert_eq!((rig.ids("t"), rig.backend.requests.lock().len()), (vec!["task".to_owned(), id], 1));
+    // 每个话题只留最近的 32 条。
+    let store = Store::new(rig.dir.path().join("databases/chat_core"));
+    for n in 0..40 {
+        let fields = json!({ "message": message(&format!("note{n}"), "assistant"), "receipt": { "key": format!("n{n}"), "fingerprint": "f" } });
+        rig.core.topics.submit(rig.submit_as("t", fields)).await.unwrap();
+    }
+    rig.wait("入场", || rig.ids("t").len() == 42).await;
+    let kept = store.load(&topic("t")).unwrap().receipts;
+    assert_eq!((kept.len(), kept[0].key.as_str(), kept[31].key.as_str()), (32, "n8", "n39"));
+    // 回执随话题一起丢弃。
+    rig.core.topics.discard(&topic("t")).await.unwrap();
+    assert_eq!(rig.records(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queue_left_by_an_older_version_is_taken_in_once() {
+    let rig = rig().await;
+    rig.write("t", r#"[{"id":"h1","role":"user","content":"早就在了"}]"#);
+    let import = || {
+        serde_json::from_value(json!({
+            "topic": topic("t"),
+            "queue": [
+                { "message": message("h1", "user"), "trigger": "reply" },
+                { "message": message("u1", "user") },
+                { "message": message("letter", "assistant"), "trigger": "reply", "prompt": "请回应" },
+            ],
+            "returned": [{ "message": message("r1", "user") }],
+            "paused": "旧版本留下的排队，等待继续",
+        }))
+        .unwrap()
+    };
+    for _ in 0..3 {
+        rig.core.topics.import(import()).await.unwrap();
+    }
+    let queue = rig.queue("t");
+    let ids = |list: &Value| list.as_array().unwrap().iter().map(|item| item["messageId"].clone()).collect::<Vec<_>>();
+    assert_eq!((ids(&queue["queue"]), ids(&queue["returned"]), &queue["paused"]), (vec![json!("u1"), json!("letter")], vec![json!("r1")], &json!("旧版本留下的排队，等待继续")));
+    assert_eq!(rig.ids("t"), ["h1"], "暂停着，什么都没入场");
+    // 继续之后照常依次处理，来信带着它的邀请语。
+    let (first, second) = (rig.feed(), rig.feed());
+    rig.core.topics.resume(&topic("t")).await.unwrap();
+    let one = rig.dispatch("t").await;
+    first.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&one, Phase::Completed).await;
+    let next = rig.asked("t").await;
+    assert_eq!((&next["automatic"], &next["prompt"]), (&json!(true), &json!("请回应")));
+    rig.answer(&next, Value::Null).await;
+    second.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(next["id"].as_str().unwrap(), Phase::Completed).await;
+    // 处理完之后再交一次：都在历史里了，不再接收。
+    rig.core.topics.import(import()).await.unwrap();
+    assert_eq!(rig.queue("t")["queue"], json!([]));
+    assert_eq!(rig.ids("t"), ["h1", "u1", &one, "letter", next["id"].as_str().unwrap()]);
+    let gone = serde_json::from_value(json!({ "topic": topic("gone"), "queue": [{ "message": message("u", "user") }] })).unwrap();
+    assert!(matches!(rig.core.topics.import(gone).await, Err(ServiceError::NotFound(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_writers_can_insert_anywhere_and_cannot_move_a_message_in_time() {
+    let rig = rig().await;
+    rig.write("t", r#"[{"id":"m0"},{"id":"m1"}]"#);
+    let feed = rig.feed();
+    let mut window = Cursor::new(Scope::Topics(vec![topic("t")]));
+    rig.frame(&mut window);
+    rig.send("t", "u1").await;
+    let id = rig.dispatch("t").await;
+    send_all(&feed, &["答"]).await;
+    rig.until(&id, Phase::Streaming).await;
+    rig.frame(&mut window);
+    // 回复进行中也能做：最前面、中间几处、末尾，一条命令。
+    rig.edit("t", json!({ "after": null, "upsert": [{ "id": "head" }] })).await.unwrap();
+    assert_eq!(changes(&rig.frame(&mut window)), [json!({ "topic": topic("t"), "reread": true })], "放到最前面的请窗口重读");
+    let runs = json!([
+        { "after": "m0", "messages": [{ "id": "a1" }, { "id": "a2" }] },
+        { "after": "m1", "messages": [{ "id": "b1" }] },
+        { "messages": [{ "id": "z" }] },
+    ]);
+    rig.edit("t", json!({ "insert": runs })).await.unwrap();
+    assert_eq!(rig.ids("t"), ["head", "m0", "a1", "a2", "m1", "b1", "u1", "z"]);
+    let seen = changes(&rig.frame(&mut window));
+    assert_eq!(seen.iter().map(|change| change["after"].clone()).collect::<Vec<_>>(), ["m0", "a1", "m1", "u1"]);
+    // 窗口手里的提问是入场之前的那份：改写它不把入场时间改回去。
+    let admitted = rig.history("t")[6]["timestamp"].clone();
+    assert!(admitted.as_i64().unwrap() > 5);
+    rig.edit("t", json!({ "upsert": [{ "id": "u1", "role": "user", "content": "改过的提问", "timestamp": 5 }] })).await.unwrap();
+    let question = rig.history("t")[6].clone();
+    assert_eq!((&question["content"], &question["timestamp"]), (&json!("改过的提问"), &admitted));
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    assert_eq!(rig.ids("t"), ["head", "m0", "a1", "a2", "m1", "b1", "u1", &id, "z"]);
 }
