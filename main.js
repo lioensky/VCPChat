@@ -1423,6 +1423,11 @@ if (!gotTheLock) {
                 projectHome: topicId => require('./modules/chat/chatRequestBody').readTopicProjectHome({ topicId }),
                 watchProjects: listener => require('./modules/chat/chatRequestBody').watchProjectForge(listener),
             },
+            // 语音聊天与划词助手窗口：可以提交意图、订阅视图
+            getAuxWindows: () => [
+                ...voiceHandlers.getOpenVoiceChatWindows(),
+                assistantHandlers.getAssistantWindows().assistantWindow,
+            ],
         });
         musicHandlers.onSongChange(() => { void chatCoreHost.runtime.refresh(); });
         hostHooks.on('chat:runtime-changed', () => { void chatCoreHost.runtime.refresh(); });

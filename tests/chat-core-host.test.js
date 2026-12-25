@@ -135,7 +135,11 @@ test('只放行主窗口', async t => {
     const h = harness(t);
     await h.open();
     const stranger = { sender: {} };
-    for (const channel of ['chat-core:command', 'chat-core:prepare-failed', 'chat-core:waiting', 'chat-core:view']) {
+    // 命令与视图另放行语音、划词窗口（见 chat-core-host-aux.test.js），别的窗口一律拒绝。
+    for (const channel of ['chat-core:command', 'chat-core:view']) {
+        assert.deepEqual(await h.handlers.get(channel)(stranger, 'submit', {}), { success: false, error: '仅聊天窗口可用' }, channel);
+    }
+    for (const channel of ['chat-core:prepare-failed', 'chat-core:preparing', 'chat-core:waiting']) {
         assert.deepEqual(await h.handlers.get(channel)(stranger, 'submit', {}), { success: false, error: '仅主窗口可用' }, channel);
     }
     assert.equal(h.client.commands.length, 0);

@@ -100,9 +100,15 @@ test('pet bridge prioritizes voice and restores ordinary routing after close', a
             requestId: voice.sent.at(-1).payload.requestId, success: true,
         });
         assert.equal((await pending).route, 'voice');
-        assert.equal(await bridge.openTopic('RouteTest', 'voicechat_RouteTest'), true);
+        // 语音会话的话题由窗口报来；报之前、别的窗口报的都不算。
+        assert.equal(voiceChatSessions.isSessionTopic('RouteTest', 'topic_voice'), false);
+        assert.equal(voiceChatSessions.setTopic(mainWindow.webContents, 'topic_voice'), false);
+        assert.equal(voiceChatSessions.setTopic(voice.webContents, 'topic_voice'), true);
+        assert.equal(voiceChatSessions.isSessionTopic('RouteTest', 'topic_voice'), true);
+        assert.equal(await bridge.openTopic('RouteTest', 'topic_voice'), true);
         assert.equal(mainWindow.actions.length, 0);
         voice.close();
+        assert.equal(voiceChatSessions.isSessionTopic('RouteTest', 'topic_voice'), false);
         const normal = bridge.sendFromPet('RouteTest', 'normal');
         const request = mainWindow.sent.at(-1);
         assert.equal(request.channel, 'deskpet:send-request');

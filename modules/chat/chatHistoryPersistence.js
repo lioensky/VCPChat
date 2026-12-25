@@ -19,7 +19,7 @@ function createHistoryPersistence(repository, { durable, skipTemporaryContexts }
             if (!projected?.context || !Array.isArray(projected.history)) return projected || null;
 
             const context = projected.context;
-            if (skipTemporaryContexts && (context.topicId === 'assistant_chat' || context.isGroupMessage)) {
+            if (skipTemporaryContexts && context.isGroupMessage) {
                 return Object.freeze({
                     messageId: projected.messageId,
                     context,
@@ -133,14 +133,4 @@ function createHistoryPersistence(repository, { durable, skipTemporaryContexts }
 
 export function createChatHistoryPersistence(repository) {
     return createHistoryPersistence(repository, { durable: true, skipTemporaryContexts: true });
-}
-
-/**
- * Creates terminal persistence for a short-lived auxiliary session.
- * The operation Promise settles only after the in-memory session snapshot is
- * updated; the session owner separately commits that snapshot to durable
- * history when it creates the final topic during close.
- */
-export function createTransientChatHistoryPersistence(repository) {
-    return createHistoryPersistence(repository, { durable: false, skipTemporaryContexts: false });
 }

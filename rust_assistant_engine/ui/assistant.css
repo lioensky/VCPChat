@@ -381,3 +381,41 @@ body.light-theme .chat-input-area {
         height: 38px;
     }
 }
+/* 消息没能发出时的提示行：原因与“继续”“撤回” */
+.aux-chat-notice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 16px;
+    padding: 8px 12px;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    color: var(--primary-text);
+    font-size: 13px;
+}
+
+.aux-chat-notice[hidden] {
+    display: none;
+}
+
+.aux-chat-notice-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.aux-chat-notice-button {
+    flex: none;
+    padding: 4px 10px;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.aux-chat-notice-button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}

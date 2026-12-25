@@ -20,6 +20,7 @@ module.exports = {
         openVoiceChatWindow: send('open-voice-chat-window', 'data').roles('chat', 'utility'),
         onVoiceChatData: on('voice-chat-data'),
         voiceChatSessionReady: send('voice-chat:session-ready', 'ready'),
+        voiceChatSessionTopic: send('voice-chat:session-topic', 'topicId'),
         onVoiceChatDeskPetSend: on('voice-chat:deskpet-send'),
         voiceChatDeskPetResult: send('voice-chat:deskpet-result', 'result'),
         onVoiceChatDeskPetInterrupt: on('voice-chat:deskpet-interrupt'),

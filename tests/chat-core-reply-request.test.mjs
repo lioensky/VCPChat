@@ -92,3 +92,23 @@ test('重新回复要换掉的消息还在历史里，组装时当它们不存�
     assert.ok(JSON.stringify(plain.sent[0][2]).includes('hello'));
     assert.deepEqual(f.sent[0][3], plain.sent[0][3]);
 });
+
+test('语音、划词窗口随提交带来的参数：系统提示追加进请求，并一律流式；不带时照角色设置', async () => {
+    const voice = fixture({
+        streamOutput: false,
+        request: { answers: 'incoming', options: { systemPromptAppend: '当前处于语音模式中', stream: true } },
+    });
+    await voice.run();
+    const [, , messages, modelConfig] = voice.sent[0];
+    assert.equal(modelConfig.stream, true);
+    assert.equal(messages[0].role, 'system');
+    assert.ok(messages[0].content.includes('You are Nova'));
+    assert.ok(messages[0].content.endsWith('当前处于语音模式中'), messages[0].content);
+
+    for (const options of [null, {}, { systemPromptAppend: 3, stream: 'yes' }]) {
+        const plain = fixture({ streamOutput: false, request: { answers: 'incoming', options } });
+        await plain.run();
+        assert.equal(plain.sent[0][3].stream, false);
+        assert.ok(!JSON.stringify(plain.sent[0][2]).includes('语音模式'));
+    }
+});
