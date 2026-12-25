@@ -10,6 +10,18 @@ let settingsFilePath;
 let emoticonLibraryPath;
 let degradedReason = null;
 let hasWarnedForCurrentReason = false;
+let accessKey = null;
+
+function readAccess(settings) {
+    return {
+        baseUrl: normalizeVcpServerUrl(settings?.vcpServerUrl),
+        fileKey: typeof settings?.fileKey === 'string' ? settings.fileKey.trim() : '',
+    };
+}
+
+function buildEmoticonUrl({ baseUrl, fileKey }, category, filename) {
+    return `${baseUrl}/pw=${fileKey}/images/${encodeURIComponent(category)}/${encodeURIComponent(filename)}`;
+}
 
 function setDegradedState(reason) {
     emoticonLibrary = [];
@@ -30,6 +42,31 @@ function clearDegradedState() {
 async function initialize(paths) {
     settingsFilePath = paths.SETTINGS_FILE;
     emoticonLibraryPath = path.join(paths.APP_DATA_ROOT_IN_PROJECT, 'emoticon_library.json');
+
+    const { settingsManager, mainWindow } = paths;
+    // 服务器地址或图床密码改变后重新生成清单，并通知界面重新读取
+    const onSettings = async settings => {
+        const nextKey = JSON.stringify(readAccess(settings));
+        if (nextKey === accessKey) return;
+        const known = accessKey !== null;
+        accessKey = nextKey;
+        if (!known) return;
+        clearDegradedState();
+        await generateEmoticonLibrary();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('emoticon-library-updated');
+    };
+    settingsManager?.on?.('settings-updated', onSettings);
+    settingsManager?.on?.('settings-external-updated', payload => onSettings(payload?.settings));
+    accessKey = JSON.stringify(readAccess(await fs.readJson(settingsFilePath).catch(() => null)));
+}
+
+/** 清单可能来自旧缓存，交出前按当前的服务器地址和图床密码重写地址。 */
+async function withCurrentAccess(library) {
+    const access = readAccess(await fs.readJson(settingsFilePath).catch(() => null));
+    if (!access.baseUrl || !access.fileKey) return library;
+    return library.map(item => (item?.category && item?.filename
+        ? { ...item, url: buildEmoticonUrl(access, item.category, item.filename) }
+        : item));
 }
 
 async function generateEmoticonLibrary() {
@@ -43,13 +80,12 @@ async function generateEmoticonLibrary() {
             return [];
         }
 
-        const fileKey = typeof settings.fileKey === 'string' ? settings.fileKey.trim() : '';
+        const { baseUrl, fileKey } = readAccess(settings);
         if (!fileKey) {
             setDegradedState('missing fileKey in settings.json');
             return [];
         }
 
-        const baseUrl = normalizeVcpServerUrl(vcpServerUrl);
         if (!baseUrl) {
             setDegradedState('invalid VCP server address');
             return [];
@@ -95,12 +131,8 @@ async function generateEmoticonLibrary() {
                 const filename = typeof rawFilename === 'string' ? rawFilename.trim() : '';
                 if (!filename) continue;
 
-                const encodedFilename = encodeURIComponent(filename);
-                const encodedCategory = encodeURIComponent(category);
-                const fullUrl = `${baseUrl}/pw=${fileKey}/images/${encodedCategory}/${encodedFilename}`;
-
                 library.push({
-                    url: fullUrl,
+                    url: buildEmoticonUrl({ baseUrl, fileKey }, category, filename),
                     category,
                     filename,
                     searchKey: `${String(category).toLowerCase()}/${filename.toLowerCase()}`
@@ -124,14 +156,14 @@ function setupEmoticonHandlers() {
 
     ipcMain.handle('get-emoticon-library', async () => {
         if (emoticonLibrary.length > 0) {
-            return emoticonLibrary;
+            return withCurrentAccess(emoticonLibrary);
         }
 
         if (await fs.pathExists(emoticonLibraryPath)) {
             try {
                 emoticonLibrary = await fs.readJson(emoticonLibraryPath);
                 if (Array.isArray(emoticonLibrary) && emoticonLibrary.length > 0) {
-                    return emoticonLibrary;
+                    return withCurrentAccess(emoticonLibrary);
                 }
             } catch (error) {
                 console.warn(`[EmoticonFixer] Failed to read cache ${emoticonLibraryPath}: ${error.message}`);

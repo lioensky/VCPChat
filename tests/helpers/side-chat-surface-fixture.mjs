@@ -11,7 +11,7 @@ const { createChatHistoryPersistence } = await import(`${R}/chat/chatHistoryPers
 export const tick = () => new Promise(resolve => setImmediate(resolve));
 let fixtureId = 0;
 
-export async function fixture(t, { stream = false, seed = [], onSave = null, onSend = null, model = 'fixture', toasts = [], interrupt = null } = {}) {
+export async function fixture(t, { stream = false, seed = [], onSave = null, onSend = null, model = 'fixture', toasts = [], interrupt = null, showConfirmDialog = undefined } = {}) {
     const dom = new JSDOM('<div id="mount"></div>', { pretendToBeVisual: true, url: 'http://localhost/' });
     const oldWindow = globalThis.window;
     globalThis.window = dom.window;
@@ -34,7 +34,7 @@ export async function fixture(t, { stream = false, seed = [], onSave = null, onS
     const bridgeHolder = {};
     handle = await mountSideChatSurface(doc.getElementById('mount'), { descriptor, onStatusChange: s => statuses.push(s),
         chatCapabilities: { repository, manager: chatManager, listModels: async () => ({ ids: ['gpt-x'], favorites: new Set() }),
-            uiHelper: { showToastNotification: (m, ty) => toasts.push([m, ty]) },
+            uiHelper: { showToastNotification: (m, ty) => toasts.push([m, ty]), showConfirmDialog },
             createRenderer(options) {
                 const root = options.root;
                 renderer = {

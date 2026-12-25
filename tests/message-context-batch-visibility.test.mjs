@@ -252,13 +252,15 @@ test('JSDOM 全栈集成: 主聊/群聊右键菜单、多轮重复FC卡单点与
 
         let currentHistory = [fcMsg, userAttMsg, mixedSideMsg];
         let failNextMutation = false;
+        let beforeMutationFails = null;
+        let currentTopicId = 'topic_1';
         const mutationCategories = [];
         const toasts = [];
         const singleAttachmentToggleCalls = [];
 
         const historyRef = { get: () => currentHistory, set: v => { currentHistory = v; } };
         const selectedRef = { get: () => ({ id: 'agent_1', type: 'agent', name: 'Assistant', config: {} }), set() {} };
-        const topicRef = { get: () => 'topic_1', set() {} };
+        const topicRef = { get: () => currentTopicId, set() {} };
         const settingsRef = { get: () => ({ enableSmoothStreaming: false, enableAiMessageButtons: false }), set() {} };
         const repository = { async getHistory() { return currentHistory; }, async saveHistory() { return { success: true }; } };
         const transientStreamHistory = createStreamTransientHistory({ repository, currentHistory: { get: historyRef.get, replace: historyRef.set } });
@@ -287,6 +289,7 @@ test('JSDOM 全栈集成: 主聊/群聊右键菜单、多轮重复FC卡单点与
                 mutate: async (desc, fn) => {
                     if (failNextMutation) {
                         failNextMutation = false;
+                        beforeMutationFails?.();
                         throw new Error('模拟磁盘写入拒绝');
                     }
                     mutationCategories.push(desc?.category);
@@ -464,6 +467,20 @@ test('JSDOM 全栈集成: 主聊/群聊右键菜单、多轮重复FC卡单点与
         const failRes = await renderer.setMessageContextItemsVisibility(mixedBubble, true);
         assert.equal(failRes.success, false);
         assert.equal(JSON.stringify(currentHistory.find(m => m.id === 'mixed_side_1')), snapshotBeforeFail);
+
+        // ── Case E: 等待写盘时切到沿用同一消息编号的分支，旧话题的失败不能改写分支里的消息 ──
+        const mixedBefore = currentHistory.find(m => m.id === 'mixed_side_1');
+        const branchMessage = { ...mixedBefore, content: '分支里改过的内容', attachments: [] };
+        const toastCount = toasts.length;
+        failNextMutation = true;
+        beforeMutationFails = () => {
+            currentTopicId = 'topic_branch';
+            currentHistory = [branchMessage];
+        };
+        const staleRes = await renderer.setMessageContextItemsVisibility(mixedBubble, true);
+        assert.equal(staleRes.success, false);
+        assert.deepEqual(currentHistory, [branchMessage]);
+        assert.equal(toasts.length, toastCount, '旧话题的结果不在新话题里提示');
 
         sideActions.dispose();
         await renderer.disposeRootResources(chatDiv);

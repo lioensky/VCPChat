@@ -66,6 +66,39 @@ test('SovitsTTS: stop 后立即重读不会并发启动双消费协程或发送�
     assert.equal(sentPayloads[0].sessionId, restartedSession);
 });
 
+test('语音合成失败时，每条消息只提示一次原因', async () => {
+    const tts = Object.create(SovitsTTS.prototype);
+    Object.assign(tts, { speechQueue: [], sessionId: 0, _loopGeneration: 0, cacheEpoch: 0 });
+    tts.getRuntimeConfig = async () => ({ voiceMode: 'local', baseUrl: 'http://127.0.0.1:9' });
+    tts.gsvStore = { resolve: async () => { throw new Error('连接被拒绝'); } };
+    const sent = [];
+    const sender = { isDestroyed: () => false, send: (_channel, payload) => sent.push(payload) };
+    const speak = async msgId => {
+        tts.speak({ text: '第一句。\n第二句。\n第三句。', voice: 'gsv:demo', speed: 1, msgId }, sender);
+        await new Promise(resolve => setTimeout(resolve, 20));
+    };
+    await speak('m1');
+    assert.deepEqual(sent.map(payload => payload.error), ['连接被拒绝']);
+    tts.stop();
+    await speak('m1');
+    assert.equal(sent.length, 2, '重新朗读再次失败时仍要提示');
+
+    const { createTtsSurfaceOwner } = await import(pathToFileURL(path.resolve(__dirname, '../modules/renderer/ttsSurfaceOwner.js')).href);
+    let play, contexts = 0;
+    const errors = [];
+    const owner = createTtsSurfaceOwner({
+        subscribePlay: callback => { play = callback; return () => {}; }, subscribeStop: () => () => {},
+        createAudioContext: () => { contexts += 1; return {}; }, decodeBase64: () => new ArrayBuffer(0),
+        showError: message => errors.push(message),
+    });
+    owner.mount();
+    play(sent[0]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /语音合成失败.*连接被拒绝/);
+    assert.equal(contexts, 0);
+    await owner.dispose();
+});
+
 test('createTtsSurfaceOwner: stopPlayback 后再收到新会话音频不会错位丢包也不会双源同播', async () => {
     const moduleUrl = pathToFileURL(path.resolve(__dirname, '../modules/renderer/ttsSurfaceOwner.js')).href;
     const { createTtsSurfaceOwner } = await import(moduleUrl);

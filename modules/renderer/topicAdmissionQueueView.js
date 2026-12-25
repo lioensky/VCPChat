@@ -93,13 +93,15 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
                 resume.addEventListener('click', () => { void act(entry, true); });
                 row.append(resume);
             }
-            if (!entry.committed && !entry.commitStarted) {
+            const paused = entry.committed && ['recovered', 'failed'].includes(entry.state);
+            if (paused || (!entry.committed && !entry.commitStarted)) {
+                const hint = paused ? '不再推进（消息保留在聊天记录里）' : '撤回暂挂消息';
                 const cancel = doc.createElement('button');
                 cancel.type = 'button';
                 cancel.className = 'topic-admission-action';
                 cancel.textContent = '×';
-                cancel.setAttribute('aria-label', '撤回暂挂消息');
-                cancel.title = '撤回暂挂消息';
+                cancel.setAttribute('aria-label', hint);
+                cancel.title = hint;
                 cancel.disabled = pending.has(entry.entryId);
                 cancel.addEventListener('click', () => { void act(entry, false); });
                 row.append(cancel);

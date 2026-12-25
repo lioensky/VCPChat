@@ -305,6 +305,10 @@ test('Real SortableJS 1.15.6 + EscapeDispatcher: 真实指针拖拽、合成 cli
     );
     assert.equal(reorders.length, 1, 'Esc 取消绝不能触发持久化回调');
     assert.deepEqual(toggleCalls, [false, true], 'Esc 取消必须立即恢复划词监听');
+    const residue = '.vcp-att-sortable-chosen, .vcp-att-sortable-ghost, .vcp-att-sortable-fallback';
+    assert.equal(document.querySelectorAll(residue).length, 0, 'Esc 取消后不残留选中和占位样式');
+    document.dispatchEvent(new window.MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: 260, clientY: 15 }));
+    assert.equal(reorders.length, 1, 'Esc 之后迟到的松手不能提交');
 
     handle.destroy();
     escapeDispatcher.dispose();

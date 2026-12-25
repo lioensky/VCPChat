@@ -2413,6 +2413,12 @@ async function setMessageContextItemsVisibility(messageItem, explicitTargetHidde
 
     const selectedItem = mainRendererReferences.currentSelectedItemRef.get();
     const topicId = mainRendererReferences.currentTopicIdRef.get();
+    // 分支话题会沿用消息编号，等待写盘期间切走后不能再动当前界面
+    const scopeIsCurrent = () => {
+        const active = mainRendererReferences.currentSelectedItemRef.get();
+        return active?.id === selectedItem?.id && active?.type === selectedItem?.type
+            && mainRendererReferences.currentTopicIdRef.get() === topicId;
+    };
     if (selectedItem?.id && topicId && mainRendererReferences.historyMutationAuthority?.mutate) {
         try {
             await mainRendererReferences.historyMutationAuthority.mutate({
@@ -2449,6 +2455,7 @@ async function setMessageContextItemsVisibility(messageItem, explicitTargetHidde
             });
         } catch (error) {
             console.error('[MessageRenderer] Failed to persist batch context visibility:', error);
+            if (!scopeIsCurrent()) return { success: false, error: error.message };
             const rollbackHistory = mainRendererReferences.currentChatHistoryRef.get().map(entry =>
                 entry?.id === messageId ? previousMessage : entry);
             mainRendererReferences.currentChatHistoryRef.set(rollbackHistory);
@@ -2465,7 +2472,7 @@ async function setMessageContextItemsVisibility(messageItem, explicitTargetHidde
     const toastMessage = targetHidden
         ? `已在上下文中隐藏本消息全部 ${inspection.action.summary}`
         : `已恢复开启本消息全部 ${inspection.action.summary}`;
-    notify(toastMessage, 'success');
+    if (scopeIsCurrent()) notify(toastMessage, 'success');
     return {
         success: true,
         targetHidden,

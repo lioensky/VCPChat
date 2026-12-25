@@ -18,6 +18,8 @@ export function cleanSpeechSource(value) {
         if (Number.isInteger(start)) text = text.slice(0, start);
     }
     return text
+        // 稳定区会在工具批次结尾切开，下一段从 user 区块中间开始：开头到孤立的结束标记都不是正文
+        .replace(/^(?:(?!<<<\[ROLE_DIVIDE_(?:SYSTEM|USER)\]>>>)[\s\S])*?<<<\[END_ROLE_DIVIDE_(?:SYSTEM|USER)\]>>>/i, '\n')
         .replace(/<<<\[ROLE_DIVIDE_(SYSTEM|USER)\]>>>[\s\S]*?(?:<<<\[END_ROLE_DIVIDE_\1\]>>>|$)/gi, '\n')
         .replace(/<<<\[(?:END_)?ROLE_DIVIDE_ASSISTANT\]>>>/gi, '\n')
         .replace(/\[本轮工具调用摘要:\][\s\S]*?(?:\[本轮工具调用摘要结束\]|$)/g, '\n')

@@ -1776,6 +1776,7 @@ window.topicListManager = (() => {
 
         addListener(inputElement, 'input', scheduleTopicSearch);
         addListener(inputElement, 'keydown', (event) => {
+            if (event.isComposing || event.keyCode === 229) return;
             if (event.key === 'Enter') {
                 event.preventDefault();
                 filterTopicList();

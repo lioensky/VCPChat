@@ -4,6 +4,27 @@
 // 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown、watcher:*）、modules/ipc/musicHandlers.js（add-file-to-input）
 const { invoke, on, send, custom } = require('../core/define');
 
+// 每份文档一个标识，随占用相关的调用带给主进程：换文档后才到的旧调用据此拒绝。
+const documents = new WeakMap();
+const documentOf = ipcRenderer => {
+    if (!documents.has(ipcRenderer)) documents.set(ipcRenderer, `${Date.now()}-${Math.random()}`);
+    return documents.get(ipcRenderer);
+};
+const owned = entry => custom(entry.kind, entry.channel, context => entry.build({ ...context, ipcRenderer: {
+    invoke: (...args) => context.ipcRenderer.invoke(...args, documentOf(context.ipcRenderer)),
+} }));
+const ready = new WeakSet();
+const advanceSubscription = custom('subscription', 'topic-admission:advance', ({ ipcRenderer }) => callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('topic-admission:advance', listener);
+    // 主窗口此时已能接收推进请求：接着推进旧文档没发出的。
+    if (!ready.has(ipcRenderer) && ipcRenderer.invoke) {
+        ready.add(ipcRenderer);
+        void ipcRenderer.invoke('topic-admission:ready', documentOf(ipcRenderer)).catch(() => {});
+    }
+    return () => ipcRenderer.removeListener('topic-admission:advance', listener);
+});
+
 module.exports = {
     handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/topicLibraryHandlers.js', 'main.js'],
     roles: ['chat'],
@@ -49,24 +70,27 @@ module.exports = {
         // 中央消息入场与暂挂队列
         topicAdmissionList: invoke('topic-admission:list', 'scope'),
         topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
-        topicAdmissionPersistAssistant: invoke('topic-admission:persist-assistant', 'scope', 'message'),
+        topicAdmissionPersistAssistant: owned(invoke('topic-admission:persist-assistant', 'scope', 'message')),
         topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
+        topicAdmissionListReturned: invoke('topic-admission:list-returned'),
+        topicAdmissionConfirmReturned: invoke('topic-admission:confirm-returned', 'entryIds'),
         topicAdmissionResume: invoke('topic-admission:resume', 'scope'),
         topicAdmissionReconcile: invoke('topic-admission:reconcile', 'scope', 'entryId'),
-        topicAdmissionAcquire: invoke('topic-admission:acquire', 'scope', 'token'),
-        topicAdmissionRelease: invoke('topic-admission:release', 'scope', 'token', 'outcome'),
-        topicAdmissionRelay: invoke('topic-admission:relay', 'scope', 'token', 'outcome'),
+        topicAdmissionAcquire: owned(invoke('topic-admission:acquire', 'scope', 'token')),
+        topicAdmissionRelease: owned(invoke('topic-admission:release', 'scope', 'token', 'outcome')),
+        topicAdmissionRelay: owned(invoke('topic-admission:relay', 'scope', 'token', 'outcome')),
         topicAdmissionCancelRelay: invoke('topic-admission:cancel-relay', 'scope', 'token'),
-        topicAdmissionAck: invoke('topic-admission:ack', 'token', 'error'),
-        topicAdmissionFail: invoke('topic-admission:fail', 'scope', 'token', 'error'),
-        topicAdmissionUncertain: invoke('topic-admission:uncertain', 'scope', 'token', 'error'),
+        topicAdmissionAck: owned(invoke('topic-admission:ack', 'token', 'error')),
+        topicAdmissionFail: owned(invoke('topic-admission:fail', 'scope', 'token', 'error')),
+        topicAdmissionUncertain: owned(invoke('topic-admission:uncertain', 'scope', 'token', 'error')),
         onTopicAdmissionChanged: on('topic-admission:changed'),
+        onTopicAdmissionReturned: on('topic-admission:returned'),
         onTopicAdmissionCommitted: on('topic-admission:committed'),
-        onTopicAdmissionAdvance: on('topic-admission:advance'),
+        onTopicAdmissionAdvance: advanceSubscription,
 
         // 发送与流式响应
-        sendToVCP: invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context'),
+        sendToVCP: owned(invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context')),
         onVCPStreamEvent: custom('subscription', 'vcp-stream-event', ({ ipcRenderer }) => callback => {
             const listener = (_event, packet) => {
                 if (packet?.type !== 'stream-batch') return callback(packet);

@@ -442,7 +442,7 @@ class SovitsTTS {
      * @param {number} speed 语速
      * @param {string[]} directorPrompts MiMo 自然语言导演提示词
      * @param {Function|null} onAudioChunk 网络模式收到 PCM 块后的即时回调
-     * @returns {Promise<{audioBuffer: Buffer, streamed: boolean}|null>} 音频结果
+     * @returns {Promise<{audioBuffer: Buffer|null, streamed?: boolean, error?: string}|null>} 音频结果；中止时为 null
      */
     async textToSpeech(text, voice, speed, directorPrompts = [], onAudioChunk = null, options = {}) {
         const cacheEpoch = this.cacheEpoch;
@@ -471,7 +471,7 @@ class SovitsTTS {
                 return { audioBuffer, streamed: false };
             } catch (error) {
                 console.error('[GSV] Synthesis failed:', error.message);
-                return null;
+                return { audioBuffer: null, error: error.message };
             }
         }
         const promptSignature = Array.isArray(directorPrompts) ? directorPrompts.join('\n') : '';
@@ -513,7 +513,7 @@ class SovitsTTS {
                 return null;
             }
             console.error("[TTS] 请求语音合成API时出错: ", error.message);
-            return null;
+            return { audioBuffer: null, error: error.message };
         }
     }
 
@@ -775,6 +775,17 @@ class SovitsTTS {
                         }
                     } else {
                         console.error(`合成失败: "${currentTask.text.substring(0, 20)}..."`);
+                        // 一条消息会分成多段合成，只提示第一次失败
+                        const failureKey = `${loopSessionId}:${currentTask.msgId}`;
+                        if (speechResult?.error && this._reportedFailure !== failureKey
+                            && currentTask.sender && !currentTask.sender.isDestroyed()) {
+                            this._reportedFailure = failureKey;
+                            currentTask.sender.send('play-tts-audio', {
+                                error: speechResult.error,
+                                msgId: currentTask.msgId,
+                                sessionId: loopSessionId
+                            });
+                        }
                     }
                 }
             } finally {

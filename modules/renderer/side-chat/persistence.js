@@ -35,7 +35,16 @@ export function createSideChatPersistence({
     }
     function persistMetadata() { return trackWrite(persistMetadataNow); }
     function saveComposerInput() { return trackWrite(saveComposerInputNow); }
-    function retryPersistence() { return trackWrite(retryPersistenceNow); }
+    let activeRetry = null;
+    // 连续点击共用同一次重试，不重复写盘
+    function retryPersistence() {
+        if (!activeRetry) {
+            activeRetry = trackWrite(retryPersistenceNow);
+            const release = () => { activeRetry = null; };
+            activeRetry.then(release, release);
+        }
+        return activeRetry;
+    }
     const metadataErrorText = '信息未保存 · 点击重试';
     const draftErrorText = '草稿未保存 · 点击重试';
     let metadataSaveFailed = false;
@@ -181,17 +190,23 @@ export function createSideChatPersistence({
             updateStatus(error, 'error');
             return { ok: false, error };
         }
+        // 等待写盘时可能又生成了新回复。旧重试的结果只对当时那份历史有效，不能清掉新的失败提示。
+        const pending = store.pendingSaveHistory;
+        const liveHistory = getConversation()?.historyRef?.get?.();
+        const superseded = () => store.isDisposed || pending !== store.pendingSaveHistory
+            || (Array.isArray(liveHistory) && getConversation()?.historyRef?.get?.() !== liveHistory);
+        const supersededResult = { ok: false, error: '对话已更新' };
         updateStatus('正在重试保存...');
         try {
             // The side conversation remains editable after a failed save. Its
             // live history owns later edits/deletions, including deletion of all
             // messages; the failure snapshot is only a fallback without a view.
-            const liveHistory = getConversation()?.historyRef?.get?.();
             let targetHistory = Array.isArray(liveHistory) ? liveHistory : store.pendingSaveHistory;
             if (!Array.isArray(targetHistory)) {
                 const histRes = await repository.getHistory(descriptor.child.itemId, 'agent', descriptor.child.topicId);
                 targetHistory = Array.isArray(histRes) ? histRes : histRes?.history;
                 if (!Array.isArray(targetHistory)) throw new Error(histRes?.error || '读取辅助对话历史失败');
+                if (superseded()) return supersededResult;
             }
             const saveRes = await repository.saveHistory(
                 descriptor.child.itemId,
@@ -199,6 +214,7 @@ export function createSideChatPersistence({
                 descriptor.child.topicId,
                 targetHistory
             );
+            if (superseded()) return supersededResult;
             if (!(saveRes && (saveRes.success === false || saveRes.error))) {
                 store.hasUnsavedChanges = false;
                 store.pendingSaveHistory = null;
@@ -214,6 +230,7 @@ export function createSideChatPersistence({
                 return { ok: false, error: saveRes?.error };
             }
         } catch (err) {
+            if (superseded()) return supersededResult;
             updateStatus(`重试保存失败：${err.message}`, 'error');
             return { ok: false, error: err.message };
         }

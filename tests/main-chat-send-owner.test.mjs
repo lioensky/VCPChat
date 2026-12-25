@@ -525,7 +525,7 @@ function retractHarness({ sentAgoMs, replyTo = true, windowMs = 3000, dropped = 
         } }),
         getChatManager: () => ({
             getSentDraft: id => (id === 'u1' ? { content: '发错了的话', attachedFiles: [], sentAt: clock - sentAgoMs } : null),
-            restoreSentDrafts: messages => restored.push(messages.map(m => m.id)),
+            restoreSentDrafts: messages => { restored.push(messages.map(m => m.id)); calls.push(['restore']); },
         }),
         messageRenderer: { removeMessageById: (id, persist) => {
             calls.push(['remove', id, persist]);
@@ -544,6 +544,7 @@ test('Stop within the retract window removes the question and the reply and puts
     assert.deepEqual(history.get().map(m => m.id), ['old']);
     assert.deepEqual(calls, [
         ['cancel', 'r1'],
+        ['restore'],
         ['remove', 'r1', true],
         ['remove', 'u1', true],
     ]);
@@ -575,12 +576,12 @@ test('retract only follows an explicit reply link; window is configurable', asyn
     off.owner.dispose();
 });
 
-test('queued messages cancelled by Stop come back to the input box', async () => {
+test('queued messages cancelled by Stop are left to the returned-message receiver, not restored twice', async () => {
     const queued = [{ id: 'q1', role: 'user', content: '排队的话' }];
     const { owner, restored } = retractHarness({ sentAgoMs: 9000, dropped: queued });
     await owner.interrupt();
     await new Promise(resolve => setTimeout(resolve, 0));
-    assert.deepEqual(restored, [['q1']]);
+    assert.deepEqual(restored, []);
     owner.dispose();
 });
 

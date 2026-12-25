@@ -801,7 +801,8 @@
             isActive: () => {
                 const modal = document.getElementById('globalSettingsModal');
                 if (modal?.classList.contains('active') !== true) return false;
-                if (modal.querySelector('.vcp-uiux-settings-search.is-open .vcp-uiux-settings-search-input:focus')) {
+                // 设置搜索和改名自己处理 Esc，不能连整页一起关掉
+                if (modal.querySelector('.vcp-uiux-settings-search.is-open .vcp-uiux-settings-search-input:focus, .agent-name-wrapper.is-editing #userName:focus')) {
                     return false;
                 }
                 if (document.querySelector(

@@ -111,6 +111,7 @@ class FlowlockManager {
             status: 'active',
             generation: 0,
             activeMessageId: null,
+            settledMessageId: null,
             pendingTimer: null,
             round: 0,
             retryCount: 0,
@@ -505,6 +506,12 @@ class FlowlockManager {
             return;
         }
 
+        // 请求被拒时，出错事件和续写函数抛出的错误都会到这里，同一轮只计一次
+        if ((type === 'error' || finishReason === 'error') && messageId && messageId === session.settledMessageId) {
+            return;
+        }
+        session.settledMessageId = messageId || null;
+
         session.lastCompletedAt = Date.now();
         session.activeMessageId = null;
 
@@ -748,6 +755,7 @@ class FlowlockManager {
             });
         } catch (error) {
             if (this.sessions.get(agentId) !== session || session.status !== 'active') return;
+            if (session.settledMessageId === messageId) return; // 出错事件已先处理过这一轮
             if (['TOPIC_BUSY', 'MESSAGES_PENDING'].includes(error?.code)) {
                 session.activeMessageId = null;
                 session.nextPrompt = prompt;
@@ -758,6 +766,7 @@ class FlowlockManager {
             console.error(`[Flowlock] Agent ${agentId} continue writing failed (topic=${session.topicId}, round=${session.round}, messageId=${messageId}):`, error);
             session.lastError = error?.message || String(error);
             session.activeMessageId = null;
+            session.settledMessageId = messageId;
 
             if (session.contextCompactionLease) {
                 session.nextPrompt = prompt;

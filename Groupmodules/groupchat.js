@@ -4,7 +4,10 @@ const fs = require('fs-extra');
 const path = require('path');
 const { ipcMain } = require('electron');
 const crypto = require('crypto');
-const { withTopicGenerationLease } = require('../modules/services/topicGenerationLease');
+const { withTopicGenerationLease, untilJournaled } = require('../modules/services/topicGenerationLease');
+// 前一位的回复可能很长，排队的发言和邀请要等到它结束；停止时由队列中止标记收回。
+const GROUP_TURN_WAIT_MS = 24 * 60 * 60 * 1000;
+const NO_ONE_WAITING = ['NO_WAITING_SPEAKER', 'HANDOFF_CANCELLED'];
 const contextSanitizer = require('../modules/contextSanitizer');
 const { beginTrajectoryCall, sessionKeyFromContext, sourceFromContext } = require('../modules/modelTrajectory');
 const fileManager = require('../modules/fileManager');
@@ -445,15 +448,14 @@ function ensureJevSessionOrchestrator() {
         readHistory: readLatestGroupHistory,
         transferWaitingAdmission: async ({ groupId, topicId, token, handoffOwner }) => {
             if (!groupTopicAdmission) throw new Error('JEV admission runtime missing');
-            return groupTopicAdmission.transferToWaiting(
-                getGroupHistoryDescriptor(groupId, topicId), token, handoffOwner);
+            return untilJournaled(groupTopicAdmission, () => groupTopicAdmission.transferToWaiting(
+                getGroupHistoryDescriptor(groupId, topicId), token, handoffOwner));
         },
-        finalizeAdmission: async ({ groupId, topicId, token, error }) => {
+        // 这里的批次还没有派发给任何成员，消息已在历史里；裁判失败也不该清掉后面排队的消息。
+        finalizeAdmission: async ({ groupId, topicId, token }) => {
             if (!groupTopicAdmission) throw new Error('JEV admission runtime missing');
-            const scope = getGroupHistoryDescriptor(groupId, topicId);
-            const result = error && error.name !== 'AbortError'
-                ? await groupTopicAdmission.fail(scope, token, error.message || String(error))
-                : await groupTopicAdmission.release(scope, token, { saved: true });
+            const result = await untilJournaled(groupTopicAdmission, () => groupTopicAdmission.release(
+                getGroupHistoryDescriptor(groupId, topicId), token, { saved: true }));
             if (!result?.success) throw new Error(result?.code || 'JEV admission finalization failed');
         },
         runAgent: async ({ groupId, topicId, agent, signal, admissionToken, handoffOwner }) => {
@@ -966,6 +968,42 @@ async function deleteAgentGroupUnlocked(groupId) {
 
 
 /**
+ * 插话进来时上一轮还有成员没发言：把这一批交给正在等待的那位；没有人在等就寄存，由下一位取用。
+ * @returns {Promise<boolean>} false 表示上一轮已停止或没有下一位了，这一批仍归调用者，应另起一轮
+ */
+async function joinOrdinaryRun(run, scope, token) {
+    if (run.accepting && !run.queueContext.isAborted()) {
+        let unblock;
+        run.barrier = new Promise(resolve => { unblock = resolve; });
+        run.token = token;
+        try {
+            let result;
+            do {
+                result = await untilJournaled(groupTopicAdmission,
+                    () => groupTopicAdmission.transferToWaiting(scope, token, run.handoffOwner));
+                // 等待者每次被唤醒都会短暂离开等待名单，落在这个空档不等于没有人在等；寄存会让双方互等。
+            } while (NO_ONE_WAITING.includes(result?.code) && run.speaking && await new Promise(resolve => setImmediate(resolve, true)));
+            if (!NO_ONE_WAITING.includes(result?.code)) {
+                run.token = null; // 已交出，或占用已不归这一批
+                return true;
+            }
+        } catch (error) {
+            run.token = null;
+            throw error;
+        } finally {
+            run.barrier = null;
+            unblock();
+        }
+    } else {
+        run.stop.abort(); // 它可能在等我们手里的占用
+        await run.finished;
+        return false;
+    }
+    await run.finished;
+    return run.token !== token;
+}
+
+/**
  * 处理群聊消息，并触发AI响应
  * @param {string} groupId - 群组ID
  * @param {string} topicId - 话题ID
@@ -1071,8 +1109,8 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
 
     const releaseUnusedAdmission = async () => {
         if (!options.admissionToken || !groupTopicAdmission) return;
-        const result = await groupTopicAdmission.release(
-            getGroupHistoryDescriptor(groupId, topicId), options.admissionToken, { saved: true });
+        const result = await untilJournaled(groupTopicAdmission, () => groupTopicAdmission.release(
+            getGroupHistoryDescriptor(groupId, topicId), options.admissionToken, { saved: true }));
         if (!result?.success) throw new Error(result?.code || 'Unused group lease release failed');
     };
     if (activeMembers.length === 0) {
@@ -1090,63 +1128,30 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
             userOriginalTextForHistory,
             activeMembers
         );
-        const stateBefore = orchestrator.getState(groupId, topicId);
-        if (userMessageEntry.role === 'user') {
-            orchestrator.notifyHumanMessage(
-                groupId,
-                topicId,
-                userMessageEntry,
-                mentionedAgentIds
-            );
-        } else {
-            orchestrator.notifyExternalMessage(groupId, topicId);
+        const notify = () => (userMessageEntry.role === 'user'
+            ? orchestrator.notifyHumanMessage(groupId, topicId, userMessageEntry, mentionedAgentIds)
+            : orchestrator.notifyExternalMessage(groupId, topicId));
+        notify();
+        while (orchestrator.getState(groupId, topicId).running) {
+            if (!options.admissionToken) return;
+            if ((await orchestrator.handoffAdmission(groupId, topicId, options.admissionToken)).accepted) return;
+            // 上一轮正在停止或收尾，收尾会清掉它的队列：等它结束，再为这条消息另起一轮。
+            await orchestrator.retire(groupId, topicId);
+            notify();
         }
-        if (stateBefore.running && options.admissionToken) {
-            const handoff = await orchestrator.handoffAdmission(groupId, topicId, options.admissionToken);
-            if (!handoff.accepted) {
-                throw Object.assign(new Error('JEV编排正在停止或收尾，中央批次交接已暂停'), {
-                    code: 'GROUP_HANDOFF_PAUSED',
-                });
-            }
-        } else if (!stateBefore.running) {
-            const startResult = orchestrator.start(groupId, topicId, {
-                trigger: userMessageEntry.role === 'user' ? 'user_message' : 'external_message',
-                admissionToken: options.admissionToken || null
-            });
-            if (startResult.promise) await startResult.promise;
-        }
+        const startResult = orchestrator.start(groupId, topicId, {
+            trigger: userMessageEntry.role === 'user' ? 'user_message' : 'external_message',
+            admissionToken: options.admissionToken || null
+        });
+        if (startResult.promise) await startResult.promise;
         return;
     }
 
     const runKey = getGroupQueueKey(groupId, topicId);
     const existingRun = ordinaryGroupRuns.get(runKey);
     if (options.admissionToken && existingRun) {
-        if (!existingRun.accepting || existingRun.queueContext.isAborted()
-            || existingRun.barrier || existingRun.token) {
-            throw Object.assign(new Error('群聊队列不接受当前批次交接，已暂停'), { code: 'GROUP_HANDOFF_PAUSED' });
-        }
-        let unblock;
-        existingRun.barrier = new Promise(resolve => { unblock = resolve; });
-        existingRun.token = options.admissionToken;
-        try {
-            const result = await groupTopicAdmission.transferToWaiting(
-                getGroupHistoryDescriptor(groupId, topicId),
-                options.admissionToken, existingRun.handoffOwner);
-            if (result?.success) {
-                existingRun.token = null;
-            } else if (!['NO_WAITING_SPEAKER', 'HANDOFF_CANCELLED'].includes(result?.code)) {
-                throw new Error(result?.error || result?.code || 'Group handoff failed');
-            } else if (!existingRun.accepting || existingRun.queueContext.isAborted()) {
-                throw new Error('群聊队列已停止，批次交接暂停');
-            }
-        } catch (error) {
-            existingRun.token = null;
-            throw error;
-        } finally {
-            existingRun.barrier = null;
-            unblock();
-        }
-        return;
+        if (await joinOrdinaryRun(existingRun, getGroupHistoryDescriptor(groupId, topicId), options.admissionToken)) return;
+        groupHistory = await readLatestGroupHistory(groupId, topicId);
     }
 
     // 群聊引擎持有队列运行上下文；模式只通过统一接口读取中止状态。
@@ -1167,8 +1172,9 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
         // The admission batch remains owned until the first speaker durably saves.
         const run = {
             handoffOwner, queueContext, token: options.admissionToken || null,
-            barrier: null, accepting: true,
+            barrier: null, accepting: true, stop: new AbortController(),
         };
+        run.finished = new Promise(resolve => { run.finish = resolve; });
         if (ordinaryGroupRuns.has(runKey)) throw new Error('群聊发言队列已运行');
         ordinaryGroupRuns.set(runKey, run);
         try {
@@ -1197,10 +1203,18 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
         while (run.barrier) await run.barrier;
         const admissionToken = run.token || crypto.randomUUID();
         run.token = null;
+        run.speaking = true;
         let admissionDispatched = false;
         let admissionCommitted = false;
         if (admission) {
-            await admission.acquireWhenIdle(admissionScope, admissionToken, { handoffOwner });
+            try {
+                await admission.acquireWhenIdle(admissionScope, admissionToken,
+                    { handoffOwner, signal: run.stop.signal, timeoutMs: GROUP_TURN_WAIT_MS });
+            } catch (error) {
+                run.speaking = false;
+                if (run.stop.signal.aborted) break;
+                throw error;
+            }
         }
         const persistAgentResponse = async (targetGroupId, targetTopicId, message) => {
             const terminal = admission
@@ -1864,12 +1878,19 @@ ${canvasData.errors || 'No errors'}
             activeRequestControllers.delete(messageIdForAgentResponse);
         }
         } finally {
+            activeRequestControllers.delete(messageIdForAgentResponse);
+            run.speaking = false;
             if (admission) {
                 if (!admissionDispatched || admissionCommitted) {
-                    const released = await admission.release(admissionScope, admissionToken, { saved: true });
+                    const released = await untilJournaled(admission,
+                        () => admission.release(admissionScope, admissionToken, { saved: true }));
                     if (!released?.success) throw new Error(released?.code || 'Group lease release failed');
                 } else {
-                    throw new Error('群聊请求已派发但终稿保存未确认，保留占用并停止后续发言');
+                    const error = new Error('群聊请求已派发但终稿保存未确认，停止后续发言');
+                    // 从第二位起用的是自己的 token，外层只认得请求的 token，要在这里收尾。
+                    await admission.fail(admissionScope, admissionToken, error.message)
+                        .catch(failure => console.error('[GroupChat] Failed turn journal unavailable:', failure));
+                    throw error;
                 }
             }
         }
@@ -1878,14 +1899,11 @@ ${canvasData.errors || 'No errors'}
             run.accepting = false;
             await run.barrier;
             try {
-                if (run.token && groupTopicAdmission) {
-                    const result = await groupTopicAdmission.fail(
-                        getGroupHistoryDescriptor(groupId, topicId), run.token,
-                        '群聊队列已结束，尚未消费的推进批次已暂停');
-                    if (!result?.success) throw new Error(result?.code || 'Group pending batch finalization failed');
-                }
+                // 停止时还没派发的批次；别人寄存的由对方在 finished 之后收回。
+                if (run.token && run.token === options.admissionToken) await releaseUnusedAdmission();
             } finally {
                 if (ordinaryGroupRuns.get(runKey) === run) ordinaryGroupRuns.delete(runKey);
+                run.finish();
             }
         }
     } else if (groupConfig.mode !== 'invite_only') { // 如果不是邀请模式，但也没有AI响应，也发送 no_ai_response
@@ -1929,6 +1947,7 @@ async function handleInviteAgentToSpeak(groupId, topicId, invitedAgentId, sendSt
         scope: getGroupHistoryDescriptor(groupId, topicId),
         token: options.admissionToken || crypto.randomUUID(),
         wait: true,
+        timeoutMs: GROUP_TURN_WAIT_MS,
         signal: options.signal,
         handoffOwner: options.handoffOwner,
         operation: lifecycle => {
@@ -2643,7 +2662,8 @@ ${canvasData.errors || 'No errors'}
         if (typeof sendStreamChunkToRenderer === 'function') {
             sendStreamChunkToRenderer({ type: 'end', error: error.message, fullResponse: errorText, messageId: messageIdForAgentResponse, context: invitedStreamContext });
         }
-        activeRequestControllers.delete(messageIdForAgentResponse);
+    } finally {
+        activeRequestControllers.delete(messageIdForAgentResponse); // 终稿保存失败时也要摘掉，否则一直算在生成
     }
 
     if (gameRequest || options.skipSummary === true || invitedTurnInterrupted || queueContext.isAborted()) {
@@ -2964,7 +2984,7 @@ async function redoGroupChatMessage(groupId, topicId, messageIdToDelete, agentId
     };
     if (!admission) return operation(null);
     return withTopicGenerationLease({
-        admission, scope, token: crypto.randomUUID(), wait: true, operation,
+        admission, scope, token: crypto.randomUUID(), wait: true, timeoutMs: GROUP_TURN_WAIT_MS, operation,
     });
 }
 
