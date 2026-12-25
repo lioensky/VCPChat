@@ -8,7 +8,10 @@ const marked = lazily(() => require('marked').marked);
 const mammoth = lazily(() => require('mammoth'));
 const JSZip = lazily(() => require('jszip'));
 const cheerio = lazily(() => require('cheerio'));
-const hljs = lazily(() => require('../../vendor/highlight.min.js'));
+const hljs = lazily(() => {
+    const lib = require('../../vendor/highlight.min.js');
+    return require('../renderer/hljsMarkdownLanguage.js').registerHljsMarkdownLanguage(lib);
+});
 const TurndownService = lazily(() => require('turndown'));
 const pptxImport = lazily(() => require('./scriptoriumPptxImportService'));
 
