@@ -50,7 +50,6 @@ module.exports = {
         topicAdmissionList: invoke('topic-admission:list', 'scope'),
         topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
         topicAdmissionPersistAssistant: invoke('topic-admission:persist-assistant', 'scope', 'message'),
-        topicAdmissionCancelPending: invoke('topic-admission:cancel-pending', 'scope'),
         topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
         topicAdmissionListReturned: invoke('topic-admission:list-returned'),
         topicAdmissionConfirmReturned: invoke('topic-admission:confirm-returned', 'entryIds'),
@@ -74,16 +73,13 @@ module.exports = {
         onVCPStreamEvent: custom('subscription', 'vcp-stream-event', ({ ipcRenderer }) => callback => {
             const listener = (_event, packet) => {
                 if (packet?.type !== 'stream-batch') return callback(packet);
-                const { chunks, decision, ...header } = packet;
-                for (let i = 0; i < chunks.length; i++) callback({ ...header, type: 'data', chunk: chunks[i],
-                    ...(decision && i === chunks.length - 1 ? { decision } : {}) });
+                const { chunks, ...header } = packet;
+                for (const chunk of chunks) callback({ ...header, type: 'data', chunk });
             };
             ipcRenderer.on('vcp-stream-event', listener);
             return () => ipcRenderer.removeListener('vcp-stream-event', listener);
         }),
-        onVCPStreamChunk: on('vcp-stream-chunk'),
         interruptVcpRequest: invoke('interrupt-vcp-request', 'data'),
-        setToolLoopCompressionReady: invoke('tool-loop:compression-ready', 'messageId', 'needed'),
 
         // 附件与按话题草稿
         handleFilePaste: invoke('handle-file-paste', 'agentId', 'topicId', 'fileData'),

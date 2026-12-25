@@ -158,37 +158,17 @@ function showContextMenu(event, messageItem, message) {
                     uiHelper.showToastNotification("无法发送群聊中止信号 (API不存在)。", "error");
                 }
             } else {
-                // Explicit user Stop; automatic tool-return interruption never enters here.
-                contextMenuDependencies.cancelStreamAdmissionRelay?.(activeMessageId);
-                if (typeof electronAPI?.topicAdmissionCancelPending === 'function') {
-                    const scope = {
-                        itemType: 'agent',
-                        itemId: message.context?.agentId || message.agentId || currentSelectedItemVal.id,
-                        topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
-                    };
-                    Promise.resolve(electronAPI.topicAdmissionCancelPending(scope)).then(receipt => {
-                        if (!receipt?.success) throw new Error(receipt?.error || receipt?.code || '取消未确认');
-                    }).catch(error => uiHelper.showToastNotification(`后续队列取消未确认：${error.message}`, 'error'));
-                }
-                console.log(`[ContextMenu] Attempting to interrupt AGENT message: ${activeMessageId}`);
-                if (contextMenuDependencies.interruptHandler && typeof contextMenuDependencies.interruptHandler.interrupt === 'function') {
-                    const result = await contextMenuDependencies.interruptHandler.interrupt(activeMessageId);
-                    if (result.success) {
-                        uiHelper.showToastNotification("已发送中止信号。", "success");
-                    } else {
-                        console.warn(`[ContextMenu] Interrupt failed: ${result.error}`);
-                        uiHelper.showToastNotification(`中止失败: ${result.error}`, "error");
-
-                        // 中止失败时手动finalize消息
-                        await cancelOwnedStream(activeMessageId, result.error || 'agent-interrupt-failed');
-
-                        // Flowlock 不在此处直接恢复。中止/错误后的重试由对应 Agent Session
-                        // 基于 messageId/context 的最终事件统一调度，避免读取其他 Agent 的输入框。
-                    }
-                } else {
-                    console.error("[ContextMenu] Interrupt handler not available. Manually cancelling.");
-                    uiHelper.showToastNotification("无法发送中止信号，已在本地取消。", "warning");
-                    await cancelOwnedStream(activeMessageId, 'interrupt-handler-unavailable');
+                // 单聊停止交给聊天核心：保留已收到的内容，排队中的消息退回输入框。
+                const topic = {
+                    ownerType: 'agent',
+                    ownerId: message.context?.agentId || message.agentId || currentSelectedItemVal.id,
+                    topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
+                };
+                try {
+                    const result = await electronAPI.chatCoreCommand('stop', { topic });
+                    if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
+                } catch (error) {
+                    uiHelper.showToastNotification(`中止未确认：${error.message}`, 'error');
                 }
             }
         };

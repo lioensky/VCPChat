@@ -2499,23 +2499,16 @@ export const chatManager = (() => {
         }
         // 主窗口单聊的预算核对与自动压缩在聊天核心请求组装时进行（coreReplyRequest）；这里只剩侧聊等仍由窗口发请求的会话。
         if (request?.conversation && globalSettings.enableContextCompaction === true) {
-            // 估算和压缩只看已有历史，不含刚放出的气泡。
-            const settledHistoryRef = {
-                get: () => sendHistoryRef.get().filter(message => message.id !== userMessage.id),
-                set: history => sendHistoryRef.set(optimisticSends.has(userMessage.id) ? [...history, userMessage] : history),
-            };
             const preflight = (afterCompaction, history) => preflightContextSend({
                 electronAPI, agentConfig, context: sendContext, createRequestTextOptions, afterCompaction,
                 history, pendingMessage: userMessage,
                 extraContextHistory: getExtraContextHistory(),
             });
             try {
-                const { shouldCompact } = await preflight(false, sentOptimistically ? historyBeforeSend : settledHistoryRef.get());
-                // 气泡已经放出来的，切走话题也照常发出。
-                if ((!sentOptimistically && !isSendContextCurrent()) || request?.signal?.aborted) return;
+                const { shouldCompact } = await preflight(false, sendHistoryRef.get());
+                if (!isSendContextCurrent() || request?.signal?.aborted) return;
                 if (shouldCompact) {
-                    if (!isSendContextCurrent()) throw new Error('上下文需要先压缩，请回到该话题后重新发送');
-                    const preview = summarizeCompactionInput(settledHistoryRef.get());
+                    const preview = summarizeCompactionInput(sendHistoryRef.get());
                     const previewDetail = `${preview.sourceCount} 条历史 · ${preview.anchors} 个标识符锚点`
                         + (preview.openWindows ? ` · ${preview.openWindows} 个未决窗口` : '');
                     uiHelper.showToastNotification(`上下文接近容量，自动压缩中：${previewDetail}`, 'warning');
@@ -2523,7 +2516,7 @@ export const chatManager = (() => {
                     try {
                         compacted = await compactContext({
                             scope: sendScope,
-                            historyRef: settledHistoryRef, renderedHistoryRef: sendHistoryRef,
+                            historyRef: sendHistoryRef, renderedHistoryRef: sendHistoryRef,
                             selectedRef: sendSelectedItemRef, topicRef: sendTopicIdRef,
                             renderTarget, allowPendingSend: true,
                             // 磁盘上还留着待替换的旧问答：只压缩到它之前，压缩后也不带回画面
@@ -2535,12 +2528,12 @@ export const chatManager = (() => {
                     } catch (error) {
                         throw new Error(`自动压缩失败：${error.message}`, { cause: error });
                     }
-                    if ((!sentOptimistically && !isSendContextCurrent()) || request?.signal?.aborted) return;
-                    await preflight(true, isSendContextCurrent() ? settledHistoryRef.get() : compacted.history);
-                    if ((!sentOptimistically && !isSendContextCurrent()) || request?.signal?.aborted) return;
+                    if (!isSendContextCurrent() || request?.signal?.aborted) return;
+                    await preflight(true, sendHistoryRef.get());
+                    if (!isSendContextCurrent() || request?.signal?.aborted) return;
                 }
             } catch (error) {
-                if (!withdrawOptimisticSend() && (!isSendContextCurrent() || request?.signal?.aborted)) return;
+                if (!isSendContextCurrent() || request?.signal?.aborted) return;
                 uiHelper.showToastNotification(`发送失败，草稿已保留：${error.message}`, 'error');
                 if (request?.propagateError) throw error;
                 return;
@@ -2637,33 +2630,10 @@ export const chatManager = (() => {
                 );
                 userMessageItem?.remove?.();
                 notifySendState();
-                if (!request?.conversation) uiHelper.showToastNotification(`发送失败，草稿已保留: ${error.message}`, 'error');
             }
             console.error('[ChatManager] Failed to persist outgoing message:', error);
             if (request?.propagateError) throw error;
             return;
-        }
-
-        // Consume only the exact draft transaction that was durably saved.
-        // Both the text and attachment-array identity must still match, so an
-        // attachment added while the save was pending cannot be discarded.
-        if (
-            isSendContextCurrent()
-            && input.value === rawInputSnapshot
-            && (request || attachedFilesRef.get() === attachedFiles)
-        ) {
-            if (!request) {
-                attachedFilesRef.set([]);
-                if (mainRendererFunctions.updateAttachmentPreview) mainRendererFunctions.updateAttachmentPreview();
-                resetComposerInputValue(messageInput);
-            }
-        }
-
-        // 用户真实发言已持久化落盘：同步清除 TopicSponsor/手动设置的持久化未读标记。
-        // 侧聊子话题不触碰主话题未读书签与主列表角标。
-        const isSideConversation = !!request?.conversation;
-        if (!isSideConversation) {
-            await clearTopicUnreadOnUserSend(sendContext.agentId, sendContext.topicId);
         }
 
         const thinkingMessageId = `msg_${Date.now()}_assistant_${Math.random().toString(36).substring(2, 9)}`;
@@ -2686,28 +2656,6 @@ export const chatManager = (() => {
         let releaseStreamConsumerRoute = null;
         let settleOwnedStreamOperation = null;
         let ownedStreamSettled = false;
-        const triggerDesktopNotify = (opts = {}) => {
-            if (isSideConversation || sendContext.itemType === 'group' || typeof electronAPI?.desktopTaskNotify !== 'function') {
-                return;
-            }
-            const notifyContext = opts.context || sendContext;
-            const activeSelected = currentSelectedItemRef.get();
-            const isActiveTopic = Boolean(
-                activeSelected?.id
-                && notifyContext?.agentId === activeSelected.id
-                && notifyContext?.topicId === currentTopicIdRef.get()
-            );
-            import('./renderer/desktopTaskNotificationNotifier.js')
-                .then(m => m.notifyDesktopTaskOutcome({
-                    api: electronAPI,
-                    messageId: thinkingMessage.id,
-                    context: notifyContext,
-                    isActiveTopic,
-                    selectedItem: activeSelected,
-                    ...opts,
-                }))
-                .catch(() => {});
-        };
         const ownedStreamTerminal = request?.awaitTerminal
             ? new Promise(resolve => { settleOwnedStreamOperation = resolve; })
             : null;
@@ -2716,25 +2664,6 @@ export const chatManager = (() => {
             if (!isSendContextCurrent()) {
                 thinkingMessageItem?.remove?.();
                 thinkingMessageItem = null;
-            } else if (thinkingMessageItem && !request?.conversation) {
-                // 不再走通用 scrollToBottom 状态机：agent 气泡自身已经在同一轮
-                // renderMessage 中排过一次滚动，紧接着再调用会被 frameId 合并，
-                // 无法保证按这个新气泡完成布局后的 scrollHeight 再提交。
-                // 从气泡反查实际滚动容器，下一布局帧直接滚到它的真实底部。
-                const scrollContainer = thinkingMessageItem.closest('.chat-messages-container');
-                const ownerWindow = thinkingMessageItem.ownerDocument?.defaultView;
-                ownerWindow?.requestAnimationFrame?.(() => {
-                    if (
-                        thinkingMessageItem.isConnected
-                        && scrollContainer?.isConnected
-                        && isSendContextCurrent()
-                    ) {
-                        scrollContainer.scrollTop = Math.max(
-                            0,
-                            scrollContainer.scrollHeight - scrollContainer.clientHeight
-                        );
-                    }
-                });
             }
         }
         if (isSendContextCurrent()) {
@@ -2933,7 +2862,6 @@ export const chatManager = (() => {
                 if (response.error) {
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: response.error } } } });
-                    triggerDesktopNotify({ status: 'failed', context: responseContext, error: response.error, isActiveTopic: Boolean(isForActiveChat) });
                     if (isForActiveChat && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: `VCP错误: ${response.error}`, timestamp: Date.now() });
                     }
@@ -2975,25 +2903,6 @@ export const chatManager = (() => {
                         } else {
                             console.log(`[ChatManager] Saved non-streaming response for background chat: Agent ${responseContext.agentId}, Topic ${responseContext.topicId}`);
                         }
-                        if (!persistenceError
-                            && !request?.conversation
-                            && !responseContext?.isGroupMessage
-                            && (responseContext?.itemType || 'agent') === 'agent'
-                            && responseContext?.agentId
-                            && responseContext?.topicId
-                            && !/^sidechat_/.test(String(responseContext.topicId))) {
-                            try {
-                                Promise.resolve(attemptTopicSummarizationIfNeeded({
-                                    agentId: responseContext.agentId,
-                                    topicId: responseContext.topicId,
-                                    history: finalHistory,
-                                })).catch(error => {
-                                    console.error('[TopicSummary] Background non-stream summarization failed:', error);
-                                });
-                            } catch (error) {
-                                console.error('[TopicSummary] Background non-stream summarization threw:', error);
-                            }
-                        }
                     } else {
                          console.error(`[ChatManager] Failed to get history for background save:`, historyForSave?.error);
                          persistenceError = historyForSave?.error || '读取聊天记录失败';
@@ -3001,17 +2910,9 @@ export const chatManager = (() => {
                     settleOwnedStreamOperation?.({ event: persistenceError
                         ? { type: 'failed', outcome: { persistence: { error: persistenceError } } }
                         : { type: 'completed' } });
-                    triggerDesktopNotify({
-                        status: persistenceError ? 'failed' : 'completed',
-                        context: responseContext,
-                        content: assistantMessageContent,
-                        error: persistenceError,
-                        isActiveTopic: Boolean(isForActiveChat),
-                    });
                 } else {
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: 'Unknown response format' } } } });
-                    triggerDesktopNotify({ status: 'failed', context: responseContext, error: 'VCP 返回了未知格式的响应。', isActiveTopic: Boolean(isForActiveChat) });
                     if (isForActiveChat && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: 'VCP 返回了未知格式的响应。', timestamp: Date.now() });
                     }
@@ -3021,7 +2922,6 @@ export const chatManager = (() => {
                     console.error("Streaming setup failed in main process:", vcpResponse.error);
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: vcpResponse.error } } } });
-                    triggerDesktopNotify({ status: 'failed', context: sendContext, error: vcpResponse.error || '请求流式回复失败' });
                     if (isSendContextCurrent() && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: `请求流式回复失败: ${vcpResponse.error || '未知错误'}`, timestamp: Date.now() });
                     }
@@ -3030,7 +2930,6 @@ export const chatManager = (() => {
                     console.warn("Expected streaming to start, but main process returned non-streaming or error:", vcpResponse);
                     await removeThinkingFromSource();
                     settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error: 'Expected streaming to start' } } } });
-                    triggerDesktopNotify({ status: 'failed', context: sendContext, error: '请求流式回复失败，收到非流式响应或错误。' });
                     if (isSendContextCurrent() && renderTarget) {
                         renderTarget.renderMessage({ role: 'system', notice: 'error', content: '请求流式回复失败，收到非流式响应或错误。', timestamp: Date.now() });
                     }
@@ -3045,9 +2944,6 @@ export const chatManager = (() => {
         } catch (error) {
             console.error('发送消息或处理VCP响应时出错', error);
             settleOwnedStreamOperation?.({ event: { type: 'failed', outcome: { transport: { error } } } });
-            if (error?.name !== 'AbortError' && !request?.signal?.aborted) {
-                triggerDesktopNotify({ status: 'failed', context: sendContext, error });
-            }
             await removeThinkingFromSource();
             // 上面已经在对话里报过的错误（shownInChat）只是继续往调用方抛，不再补一条“错误: …”
             if (isSendContextCurrent() && renderTarget && !error?.shownInChat) {

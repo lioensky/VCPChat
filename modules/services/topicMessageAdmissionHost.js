@@ -107,7 +107,6 @@ async function createTopicMessageAdmissionHost({
         }, { requireExisting: true });
         return { success: true, messageId: terminal.id, history: result.history };
     });
-    register('topic-admission:cancel-pending', (_event, scope) => service.cancelPending(scope));
     register('topic-admission:list-returned', () => ({ success: true, messages: service.returnedMessages() }));
     register('topic-admission:confirm-returned', (_event, entryIds) => service.confirmReturned(entryIds));
     register('topic-admission:withdraw', (_event, scope, entryId) => service.withdraw(scope, entryId));

@@ -10,7 +10,6 @@ const buildMessage = event => {
         role: 'assistant',
         name: context.agentName,
         agentId: context.agentId,
-        admissionToken: context.admissionToken,
         avatarUrl: context.avatarUrl,
         avatarColor: context.avatarColor,
         content: event.type === 'agent_thinking' ? '思考中' : '',

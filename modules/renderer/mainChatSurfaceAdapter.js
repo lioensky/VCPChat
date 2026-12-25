@@ -38,17 +38,6 @@ function createStreamCapabilities(root, services, recovery) {
             } catch (error) {
                 recovery.retain(projected, error);
                 const context = projected?.context;
-                if (context?.admissionToken && context.agentId && context.topicId) {
-                    try {
-                        const api = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
-                        const receipt = await api.topicAdmissionUncertain({
-                            itemType: 'agent', itemId: context.agentId, topicId: context.topicId,
-                        }, context.admissionToken, error?.message || String(error));
-                        if (!receipt?.success) throw new Error(receipt?.error || receipt?.code || '保存待核实报告失败');
-                    } catch (diagnosticError) {
-                        reportError('[MainChatSurfaceAdapter] uncertain journal failed', diagnosticError);
-                    }
-                }
                 // afterPersist 不会执行，这里按出错通知心流锁，走它原有的重试（与非流式心跳保存失败一致）；侧聊不参与
                 if (context?.agentId && !isSideChatChildTopicId(context.topicId)) {
                     try {
@@ -94,42 +83,14 @@ function createStreamCapabilities(root, services, recovery) {
                 : null;
             services.notifySendStateChanged?.({ ...value, event });
         },
-        async onSettled(value) {
+        onSettled(value) {
             services.onLiveStreamPressure?.({ messageId: value?.messageId, context: value?.context, active: false });
             services.notifySendStateChanged?.(value);
-            if (value.event?.type !== 'failed') return;
-            const context = value.context;
-            if (!context?.admissionToken || !context.agentId || !context.topicId) return;
-            try {
-                const api = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
-                const receipt = await api.topicAdmissionUncertain({
-                    itemType: 'agent', itemId: context.agentId, topicId: context.topicId,
-                }, context.admissionToken, '流式生成失败');
-                if (!receipt?.success && receipt?.code !== 'STALE_LEASE') {
-                    throw new Error(receipt?.error || receipt?.code || '失败清理未确认');
-                }
-            } catch (error) { reportError('[MainChatSurfaceAdapter] failure cleanup failed', error); }
         },
         reportError,
         async afterPersist({ terminal, finalized, context, messageId }) {
             const finalizedContext = finalized?.context || context;
             const finalizedContent = finalized?.content || terminal.fullResponse || '';
-            if (terminal.kind === 'failed' && finalizedContext?.admissionToken) {
-                const api = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
-                const receipt = await api.topicAdmissionUncertain({
-                    itemType: 'agent', itemId: finalizedContext.agentId, topicId: finalizedContext.topicId,
-                }, finalizedContext.admissionToken, terminal.error?.message || terminal.error || '流式生成失败');
-                if (!receipt?.success && receipt?.code !== 'STALE_LEASE') {
-                    throw new Error(receipt?.error || receipt?.code || '失败清理未确认');
-                }
-            }
-            if (terminal.kind !== 'failed' && finalizedContext?.admissionToken) {
-                const api = ownerDocument.defaultView?.chatAPI || ownerDocument.defaultView?.electronAPI;
-                const release = await api.topicAdmissionRelease({
-                    itemType: 'agent', itemId: finalizedContext.agentId, topicId: finalizedContext.topicId,
-                }, finalizedContext.admissionToken, { saved: true });
-                if (!release?.success) throw new Error(release?.error || release?.code || '入场租约释放失败');
-            }
             const selected = services.getSelection();
             const relevant = finalizedContext
                 && selected
@@ -293,20 +254,8 @@ export function createMainChatSurfaceAdapter({
             if (disposed) return Promise.resolve(false);
             return streamServices.streamProjection.startStreamingMessage(message, messageItem);
         },
-        stopMainLane(messageId, pendingContext) {
-            const api = ownerWindow?.chatAPI || ownerWindow?.electronAPI;
-            if (disposed || !bridge.hasMainLane(messageId) || !api?.interruptVcpRequest) return null;
-            return bridge.cancelOperation(messageId, 'user-stop', pendingContext, async streamOperationId => {
-                let timer;
-                try {
-                    return await Promise.race([api.interruptVcpRequest({ messageId, streamOperationId, stopSnapshot: true }),
-                        new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
-                } catch (error) { console.warn('[MainLane] stop acknowledgement unavailable', error); return null; }
-                finally { clearTimeout(timer); }
-            });
-        },
-        cancelStream(messageId, reason, pendingContext) {
-            return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason, pendingContext);
+        cancelStream(messageId, reason) {
+            return disposed ? Promise.resolve(null) : bridge.cancelOperation(messageId, reason);
         },
         disposeStream(messageId, reason) { return disposed ? Promise.resolve(false) : bridge.disposeOperation(messageId, reason); },
         async dispose() {

@@ -1213,121 +1213,29 @@ test('a side conversation send leaves the main topic unread state and item list 
 });
 
 
-test('stream budget overflow invokes normal interrupt before terminal or interrupt acknowledgement', async () => {
-    const acknowledgement = deferred();
-    const events = [];
-    const fixture = createFixture({
-        settings: { enableContextCompaction: true },
-        interruptHandler: { interrupt(id) { events.push(`interrupt:${id}`); return acknowledgement.promise; } },
-        flowlockManager: { suspendForContextCompaction() { events.push('suspend'); } },
-    });
-    fixture.configs['agent-a'].contextTokenLimit = 100;
-    const selecting = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-    await new Promise(resolve => setImmediate(resolve));
-    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-    await selecting;
-    const scope = { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' };
-    const context = { agentId: 'agent-a', topicId: 'topic-a' };
-    const checking = fixture.chatManager.checkStreamContextBudget({
-        messageId: 'live', context, text: '结果'.repeat(100),
-    });
-    assert.deepEqual(events, ['suspend', 'interrupt:live']);
-    assert.equal(fixture.chatManager.isContextCompacting(scope), true);
-    await fixture.chatManager.checkStreamContextBudget({
-        messageId: 'live', context, text: '更多结果'.repeat(100),
-    });
-    assert.equal(events.length, 2, 'only one interrupt per response');
-    acknowledgement.resolve({ success: true });
-    await checking;
-    fixture.chatManager.abandonStreamContextCompaction({
-        messageId: 'live',
-        event: { outcome: { persistence: { error: new Error('disk unavailable') } } },
-    });
-    assert.equal(fixture.chatManager.isContextCompacting(scope), false);
-    assert.deepEqual(events, ['suspend', 'interrupt:live'], 'failed save must not resume heartbeat');
-    await fixture.chatManager.dispose();
-    fixture.dom.window.close();
-});
-
-
-for (const mode of ['manual', 'before-send', 'stream', 'stream-flowlock']) {
-    test(`compaction reply ownership: ${mode}`, async () => {
-        const { createCheckpointMessage } = await import('../modules/chat/contextCompactionPrompts.js');
-        const checkpoint = createCheckpointMessage(
-            { diaries: [], warnings: [], sourceCount: 1 },
-            '<context_checkpoint>fixture state</context_checkpoint>',
-            {}, { id: 'saved-checkpoint', timestamp: 100 }
-        );
-        let fixture;
-        let compactions = 0;
-        const service = {
-            isBusy: () => false,
-            dispose() {},
-            async compact({ history, onCommitted }) {
-                compactions++;
-                const next = [...history, checkpoint];
-                fixture.setPersistedHistory('agent-a', 'topic-a', next);
-                await onCommitted?.(next, checkpoint);
-                return { history: next, message: checkpoint };
-            },
-        };
-        fixture = createFixture({
-            compactionService: service,
-            settings: { enableContextCompaction: true },
-            interruptHandler: { interrupt: async () => ({ success: true }) },
-            flowlockManager: { isAgentLocked: () => mode === 'stream-flowlock' },
-        });
-        try {
-            fixture.configs['agent-a'].contextTokenLimit = mode === 'before-send' ? 500 : 100;
-            if (mode === 'before-send') {
-                fixture.setPersistedHistory('agent-a', 'topic-a', [
-                    { id: 'a-message', role: 'assistant', content: '旧'.repeat(660), timestamp: 1 },
-                ]);
-            }
-            const selecting = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-            await new Promise(resolve => setImmediate(resolve));
-            fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-            await selecting;
-            const input = fixture.window.document.getElementById('messageInput');
-            input.value = '保留草稿';
-            if (mode === 'manual') {
-                await fixture.chatManager.compactContext();
-            } else if (mode === 'before-send') {
-                input.value = '新问题';
-                await fixture.chatManager.handleSendMessage();
-            } else {
-                await fixture.chatManager.checkStreamContextBudget({
-                    messageId: 'overflow', context: { agentId: 'agent-a', topicId: 'topic-a' },
-                    text: '工具结果'.repeat(100),
-                });
-                await fixture.chatManager.finishStreamContextCompaction({ messageId: 'overflow' });
-            }
-            assert.equal(compactions, 1);
-            assert.equal(fixture.sentRequests.length, mode === 'manual' || mode === 'stream-flowlock' ? 0 : 1);
-            assert.equal(fixture.persistedHistory('agent-a', 'topic-a')
-                .filter(message => message.id === checkpoint.id).length, 1);
-            if (mode !== 'before-send') assert.equal(input.value, '保留草稿');
-            if (mode === 'stream') {
-                assert.equal(fixture.sentRequests[0][2].at(-1).content, checkpoint.content);
-                assert.equal(fixture.state().visibleMessageIds.filter(id => id === checkpoint.id).length, 1);
-            }
-        } finally {
-            await fixture.chatManager.dispose();
-            fixture.dom.window.close();
-        }
-    });
-}
-
-
-test('cancelling queued stream compaction prevents compression after partial reply commits', async () => {
+test('compaction reply ownership: manual', async () => {
+    const { createCheckpointMessage } = await import('../modules/chat/contextCompactionPrompts.js');
+    const checkpoint = createCheckpointMessage(
+        { diaries: [], warnings: [], sourceCount: 1 },
+        '<context_checkpoint>fixture state</context_checkpoint>',
+        {}, { id: 'saved-checkpoint', timestamp: 100 }
+    );
+    let fixture;
     let compactions = 0;
-    const fixture = createFixture({
-        settings: { enableContextCompaction: true },
-        compactionService: {
-            isBusy: () => false, cancel: () => false, dispose() {},
-            compact() { compactions++; throw new Error('must not run after cancellation'); },
+    const service = {
+        isBusy: () => false,
+        dispose() {},
+        async compact({ history, onCommitted }) {
+            compactions++;
+            const next = [...history, checkpoint];
+            fixture.setPersistedHistory('agent-a', 'topic-a', next);
+            await onCommitted?.(next, checkpoint);
+            return { history: next, message: checkpoint };
         },
-        interruptHandler: { interrupt: async () => ({ success: true }) },
+    };
+    fixture = createFixture({
+        compactionService: service,
+        settings: { enableContextCompaction: true },
     });
     try {
         fixture.configs['agent-a'].contextTokenLimit = 100;
@@ -1335,21 +1243,14 @@ test('cancelling queued stream compaction prevents compression after partial rep
         await new Promise(resolve => setImmediate(resolve));
         fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
         await selecting;
-        await fixture.chatManager.checkStreamContextBudget({
-            messageId: 'cancel-queued', context: { agentId: 'agent-a', topicId: 'topic-a' },
-            text: '工具返回'.repeat(100),
-        });
-        assert.equal(fixture.chatManager.isContextCompacting(), true);
-        assert.equal(fixture.chatManager.cancelContextCompaction(), true);
-        assert.equal(fixture.chatManager.isContextCompacting(), false);
-        fixture.setPersistedHistory('agent-a', 'topic-a', [
-            ...fixture.persistedHistory('agent-a', 'topic-a'),
-            { id: 'cancel-queued', role: 'assistant', content: '中止前已接收内容', timestamp: 10 },
-        ]);
-        await fixture.chatManager.finishStreamContextCompaction({ messageId: 'cancel-queued' });
-        assert.equal(compactions, 0);
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = '保留草稿';
+        await fixture.chatManager.compactContext();
+        assert.equal(compactions, 1);
         assert.equal(fixture.sentRequests.length, 0);
-        assert.equal(fixture.persistedHistory('agent-a', 'topic-a').at(-1).content, '中止前已接收内容');
+        assert.equal(fixture.persistedHistory('agent-a', 'topic-a')
+            .filter(message => message.id === checkpoint.id).length, 1);
+        assert.equal(input.value, '保留草稿');
     } finally {
         await fixture.chatManager.dispose();
         fixture.dom.window.close();
@@ -1724,108 +1625,6 @@ test('watcher starts after projection and compensates changes made before startu
         assert.equal(fixture.state().visibleMessageIds.filter(id => id === 'before-watcher').length, 1);
     } finally { fixture.dom.window.close(); }
 });
-
-test('normal compaction consumption wakes boundary wait without timeout cancellation', async () => {
-    const interruptEntered = deferred();
-    const compactGate = deferred();
-    const cancellations = [];
-    const fixture = createFixture({
-        settings: { enableContextCompaction: true },
-        interruptHandler: { interrupt: async () => { interruptEntered.resolve(); return { success: true }; } },
-        compactionService: {
-            isBusy: () => false, dispose() {},
-            compact: () => compactGate.promise,
-        },
-    });
-    try {
-        fixture.configs['agent-a'].contextTokenLimit = 10;
-        await selectAdmissionFixture(fixture);
-        const checking = fixture.chatManager.checkStreamContextBudget({
-            messageId: 'settled', context: { agentId: 'agent-a', topicId: 'topic-a' },
-            text: 'tool result'.repeat(100), cancelStream: (...args) => cancellations.push(args),
-        });
-        await interruptEntered.promise;
-        const finishing = fixture.chatManager.finishStreamContextCompaction({ messageId: 'settled' });
-        await checking;
-        assert.deepEqual(cancellations, [], 'normal wakeup is not a timeout even while intent remains owned');
-        compactGate.resolve(null);
-        await finishing;
-    } finally { await fixture.chatManager.dispose(); fixture.dom.window.close(); }
-});
-
-
-test('late budget IPC cannot acquire a lease after stream finalization', async () => {
-    let active = true;
-    let suspensions = 0;
-    const gate = deferred();
-    const fixture = createFixture({
-        streamProjection: { isMessageActive: () => active },
-        flowlockManager: { suspendForContextCompaction() { suspensions++; } },
-    });
-    try {
-        fixture.electronAPI.topicAdmissionList = () => gate.promise;
-        fixture.electronAPI.topicAdmissionRelay = async () => ({ success: true });
-        const checking = fixture.chatManager.checkStreamContextBudget({
-            messageId: 'late', context: { agentId: 'agent-a', topicId: 'topic-a', admissionToken: 'token' },
-            text: 'result',
-        });
-        active = false;
-        fixture.chatManager.abandonStreamContextCompaction({ messageId: 'late' });
-        gate.resolve({ success: true, entries: [{
-            scope: { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, state: 'queued',
-        }] });
-        await checking;
-        assert.equal(suspensions, 0);
-        assert.equal(fixture.chatManager.hasStreamAdmissionRelay('late'), false);
-    } finally { await fixture.chatManager.dispose(); fixture.dom.window.close(); }
-});
-
-for (const mode of ['cancel', 'error', 'handoff', 'settled-before-interrupt']) {
-    test(`stream relay lease ownership: ${mode}`, async () => {
-        const lease = {};
-        const resumed = [];
-        const interrupt = deferred();
-        const fixture = createFixture({
-            interruptHandler: { interrupt: () => interrupt.promise },
-            flowlockManager: {
-                suspendForContextCompaction: () => lease,
-                resumeAfterContextCompaction: value => resumed.push(value),
-            },
-        });
-        try {
-            fixture.electronAPI.topicAdmissionList = async () => ({
-                success: true, entries: [{
-                    scope: { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, state: 'queued',
-                }],
-            });
-            fixture.electronAPI.topicAdmissionRelay = async () => {
-                if (mode === 'error') throw new Error('relay unavailable');
-                return { success: true };
-            };
-            fixture.electronAPI.topicAdmissionRelease = async () => ({ success: true });
-            fixture.electronAPI.topicAdmissionUncertain = async () => ({ success: true });
-            const context = { agentId: 'agent-a', topicId: 'topic-a', admissionToken: 'token' };
-            const checking = fixture.chatManager.checkStreamContextBudget({ messageId: 'relay', context, text: 'result' });
-            await new Promise(resolve => setImmediate(resolve));
-            assert.equal(fixture.chatManager.hasStreamAdmissionRelay('relay'), true);
-            if (mode === 'settled-before-interrupt') {
-                fixture.chatManager.abandonStreamContextCompaction({ messageId: 'relay' });
-            } else {
-                if (mode === 'cancel') fixture.chatManager.cancelStreamAdmissionRelay('relay');
-                const finishing = fixture.chatManager.finishStreamAdmissionRelay({ messageId: 'relay', context });
-                if (mode === 'error') await assert.rejects(finishing, /relay unavailable/);
-                else await finishing;
-            }
-            interrupt.resolve({ success: true });
-            await checking;
-            fixture.chatManager.abandonStreamContextCompaction({ messageId: 'relay' });
-            assert.equal(resumed.length, mode === 'handoff' ? 0 : 1);
-            if (resumed.length) assert.equal(resumed[0], lease);
-            assert.equal(fixture.chatManager.hasStreamAdmissionRelay('relay'), false);
-        } finally { interrupt.resolve({ success: true }); await fixture.chatManager.dispose(); fixture.dom.window.close(); }
-    });
-}
-
 
 test('attachment upload preserves concurrent durable replies and local placeholders', async () => {
     const fixture = createFixture();

@@ -512,7 +512,7 @@ test('the stream end event carries the first upstream usage of a tool loop', asy
 });
 
 const managedOptions = () => ({ managed: true, token: 'lease', settings: { enableContextCompaction: true, vcpServerUrl: 'http://controlled.invalid' }, admission: { queuePreview: () => [] } });
-test('Main lane batches real IPC route and preload delivers ordered facts, budget decision and authoritative terminal', async () => {
+test('Main lane batches real IPC route and preload delivers ordered facts and authoritative terminal', async () => {
     const controls = [];
     let controller;
     const body = new ReadableStream({ start(c) { controller = c; } });
@@ -542,7 +542,6 @@ test('Main lane batches real IPC route and preload delivers ordered facts, budge
         for(const {channel,event} of f.sent) ipcRenderer.emit(channel,{},event);
         unsubscribe();
         assert.equal(events.length,73);
-        assert.equal(events.filter(e=>e.decision?.needsCompression).length,1);
         const {createVcpStreamBridge}=await import('../modules/chat/vcpStreamBridge.js');
         const {createMainChatStreamConsumer}=await import('../modules/renderer/mainChatStreamConsumer.js');
         const saved=[];

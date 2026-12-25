@@ -21,7 +21,6 @@ export function createMainChatSendOwner({
     topicIdRef,
     streamProjection,
     chatAPI,
-    interruptHandler,
     getAdapter,
     onLocalStreamStop,
     getChatManager,
@@ -280,17 +279,13 @@ export function createMainChatSendOwner({
         let result = { success: false, error: '无法发送中止请求。' };
         try {
             try {
-                if (isGroup) {
-                    clearGroupQueueActive?.(
-                        activeMessage.groupId || activeMessage.context?.groupId || selected?.id,
-                        activeMessage.topicId || activeMessage.context?.topicId || topicIdRef.get()
-                    );
-                    result = typeof chatAPI?.interruptGroupRequest === 'function'
-                        ? await chatAPI.interruptGroupRequest(activeMessage.id)
-                        : { success: false, error: '群聊中止接口不可用。' };
-                } else if (typeof interruptHandler?.interrupt === 'function') {
-                    result = await interruptHandler.interrupt(activeMessage.id);
-                }
+                clearGroupQueueActive?.(
+                    activeMessage.groupId || activeMessage.context?.groupId || selected?.id,
+                    activeMessage.topicId || activeMessage.context?.topicId || topicIdRef.get()
+                );
+                result = typeof chatAPI?.interruptGroupRequest === 'function'
+                    ? await chatAPI.interruptGroupRequest(activeMessage.id)
+                    : { success: false, error: '群聊中止接口不可用。' };
             } catch (error) {
                 result = { success: false, error: error?.message || '中止请求异常。' };
             }
