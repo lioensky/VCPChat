@@ -18,7 +18,7 @@
     "invocationCommands": [
       {
         "commandIdentifier": "GetLampStatus",
-        "description": "获取米家台灯Pro的状态，将一次性返回开关状态、亮度、色温三个信息。\n调用格式:",
+        "description": "获取米家台灯Pro的状态，将一次性返回开关状态、亮度、色温三个信息。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TableLampRemote「末」,\ncommand:「始」GetLampStatus「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
