@@ -4,12 +4,12 @@
 // （挂钩的桌宠等、调用记录与心情），并在回复结束时通知主窗口。
 const { normalizeUsage } = require('../modelTrajectory');
 
-const SETTLED = new Set(['completed', 'cancelled', 'failed']);
+const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 const REPORTED_LIMIT = 500;
 
 /** 结束帧里的用量：兼容上游原样写法与 input/output 两种；没有时用保存消息里的首轮用量。 */
 function usageOf(turn, message) {
-    const raw = turn.usage || message?.contextUsage;
+    const raw = turn.settled?.lastUsage || turn.settled?.usage || turn.usage || message?.contextUsage;
     if (!raw) return null;
     if (raw.prompt_tokens !== undefined || raw.input_tokens !== undefined) return raw;
     const input = raw.inputTokens ?? raw.input;
@@ -56,11 +56,11 @@ function createChatCoreEffects({ hooks, send }) {
         if (!reply.context) return;
         const usage = usageOf(turn, reply.message);
         // message.finishReason 是核心的结局，不是上游的结束原因，只认结束帧带来的。
-        const reason = SETTLED.has(turn.finishReason) ? null : turn.finishReason;
+        const reason = turn.settled?.finishReason || null;
         if (usage || reason) {
             reply.call?.chunk({ choices: [{ delta: {}, ...(reason ? { finish_reason: reason } : {}) }], ...(usage ? { usage } : {}) });
         }
-        if (phase === 'cancelled') {
+        if (phase === 'cancelled' || phase === 'retracted') {
             reply.call?.finish({ aborted: true });
             emit(id, reply, { type: 'end', aborted: true });
         } else if (phase === 'failed') {
@@ -113,6 +113,7 @@ function createChatCoreEffects({ hooks, send }) {
             if (!reply) continue;
             if (reply.context) for (const item of turn.append || []) append(turn.id, reply, item, frame.reset === true);
             if (!SETTLED.has(turn.phase)) continue;
+            if (turn.settled?.message) reply.message = turn.settled.message;
             finishEffects(turn.id, reply, turn.phase, turn.error, turn);
             replies.delete(turn.id);
             reported.add(turn.id);

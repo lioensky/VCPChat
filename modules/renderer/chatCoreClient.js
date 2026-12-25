@@ -2,7 +2,7 @@
  * 聊天核心在窗口的一端：订阅视图，把内容交给渲染器。
  * 这里只显示：不发请求、不保存、不判断排队。窗口处理完一帧才取下一帧，画得慢时由核心合并内容。
  */
-const SETTLED = new Set(['completed', 'cancelled', 'failed']);
+const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 const FRAME_MS = 16;
 const RETRY_MS = [200, 500, 1000, 2000, 5000];
 

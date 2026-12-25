@@ -69,6 +69,7 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
         COMMANDS.has(name) ? command(name, body) : { success: false, error: '未知命令' }
     )));
     ipcMain.handle('chat-core:prepare-failed', fromWindow((topic, id, error) => prepared({ topic, id, error: String(error || '请求组装失败') })));
+    ipcMain.handle('chat-core:preparing', fromWindow((topic, id) => command('preparing', { topic, id })));
     ipcMain.handle('chat-core:waiting', fromWindow(() => [...waiting.values()]));
     // 窗口用只读令牌直接订阅视图，正文不经主进程转发。
     ipcMain.handle('chat-core:view', fromWindow(async () => {

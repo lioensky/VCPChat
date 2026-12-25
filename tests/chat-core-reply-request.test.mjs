@@ -41,11 +41,11 @@ for (const [label, request, expected] of [
     });
 }
 
-test('交给聊天核心的请求带 coreReply 标识，并固定用流式', async () => {
+test('交给聊天核心的请求带 coreReply 标识，是否流式照角色设置', async () => {
     const f = fixture({ streamOutput: false, request: { answers: 'incoming' } });
     await f.run();
     const [, , , modelConfig, messageId, isGroupCall, context] = f.sent[0];
-    assert.equal(modelConfig.stream, true);
+    assert.equal(modelConfig.stream, false);
     assert.equal(messageId, 'reply-1');
     assert.equal(isGroupCall, false);
     assert.equal(context.coreReply, 'reply-1');

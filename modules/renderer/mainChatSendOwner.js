@@ -224,7 +224,10 @@ export function createMainChatSendOwner({
             topicId: activeMessage.context?.topicId || activeMessage.topicId || topicIdRef.get(),
         };
         try {
-            const result = await chatAPI.chatCoreCommand('stop', { topic });
+            // 发出后很快就按停止算发错了：核心连同提问一起撤回，退回输入框。
+            const started = Number(activeMessage.timestamp);
+            const retract = Number.isFinite(started) && Date.now() - started <= getRetractWindowMs();
+            const result = await chatAPI.chatCoreCommand('stop', { topic, ...(retract ? { retract: true } : {}) });
             if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
             return Boolean(result?.success);
         } catch (error) {

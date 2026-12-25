@@ -2450,7 +2450,7 @@ export const chatManager = (() => {
             restoreSentDrafts([userMessage], sendScope);
             return true;
         };
-        if (!request && renderTarget && typeof electronAPI.topicAdmissionSubmit === 'function'
+        if (!request && renderTarget && typeof electronAPI.chatCoreCommand === 'function'
             && isSendContextCurrent() && input.value === rawInputSnapshot && attachedFilesRef.get() === attachedFiles
             && !historyBeforeSend.some(message => message.isThinking || optimisticSends.has(message.id))
             && !streamProjection?.snapshotConversation?.(sendScope)?.length) {

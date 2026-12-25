@@ -30,7 +30,7 @@ test('正文、思考、工具调用转成上游分片，保存的消息早到�
     ] }] });
     effects.accept({ changes: [{ topic, upsert: saved, after: null }], turns: [{ id: 'r1', append: [{ part: 3, text: '好' }] }] });
     assert.equal(sent.length, 0);
-    effects.accept({ turns: [{ id: 'r1', phase: 'completed', usage: { input: 9, output: 3 }, finishReason: 'stop' }] });
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed', settled: { usage: { input: 9, output: 3 }, finishReason: 'stop' } }] });
 
     assert.deepEqual(delta(chunks[0]), { reasoning_content: '想' });
     assert.deepEqual(delta(chunks[1]), { content: '你' });

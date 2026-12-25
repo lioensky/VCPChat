@@ -44,7 +44,7 @@ const IDLE: Duration = Duration::from_secs(500);
 const TOOL_IDLE: Duration = Duration::from_secs(12 * 3600);
 /// 主进程组装请求的时限；需要先压缩时放宽。
 const PREPARE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
-const COMPRESS_WAIT: Duration = Duration::from_secs(15 * 60);
+const COMPRESS_WAIT: Duration = Duration::from_secs(25 * 60);
 /// 排队列表里每条消息显示的字数。消息可能内嵌整份文件，不能原样放进每一帧。
 const PREVIEW_CHARS: usize = 512;
 const ROUNDS_SPENT: &str = "连续自动回复已达上限";
@@ -125,6 +125,7 @@ enum Command {
     Crash,
     Withdraw(String, Answer<()>),
     Resume(Answer<()>),
+    Preparing(String, Answer<()>),
     ConfirmReturned(Vec<String>, Answer<()>),
     Prepared(Prepared, Answer<()>),
 }
@@ -261,6 +262,11 @@ impl Topics {
 
     pub async fn resume(&self, topic: &TopicKey) -> ServiceResult<()> {
         self.ask(topic, Command::Resume).await
+    }
+
+    /// 主进程说明这次组装要先压缩上下文，需要更长的时限。
+    pub async fn preparing(&self, topic: &TopicKey, id: String) -> ServiceResult<()> {
+        self.ask(topic, |answer| Command::Preparing(id, answer)).await
     }
 
     pub async fn confirm_returned(&self, topic: &TopicKey, ids: Vec<String>) -> ServiceResult<()> {
@@ -581,6 +587,12 @@ impl Owner {
                 self.negotiate();
                 self.project();
                 let _ = answer.send(result);
+            }
+            Command::Preparing(id, answer) => {
+                if self.prepare_until.is_some() && self.reply_id() == id {
+                    self.prepare_until = Some(Instant::now() + COMPRESS_WAIT);
+                }
+                let _ = answer.send(Ok(()));
             }
             Command::Resume(answer) => {
                 self.paused = None;
@@ -966,8 +978,14 @@ impl Owner {
         };
         self.prepare_until = None;
         self.shared.views.close_prepare(&prepared.id);
+        // 回复排在请求发出时的最后一条之后：组装期间写入的内容（如压缩存档）是它的上文。
+        let last = |messages: &mut Messages| Ok(messages.last().and_then(|message| message_id(message)));
+        let after = self.shared.history.mutate(&self.record.topic, last).await;
         if let Some(reply) = &mut self.record.reply {
             reply.sent = true;
+            if let Ok(after) = after {
+                reply.after = after;
+            }
         }
         if let Err(error) = self.persist().await {
             // 记不下“已发出”就不发，否则重启后可能重复执行工具。

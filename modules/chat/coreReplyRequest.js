@@ -87,8 +87,6 @@ export async function prepareCoreReply({ request, api, settings, createRequestTe
         currentUserMessageId: answers,
         temporaryPrompt,
     });
-    // 核心只收流式响应；是否逐字显示由界面决定。
-    prepared.modelConfig = { ...prepared.modelConfig, stream: true };
     const result = await orchestrator.sendPrepared(prepared, settings);
     if (!result?.streamingStarted) throw new Error(result?.error || '请求未能交给聊天核心');
 }
