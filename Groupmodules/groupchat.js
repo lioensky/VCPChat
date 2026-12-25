@@ -24,6 +24,7 @@ const {
     normalizeJevModeSettings
 } = require('./modes/jevDecisionMode');
 const { JevGroupSessionOrchestrator } = require('./jevGroupSessionOrchestrator');
+const { detectMentionedAgentIds } = require('./groupMentionParser');
 const {
     DEFAULT_GROUP_CONTEXT_MESSAGE_WINDOW_SIZE,
     normalizeGroupContextWindowSettings,
@@ -421,16 +422,6 @@ function emitGroupStreamEvent(groupId, topicId, payload) {
     if (typeof callback === 'function') callback(payload);
 }
 
-function detectMentionedAgentIds(text, members) {
-    const normalized = typeof text === 'string' ? text.toLowerCase() : '';
-    return members
-        .filter(member => {
-            const name = String(member?.name || '').trim().toLowerCase();
-            return name && normalized.includes(`@${name}`);
-        })
-        .map(member => member.id);
-}
-
 function ensureJevSessionOrchestrator() {
     if (jevSessionOrchestrator) return jevSessionOrchestrator;
     if (!groupJevService || typeof groupAgentConfigLoader !== 'function') {
@@ -458,7 +449,7 @@ function ensureJevSessionOrchestrator() {
                 getGroupHistoryDescriptor(groupId, topicId), token, { saved: true }));
             if (!result?.success) throw new Error(result?.code || 'JEV admission finalization failed');
         },
-        runAgent: async ({ groupId, topicId, agent, signal, admissionToken, handoffOwner }) => {
+        runAgent: async ({ groupId, topicId, agent, signal, admissionToken, handoffOwner, turnInstruction }) => {
             const callback = groupStreamCallbacks.get(getGroupQueueKey(groupId, topicId));
             return await handleInviteAgentToSpeak(
                 groupId,
@@ -466,7 +457,15 @@ function ensureJevSessionOrchestrator() {
                 agent.id,
                 callback,
                 groupAgentConfigLoader,
-                { skipSummary: true, signal, admissionToken, handoffOwner }
+                {
+                    skipSummary: true,
+                    signal,
+                    admissionToken,
+                    handoffOwner,
+                    ...(typeof turnInstruction === 'string' && turnInstruction.trim()
+                        ? { turnInstruction: turnInstruction.trim() }
+                        : {})
+                }
             );
         },
         emitEvent: event => emitGroupStreamEvent(
@@ -1124,6 +1123,13 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
 
     if (groupConfig.mode === 'jev') {
         const orchestrator = ensureJevSessionOrchestrator();
+        const rawPinnedSpeakerId = typeof options.pinnedSpeakerId === 'string' ? options.pinnedSpeakerId.trim() : '';
+        const pinnedSpeakerId = rawPinnedSpeakerId && activeMembers.some(member => member.id === rawPinnedSpeakerId)
+            ? rawPinnedSpeakerId
+            : null;
+        const turnInstruction = typeof options.turnInstruction === 'string' && options.turnInstruction.trim()
+            ? options.turnInstruction.trim()
+            : (typeof options.invitePrompt === 'string' ? options.invitePrompt.trim() : '');
         const mentionedAgentIds = detectMentionedAgentIds(
             userOriginalTextForHistory,
             activeMembers
@@ -1133,15 +1139,29 @@ async function handleGroupChatMessage(groupId, topicId, userMessage, sendStreamC
             : orchestrator.notifyExternalMessage(groupId, topicId));
         notify();
         while (orchestrator.getState(groupId, topicId).running) {
-            if (!options.admissionToken) return;
-            if ((await orchestrator.handoffAdmission(groupId, topicId, options.admissionToken)).accepted) return;
+            if (!options.admissionToken) {
+                if (pinnedSpeakerId) {
+                    orchestrator.pinNextSpeaker(groupId, topicId, pinnedSpeakerId, turnInstruction);
+                }
+                return;
+            }
+            if ((await orchestrator.handoffAdmission(groupId, topicId, options.admissionToken)).accepted) {
+                if (pinnedSpeakerId) {
+                    orchestrator.pinNextSpeaker(groupId, topicId, pinnedSpeakerId, turnInstruction);
+                }
+                return;
+            }
             // 上一轮正在停止或收尾，收尾会清掉它的队列：等它结束，再为这条消息另起一轮。
             await orchestrator.retire(groupId, topicId);
             notify();
         }
         const startResult = orchestrator.start(groupId, topicId, {
             trigger: userMessageEntry.role === 'user' ? 'user_message' : 'external_message',
-            admissionToken: options.admissionToken || null
+            admissionToken: options.admissionToken || null,
+            ...(pinnedSpeakerId ? {
+                pinnedAgentId: pinnedSpeakerId,
+                turnInstruction
+            } : {})
         });
         if (startResult.promise) await startResult.promise;
         return;
@@ -2162,6 +2182,9 @@ ${canvasData.errors || 'No errors'}
         throw new Error('游戏决策只能由对局运行时提供私有邀请。');
     }
     let invitePromptContent = (gameRequest ? options.invitePrompt : (groupConfig.invitePrompt || `[系统邀请指令:] 现在轮到你 {{VCPChatAgentName}} 发言了。`)).replace(/{{VCPChatAgentName}}/g, agentName);
+    if (!gameRequest && typeof options.turnInstruction === 'string' && options.turnInstruction.trim()) {
+        invitePromptContent = `${invitePromptContent}\n\n[本次点名指令:] ${options.turnInstruction.trim()}`;
+    }
     const persistResponse = gameRequest
         ? async () => groupHistory
         : async (targetGroupId, targetTopicId, message) => {
