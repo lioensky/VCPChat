@@ -1874,7 +1874,7 @@ function initialize(mainWindow, context) {
                 applyHostedNativeFc(requestBody, context.hostedNativeFc);
             }
             // 同一个句柄也喂给助手的长期心情（modules/agentMood.js）：用户这句话现在算，回复结束时再算一次
-            trajectoryCall = forCore ? { chunk() {}, finish() {} } : teeCall(beginTrajectoryCall({
+            trajectoryCall = teeCall(beginTrajectoryCall({
                 sessionKey: sessionKeyFromContext(context),
                 requestId: messageId,
                 source: sourceFromContext(context),
@@ -1916,6 +1916,8 @@ function initialize(mainWindow, context) {
                 const limit = Number(config.contextTokenLimit);
                 const measured = settings.enableContextCompaction === true && limit > 0 && Number.isFinite(limit)
                     ? measureContextTokens(history, config.systemPrompt || '') : null;
+                // 响应流不经过这里：桌宠、调用记录、心情由核心的事件流驱动。
+                chatCore.track(messageId, context, trajectoryCall);
                 const answer = await chatCore.prepared({
                     topic: { ownerType: 'agent', ownerId: context.agentId, topicId: context.topicId },
                     id: messageId,
@@ -1927,6 +1929,7 @@ function initialize(mainWindow, context) {
                         ...(measured && measured.fixed < limit ? { budget: { base: measured.total, limit } } : {}),
                     },
                 });
+                if (!answer.success) chatCore.abandon(messageId, answer.error);
                 return answer.success ? { streamingStarted: true } : { streamError: true, error: answer.error };
             }
             if (modelConfig.stream === true && !isGroupCall && context?.admissionToken

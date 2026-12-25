@@ -95,6 +95,7 @@ module.exports = {
         chatCoreWaiting: invoke('chat-core:waiting'),
         chatCorePrepareFailed: invoke('chat-core:prepare-failed', 'topic', 'id', 'error'),
         onChatCorePrepare: on('chat-core:prepare'),
+        onChatCoreFinished: on('chat-core:finished'),
 
         // 发送与流式响应
         sendToVCP: owned(invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context')),

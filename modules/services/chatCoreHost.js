@@ -2,10 +2,12 @@
 
 // 聊天核心在主进程的一端：窗口的意图交给核心；核心要发请求时，转给主窗口组装请求体。
 // 请求体的组装移入核心后，这里只剩命令转发与事件订阅。
+const { createChatCoreEffects } = require('./chatCoreEffects');
+
 const COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned']);
 const RECONNECT_MS = 1000;
 
-function createChatCoreHost({ ipcMain, getService, getWindow, logger = console }) {
+function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = console }) {
     const waiting = new Map(); // 核心在等请求体的回复
     const listeners = new Set();
     let controller = null;
@@ -21,6 +23,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, logger = console }
         const contents = getWindow()?.webContents;
         if (contents && !contents.isDestroyed()) contents.send(channel, payload);
     };
+    const effects = createChatCoreEffects({ hooks, send: toWindow });
+    listeners.add(effects.accept);
     function accept(frame) {
         if (frame.reset) waiting.clear();
         for (const turn of frame.turns || []) {
@@ -79,6 +83,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, logger = console }
     return {
         command,
         prepared,
+        track: effects.track,
+        abandon: effects.abandon,
         isWaiting: id => waiting.has(id),
         onFrame(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         stop() { stopped = true; controller?.abort(); },

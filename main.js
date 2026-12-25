@@ -1415,7 +1415,7 @@ if (!gotTheLock) {
             ipcMain,
         });
         chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
-            ipcMain, getService: () => chatDataService, getWindow: () => mainWindow,
+            ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
         });
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
