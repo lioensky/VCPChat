@@ -70,7 +70,8 @@
 
 ## 主进程里的投递
 
-- 插件回信与派工、桌宠闲聊、窗口经 `topic-admission:submit` 交来的消息，统一走 `modules/services/topicSubmission.js`：单聊话题交给 `submit`，群聊话题仍进群聊排队（`topicMessageAdmission.js`，已不含单聊的占用、接续与派工回执）。
+- 插件回信与派工、桌宠闲聊、窗口经 `topic-admission:submit` 交来的消息，统一走 `modules/services/topicSubmission.js`：单聊与群聊话题都交给 `submit`（群话题的 `ownerType` 为 `group`，不带 `prompt`）。窗口里的群聊发言在窗口一侧改完之前仍进群聊排队（`topicMessageAdmission.js`，已不含单聊的占用、接续与派工回执）。
+- 群话题的 `prepare` 由主进程的 `modules/services/chatCoreGroup.js` 答复，不转给窗口：`kind:"reply"` 组装成员的请求体，`kind:"plan"` 请 JEV 裁决；它同时照事件流做调用轨迹与一轮结束后的自动命名。
 - 派工的幂等凭据是话题配置里的 `taskDispatch` 与固定的首条消息标识；核心按标识去重，重发不重复写入、不重复回复。
 - 派工另带回执（`receipt`），首条留言由核心认出重发。归档、搬移前向核心 `hold`，做完 `release`。旧版 `TopicMessageQueue/pending.json` 里的单聊排队在启动时经 `import` 交给核心（`modules/services/legacyQueueImport.js`），交成的才从日志去掉。
 - 尚未接通、代码里标有“待接通”的一处：排队消息的附件读取与改写（核心一侧已具备，见“其他写入口”）。

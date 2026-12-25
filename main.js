@@ -1416,7 +1416,12 @@ if (!gotTheLock) {
         chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
             ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
         });
-        // 单聊话题的投递一律交给聊天核心；旧排队服务只剩群聊。
+        // 群话题的请求体与 JEV 裁决在主进程答复核心，不经窗口。
+        require('./Groupmodules/groupRequest').configureGroupRequest({ loadAgent: getAgentConfigById, settingsFile: SETTINGS_FILE });
+        require('./modules/services/chatCoreGroup').createChatCoreGroup({
+            core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
+        });
+        // 主进程里的投递（来信、派工、桌宠）一律交给聊天核心；旧排队服务只剩窗口交来的群聊发言。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicAdmissionHost = await createTopicMessageAdmissionHost({
             appDataRoot: APP_DATA_ROOT_IN_PROJECT,

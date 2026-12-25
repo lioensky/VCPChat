@@ -1,13 +1,13 @@
 'use strict';
 
-// 主进程里往话题投递消息的唯一入口：单聊话题交给聊天核心，群聊话题仍走群聊排队。
+// 主进程里往话题投递消息的唯一入口：单聊与群聊话题都交给聊天核心。
 // 调用方看到的回执形状与旧排队服务相同：{ success, queued, entryId }。
-const coreTopic = scope => ({ ownerType: 'agent', ownerId: scope.itemId, topicId: scope.topicId });
+const coreTopic = scope => ({
+    ownerType: scope.itemType === 'group' ? 'group' : 'agent', ownerId: scope.itemId, topicId: scope.topicId,
+});
 
-function createTopicSubmission({ groupAdmission, getChatCore }) {
-    if (!groupAdmission?.submit || typeof getChatCore !== 'function') {
-        throw new TypeError('话题投递缺少群聊排队或聊天核心');
-    }
+function createTopicSubmission({ getChatCore }) {
+    if (typeof getChatCore !== 'function') throw new TypeError('话题投递缺少聊天核心');
     async function submitToCore({ scope, message, triggerPolicy = 'none', invitePrompt = '', dispatch = null }) {
         if (!scope?.itemId || !scope.topicId) throw new TypeError('投递目标无效');
         if (!message?.id || !['user', 'assistant'].includes(message.role)) {
@@ -17,9 +17,11 @@ function createTopicSubmission({ groupAdmission, getChatCore }) {
         const core = getChatCore();
         if (!core?.command) throw Object.assign(new Error('聊天核心未启动'), { code: 'CORE_UNAVAILABLE' });
         const reply = triggerPolicy === 'reply';
+        const group = scope.itemType === 'group';
         const receipt = await core.command('submit', {
             topic: coreTopic(scope), message, trigger: reply ? 'reply' : 'none',
-            ...(reply && invitePrompt ? { prompt: String(invitePrompt) } : {}),
+            // 群聊的邀请指令取群配置（旧排队也不把投递方的指令带给成员）。
+            ...(reply && invitePrompt && !group ? { prompt: String(invitePrompt) } : {}),
             // 派工的幂等凭据：同一个键再来时，核心给出第一次的答复；内容不同则拒绝。
             ...(dispatch ? { receipt: { key: dispatch.key, fingerprint: dispatch.fingerprint } } : {}),
         });
@@ -29,9 +31,7 @@ function createTopicSubmission({ groupAdmission, getChatCore }) {
     }
     return {
         coreTopic,
-        submit(request) {
-            return request?.scope?.itemType === 'group' ? groupAdmission.submit(request) : submitToCore(request);
-        },
+        submit: submitToCore,
     };
 }
 

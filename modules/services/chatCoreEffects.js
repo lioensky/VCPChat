@@ -28,7 +28,11 @@ function createChatCoreEffects({ hooks, send }) {
         return reply;
     }
 
-    const emit = (id, reply, payload) => hooks.emit('chat:stream-payload', { ...payload, messageId: id, context: reply.context });
+    const emit = (id, reply, payload) => {
+        // 群聊回复只进调用记录：挂钩功能（桌宠等）一向只收单聊的流。
+        if (reply.context?.isGroupMessage) return;
+        hooks.emit('chat:stream-payload', { ...payload, messageId: id, context: reply.context });
+    };
 
     function forward(id, reply, chunk) {
         reply.call?.chunk(chunk);
