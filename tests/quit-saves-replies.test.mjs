@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { describe } from 'node:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-fixture.mjs';
+import { fixture as openFixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const { saveRepliesForQuit, saveRepliesSync, within } = require('../modules/services/quitReplies.js');
@@ -23,12 +23,34 @@ const shutdown = f => saveRepliesSync(parts(f));
 async function leave(f) {
     const { complete } = await quit(f, 5000);
     await within(f.queue.dispose(), complete ? 5000 : 500);
-    f.queue.flushForQuit({ retryMs: 1000, last: true });
+    await f.queue.finishForQuit();
 }
 const topicFile = f => path.join(f.root, 'UserData', scope.itemId, 'topics', scope.topicId, 'history.json');
 const pendingFiles = f => { try { return fs.readdirSync(path.join(f.root, 'UserData.pending')); } catch { return []; } };
 /** 重开应用：同一份数据上的新队列。 */
 const reopened = f => new HistoryMutationQueue({ userDataDir: path.join(f.root, 'UserData'), logger: { warn() {} } });
+/**
+ * 进程就此结束：把这一刻的数据照搬一份，用新队列重开两次。回复要么已在历史里，要么只在另存里；重开后内容完整、恰好一条，原有的消息不变。
+ * 返回是否当场写进了历史。
+ */
+async function savedAcrossRestart(f, expected) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-reopen-'));
+    try {
+        fs.cpSync(f.root, root, { recursive: true });
+        const copy = { root }, history = () => JSON.parse(fs.readFileSync(topicFile(copy), 'utf8'));
+        const saved = () => assistants(history()).map(reply => [reply.id, reply.content, reply.finishReason]);
+        const others = () => history().filter(message => message.role !== 'assistant');
+        const before = others(), direct = saved().length > 0;
+        assert.deepEqual([saved(), pendingFiles(copy).length], direct ? [expected, 0] : [[], 1], '写进历史和另存，恰好一处');
+        for (let restart = 0; restart < 2; restart++) {
+            const queue = reopened(copy);
+            await queue.mergePending();
+            await queue.dispose();
+            assert.deepEqual([saved(), others(), pendingFiles(copy)], [expected, before, []]);
+        }
+        return direct;
+    } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); }
+}
 const leftovers = f => fs.readdirSync(path.dirname(topicFile(f))).filter(name => name.endsWith('.tmp'));
 /** 别的程序开着历史文件，不许改名覆盖。 */
 const occupy = (file, ms) => new Promise(resolve => {
@@ -38,6 +60,7 @@ const occupy = (file, ms) => new Promise(resolve => {
 const toolCall = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'Probe', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] };
 const assistants = history => history.filter(message => message.role === 'assistant');
 const settings = { sideChatStreamHost: true };
+const fixture = openFixture;
 
 async function streaming(f, parts) {
     const run = await f.send();
@@ -47,8 +70,9 @@ async function streaming(f, parts) {
     return run;
 }
 
-for (const enabled of [true, false]) {
-    const mode = enabled ? '开关开' : '开关关';
+for (const core of ['rust', 'js']) for (const enabled of [true, false]) {
+    const mode = `${enabled ? '开关开' : '开关关'}，${core}`;
+    const fixture = (options = {}) => openFixture({ ...options, settings: { chatStreamCore: core, ...options.settings } });
 
     test(`${mode}：主聊已生成的部分写入一次，状态是已停止`, async () => {
         const f = await fixture({ enabled });
@@ -257,7 +281,9 @@ for (const enabled of [true, false]) {
                 f.network.stream.enqueue(sse('[DONE]'));
                 await waitFor(() => f.doc.packets.some(packet => packet.messageId === run.id && packet.type === 'end'));
                 await how(f);
-                assert.deepEqual(assistants(f.history()).map(reply => [reply.id, reply.content, reply.finishReason]), [[run.id, '全文', 'completed']]);
+                // 关机时主进程可能正为存这条终稿读着历史，同步写时关不上它，只能另存；正常退出等得到，必须写进历史。
+                const direct = await savedAcrossRestart(f, [[run.id, '全文', 'completed']]);
+                if (how === quit) assert.equal(direct, true);
             } finally { await f.close(); }
         }
     });
@@ -274,18 +300,22 @@ for (const enabled of [true, false]) {
         } finally { await f.close(); }
     });
 
-    test(`${mode}：历史文件被占几秒时退出，回复和窗口的终稿都写上`, { skip: process.platform !== 'win32' }, async () => {
+    test(`${mode}：历史文件被占几秒时退出，回复和窗口的终稿都保住`, { skip: process.platform !== 'win32' }, async () => {
         await Promise.all([[4000, false], [4000, true], [5400, false]].map(async ([ms, windowSave]) => {
             const f = await fixture({ enabled });
             try {
-                if (!windowSave) await streaming(f, [text('一半')]);
+                const reply = windowSave ? ['x', '一半', undefined] : [(await streaming(f, [text('一半')])).id, '一半', 'cancelled'];
                 await occupy(topicFile(f), ms);
                 const save = windowSave && f.queue.replace(scope, [{ id: 'x', role: 'assistant', content: '一半' }]);
                 await leave(f);
-                assert.deepEqual(assistants(f.history()).map(reply => reply.content), ['一半'], `${ms} ${windowSave}`);
+                // 5.4 秒接近退出等待的总时限（约 6 秒），机器忙时占用结束得更晚，轮到另存；4 秒的必须写进历史。
+                const direct = await savedAcrossRestart(f, [reply]);
+                if (ms < 5000) assert.equal(direct, true, `${ms} ${windowSave}`);
+                if (!direct) await waitFor(() => !leftovers(f).length); // 放弃的写入稍后自己清掉临时文件；真退出时在进程结束前清
                 assert.deepEqual(leftovers(f), []);
                 await save;
-                assert.equal(assistants(f.history()).length, 1);
+                const { length } = assistants(f.history());
+                assert.ok(direct ? length === 1 : length <= 1, `之后不重复写：${length}`); // 测试进程还活着，占用结束后可能补写一次
             } finally { await f.close(); }
         }));
     });

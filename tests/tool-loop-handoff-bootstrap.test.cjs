@@ -22,7 +22,7 @@ test('real chat bootstrap injects admission queue and queued messages generate r
     const scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
     let context;
     vm.runInNewContext(source.slice(start, end + '\n        });'.length), {
-        mainWindow: {},
+        mainWindow: {}, streamRuntime: null,
         chatHandlers: { initialize(_window, value) { context = value; } },
         AGENT_DIR: '', USER_DATA_DIR: '', APP_DATA_ROOT_IN_PROJECT: '', NOTES_AGENT_ID: '',
         assistantHandlers: {}, musicHandlers: {}, fileWatcher: {},

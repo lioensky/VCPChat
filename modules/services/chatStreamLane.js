@@ -54,17 +54,45 @@ function createRequestLanes() {
         cancelOnNavigation: true, ageMs: Date.now() - t.since })) };
 }
 
-function createDataLane(task, { send, history, config, enabled, admission, handoff, context, onDecision, facts: useFacts = false, factsShadow = false }) {
+/** 本条回复之外的上下文：时间戳、预算基数和用量换算所需的前缀估算。 */
+function measureLane({ id, since }, { history, config, enabled }) {
+    const index = history.findIndex(m => m.id === id);
+    const limit = Number(config.contextTokenLimit);
+    const measured = enabled && limit > 0 && Number.isFinite(limit)
+        ? measureContextTokens(history.filter(m => m.id !== id), config.systemPrompt || '') : null;
+    return { timestamp: history[index]?.timestamp ?? since, limit, budget: measured && measured.fixed < limit ? measured : null,
+        prefix: estimateHistoryPrefixTokens(history, index < 0 ? history.length : index) };
+}
+
+/** 到了新的安全点：要压缩，或有排队消息且工具返回之后还没有新正文时，在这里打断。 */
+function takeDecision({ admission, handoff, scope, needed, boundary, hasNewText }) {
+    const queued = Boolean(handoff && hasPendingHandoff(admission.queuePreview(scope), scope));
+    return needed || (queued && !hasNewText) ? { needsCompression: needed, hasPending: queued, boundary } : undefined;
+}
+
+/** 终态包：payload 同 buildTerminalPayload。 */
+function terminalPacket({ id, scope, operationId }, { event, kind, payload, base, context }) {
+    const content = payload.assistantSegments || (payload.fullResponse.trim() && !['思考中','Thinking...','thinking...'].includes(payload.fullResponse.trim()))
+        ? payload.fullResponse : payload.error ? `[系统错误] ${payload.error}` : '';
+    const message = { id, role: 'assistant', agentId: scope.itemId, topicId: scope.topicId, name: context.agentName,
+        timestamp: base.timestamp, isThinking: false, content,
+        finishReason: kind, contextUsage: normalizeContextUsage(payload.usage, base.prefix),
+        ...(context.admissionToken ? { admissionToken: context.admissionToken } : {}),
+        ...(payload.assistantSegments ? { assistantSegments: payload.assistantSegments } : {}) };
+    return { ...event, mainLane: true, terminalMessage: message, streamOperationId: operationId };
+}
+
+/**
+ * resume：从中途接手时已判断过的安全点、是否已移交、是否已要求压缩；已送出的内容随后用 absorb 恢复。
+ * observe：影子比对用，得知每个安全点和终稿，不参与决定。
+ */
+function createDataLane(task, { send, history, config, enabled, admission, handoff, context, onDecision, facts: useFacts = false, factsShadow = false,
+    base = measureLane(task, { history, config, enabled }), resume = null, observe = null }) {
     const { id, operationId, key, scope, controller } = task;
     const native = createNativeToolCallStream(), drafts = new Map();
-    const index = history.findIndex(m => m.id === id);
-    const timestamp = history[index]?.timestamp ?? task.since;
-    const base = history.filter(m => m.id !== id);
-    const limit = Number(config.contextTokenLimit);
-    const measured = enabled && limit > 0 && Number.isFinite(limit) ? measureContextTokens(base, config.systemPrompt || '') : null;
-    const budget = measured && measured.fixed < limit ? measured : null;
+    const { limit, budget } = base;
     const openSession = () => createStreamSession({ sessionId: operationId, conversationKey: key });
-    // 统一事实接管安全点、token 和终稿，默认关闭；也可以是工厂。旧扫描只在关闭时、影子比对时或事实出错后运行。
+    // 统一事实接管安全点、token 和终稿，由 mainChatStreamFacts 决定（默认打开）；也可以是工厂。旧扫描只在关闭时、影子比对时或事实出错后运行。
     let facts = null, scans = !useFacts || Boolean(factsShadow);
     // 归宿主的运行由宿主订阅会话；其余运行有了统一事实，就不必再攒一份会话正文。
     let session = scans || task.hosted ? openSession() : null;
@@ -72,11 +100,11 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     // 影子比对，默认关闭；factsShadow 也可以是报告回调。
     const shadow = factsShadow ? require('./streamFactsShadow.js').createStreamFactsShadow({ operationId,
         baseTokens: budget?.total, ...(typeof factsShadow === 'function' ? { report: factsShadow } : {}) }) : null;
-    const prefix = estimateHistoryPrefixTokens(history, index < 0 ? history.length : index);
     const calls = [];
-    let handedOff = false;
-    let weight = 0, pending = null, lastBoundary = 0, receiptEnd = 0, candidate = false, masked = false, compression = false;
-    let headroom = 0, unmeasured = 0, measuredPending = false;
+    let handedOff = resume?.handedOff ?? false;
+    let weight = 0, pending = null, lastBoundary = resume?.boundary ?? 0, receiptEnd = 0, candidate = false, masked = false;
+    let compression = resume?.compression ?? false;
+    let headroom = 0, unmeasured = 0, measuredPending = compression;
     let chunks = [], bytes = 0, timer = null, closed = false, lastWrite = -Infinity;
     const overlap = Math.max(TOOL_BATCH_END_PREFIX.length, TOOL_RESULT_END_MARKER.length) - 1;
     let tail = '';
@@ -180,8 +208,8 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
                     const rest = (fromFacts(value => value.textFrom(boundary)) ?? session.snapshot.text.slice(boundary)).trim();
                     const marker = '<<<[END_ROLE_DIVIDE_USER]>>>';
                     const hasNewText = !marker.startsWith(rest);
-                    const queued = Boolean(handoff && hasPendingHandoff(admission.queuePreview(scope), scope));
-                    if (needed || (queued && !hasNewText)) decision = { needsCompression: needed, hasPending: queued, boundary };
+                    observe?.boundary(boundary, hasNewText);
+                    decision = takeDecision({ admission, handoff, scope, needed, boundary, hasNewText });
                 }
             }
         } catch (error) { console.warn('[MainLane] budget check failed', error); }
@@ -194,15 +222,22 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
     }
     function close() { closed = true; clearTimeout(timer); chunks = []; controller.signal.removeEventListener('abort', close); }
     controller.signal.addEventListener('abort', close, { once: true });
-    return { get session() { return session; }, close, write(chunk, size) {
-        if (closed || controller.signal.aborted) return;
-        if (bytes + size > 65536) flush();
+    function accept(chunk) {
         const preview = Object.hasOwn(chunk ?? {}, 'vcp_fc_preview');
         const values = preview ? [] : native.push(chunk);
         if (preview) updateDrafts(drafts, chunk.vcp_fc_preview);
         for (const value of values) push(value);
         fromFacts(value => value.push(chunk, values));
         shadow?.push(chunk);
+    }
+    return { get session() { return session; }, close,
+    /** 只恢复状态：这一片已经送出过。 */
+    absorb(chunk) {
+        try { accept(chunk); } catch { /* 当初也因形状异常被丢弃 */ }
+    }, write(chunk, size) {
+        if (closed || controller.signal.aborted) return;
+        if (bytes + size > 65536) flush();
+        accept(chunk);
         bytes += size; unmeasured += size; chunks.push(chunk);
         const now = performance.now();
         const fresh = now - lastWrite >= 24;
@@ -221,14 +256,8 @@ function createDataLane(task, { send, history, config, enabled, admission, hando
         const payload = known ?? scanned;
         session?.terminal(terminal.kind, terminal);
         shadow?.finish(terminal, scanned);
-        const content = payload.assistantSegments || (payload.fullResponse.trim() && !['思考中','Thinking...','thinking...'].includes(payload.fullResponse.trim()))
-            ? payload.fullResponse : payload.error ? `[系统错误] ${payload.error}` : '';
-        const message = { id, role: 'assistant', agentId: scope.itemId, topicId: scope.topicId, name: context.agentName,
-            timestamp, isThinking: false, content,
-            finishReason: terminal.kind, contextUsage: normalizeContextUsage(payload.usage, prefix),
-            ...(context.admissionToken ? { admissionToken: context.admissionToken } : {}),
-            ...(payload.assistantSegments ? { assistantSegments: payload.assistantSegments } : {}) };
-        return { ...event, mainLane: true, terminalMessage: message, streamOperationId: operationId };
+        observe?.terminal(terminal.kind, payload, compression);
+        return terminalPacket(task, { event, kind: terminal.kind, payload, base, context });
     } };
 }
-module.exports = { createRequestLanes, createDataLane };
+module.exports = { createRequestLanes, createDataLane, measureLane, takeDecision, terminalPacket };
