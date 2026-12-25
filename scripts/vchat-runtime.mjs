@@ -17,7 +17,7 @@ const USAGE = `用法：node scripts/vchat-runtime.mjs <命令>
 --app-data 目录：VChat 的数据目录，默认是项目下的 AppData。`;
 
 const MESSAGES = {
-    UNAUTHORIZED: '令牌无效或已撤销。', DENIED: '授权请求被拒绝。', AUTHORIZATION_PENDING: '已有一个授权请求在等待确认。',
+    UNAUTHORIZED: '令牌无效或已撤销。', DENIED: '授权请求被拒绝。', AUTHORIZATION_PENDING: '已有授权请求在等待确认，或刚被拒绝，请稍后再试。',
     TOO_MANY_GRANTS: '授权数量已达上限，请先在托盘菜单中撤销不用的授权。', TAIL_NOT_GRANTED: '该令牌没有查看正文的权限。',
     STOP_NOT_GRANTED: '该令牌没有停止回复的权限。', STALE_OPERATION: '这次回复已经结束或已被新的一次取代，没有停止任何内容。',
     TOO_MANY_CONNECTIONS: '连接数已达上限。', TOO_MANY_SUBSCRIPTIONS: '订阅的正文过多。',

@@ -991,12 +991,11 @@ function createWindow({ deferLoad = false } = {}) {
             event.preventDefault();
             mainWindow.hide();
             console.log('[Main] Desktop window active — main window hidden to tray instead of closing.');
-        } else if (streamRuntime?.hold([mainWindow])) {
-            // 还有回复在生成：隐到托盘，做完再退出
+        } else if (!BrowserWindow.getAllWindows().some(win => win !== mainWindow && win.isVisible())) {
+            // 用户看得见的最后一个窗口（启动时就建好的划词工具条等隐藏窗口不算）：
+            // 关窗即退出，走正常退出流程，先保存正在生成的回复。
             event.preventDefault();
-        } else if (BrowserWindow.getAllWindows().length === 1) {
-            // 最后一个窗口：关窗即退出，走正常退出流程，先保存正在生成的回复。
-            event.preventDefault();
+            if (streamRuntime?.hold(mainWindow)) return; // 主进程里还有回复在生成：隐到托盘，做完再退出
             app.isQuitting = true;
             app.quit();
         }
@@ -1010,7 +1009,8 @@ function createWindow({ deferLoad = false } = {}) {
         clearMainRendererRecoveryTimers();
         mainRendererCrashTimes = [];
         mainWindow = null;
-        if (process.platform !== 'darwin' && BrowserWindow.getAllWindows().length === 0 && !streamRuntime?.hold()) {
+        // 别的窗口还开着也先登记驻留，等它们都关掉、回复也做完再退出
+        if (process.platform !== 'darwin' && !streamRuntime?.hold() && BrowserWindow.getAllWindows().length === 0) {
             app.quit();
         }
     });
@@ -1878,7 +1878,6 @@ if (!gotTheLock) {
             getMainWindow: () => mainWindow,
             settingsManager: appSettingsManager,
             projectRoot: PROJECT_ROOT,
-            holdForReplies: windows => process.platform !== 'darwin' && streamRuntime.hold(windows),
             hasActiveMainChatWork: () => Boolean(
                 hasActiveReplies()
                 || require('./modules/ipc/gameHandlers').hasActiveGameWork?.()

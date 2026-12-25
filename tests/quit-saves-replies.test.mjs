@@ -695,3 +695,26 @@ test('清理没做完时再次退出一律拦下，做完才放行', async () =>
     await pause(5);
     assert.deepEqual([exits, cleanups], [['拦下', '拦下', '放行'], 1]);
 });
+
+test('直接关掉看得见的最后一个窗口就退出，隐藏的工具条不算', () => {
+    const source = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8');
+    const handler = source.slice(source.indexOf("mainWindow.on('close'"), source.indexOf("mainWindow.on('closed'"));
+    const close = (others, desktop = null, resident = null) => {
+        let closing, quits = 0, prevented = false;
+        const mainWindow = { on: (_name, listener) => { closing = listener; }, hide() {}, isVisible: () => true };
+        const windows = [mainWindow, ...others.map(visible => ({ isVisible: () => visible }))];
+        new Function('app', 'BrowserWindow', 'mainWindow', 'desktopHandlers', 'process', 'console', 'streamRuntime', handler)(
+            { quit() { quits++; } }, { getAllWindows: () => windows }, mainWindow,
+            { getDesktopWindow: () => desktop }, { platform: 'win32' }, { log() {} }, resident);
+        closing({ preventDefault() { prevented = true; } });
+        return [quits, prevented];
+    };
+    assert.deepEqual(close([]), [1, true]);
+    assert.deepEqual(close([false]), [1, true]);
+    assert.deepEqual(close([false, true]), [0, false]);
+    assert.deepEqual(close([false], { isDestroyed: () => false }), [0, true]);
+    // 驻留（modules/services/streamRuntime）：还有回复在主进程里生成才留下，否则与上面相同
+    assert.deepEqual(close([false], null, { hold: window => Boolean(window) }), [0, true]);
+    assert.deepEqual(close([false], null, { hold: () => false }), [1, true]);
+    assert.deepEqual(close([true], null, { hold() { throw new Error('还有看得见的窗口，不该问'); } }), [0, false]);
+});

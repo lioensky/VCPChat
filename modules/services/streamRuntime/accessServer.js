@@ -10,6 +10,7 @@ const LIMITS = Object.freeze({
     tails: 4, // 每个 /events 能带几条正文尾部
     body: 4096, // 请求正文字节
     buffered: 64 * 1024, // 对方收得太慢时最多替它攒多少，超过就断开
+    refusedFor: 30000, // 用户拒绝后多久内不再询问（毫秒）
     perMinute: 1024 * 1024, // 每个 /events 每分钟最多发多少字节，超过就断开
 });
 const RUNS_EVERY_MS = 500;
@@ -32,7 +33,7 @@ function createAccessServer({ registry, grants, snapshot, stop, confirm, port = 
     runsEveryMs = RUNS_EVERY_MS, now = Date.now }) {
     const limit = { ...LIMITS, ...limits };
     const watchers = new Set();
-    let asking = false, closing = false;
+    let asking = false, closing = false, askAfter = -Infinity;
 
     const reply = (response, status, value) => {
         if (response.destroyed || response.headersSent) return;
@@ -76,12 +77,12 @@ function createAccessServer({ registry, grants, snapshot, stop, confirm, port = 
         const label = typeof name === 'string' ? name.replace(NAME, '').trim() : '';
         if (!label || [...label].length > 40 || typeof tail !== 'boolean' || typeof canStop !== 'boolean') throw new HttpError(400, 'INVALID_REQUEST');
         if (grants.full) throw new HttpError(409, 'TOO_MANY_GRANTS');
-        if (asking) throw new HttpError(429, 'AUTHORIZATION_PENDING');
+        if (asking || now() < askAfter) throw new HttpError(429, 'AUTHORIZATION_PENDING');
         asking = true;
         let allowed = false;
         try { allowed = await confirm({ name: label, tail, stop: canStop }) === true; }
         finally { asking = false; }
-        if (!allowed) throw new HttpError(403, 'DENIED');
+        if (!allowed) { askAfter = now() + limit.refusedFor; throw new HttpError(403, 'DENIED'); }
         if (response.destroyed || closing) return; // 对方已经走了，不留下没人用的授权
         const { token, grant } = await grants.create({ name: label, tail, stop: canStop });
         onChange();

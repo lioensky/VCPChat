@@ -39,6 +39,8 @@ BrowserWindow.prototype.focus = function () {};
 dialog.showMessageBox = async options => { process.send({ dialog: options.message + options.detail }); return { response: 1 }; };
 process.on('message', message => {
     if (message === 'destroy') for (const window of BrowserWindow.getAllWindows()) window.destroy();
+    if (message === 'close') BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('main.html')).close(); // 等同 Alt+F4
+    if (message === 'quit') { app.isQuitting = true; app.quit(); } // 与托盘“退出”相同
     if (message === 'windows') process.send({ windows: BrowserWindow.getAllWindows().map(window => window.isVisible()) });
 });
 `);
@@ -118,7 +120,14 @@ try {
     step('V工程标题栏显示正在生成的回复');
 
     await until(async () => (await app.visible()).filter(Boolean).length === 2, 'V工程窗口显示出来');
-    await page.evaluate(() => { document.querySelector('#nextUiCloseBtn')?.click(); });
+    await forge.close();
+    // 右上角关闭仍按原来的意思：有回复在生成时先询问
+    await page.evaluate(() => { document.querySelector('#nextUiCloseBtn').click(); });
+    await until(() => page.evaluate(() => Boolean(document.querySelector('.vcp-close-guard-dialog'))), '关闭确认');
+    await page.keyboard.press('Escape');
+    await sleep(300);
+    assert.equal(app.child.exitCode, null);
+    app.child.send('close');
     await until(async () => (await app.visible()).every(visible => !visible), '所有窗口隐藏', 10000);
     stream.say('关窗后');
     await sleep(1500);
@@ -162,7 +171,7 @@ try {
     stream = await ask(page, '第三问');
     stream.say('先收到的部分');
     await shows(page, '先收到的部分');
-    await until(() => fs.readdirSync(path.join(appData, 'UserData.pending')).some(name => fs.readFileSync(path.join(appData, 'UserData.pending', name), 'utf8').includes('先收到的部分')), '另存');
+    await until(() => fs.readdirSync(path.join(appData, 'UserData.pending')).some(name => name.endsWith('.json') && fs.readFileSync(path.join(appData, 'UserData.pending', name), 'utf8').includes('先收到的部分')), '另存');
     const requests = model.requests, before = history();
     assert.equal(before.at(-1).role, 'user');
     app.child.kill('SIGKILL');
@@ -190,6 +199,31 @@ try {
     await page.evaluate(() => { document.querySelector('#nextUiCloseBtn')?.click(); });
     assert.equal(await Promise.race([app.exited, sleep(20000).then(() => '未退出')]), 0);
     step('没有任务时关窗照常立即退出');
+
+    app = await launch();
+    page = await app.page();
+    await open(page);
+    stream = await ask(page, '第四问');
+    stream.say('退出前');
+    await shows(page, '退出前');
+    app.child.send('quit');
+    assert.equal(await Promise.race([app.exited, sleep(20000).then(() => '未退出')]), 0);
+    assert.equal(history().at(-1).content, '退出前');
+    step('托盘退出不驻留，保存已生成的部分后退出');
+
+    const settings = path.join(appData, 'settings.json');
+    write(settings, { ...JSON.parse(fs.readFileSync(settings, 'utf8')), streamRuntime: { resident: false } });
+    app = await launch();
+    page = await app.page();
+    await open(page);
+    stream = await ask(page, '第五问');
+    stream.say('关窗前');
+    await shows(page, '关窗前');
+    assert.equal(fs.existsSync(path.join(appData, 'stream-runtime', 'endpoint.json')), false);
+    app.child.send('close');
+    assert.equal(await Promise.race([app.exited, sleep(20000).then(() => '未退出')]), 0);
+    assert.equal(history().at(-1).content, '关窗前');
+    step('驻留关闭时，关窗保存已生成的部分后退出');
 } catch (error) {
     console.error(error, app?.errors);
     process.exitCode = 1;

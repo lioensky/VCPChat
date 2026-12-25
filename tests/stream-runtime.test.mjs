@@ -117,7 +117,7 @@ test('状态随生成变化，存上后消失；不含正文；临时会话有�
 test('关掉所有窗口后做完、写一次，然后按退出策略退出', async t => {
     const { f, begin, runtime } = await hosted(t);
     let quits = 0, visible = true;
-    const residency = createResidency({ busy: () => f.busy(), visible: () => ({ main: visible, other: false }), quit: () => { quits++; }, checkMs: 5, graceMs: 40, limitMs: 60000 });
+    const residency = createResidency({ generating: () => runtime.snapshot().runs.length > 0, busy: () => f.busy(), visible: () => ({ main: visible, other: false }), quit: () => { quits++; }, checkMs: 5, graceMs: 40, limitMs: 60000 });
     t.after(() => residency.dispose());
     assert.equal(residency.hold(), false, '没有任务时照常退出');
     const run = await begin();
@@ -136,16 +136,19 @@ test('关掉所有窗口后做完、写一次，然后按退出策略退出', as
     assert.deepEqual([runtime.snapshot().runs, residency.active], [[], false]);
 });
 
-test('驻留：连接在就不退，到上限必退，窗口回来就结束并还原一起隐藏的窗口', () => {
-    let at = 0, busy = true, links = 0, shown = { main: false, other: false }, quits = 0, tick;
+test('驻留：连接在就不退，到上限必退，窗口回来就结束；只有排队或只有连接时不开始', () => {
+    let at = 0, busy = true, generating = false, links = 0, shown = { main: false, other: false }, quits = 0, tick;
     const logs = [];
-    const residency = createResidency({ busy: () => busy, connections: () => links, visible: () => shown, quit: () => { quits++; }, quitting: () => quits > 0,
+    const residency = createResidency({ generating: () => generating, busy: () => busy, connections: () => links, visible: () => shown, quit: () => { quits++; }, quitting: () => quits > 0,
         log: (kind, value) => logs.push(value.reason ?? kind), now: () => at, setTimer: fn => { tick = fn; return 1; }, clearTimer() {}, graceMs: 10, limitMs: 100 });
-    const window = { hidden: 0, restored: 0, visible: true, isDestroyed: () => false, isVisible() { return this.visible; }, hide() { this.visible = false; this.hidden++; }, showInactive() { this.restored++; } };
-    assert.equal(residency.hold([window]), true);
+    const window = { hidden: 0, hide() { this.hidden++; } };
+    links = 1;
+    assert.equal(residency.hold(window), false);
+    links = 0; generating = true;
+    assert.equal(residency.hold(window), true);
     shown = { main: true, other: false };
     tick();
-    assert.deepEqual([window.hidden, window.restored, residency.active], [1, 1, false]);
+    assert.deepEqual([window.hidden, residency.active], [1, false]);
 
     shown = { main: false, other: false };
     residency.hold();
@@ -164,13 +167,16 @@ test('驻留：连接在就不退，到上限必退，窗口回来就结束并�
 
 test('外部连接：先由用户允许，令牌只交出一次，磁盘和日志里没有明文', async t => {
     let answer = false;
-    const { f, runtime, asked, dir } = await hosted(t, { confirm: async () => answer });
+    const { f, runtime, asked, dir } = await hosted(t, { confirm: async () => answer, timing: { access: { limits: { refusedFor: 300 } } } });
     const port = await runtime.startAccess();
     assert.equal(await runtime.startAccess(), null);
     for (const token of [undefined, 'x', 'A'.repeat(43)]) assert.equal((await request(port, 'GET', '/v1/runs', { token })).status, 401);
     assert.deepEqual((await request(port, 'POST', '/v1/grants', { body: { name: '脚本\u202e\n' } })).body.code, 'DENIED');
     assert.deepEqual([asked[0], runtime.grants()], [{ name: '脚本', tail: false, stop: false }, []]);
     answer = true;
+    assert.equal((await request(port, 'POST', '/v1/grants', { body: { name: '脚本' } })).status, 429, '刚拒绝过，不再打扰');
+    assert.equal(asked.length, 1);
+    await new Promise(resolve => setTimeout(resolve, 350));
     const token = await authorize(port);
     assert.equal((await request(port, 'GET', '/v1/runs', { token })).status, 200);
     for (const file of fs.readdirSync(dir)) assert.equal(fs.readFileSync(path.join(dir, file), 'utf8').includes(token), false, file);
@@ -420,16 +426,27 @@ function electronParts(root, saved) {
     const file = path.join(root, 'settings.json');
     if (saved) fs.writeFileSync(file, JSON.stringify({ streamRuntime: saved }));
     const handlers = new Map(), hooks = createHostHooks({ logger: quiet }), states = createStateSubscriptions({ logger: quiet });
-    const build = (exclusive = true) => createStreamRuntimeHost({ app: {}, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    const app = {};
+    const build = (exclusive = true) => createStreamRuntimeHost({ app, BrowserWindow: { getAllWindows: () => [] }, dialog: {}, ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
         hostHooks: hooks, stateSubscriptions: states, getMainWindow: () => null, settingsFile: file, userDataDir: path.join(root, 'UserData'), appDataRoot: root,
         exclusive, hasActiveReplies: () => true, stopReply() {}, stopGroupReply() {}, log() {}, logger: quiet });
     const page = file => { const frame = { url: new URL(`../${file}?x=1`, import.meta.url).href, detached: false };
         const sender = Object.assign(new EventEmitter(), { sent: [], mainFrame: frame, isDestroyed: () => false, getType: () => 'window', getURL: () => frame.url, send(...args) { this.sent.push(args); } });
         return { sender, senderFrame: frame }; };
-    return { build, page, hooks, states, ask: event => handlers.get('stream-runtime:snapshot')(event) };
+    return { app, build, page, hooks, states, ask: event => handlers.get('stream-runtime:snapshot')(event) };
 }
 const openRun = (table, id, topicId = 't') => { const session = createStreamSession({ sessionId: id, conversationKey: `agent:a/topic:${topicId}` });
     return { session, source: table.open({ messageId: id, operationId: `op-${id}`, session, context: { agentName: '甲' } }) }; };
+
+test('用户明确退出时不驻留，由退出流程保存已生成的部分', async t => {
+    const root = temp(t), parts = electronParts(root), runtime = parts.build();
+    t.after(() => runtime.dispose());
+    openRun(runtime.observe(createStreamSubscriptions()), 'm1');
+    parts.app.isQuitting = true; // 托盘“退出”、右上角关闭后确认、系统关机都先置位
+    assert.equal(runtime.hold(), false);
+    parts.app.isQuitting = false;
+    assert.equal(runtime.hold(), true);
+});
 
 test('应用内只读：只有桌面和 V工程窗口能取；正文尾部另行打开，且只给桌面', async t => {
     const root = temp(t), parts = electronParts(root, { monitorTail: true }), runtime = parts.build();
@@ -477,5 +494,7 @@ test('共用数据的多个实例不做恢复、不开连接，驻留和状态�
     const root = temp(t), runtime = electronParts(root, { remote: true }).build(false);
     t.after(() => runtime.dispose());
     assert.deepEqual([runtime.settings.recovery, runtime.settings.remote, runtime.settings.resident, runtime.settings.monitor], [false, false, true, true]);
+    assert.equal(runtime.hold(), false, '没有回复在生成');
+    openRun(runtime.observe(createStreamSubscriptions()), 'm1');
     assert.equal(runtime.hold(), true);
 });

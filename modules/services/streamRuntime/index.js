@@ -47,7 +47,7 @@ function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupRe
         interrupted: journal?.interrupted ?? [],
     });
 
-    const residency = settings.resident && windows ? createResidency({ ...windows, connections: () => access?.connections ?? 0, log, logger, ...timing.residency }) : null;
+    const residency = settings.resident && windows ? createResidency({ generating: () => registry.list().some(run => run.state !== 'unsaved'), ...windows, connections: () => access?.connections ?? 0, log, logger, ...timing.residency }) : null;
 
     /**
      * 历史已由历史队列并好（mergePending）之后调用：核对上次没结束的运行。
