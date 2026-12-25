@@ -152,31 +152,3 @@ test('Stop includes a submission whose acceptance journal is still being written
     await f.service.dispose();
 });
 
-test('active Stop during relay journal removes old continuation but preserves a later submission', async () => {
-    let enter, unblock, armed = false;
-    const entered = new Promise(resolve => { enter = resolve; });
-    const blocked = new Promise(resolve => { unblock = resolve; });
-    const requests = [];
-    const f = await fixture({
-        store: { load: async () => [], save: async next => {
-            if (armed && next.some(entry => entry.kind === 'relay-continuation')) {
-                armed = false; enter(); await blocked;
-            }
-        } },
-        advance: async request => requests.push(request),
-    });
-    await f.service.acquire(scope, 'old');
-    armed = true;
-    const relay = f.service.relay(scope, 'old', { saved: true });
-    await entered;
-    const stopped = f.service.cancelPending(scope);
-    const fresh = post(f.service, scope, 'fresh');
-    unblock();
-    await relay;
-    await stopped;
-    await fresh;
-    await tick();
-    assert.deepEqual(requests.map(request => request.messageId), ['fresh']);
-    assert.equal(f.service.snapshot(scope).some(entry => entry.kind === 'relay-continuation'), false);
-    await f.service.dispose();
-});

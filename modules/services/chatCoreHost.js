@@ -10,6 +10,10 @@ const RECONNECT_MS = 1000;
 function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = console }) {
     const waiting = new Map(); // 核心在等请求体的回复
     const listeners = new Set();
+    // 核心事件流里各话题的现状：进行中的回复、还有排队或待退回的话题。只供主进程判断“忙不忙”。
+    const replying = new Map(); // 回复标识 → 话题键
+    const pending = new Set(); // 话题键
+    const keyOf = topic => `${topic?.ownerId}/${topic?.topicId}`.toLowerCase();
     let controller = null;
     let stopped = false;
 
@@ -26,7 +30,15 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
     const effects = createChatCoreEffects({ hooks, send: toWindow });
     listeners.add(effects.accept);
     function accept(frame) {
-        if (frame.reset) waiting.clear();
+        if (frame.reset) { waiting.clear(); replying.clear(); pending.clear(); }
+        if (frame.activity) {
+            replying.clear();
+            for (const item of frame.activity) replying.set(item.id, keyOf(item.topic));
+        }
+        for (const item of frame.queues || []) {
+            if (item.queue?.length || item.returned?.length) pending.add(keyOf(item.topic));
+            else pending.delete(keyOf(item.topic));
+        }
         for (const turn of frame.turns || []) {
             if (turn.phase && turn.phase !== 'waiting') waiting.delete(turn.id);
         }
@@ -87,6 +99,13 @@ function createChatCoreHost({ ipcMain, getService, getWindow, hooks, logger = co
         track: effects.track,
         abandon: effects.abandon,
         isWaiting: id => waiting.has(id),
+        /** 话题正在回复，或还有排队、待退回的消息。scope 是主进程通用的 { itemId, topicId }。 */
+        isBusy(scope) {
+            const key = keyOf({ ownerId: scope?.itemId, topicId: scope?.topicId });
+            return pending.has(key) || [...replying.values()].includes(key);
+        },
+        /** 有回复正在进行：退出前据此提示。停着等用户处理的排队不算。 */
+        hasActiveWork: () => replying.size > 0,
         onFrame(listener) { listeners.add(listener); return () => listeners.delete(listener); },
         stop() { stopped = true; controller?.abort(); },
     };

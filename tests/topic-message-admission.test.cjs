@@ -4,7 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
 
-const scope = { itemType: 'agent', itemId: 'agent_a', topicId: 'topic_a' };
+// 这套排队只服务群聊；单聊话题由聊天核心负责。
+const scope = { itemType: 'group', itemId: 'group_a', topicId: 'topic_a' };
 const other = { ...scope, topicId: 'topic_b' };
 const msg = (id, role = 'assistant') => ({ id, role, name: role, content: id });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -202,25 +203,6 @@ test('explicit failure ends the round; stale failure cannot revoke a new round',
     assert.deepEqual(service.snapshot(), []);
 });
 
-test('active self-post cannot self-wake without a source footer; visitor can advance', async () => {
-    const { service, advances, history } = await fixture();
-    await service.acquire(scope, 'own-round');
-    await service.submit({
-        scope, message: { ...msg('self'), agentId: scope.itemId }, triggerPolicy: 'reply',
-    });
-    assert.equal(service.snapshot()[0].triggerPolicy, 'none');
-    await service.release(scope, 'own-round');
-    await tick();
-    assert.equal(history.length, 1);
-    assert.equal(advances.length, 0);
-    await service.acquire(scope, 'next-round');
-    await service.submit({
-        scope, message: { ...msg('visitor'), agentId: 'another-agent' }, triggerPolicy: 'reply',
-    });
-    await service.release(scope, 'next-round');
-    await tick();
-    assert.equal(advances.length, 1);
-});
 test('waiting speaker yields to pending commits without holding the serial lock', async () => {
     const { service, history } = await fixture();
     await service.acquire(scope, 'first');
@@ -590,23 +572,6 @@ test('入场失败又记不进日志：日志恢复后标为失败，可以手�
     assert.deepEqual(service.snapshot(scope).map(entry => [entry.state, entry.error]), [['failed', '历史写入失败']]);
 });
 
-test('工具返回后的交接：占用已交出、推进写不进日志时，排队保留并自动接着推进', async t => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    let faults = 0;
-    const { service, advances } = await fixture({ store: { load: async () => [], save: async () => {
-        if (faults && !--faults) throw new Error('日志写入失败');
-    } } });
-    await service.acquire(scope, 'round-1');
-    faults = 2; // 交出占用写成，写“推进中”失败
-    assert.equal((await service.relay(scope, 'round-1', { saved: true })).success, true);
-    faults = 1;
-    t.mock.timers.tick(1000);
-    await tick();
-    t.mock.timers.tick(2000);
-    await tick();
-    assert.deepEqual(advances.map(request => [request.continuation, request.relayFrom]), [[true, 'round-1']]);
-});
-
 test('停止恰好碰上推进，或准入日志写失败：没入场的用户消息都记账交还', async () => {
     for (const mode of ['draining', 'journal']) {
         let hold = null, fail = false;
@@ -652,45 +617,6 @@ test('停止时别处来的信照常写进历史，只是不再触发回复', as
     }
 });
 
-test('停止碰上工具返回后的交接：排队的用户消息记账交还，来信照常入场', async () => {
-    for (const at of [0, 1, 2]) { // 停在交接开始前，或第几次写日志途中
-        let writes = -Infinity, reached, open;
-        const waiting = new Promise(resolve => { reached = resolve; }), gate = new Promise(resolve => { open = resolve; });
-        const { service, history, advances } = await fixture({ store: { load: async () => [], save: async () => {
-            if (at && ++writes === at) { reached(); await gate; }
-        } } });
-        await service.acquire(scope, 'round-1');
-        await service.submit({ scope, message: msg('letter'), triggerPolicy: 'reply' });
-        await service.submit({ scope, message: msg('human', 'user'), triggerPolicy: 'reply' });
-        writes = 0;
-        const relay = service.relay(scope, 'round-1', { saved: true });
-        if (at) await waiting;
-        const stopping = service.cancelPending(scope);
-        open();
-        await Promise.all([relay, stopping]);
-        await tick();
-        assert.deepEqual(service.returnedMessages().map(entry => entry.message.id), ['human'], `第 ${at} 次`);
-        assert.deepEqual(history.map(item => item.message.id), ['letter'], `第 ${at} 次`);
-        assert.deepEqual([advances, service.snapshot(scope), service.leases.size], [[], [], 0], `第 ${at} 次`);
-    }
-});
-
-test('交接发言权时，派工回执不从日志里消失', async () => {
-    const saves = [];
-    const { service } = await fixture({ store: { load: async () => [],
-        save: async (_entries, _leases, receipts) => { saves.push(structuredClone(receipts)); } } });
-    const key = 'a'.repeat(64);
-    await service.submit({ scope: other, message: msg('job') }, { key, fingerprint: 'b'.repeat(64) });
-    await tick();
-    await service.acquire(scope, 'speaker-1');
-    const controller = new AbortController();
-    const waiting = service.acquireWhenIdle(scope, 'speaker-2', { handoffOwner: 'group', signal: controller.signal });
-    await tick();
-    assert.equal((await service.transferToWaiting(scope, 'speaker-1', 'group')).success, true);
-    await waiting;
-    assert.deepEqual(saves.at(-1)?.map(receipt => receipt.key), [key]);
-});
-
 test('还没拿到受理回执就按停止：停止前交来的都停下，用户消息交还，来信照常入场', async () => {
     for (const itemType of ['agent', 'group']) {
         const target = { ...scope, itemType };
@@ -717,8 +643,7 @@ test('拒绝操作时给出中文说明，界面不显示内部代码', async ()
     const refused = [await service.acquire(scope, 'second'), await service.resume(scope),
         await service.reconcile(scope, other.entryId), await service.withdraw(scope, 'missing'),
         await service.release(scope, 'old'), await service.release(scope, 'busy', { saved: false }),
-        await service.fail(scope, 'old'), await service.relay(scope, 'old', { saved: true }),
-        service.cancelRelay(scope, 'old'), await service.transferToWaiting(scope, 'busy', 'nobody')];
+        await service.fail(scope, 'old'), await service.transferToWaiting(scope, 'busy', 'nobody')];
     for (const receipt of refused) {
         assert.equal(receipt.success, false);
         assert.match(receipt.error, /[一-龥]/, receipt.code);

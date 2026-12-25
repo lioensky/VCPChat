@@ -133,6 +133,7 @@ function initialize(options) {
     ctx.services = {
         readSettings: typeof options.readSettings === 'function' ? options.readSettings : null,
         historyQueue: typeof options.historyQueue === 'function' ? options.historyQueue : null,
+        submitTopicMessage: typeof options.submitTopicMessage === 'function' ? options.submitTopicMessage : null,
         agentOps: typeof options.agentOps === 'function' ? options.agentOps : null,
     };
     ctx.idle = createIdleRunner({

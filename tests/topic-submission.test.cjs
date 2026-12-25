@@ -1,0 +1,128 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+    createTopicSubmission, createTopicIdleGate, createQueuedAttachmentAccess,
+} = require('../modules/services/topicSubmission');
+const { createChatCoreHost } = require('../modules/services/chatCoreHost');
+
+const single = { itemType: 'agent', itemId: 'Nova', topicId: 'topic_1' };
+const group = { itemType: 'group', itemId: 'team', topicId: 'topic_g' };
+const letter = { id: 'm1', role: 'assistant', name: 'Kerr', content: 'hi' };
+
+function fixture(answer = { success: true, ok: true, id: 'entry-1' }) {
+    const core = [], queued = [];
+    const submission = createTopicSubmission({
+        groupAdmission: { submit: async request => { queued.push(request); return { success: true, queued: true, entryId: 'group-1' }; } },
+        getChatCore: () => ({ command: async (name, body) => { core.push({ name, body }); return answer; } }),
+    });
+    return { submission, core, queued };
+}
+
+test('单聊话题的投递交给聊天核心，回执形状与旧排队相同', async () => {
+    const { submission, core, queued } = fixture();
+    const silent = await submission.submit({ scope: single, message: letter, requestId: 'req', invitePrompt: '不该带上' });
+    assert.deepEqual(silent, { success: true, queued: true, entryId: 'entry-1' });
+    assert.deepEqual(core[0], { name: 'submit', body: {
+        topic: { ownerType: 'agent', ownerId: 'Nova', topicId: 'topic_1' }, message: letter, trigger: 'none',
+    } });
+    await submission.submit({ scope: single, message: letter, triggerPolicy: 'reply', invitePrompt: '请回应' });
+    assert.equal(core[1].body.trigger, 'reply');
+    assert.equal(core[1].body.prompt, '请回应');
+    await submission.submit({ scope: single, message: letter, triggerPolicy: 'reply' });
+    assert.equal(Object.hasOwn(core[2].body, 'prompt'), false);
+    assert.equal(queued.length, 0);
+});
+
+test('群聊话题仍进群聊排队，不经过聊天核心', async () => {
+    const { submission, core, queued } = fixture();
+    const request = { scope: group, message: letter, triggerPolicy: 'reply', invitePrompt: 'invite' };
+    assert.deepEqual(await submission.submit(request), { success: true, queued: true, entryId: 'group-1' });
+    assert.deepEqual(queued, [request]);
+    assert.equal(core.length, 0);
+});
+
+test('核心没有接受或没有启动时抛出，由调用方保留原文；无效的消息不会发给核心', async () => {
+    const refused = fixture({ success: false, error: '话题不存在或已删除', code: 'NOT_FOUND' });
+    await assert.rejects(refused.submission.submit({ scope: single, message: letter }),
+        error => error.message === '话题不存在或已删除' && error.code === 'NOT_FOUND');
+    const offline = createTopicSubmission({ groupAdmission: { submit() {} }, getChatCore: () => null });
+    await assert.rejects(offline.submit({ scope: single, message: letter }), error => error.code === 'CORE_UNAVAILABLE');
+    const { submission, core } = fixture();
+    await assert.rejects(submission.submit({ scope: single, message: { role: 'assistant' } }), /Message id and role required/);
+    await assert.rejects(submission.submit({ scope: single, message: { ...letter, role: 'system' } }), /Message id and role required/);
+    await assert.rejects(submission.submit({ scope: single, message: letter, triggerPolicy: 'always' }), /Invalid trigger policy/);
+    await assert.rejects(submission.submit({ scope: { itemType: 'agent' }, message: letter }), /投递目标无效/);
+    assert.equal(core.length, 0);
+});
+
+test('归档前的空闲检查：群聊由群聊排队把关，单聊看聊天核心的状态', async () => {
+    let busy = true;
+    const calls = [];
+    const gate = createTopicIdleGate({
+        groupAdmission: { withIdleTopic: async (scope, operation) => { calls.push(scope); return operation(); } },
+        getChatCore: () => ({ isBusy: scope => busy && scope.topicId === 'topic_1' }),
+    });
+    assert.equal(await gate.withIdleTopic(group, () => 'moved'), 'moved');
+    assert.deepEqual(calls, [group]);
+    await assert.rejects(gate.withIdleTopic(single, () => assert.fail('忙时不执行')), error => error.code === 'TOPIC_BUSY');
+    assert.equal(await gate.withIdleTopic({ ...single, topicId: 'topic_2' }, () => 'other'), 'other');
+    busy = false;
+    assert.equal(await gate.withIdleTopic(single, async () => 'archived'), 'archived');
+    assert.equal(calls.length, 1);
+});
+
+test('排队附件的读取与改写目前只覆盖群聊排队', async () => {
+    const entries = [{ entryId: 'g1', scope: group, message: { id: 'm', attachments: [] } }];
+    const access = createQueuedAttachmentAccess({ groupAdmission: {
+        snapshot: () => entries,
+        mutateQueuedMessageAttachments: async request => ({ updatedEntries: 0, mode: request.mode }),
+    } });
+    assert.equal(access.snapshot(), entries);
+    assert.deepEqual(await access.mutateQueuedMessageAttachments({ mode: 'cascade' }), { updatedEntries: 0, mode: 'cascade' });
+});
+
+test('主进程从核心事件流得知话题忙不忙', async t => {
+    let push;
+    const frames = { async *[Symbol.asyncIterator]() {
+        for (;;) {
+            const frame = await new Promise(resolve => { push = resolve; });
+            if (!frame) return;
+            yield frame;
+        }
+    } };
+    const host = createChatCoreHost({
+        ipcMain: { handle() {} },
+        getService: () => ({ client: { chatHostFrames: () => frames, chat: async () => ({ ok: true }) } }),
+        getWindow: () => null,
+        logger: { warn() {}, error() {} },
+    });
+    t.after(() => { host.stop(); push?.(null); });
+    const seen = [];
+    host.onFrame(frame => seen.push(frame));
+    const send = async frame => {
+        for (let i = 0; i < 100 && !push; i++) await new Promise(resolve => setImmediate(resolve));
+        const deliver = push; push = null;
+        deliver(frame);
+        for (let i = 0; i < 100 && seen.at(-1) !== frame; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const topic = { ownerType: 'agent', ownerId: 'Nova', topicId: 'topic_1' };
+    assert.equal(host.isBusy(single), false);
+    assert.equal(host.hasActiveWork(), false);
+    await send({ reset: true, activity: [{ id: 'r1', topic, phase: 'streaming' }] });
+    assert.equal(host.isBusy(single), true);
+    assert.equal(host.isBusy({ itemId: 'nova', topicId: 'TOPIC_1' }), true, '话题的身份不分大小写');
+    assert.equal(host.isBusy({ ...single, topicId: 'topic_2' }), false);
+    assert.equal(host.hasActiveWork(), true);
+    // 回复结束，但还有停着等用户处理的排队：话题仍算忙，退出不必拦
+    await send({ activity: [], queues: [{ topic, queue: [{ id: 'e1', preview: 'x' }], returned: [], paused: '失败' }] });
+    assert.equal(host.isBusy(single), true);
+    assert.equal(host.hasActiveWork(), false);
+    await send({ queues: [{ topic, queue: [], returned: [{ id: 'e2' }], paused: null }] });
+    assert.equal(host.isBusy(single), true);
+    await send({ queues: [{ topic, queue: [], returned: [], paused: null }] });
+    assert.equal(host.isBusy(single), false);
+    await send({ activity: [{ id: 'r2', topic, phase: 'waiting' }] });
+    await send({ reset: true });
+    assert.equal(host.isBusy(single), false, '重连后的第一帧重新给出全部状态');
+});

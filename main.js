@@ -368,6 +368,7 @@ let chatDataService = null; // Optional VCP-CDS shadow service.
 let topicArchiveStartup = Promise.resolve();
 let historyMutationQueue = null;
 let topicAdmissionHost = null;
+let topicSubmission = null;
 let chatCoreHost = null;
 let topicConversationResolver = null;
 let pluginAgentOperationService = null;
@@ -1406,20 +1407,32 @@ if (!gotTheLock) {
             groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             userDataDir: USER_DATA_DIR,
         });
+        chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
+            ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
+        });
+        // 单聊话题的投递一律交给聊天核心；旧排队服务只剩群聊。
+        const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicAdmissionHost = await createTopicMessageAdmissionHost({
             appDataRoot: APP_DATA_ROOT_IN_PROJECT,
             historyQueue: historyMutationQueue,
             validate: scope => topicConversationResolver.validate(scope),
             getMainWindow: () => mainWindow,
             advanceGroup: request => groupChatHandlers.advanceTopicAdmission(request),
+            submitAgent: request => topicSubmission.submit(request),
             ipcMain,
         });
-        chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
-            ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
+        topicSubmission = createTopicSubmission({
+            groupAdmission: topicAdmissionHost.service, getChatCore: () => chatCoreHost,
         });
+        // 【待接通：聊天核心接收旧排队】旧版本留在 TopicMessageQueue/pending.json 里的单聊排队原样保留在日志里，
+        // 核心提供导入命令后在这里交给它，成功的再用 forgetLegacyAgentEntries 从日志去掉（见交接报告）。
+        const legacyAgentEntries = topicAdmissionHost.service.legacyAgentEntries();
+        if (legacyAgentEntries.length) {
+            console.warn(`[Admission] ${legacyAgentEntries.length} 条旧版单聊排队等待聊天核心接收，暂留在日志中`);
+        }
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
-            admission: topicAdmissionHost.service,
+            submission: topicSubmission,
             resolver: topicConversationResolver,
             findAgent: (query, options) => pluginAgentOperationService.findAgent(query, options),
             prepareDispatchTopic: request => pluginAgentOperationService.prepareDispatchTopic(request),
@@ -1457,7 +1470,8 @@ if (!gotTheLock) {
         const archiveMayMove = () => archiveSingleInstance && chatDataService?.isAvailable
             && chatDataService.lifecycle.handshake?.topicArchiveV1 === true;
         const archiveHost = createTopicArchiveHost({ agentDir: AGENT_DIR, groupDir: archiveGroupDir,
-            historyQueue: historyMutationQueue, agentConfigManager, admission: topicAdmissionHost.service,
+            historyQueue: historyMutationQueue, agentConfigManager,
+            admission: createTopicIdleGate({ groupAdmission: topicAdmissionHost.service, getChatCore: () => chatCoreHost }),
             runGroupConfigOperation: require('./Groupmodules/groupchat').runGroupConfigOperation,
             withExclusiveSync: (scope, operation) => {
                 if (!archiveMayMove() || isFinalizingQuit || app.isQuitting) throw Object.assign(new Error('归档搬移需要独占桌面实例及兼容的 CDS 协调器'), { code: 'TOPIC_ARCHIVE_COORDINATOR_UNVERIFIED' });
@@ -1867,6 +1881,7 @@ if (!gotTheLock) {
             projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
                 topicAdmissionHost?.service?.hasActiveWork?.()
+                || chatCoreHost?.hasActiveWork?.()
                 || groupChat.hasActiveGroupWork?.()
                 || require('./modules/ipc/gameHandlers').hasActiveGameWork?.()
             ),
@@ -1897,7 +1912,9 @@ if (!gotTheLock) {
             AGENT_DIR,
             GROUP_DIR: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost?.service || null,
+            topicAdmission: topicAdmissionHost
+                ? require('./modules/services/topicSubmission').createQueuedAttachmentAccess({ groupAdmission: topicAdmissionHost.service })
+                : null,
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
@@ -2228,6 +2245,7 @@ if (!gotTheLock) {
             // 读服务器设置；写话题时与其他写入串行、用插件建话题的同一套助手操作
             readSettings: () => appSettingsManager.readSettings(),
             historyQueue: () => historyMutationQueue,
+            submitTopicMessage: () => (topicSubmission ? request => topicSubmission.submit(request) : null),
             agentOps: () => pluginAgentOperationService,
         });
 
