@@ -7,8 +7,6 @@ const path = require('node:path');
 const AgentConfigManager = require('../modules/utils/agentConfigManager');
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue');
 const { createTopicConversationResolver } = require('../modules/services/topicConversationResolver');
-const { createTopicMessageAdmissionStore } = require('../modules/services/topicMessageAdmissionStore');
-const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
 const { PluginAgentOperationService } = require('../modules/services/pluginAgentOperationService');
 const { createTopicSponsorDelivery } = require('../modules/services/topicSponsorDelivery');
 const { createTopicSubmission } = require('../modules/services/topicSubmission');
@@ -45,7 +43,6 @@ async function fixture(t) {
     const manager = new AgentConfigManager(agentDir);
     const history = new HistoryMutationQueue({ userDataDir });
     const resolver = createTopicConversationResolver({ agentDir, groupDir, userDataDir });
-    const store = createTopicMessageAdmissionStore(path.join(root, 'queue.json'));
     const scopes = [
         { itemType: 'agent', itemId: 'sender', topicId: 'topic_single' },
         { itemType: 'group', itemId: 'team', topicId: 'topic_group' },
@@ -57,20 +54,10 @@ async function fixture(t) {
     });
     await fs.outputJson(path.join(groupDir, 'team', 'config.json'), { topics: [{ id: scopes[1].topicId }] });
     for (const scope of scopes) await history.replace(scope, []);
-    const advances = [];
     const core = fakeChatCore(history);
-    let admission;
     async function start({ beforeSubmit } = {}) {
-        admission = new TopicMessageAdmission({
-            store, validate: resolver.validate,
-            commit: (scope, message) => history.mutate(scope, messages =>
-                messages.some(item => item.id === message.id) ? messages : [...messages, message],
-            { requireExisting: true }),
-            advance: async request => { advances.push(request); },
-        });
-        await admission.initialize();
         let service;
-        const submission = createTopicSubmission({ groupAdmission: admission, getChatCore: () => core });
+        const submission = createTopicSubmission({ getChatCore: () => core });
         const delivery = createTopicSponsorDelivery({
             submission: {
                 submit: async request => {
@@ -89,11 +76,10 @@ async function fixture(t) {
         return service;
     }
     t.after(async () => {
-        await admission?.dispose();
         await history.dispose();
         await fs.remove(root);
     });
-    return { manager, history, store, start, advances, core, get admission() { return admission; } };
+    return { manager, history, start, core };
 }
 
 const createArgs = source => ({
@@ -115,12 +101,11 @@ for (const source of ['topic_single', 'topic_group']) {
         assert.equal(duplicate.message_id, first.message_id);
         assert.equal(first.target_id, 'cat');
         await assert.rejects(service.processTopicCommand({ ...args, message: '不同任务' }, execution), /不同的任务/);
-        // 新话题是单聊：首条留言交给聊天核心，只请求一次回复；旧排队服务不经手。
+        // 新话题是单聊：首条留言交给聊天核心，只请求一次回复。
         assert.equal(f.core.replies.length, 1);
         const [{ scope, prompt }] = f.core.replies;
         assert.equal(scope.topicId, first.topic_id);
         assert.match(prompt, /独立任务/);
-        assert.equal(f.admission.snapshot(scope).length, 0);
         const config = await f.manager.readAgentConfig('cat');
         assert.equal(config.current_topic_id, 'topic_cat_current');
         assert.equal(config.topics.length, 2);
@@ -135,14 +120,12 @@ for (const source of ['topic_single', 'topic_group']) {
         }, { requestId: 'reply' });
         assert.equal(back.topic_id, source);
         assert.equal(back.target_type, source === 'topic_group' ? 'group' : 'agent');
-        // 回信不论目标是群聊还是单聊都交给核心，旧排队服务不经手。
+        // 回信不论目标是群聊还是单聊都交给核心。
         assert.deepEqual(f.core.submits.at(-1).scope, source === 'topic_group'
             ? { itemType: 'group', itemId: 'team', topicId: source } : { itemType: 'agent', itemId: 'sender', topicId: source });
-        assert.equal(f.advances.length, 0);
         assert.equal((await f.history.read(back.target_type === 'group'
             ? { itemType: 'group', itemId: 'team', topicId: source } : { itemType: 'agent', itemId: 'sender', topicId: source })).length, 1);
 
-        await f.admission.dispose();
         const restarted = await f.start();
         const replay = await restarted.processTopicCommand(args, execution);
         assert.equal(replay.replayed, true);
@@ -185,7 +168,7 @@ test('无效来源、混合目的和歧义简称都不建题', async t => {
         { requestId: 'missing' }), /未找到话题/);
     assert.equal((await f.manager.readAgentConfig('cat')).topics.length, 1);
     assert.equal((await f.manager.readAgentConfig('cat2')).topics.length, 0);
-    assert.equal(f.admission.snapshot().length, 0);
+    assert.equal(f.core.submits.length, 0);
 });
 
 test('explicit flowlock dispatch records an idle-only request tied to the task message', async t => {

@@ -332,6 +332,8 @@ pub fn roster(app_data: &Path, agents_dir: &Path, group_id: &str) -> io::Result<
 
 ## 4. 移完后可删的 JS
 
+**已执行（J4）。** 与下表不同的几处：`Groupmodules/streamWatchdog.js` 没有整个删，留下等待工具审批的四个函数（`gameHandlers.js` 的 `sendGameRequest` 仍用 `isWaitingForToolApproval`）；`topicMessageAdmission.js`、`topicGenerationLease.js` 一并删除，`topicMessageAdmissionHost.js` 只剩 `persist-assistant` 与一份空排队；`tests/group-request.test.js` 原先与旧路径逐字段对照，旧路径删除后改为与对照通过时冻结的结果比较（`tests/fixtures/group-request-golden.json`）。
+
 | 文件 | 删除 | 行数 |
 |---|---|---|
 | `Groupmodules/groupchat.js`（3,197） | `:93-203` 队列上下文、流上下文、终稿拼装、远端中断；`:394-422`；`:434-482`；`:970-1926` 发言；`:1929-2676` 邀请；`:2933-3163` 重做、停止、JEV 包装、活跃判断。配置、话题、头像、标题、`getGroupSessionWatcher` 与 `:205-322` 的请求体工具留下 | ≈ 2,120（其中约 240 行请求组装并入新的 `groupRequest.js`） |

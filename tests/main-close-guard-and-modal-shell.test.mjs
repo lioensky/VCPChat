@@ -11,7 +11,6 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 
 const modalShell = require('../modules/shared/modal-shell.js');
 const closeConfirmModal = require('../modules/shared/close-confirm-modal.js');
-const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission.js');
 const { createContextCompactionService } = await import('../modules/chat/contextCompactionService.js');
 
 test('VCPModalShell：acquireOverlay 正常申请/释放、提前关闭迟到 resolve 不泄漏、reject 不阻断与无 topTabManager 兼容', async () => {
@@ -187,59 +186,6 @@ test('VCPCloseConfirmModal：支持最小化到托盘、仍要退出、取消返
     assert.equal(await pCancel, null);
 });
 
-test('TopicMessageAdmission.hasActiveWork()：精确区分活跃租约/排队与历史暂停项（recovered/failed/uncertain）', async () => {
-    const scopeA = { itemType: 'agent', itemId: 'agent_a', topicId: 'topic_1' };
-    const scopeB = { itemType: 'agent', itemId: 'agent_b', topicId: 'topic_2' };
-    let stored = { entries: [], standaloneLeases: [], dispatchReceipts: [] };
-
-    const admission = new TopicMessageAdmission({
-        validate: async () => true,
-        commit: async () => {},
-        advance: async () => {},
-        store: {
-            loadState: async () => structuredClone(stored),
-            load: async () => structuredClone(stored.entries),
-            save: async (entries, standaloneLeases = [], dispatchReceipts = []) => {
-                stored = structuredClone({ entries, standaloneLeases, dispatchReceipts });
-            },
-        },
-        logger: { warn() {}, error() {} },
-    });
-
-    assert.equal(admission.hasActiveWork(), false, '未初始化时返回 false');
-    await admission.initialize();
-    assert.equal(admission.hasActiveWork(), false, '空闲时返回 false');
-
-    // 1. 独立租约（单聊流式/非流式重生成/续写/心流与群聊均持有此租约）
-    const acq = await admission.acquire(scopeA, 'lease-1');
-    assert.equal(acq.success, true);
-    assert.equal(admission.hasActiveWork(), true, '持有租约期间为活跃');
-    const rel = await admission.release(scopeA, 'lease-1', { saved: true });
-    assert.equal(rel.success, true);
-    assert.equal(admission.hasActiveWork(), false, '释放租约后归零');
-
-    // 2. 静态暂停项（recovered / failed / uncertain）及同话题下被阻塞的 queued 绝不能误报活跃
-    admission.entries = [
-        { entryId: 'e1', scope: scopeA, state: 'recovered', message: { id: 'm1', role: 'user', content: 'old' } },
-        { entryId: 'e2', scope: scopeA, state: 'queued', message: { id: 'm2', role: 'user', content: 'blocked' } },
-    ];
-    assert.equal(admission.hasActiveWork(), false, '暂停态话题的历史条目不误报活跃');
-
-    // 3. 另一正常话题上的 queued 或 advancing 条目应报告活跃
-    admission.entries.push({
-        entryId: 'e3', scope: scopeB, state: 'queued', message: { id: 'm3', role: 'user', content: 'fresh' },
-    });
-    assert.equal(admission.hasActiveWork(), true, '正常话题的在途排队消息应报告活跃');
-
-    admission.entries = [
-        { entryId: 'e4', scope: scopeB, state: 'advancing', message: { id: 'm4', role: 'user', content: 'go' } },
-    ];
-    assert.equal(admission.hasActiveWork(), true, '推进中的条目应报告活跃');
-
-    await admission.dispose();
-    assert.equal(admission.hasActiveWork(), false, 'dispose 后返回 false');
-});
-
 test('contextCompactionService.hasAnyBusy()：跨话题感知后台压缩活跃态', async () => {
     let resolveRequest;
     const service = createContextCompactionService({
@@ -401,11 +347,7 @@ test('loading modal-shell twice reuses one stack; Escape follows visual priority
     }
 });
 
-test('groupchat.hasActiveGroupWork() 与 sidePaneController.hasActiveChatWork() 精确导出且默认空闲为 false', async () => {
-    const groupChat = require('../Groupmodules/groupchat.js');
-    assert.equal(typeof groupChat.hasActiveGroupWork, 'function');
-    assert.equal(groupChat.hasActiveGroupWork(), false);
-
+test('sidePaneController.hasActiveChatWork() 精确导出且默认空闲为 false', async () => {
     const { createSidePaneController } = await import('../modules/ui-system/side-pane/side-pane-controller.js');
     const dom = new JSDOM(`<!doctype html><html><body>
         <div id="root"><div id="tabs"></div><div id="content"></div></div>
@@ -493,116 +435,6 @@ test('VCPModalShell 深水维稳：双层叠加 LIFO Escape、框内拖拽选字
     assert.equal(await pBottom, null);
     assert.equal(doc.querySelector('.vcp-att-edit-overlay'), null);
     assert.equal(doc.activeElement?.id, 'baseBtn');
-});
-
-test('JEV 仲裁阶段全真链路：无任何流式气泡输出的 arbitrating 悬停期精准报忙，收敛后归零', async () => {
-    const os = require('node:os');
-    const fs = require('fs-extra');
-    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-jev-guard-'));
-    const groupChatPath = require.resolve('../Groupmodules/groupchat.js');
-    delete require.cache[groupChatPath];
-    const groupChat = require('../Groupmodules/groupchat.js');
-    const { createNonStreamingEventConsumer } = await import('../modules/renderer/nonStreamingEventConsumer.js');
-
-    try {
-        const agentGroupsDir = path.join(tmpRoot, 'AgentGroups');
-        const agentDir = path.join(tmpRoot, 'Agents');
-        const userDataDir = path.join(tmpRoot, 'UserData');
-        const groupId = 'group_jev_1';
-        const topicId = 'topic_jev_1';
-        await fs.ensureDir(path.join(agentGroupsDir, groupId));
-        await fs.ensureDir(path.join(agentDir, 'agent_a'));
-        await fs.ensureDir(path.join(userDataDir, groupId, 'topics', topicId));
-        await fs.writeJson(path.join(agentDir, 'agent_a', 'config.json'), {
-            id: 'agent_a', name: 'Agent A', model: 'test-model',
-        });
-        await fs.writeJson(path.join(agentGroupsDir, groupId, 'config.json'), {
-            id: groupId,
-            name: 'JEV测试群',
-            mode: 'jev',
-            members: ['agent_a'],
-            topics: [{ id: topicId, name: '主话题' }],
-        });
-        await fs.writeJson(path.join(userDataDir, groupId, 'topics', topicId, 'history.json'), [
-            { id: 'u1', role: 'user', name: 'User', content: '大家好', timestamp: Date.now() },
-        ]);
-
-        let enterArbitrating;
-        const arbitratingEntered = new Promise(resolve => { enterArbitrating = resolve; });
-        let releaseArbitration;
-        const arbitrationGate = new Promise(resolve => { releaseArbitration = resolve; });
-
-        const conversationContext = require('../modules/services/conversationContext.js');
-        conversationContext.initialize({
-            load: async (owner) => fs.readJson(path.join(agentGroupsDir, owner.id, 'config.json')),
-            workspace: () => ({ workspaces: [], activeWorkspaceId: null }),
-            rules: async () => ({ rules: [] }),
-            update: async () => ({}),
-        });
-        groupChat.initializePaths({
-            AGENT_GROUPS_DIR: agentGroupsDir,
-            AGENT_DIR: agentDir,
-            USER_DATA_DIR: userDataDir,
-            APP_DATA_ROOT_IN_PROJECT: tmpRoot,
-        });
-        groupChat.initializeRuntimeServices({
-            jevService: {
-                async decide() {
-                    enterArbitrating();
-                    await arbitrationGate;
-                    return {
-                        answers: {
-                            speaker_routing: {
-                                choice: 'end_conversation',
-                                probabilities: { end_conversation: 0.96 },
-                                confidence: 0.96,
-                            },
-                            continue_discussion: { noul: 0.05 },
-                        },
-                    };
-                },
-            },
-            getAgentConfigById: async (id) => fs.readJson(path.join(agentDir, id, 'config.json')),
-        });
-
-        // 同步验证渲染端 activeGroupQueueScopes 消费者在 JEV 仲裁期同样感知活跃
-        const rendererActiveScopes = new Set();
-        const consumer = createNonStreamingEventConsumer({
-            renderTarget: { root: {}, removeMessage: async () => {} },
-            messageRenderer: { renderFullMessageProjection: async () => {} },
-            viewAuthority: { isCurrent: () => false },
-            onGroupQueueStateChange: ({ groupId: g, topicId: t, active }) => {
-                const k = `${g}::${t}`;
-                if (active) rendererActiveScopes.add(k);
-                else rendererActiveScopes.delete(k);
-            },
-        });
-
-        assert.equal(groupChat.hasActiveGroupWork(), false);
-        const msgPromise = groupChat.handleGroupChatMessage(
-            groupId,
-            topicId,
-            { id: 'u2', name: 'User', content: { text: '测试仲裁' }, originalUserText: '测试仲裁', attachments: [] },
-            (evt) => { void consumer.consume(evt); },
-            async (id) => fs.readJson(path.join(agentDir, id, 'config.json'))
-        );
-
-        await arbitratingEntered;
-        assert.equal(groupChat.getJevGroupChatState(groupId, topicId).status, 'arbitrating');
-        assert.equal(groupChat.hasActiveGroupWork(), true, 'JEV 纯仲裁悬停期主进程探针必须为 true');
-        assert.equal(rendererActiveScopes.size > 0, true, 'JEV 纯仲裁悬停期渲染端队列集合同样为 true');
-
-        releaseArbitration();
-        await msgPromise;
-        for (let i = 0; i < 20 && groupChat.hasActiveGroupWork(); i++) {
-            await new Promise(r => setTimeout(r, 10));
-        }
-        assert.equal(groupChat.hasActiveGroupWork(), false, 'JEV 仲裁收敛后立即归零');
-        assert.equal(rendererActiveScopes.size, 0, '渲染端队列状态同步归零');
-    } finally {
-        delete require.cache[groupChatPath];
-        await fs.remove(tmpRoot).catch(() => {});
-    }
 });
 
 test('游戏阶段全真链路：斗地主 GameRuntime(AI推进 vs 等待人类出牌) 与 VTradeOrchestrator(空轮询 vs 席位应答)', async () => {

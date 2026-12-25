@@ -70,10 +70,10 @@
 
 ## 主进程里的投递
 
-- 插件回信与派工、桌宠闲聊、窗口经 `topic-admission:submit` 交来的消息，统一走 `modules/services/topicSubmission.js`：单聊与群聊话题都交给 `submit`（群话题的 `ownerType` 为 `group`，不带 `prompt`）。窗口里的群聊发言在窗口一侧改完之前仍进群聊排队（`topicMessageAdmission.js`，已不含单聊的占用、接续与派工回执）。
+- 插件回信与派工、桌宠闲聊、窗口经 `topic-admission:submit` 交来的消息，统一走 `modules/services/topicSubmission.js`：单聊与群聊话题都交给 `submit`（群话题的 `ownerType` 为 `group`，不带 `prompt`）。窗口里的群聊发言、邀请、JEV 发起与继续、重做、两种停止也都是 `chatCoreCommand`。旧的入场服务（`topicMessageAdmission.js`、`topicAdmissionGroup.js`、`topicGenerationLease.js`）已删除；`topicMessageAdmissionHost.js` 只剩一个历史写入口 `topic-admission:persist-assistant`（窗口自己发请求的续写、侧聊在用），和一份给 `chatStreamLane` 看的空排队。
 - 群话题的 `prepare` 由主进程的 `modules/services/chatCoreGroup.js` 答复，不转给窗口：`kind:"reply"` 组装成员的请求体，`kind:"plan"` 请 JEV 裁决；它同时照事件流做调用轨迹与一轮结束后的自动命名。
 - 派工的幂等凭据是话题配置里的 `taskDispatch` 与固定的首条消息标识；核心按标识去重，重发不重复写入、不重复回复。
-- 派工另带回执（`receipt`），首条留言由核心认出重发。归档、搬移前向核心 `hold`，做完 `release`。旧版 `TopicMessageQueue/pending.json` 里的单聊排队在启动时经 `import` 交给核心（`modules/services/legacyQueueImport.js`），交成的才从日志去掉。
+- 派工另带回执（`receipt`），首条留言由核心认出重发。归档、搬移前向核心 `hold`，做完 `release`。旧版 `TopicMessageQueue/pending.json` 里的单聊与群聊排队在启动时经 `import` 交给核心（`modules/services/legacyQueueImport.js`），交成的才从日志去掉。
 - 尚未接通、代码里标有“待接通”的一处：排队消息的附件读取与改写（核心一侧已具备，见“其他写入口”）。
 
 ## 视图（窗口直连，只读令牌）
@@ -153,6 +153,7 @@
 ## 进度
 
 已实现：单聊话题的全部上述规则，包括其他写入口的命令。JS 一侧对单聊主话题历史的改动（编辑、删除、分支、压缩提交、附件、工具卡片、插件）都在主进程的 `HistoryMutationQueue` 汇合，由 `coreHistoryWriter` 化成 `history` 命令：读文件时记下版本，写时带 `expect`；能按标识表达的用 `upsert` / `remove`，否则整体替换。排队中、待退回消息的附件改动走 `waiting` 加 `upsert`。
-群聊的状态机在核心里已实现（见“群聊”）；主进程与窗口一侧接通之前，群聊仍走旧的 JS 路径。
-仍由 JS 写文件：群聊、侧聊（`sidechat_` 开头的子话题）、新建话题的第一份空历史。
+群聊已全部走核心：窗口只发意图、照视图显示（成员的回复按 turn 的 `speaker` 起气泡，发送按钮与邀请栏读 `queues.round`），旧的群聊发言、邀请、JEV 编排与选人代码已删除。群话题历史的改动与单聊一样经 `coreHistoryWriter`；归档、搬移前同样向核心 `hold`。游戏模式的群不经核心发言，仍由 `gameHandlers.js` 自己发请求。
+退出前的确认：有回复在流（`chatCoreHost.hasActiveWork`）或有进行中的一轮群聊（`chatCoreGroup.hasActiveRound`，停着等用户处理的不算）。
+仍由 JS 写文件：侧聊（`sidechat_` 开头的子话题）、新建话题的第一份空历史、游戏的公开事件（经 `HistoryMutationQueue`，化成 `history` 命令）。
 未实现：侧聊。语音聊天与划词助手已走核心（见 `VChat-Core-Others.md` 1.2、1.3）。

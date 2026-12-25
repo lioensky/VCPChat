@@ -183,6 +183,7 @@ function createChatCoreGroup({
                 rounds.set(key, {
                     topic: item.topic, id: item.round.id, mode: item.round.mode,
                     quiet: (same && before.quiet) || item.round.closing === true,
+                    paused: Boolean(item.paused),
                 });
                 // 等裁决期间有消息入场，核心作废了这次裁决：不再等裁判。
                 if (item.round.deciding === false) cancel((_id, job) => job.kind === 'plan' && job.key === key);
@@ -207,6 +208,8 @@ function createChatCoreGroup({
         accept,
         /** 正在组装或裁决的请求标识，供测试与排查。 */
         building: () => [...building.keys()],
+        /** 有没有还在进行的一轮：两位成员之间、等裁决时没有回复在流，退出前同样要问。停着等用户处理的不算。 */
+        hasActiveRound: () => [...rounds.values()].some(state => !state.paused),
         stop() {
             unsubscribe?.();
             cancel(() => true);

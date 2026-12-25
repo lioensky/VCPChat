@@ -710,8 +710,7 @@ test('性能与目录治理: B-Tree 增量倒排缓存毫秒级命中 + 临时�
 test('酒吧点炒饭全套竞态与正交验证: 多代际目录中文名 + Admission在途合流 + 连续3次Ctrl+S + 双胞胎槽位 + 删楼后保存正交落盘', async () => {
     const env = await createTempEnv();
     const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue.js');
-    const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission.js');
-    const { createTopicMessageAdmissionStore } = require('../modules/services/topicMessageAdmissionStore.js');
+    const { createCoreHistoryWriter, createQueuedMessageSource } = require('../modules/services/coreHistoryWriter.js');
 
     const agentDir = path.join(env.appDataDir, 'Agents');
     const groupDir = path.join(env.appDataDir, 'AgentGroups');
@@ -738,15 +737,20 @@ test('酒吧点炒饭全套竞态与正交验证: 多代际目录中文名 + Adm
             });
         },
     });
-    const admission = new TopicMessageAdmission({
-        validate: async () => true,
-        store: createTopicMessageAdmissionStore(path.join(env.appDataDir, 'TopicMessageQueue', 'pending.json')),
-        commit: async (scope, message) => {
-            await queue.mutate(scope, history => [...history, message]);
+    // 排队中的消息在聊天核心里：这里是它的 waiting 与按标识 upsert 两条命令。
+    const held = [];
+    const admission = createQueuedMessageSource({ core: createCoreHistoryWriter({
+        command: async (name, body) => {
+            if (name === 'waiting') {
+                return { success: true, waiting: held.filter(entry => !body?.topic || entry.topic.topicId === body.topic.topicId) };
+            }
+            for (const message of body.upsert || []) {
+                const entry = held.find(item => item.message.id === message.id);
+                if (entry) entry.message = message;
+            }
+            return { success: true, revision: 'r' };
         },
-        advance: async () => {},
-    });
-    await admission.initialize();
+    }) });
 
     const committedEvents = [];
     const manager = new AttachmentEditSessionManager({
@@ -794,16 +798,14 @@ test('酒吧点炒饭全套竞态与正交验证: 多代际目录中文名 + Adm
         assert.ok(qInit.references.some(r => r.ownerName === '哈基米研发大群' && r.topicTitle === '群聊话题贝塔'));
 
         // 2. 模拟极限连发：向 Admission 提交尚未落盘的第 2 条（先占住租约让它暂时排队在 pending 中）
-        await admission.acquire(agentScope, 'lease_busy_1');
-        await admission.submit({
-            scope: agentScope,
+        held.push({
+            topic: { ownerType: 'agent', ownerId: agentScope.itemId, topicId: agentScope.topicId }, id: 'e_fast', state: 'queued',
             message: {
                 id: 'm_queued_fast',
                 role: 'user',
                 content: 'fast send',
                 attachments: [{ ...storedA, src: storedA.internalPath, _clientEditUid: 'uid_fast_99', _fileManagerData: storedA }],
             },
-            triggerPolicy: 'reply',
         });
         const qBurst = await manager.queryReferencesAndState({ attachment: twinAtt0, currentScope: agentScope });
         // 3 条已落盘 + 1 条正在 Admission 排队中 = 立即精准看到 4 处！
@@ -868,9 +870,8 @@ test('酒吧点炒饭全套竞态与正交验证: 多代际目录中文名 + Adm
         }
         assert.equal(committedEvents.at(-1).persistedInMain, true);
         assert.equal(committedEvents.at(-1).reboundCount, 1);
-        const queuedSnap = admission.snapshot(agentScope).find(e => e.message.id === 'm_queued_fast');
+        const queuedSnap = (await admission.snapshot()).find(e => e.message.id === 'm_queued_fast');
         assert.equal(queuedSnap.message.attachments[0].extractedText, 'queued-edited-in-flight');
-        await admission.release(agentScope, 'lease_busy_1', { saved: true });
 
         // 5. 正交校验：删掉目标楼层后，再在外部编辑器按 Ctrl+S 保存
         await queue.mutate(agentScope, hist => hist.filter(m => m.id !== 'm_twin'));
@@ -891,7 +892,6 @@ test('酒吧点炒饭全套竞态与正交验证: 多代际目录中文名 + Adm
         assert.equal(orphanEv.orphanedTarget, true);
     } finally {
         await manager.disposeAllSessions();
-        await admission.dispose();
         await queue.dispose();
         await env.cleanup();
     }

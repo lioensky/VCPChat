@@ -1,7 +1,7 @@
 const sameScope = (a, b) => a && b && a.itemType === b.itemType
     && a.itemId === b.itemId && a.topicId === b.topicId;
 
-/** Presentation only. The main-process admission service owns all mutations. */
+/** 暂挂消息的显示。排队在聊天核心里（单聊与群聊），这里只画它报来的行，撤回与继续都是发给核心的命令。 */
 export function createTopicAdmissionQueueView({ parent, before = null, api, getScope, notify }) {
     const doc = parent.ownerDocument;
     const root = doc.createElement('section');
@@ -20,13 +20,10 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
 .topic-admission-action:disabled{opacity:.45;cursor:wait}`;
     root.append(style);
     parent.insertBefore(root, before);
-    let entries = [];
-    const coreEntries = new Map(); // 聊天核心管的话题：话题 -> 排队
+    const coreEntries = new Map(); // 话题 -> 排队
     let disposed = false;
-    let revision = 0;
     const pending = new Set();
-    const labels = { queued: '等待入场', recovered: '等待恢复', failed: '已暂停',
-        advancing: '已入场 · 推进中', uncertain: '保存待核实 · 保留占用' };
+    const labels = { queued: '等待入场', failed: '已暂停' };
 
     const act = async (entry, resume) => {
         if (disposed || pending.has(entry.entryId)) return;
@@ -34,15 +31,11 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
         render();
         try {
             const topic = entry.topic || { ownerType: 'agent', ownerId: entry.scope.itemId, topicId: entry.scope.topicId };
-            const result = entry.core
-                ? await api.chatCoreCommand(resume ? 'resume' : 'withdraw', resume ? { topic } : { topic, id: entry.entryId })
-                : resume === 'reconcile'
-                ? await api.topicAdmissionReconcile(entry.scope, entry.entryId)
-                : resume
-                    ? await api.topicAdmissionResume(entry.scope)
-                    : await api.topicAdmissionWithdraw(entry.scope, entry.entryId);
+            // 停着的一轮群聊不是一条排队：“×”是结束这一轮
+            const result = resume ? await api.chatCoreCommand('resume', { topic })
+                : entry.round ? await api.chatCoreCommand('stop', { topic })
+                    : await api.chatCoreCommand('withdraw', { topic, id: entry.entryId });
             if (!result?.success) throw new Error(result?.error || result?.code || '操作失败');
-            if (!entry.core) await refresh();
         } catch (error) {
             notify?.(error.message || String(error), 'warning');
         } finally {
@@ -53,9 +46,7 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
     function render() {
         if (disposed) return;
         for (const child of [...root.children]) if (child !== style) child.remove();
-        const visible = [...entries, ...[...coreEntries.values()].flat()].filter(entry => sameScope(entry.scope, getScope())
-            && (['recovered', 'failed', 'uncertain'].includes(entry.state)
-                || (entry.state === 'queued' && !entry.committed && entry.deferred !== false)));
+        const visible = [...coreEntries.values()].flat().filter(entry => sameScope(entry.scope, getScope()));
         root.hidden = !visible.length;
         for (const entry of visible) {
             const row = doc.createElement('div');
@@ -78,17 +69,7 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
             status.textContent = labels[entry.state] || entry.state;
             status.title = entry.error || status.textContent;
             row.append(label, status);
-            if (entry.state === 'uncertain' && typeof api.topicAdmissionReconcile === 'function') {
-                const verify = doc.createElement('button');
-                verify.type = 'button';
-                verify.className = 'topic-admission-action';
-                verify.textContent = '核对终稿';
-                verify.title = '仅核对已保存终稿；不重新生成，不清除活动租约';
-                verify.disabled = pending.has(entry.entryId);
-                verify.addEventListener('click', () => { void act(entry, 'reconcile'); });
-                row.append(verify);
-            }
-            if (['recovered', 'failed'].includes(entry.state)) {
+            if (entry.state === 'failed') {
                 const resume = doc.createElement('button');
                 resume.type = 'button';
                 resume.className = 'topic-admission-action';
@@ -97,40 +78,21 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
                 resume.addEventListener('click', () => { void act(entry, true); });
                 row.append(resume);
             }
-            const paused = entry.committed && ['recovered', 'failed'].includes(entry.state);
-            if (paused || (!entry.committed && !entry.commitStarted)) {
-                const hint = paused ? '不再推进（消息保留在聊天记录里）' : '撤回暂挂消息';
-                const cancel = doc.createElement('button');
-                cancel.type = 'button';
-                cancel.className = 'topic-admission-action';
-                cancel.textContent = '×';
-                cancel.setAttribute('aria-label', hint);
-                cancel.title = hint;
-                cancel.disabled = pending.has(entry.entryId);
-                cancel.addEventListener('click', () => { void act(entry, false); });
-                row.append(cancel);
-            }
+            const cancel = doc.createElement('button');
+            cancel.type = 'button';
+            cancel.className = 'topic-admission-action';
+            cancel.textContent = '×';
+            cancel.setAttribute('aria-label', entry.round ? '结束这一轮发言' : '撤回暂挂消息');
+            cancel.title = entry.round ? '结束这一轮发言' : '撤回暂挂消息';
+            cancel.disabled = pending.has(entry.entryId);
+            cancel.addEventListener('click', () => { void act(entry, false); });
+            row.append(cancel);
             root.append(row);
         }
     }
-    async function refresh() {
-        const generation = ++revision;
-        const result = await api.topicAdmissionList();
-        if (disposed || generation !== revision) return;
-        if (!result?.success) throw new Error(result?.error || '无法读取暂挂队列');
-        entries = result.entries;
-        render();
-    }
-    const unsubscribe = api.onTopicAdmissionChanged(next => {
-        if (disposed) return;
-        ++revision;
-        entries = next;
-        render();
-    });
     return {
-        refresh,
         setCore(scope, list) {
-            const key = `${scope.itemId}/${scope.topicId}`;
+            const key = `${scope.itemType}/${scope.itemId}/${scope.topicId}`;
             if (list.length) coreEntries.set(key, list);
             else coreEntries.delete(key);
             render();
@@ -138,8 +100,6 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
         selectionChanged: render,
         dispose() {
             disposed = true;
-            ++revision;
-            unsubscribe?.();
             root.remove();
         },
     };

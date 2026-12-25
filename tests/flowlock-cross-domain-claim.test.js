@@ -246,55 +246,6 @@ test('单聊跨伙伴派发、话题列表刷新与目标伙伴忙碌礼让守�
     assert.equal(repeatResult.alreadyLocked, true);
 });
 
-test('群聊非流式 full_response 消费器自动桥接 Flowlock 完结钩子', async () => {
-    const { createNonStreamingEventConsumer } = await import('../modules/renderer/nonStreamingEventConsumer.js');
-    const finalizedEvents = [];
-    const projectedCalls = [];
-
-    const prevWindow = globalThis.window;
-    globalThis.window = {
-        flowlockManager: {
-            handleFinalizedMessage: async event => {
-                finalizedEvents.push(event);
-            },
-        },
-    };
-
-    try {
-        const consumer = createNonStreamingEventConsumer({
-            renderTarget: { root: {}, removeMessage: async () => {} },
-            messageRenderer: {
-                renderFullMessageProjection: async (...args) => {
-                    projectedCalls.push(args);
-                },
-            },
-            viewAuthority: { isCurrent: () => true },
-        });
-
-        const handled = await consumer.consume({
-            type: 'full_response',
-            messageId: 'msg_nonstream_group_1',
-            fullResponse: '非流式群聊成员已完成派单',
-            context: {
-                groupId: 'group_1',
-                topicId: 'topic_g1',
-                agentId: 'agent_amy',
-                agentName: '艾米',
-                isGroupMessage: true,
-            },
-        });
-
-        assert.equal(handled, true);
-        assert.equal(projectedCalls.length, 1);
-        assert.equal(finalizedEvents.length, 1);
-        assert.equal(finalizedEvents[0].messageId, 'msg_nonstream_group_1');
-        assert.equal(finalizedEvents[0].content, '非流式群聊成员已完成派单');
-        assert.equal(finalizedEvents[0].context.isGroupMessage, true);
-    } finally {
-        globalThis.window = prevWindow;
-    }
-});
-
 test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新并归档旧残留为 superseded，且支持按 topicId 精准认领', async () => {
     const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'vcp-flowlock-claim-'));
     const agentDir = path.join(tmpRoot, 'Agents');

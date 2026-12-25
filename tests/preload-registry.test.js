@@ -32,22 +32,15 @@ test('除本地 API 外，每个条目都声明了 IPC 通道', () => {
     }
 });
 
-test('群聊队列中断与 JEV 群聊 API 对 chat 角色可见，且主进程已注册', () => {
-    const handlers = fs.readFileSync(path.join(root, 'modules/ipc/groupChatHandlers.js'), 'utf8');
+test('群聊的发言、邀请、重做、停止与 JEV 不再有各自的通道，一律走聊天核心命令', () => {
     const chat = visibleTo('chat');
-    const contracts = [
-        ['interrupt-group-chat-queue', 'interruptGroupChatQueue'],
-        ['start-jev-group-chat', 'startJevGroupChat'],
-        ['continue-jev-group-chat', 'continueJevGroupChat'],
-        ['enqueue-jev-group-agent', 'enqueueJevGroupAgent'],
-        ['get-jev-group-chat-state', 'getJevGroupChatState'],
-    ];
-    for (const [channel, name] of contracts) {
-        assert.ok(chat.has(name), `chat 角色缺少 ${name}`);
-        assert.equal(byName.get(name).channel, channel);
-        assert.equal(byName.get(name).domain, 'groupChat');
-        assert.ok(handlers.includes(`ipcMain.handle('${channel}'`), `主进程缺少 ${channel}`);
+    for (const name of ['sendGroupChatMessage', 'inviteAgentToSpeak', 'redoGroupChatMessage', 'interruptGroupRequest',
+        'interruptGroupChatQueue', 'startJevGroupChat', 'continueJevGroupChat', 'enqueueJevGroupAgent', 'getJevGroupChatState',
+        'topicAdmissionSubmit', 'topicAdmissionWithdraw', 'topicAdmissionResume', 'onTopicAdmissionChanged']) {
+        assert.ok(!byName.has(name), `${name} 应已撤掉`);
     }
+    assert.ok(chat.has('chatCoreCommand'));
+    assert.equal(byName.get('chatCoreCommand').channel, 'chat-core:command');
 });
 
 test('主聊天语音 API 对 chat 可见，且不存在私自存盘的录音通道', () => {

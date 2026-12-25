@@ -159,6 +159,14 @@ export function createChatCoreClient({
                 state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
                 message: { id: entry.messageId, content: entry.preview || (entry.continuation ? '继续未完成的任务' : '') },
             }));
+            // 群聊的一轮停着而没有排队（成员的请求没组装成、裁决失败、重启后）：原因与“继续”也要有一行可看可点。
+            if (item.paused && !entries.length && item.topic.ownerType === 'group') {
+                entries.push({
+                    entryId: `paused:${item.round?.id || ''}`, core: true, round: true, scope, topic: item.topic,
+                    committed: false, deferred: true, state: 'failed', error: item.paused,
+                    message: { name: '本轮发言', content: item.paused },
+                });
+            }
             queue.set(scope, entries);
             history.reconcile(entries);
             const fresh = item.returned.filter(entry => !restored.has(entry.id));

@@ -46,18 +46,8 @@ module.exports = {
         watcherStart: invoke('watcher:start', (filePath, agentId, topicId, leaseToken = null) => [filePath, agentId, topicId, leaseToken]).roles('chat', 'utility'),
         watcherStop: invoke('watcher:stop', (leaseToken = null) => [leaseToken]).roles('chat', 'utility'),
 
-        // 群聊的消息入场与暂挂队列；单聊由聊天核心负责，窗口里不再有单聊的占用、接续与推进
-        topicAdmissionList: invoke('topic-admission:list', 'scope'),
-        topicAdmissionSubmit: invoke('topic-admission:submit', 'request'),
+        // 【历史写入口，待改经聊天核心】非流式回复、续写的终稿按标识写入单聊历史
         topicAdmissionPersistAssistant: invoke('topic-admission:persist-assistant', 'scope', 'message'),
-        topicAdmissionWithdraw: invoke('topic-admission:withdraw', 'scope', 'entryId'),
-        topicAdmissionListReturned: invoke('topic-admission:list-returned'),
-        topicAdmissionConfirmReturned: invoke('topic-admission:confirm-returned', 'entryIds'),
-        topicAdmissionResume: invoke('topic-admission:resume', 'scope'),
-        topicAdmissionReconcile: invoke('topic-admission:reconcile', 'scope', 'entryId'),
-        onTopicAdmissionChanged: on('topic-admission:changed'),
-        onTopicAdmissionReturned: on('topic-admission:returned'),
-        onTopicAdmissionCommitted: on('topic-admission:committed'),
 
         // 聊天核心：意图交给 Rust，正文由窗口直接订阅视图
         chatCoreCommand: invoke('chat-core:command', 'name', 'body'),

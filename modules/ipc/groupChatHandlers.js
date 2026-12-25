@@ -19,12 +19,6 @@ const { clearTrajectoryOf, clearTrajectoriesOfOwner } = require('../modelTraject
  * @param {function} context.startSelectionListener - Function to start the selection listener.
  */
 let ipcHandlersRegistered = false;
-let admissionGroupAdvance = null;
-
-function advanceTopicAdmission(request) {
-    if (!admissionGroupAdvance) throw new Error('群聊推进运行时尚未初始化，已暂停');
-    return admissionGroupAdvance(request);
-}
 const AVATAR_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
 
 async function findAvatarUrl(agentDir, cacheBust = false) {
@@ -52,9 +46,8 @@ function initialize(mainWindow, context) {
         startSelectionListener,
         fileWatcher,
         historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR, fileWatcher }),
-        jevService = null,
         gameService = null,
-        topicAdmission = null
+        chatCore = null
     } = context;
 
     if (ipcHandlersRegistered) {
@@ -82,11 +75,16 @@ function initialize(mainWindow, context) {
 
     groupChat.initializeRuntimeServices({
         historyMutationQueue,
-        topicAdmission,
-        jevService,
-        getAgentConfigById,
         notifyTopicUpdated: notifyGroupTopicUpdated
     });
+
+    // 话题即将被删除：聊天核心里它的回复、这一轮余下的发言、排队与待退回的消息一并作废。核心没启动时没有可丢的。
+    const discardCoreTopic = async (groupId, topicId) => {
+        const discarded = await chatCore?.discard({ ownerType: 'group', ownerId: groupId, topicId });
+        if (discarded && !discarded.success && discarded.code !== 'CORE_UNAVAILABLE') {
+            console.warn('[delete-group-topic] 聊天核心未能丢弃该话题的事务:', discarded.error);
+        }
+    };
 
     if (gameService) {
         let modelCache = { fetchedAt: 0, ids: [] };
@@ -159,20 +157,6 @@ function initialize(mainWindow, context) {
         });
     }
 
-    const createStreamSender = () => data => {
-        if (mainWindow && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-            mainWindow.webContents.send('vcp-stream-event', data);
-        }
-    };
-
-    admissionGroupAdvance = require('../services/topicAdmissionGroup').createTopicAdmissionGroup({
-        readHistory: scope => historyMutationQueue.read(scope),
-        reportUncertain: (scope, token, error) => topicAdmission?.reportUncertain(scope, token, error),
-        loadGroupConfig: groupId => groupChat.getAgentGroupConfig(groupId),
-        runGroup: (groupId, topicId, payload, options) => groupChat.handleGroupChatMessage(
-            groupId, topicId, payload, createStreamSender(), getAgentConfigById, options),
-    });
-
     // --- Group Chat IPC Handlers ---
     ipcMain.handle('create-agent-group', async (event, groupName, initialConfig) => {
         return await groupChat.createAgentGroup(groupName, initialConfig);
@@ -191,6 +175,8 @@ function initialize(mainWindow, context) {
     });
 
     ipcMain.handle('delete-agent-group', async (event, groupId) => {
+        const doomed = await groupChat.getAgentGroupConfig(groupId).catch(() => null);
+        for (const topic of doomed?.topics || []) await discardCoreTopic(groupId, topic.id);
         const result = await groupChat.deleteAgentGroup(groupId);
         if (result?.success) await clearTrajectoriesOfOwner({ groupId });
         return result;
@@ -222,6 +208,7 @@ function initialize(mainWindow, context) {
     });
 
     ipcMain.handle('delete-group-topic', async (event, groupId, topicId) => {
+        await discardCoreTopic(groupId, topicId);
         const result = await groupChat.deleteGroupTopic(groupId, topicId);
         if (result?.success) await clearTrajectoryOf({ groupId, topicId });
         return result;
@@ -259,132 +246,9 @@ function initialize(mainWindow, context) {
         }
     });
 
-    ipcMain.handle('send-group-chat-message', async (event, groupId, topicId, userMessage) => {
-        if (event.sender !== mainWindow?.webContents) return { success: false, code: 'FORBIDDEN' };
-        if (!topicAdmission) return { success: false, error: '中央消息入场服务不可用' };
-        try {
-            if (!userMessage?.id || userMessage.role !== 'user'
-                || typeof userMessage.content?.text !== 'string') {
-                throw new TypeError('群聊用户消息参数无效');
-            }
-            const originalText = typeof userMessage.originalUserText === 'string'
-                ? userMessage.originalUserText : userMessage.content.text;
-            return await topicAdmission.submit({
-                scope: { itemType: 'group', itemId: groupId, topicId },
-                message: {
-                    id: userMessage.id, role: 'user', name: userMessage.name,
-                    content: originalText, attachments: userMessage.attachments || [],
-                    timestamp: Date.now(), isGroupMessage: true, groupId, topicId,
-                    _metadata: { groupRequestText: userMessage.content.text },
-                },
-                requestId: userMessage.id,
-                triggerPolicy: 'reply',
-            });
-        } catch (error) {
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('inviteAgentToSpeak', async (event, groupId, topicId, invitedAgentId) => {
-        console.log(`[Main IPC] Received inviteAgentToSpeak for Group: ${groupId}, Topic: ${topicId}, Agent: ${invitedAgentId}`);
-        try {
-            const sendStreamChunkToRenderer = createStreamSender();
-            const groupConfig = await groupChat.getAgentGroupConfig(groupId);
-            if (groupConfig?.mode === 'jev') {
-                return await groupChat.enqueueJevGroupAgent(
-                    groupId,
-                    topicId,
-                    invitedAgentId,
-                    sendStreamChunkToRenderer
-                );
-            }
-
-            const result = await groupChat.handleInviteAgentToSpeak(groupId, topicId, invitedAgentId, sendStreamChunkToRenderer, getAgentConfigById);
-            if (result?.error) return { success: false, error: result.error, status: result.status };
-            return { success: true, message: "Agent invitation processing started." };
-        } catch (error) {
-            console.error(`[Main IPC] Error in inviteAgentToSpeak handler for Group ${groupId}, Agent ${invitedAgentId}:`, error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('start-jev-group-chat', async (event, groupId, topicId) => {
-        try {
-            return await groupChat.startJevGroupChat(
-                groupId,
-                topicId,
-                createStreamSender()
-            );
-        } catch (error) {
-            console.error(`[Main IPC] Error starting JEV group chat for ${groupId}/${topicId}:`, error);
-            return { success: false, error: error.message, code: error.code };
-        }
-    });
-
-    ipcMain.handle('continue-jev-group-chat', async (event, groupId, topicId) => {
-        try {
-            return await groupChat.continueJevGroupChat(
-                groupId,
-                topicId,
-                createStreamSender()
-            );
-        } catch (error) {
-            console.error(`[Main IPC] Error continuing JEV group chat for ${groupId}/${topicId}:`, error);
-            return { success: false, error: error.message, code: error.code };
-        }
-    });
-
-    ipcMain.handle('enqueue-jev-group-agent', async (event, groupId, topicId, agentId) => {
-        try {
-            return await groupChat.enqueueJevGroupAgent(
-                groupId,
-                topicId,
-                agentId,
-                createStreamSender()
-            );
-        } catch (error) {
-            console.error(`[Main IPC] Error enqueueing JEV group agent for ${groupId}/${topicId}:`, error);
-            return { success: false, error: error.message, code: error.code };
-        }
-    });
-
-    ipcMain.handle('get-jev-group-chat-state', async (event, groupId, topicId) => {
-        return groupChat.getJevGroupChatState(groupId, topicId);
-    });
-
-    ipcMain.handle('interrupt-group-chat-queue', async (event, groupId, topicId) => {
-        console.log(`[Main IPC] Received interrupt-group-chat-queue for Group: ${groupId}, Topic: ${topicId}`);
-        try {
-            return await groupChat.interruptGroupChatQueue(groupId, topicId);
-        } catch (error) {
-            console.error(`[Main IPC] Error interrupting group queue for ${groupId}/${topicId}:`, error);
-            return { success: false, error: error.message };
-        }
-    });
-
-    ipcMain.handle('redo-group-chat-message', async (event, groupId, topicId, messageId, agentId) => {
-        console.log(`[Main IPC] Received redo-group-chat-message for Group: ${groupId}, Topic: ${topicId}, Message: ${messageId}, Agent: ${agentId}`);
-        try {
-            const sendStreamChunkToRenderer = (data) => {
-                if (mainWindow && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                    mainWindow.webContents.send('vcp-stream-event', data);
-                }
-            };
-
-            // This new function will be created in groupchat.js
-            await groupChat.redoGroupChatMessage(groupId, topicId, messageId, agentId, sendStreamChunkToRenderer, getAgentConfigById);
-
-            return { success: true, message: "Redo group chat message processing started." };
-        } catch (error) {
-            console.error(`[Main IPC] Error in redo-group-chat-message handler for Group ${groupId}, Message ${messageId}:`, error);
-            return { success: false, error: error.message };
-        }
-    });
-
     ipcHandlersRegistered = true;
 }
 
 module.exports = {
-    initialize,
-    advanceTopicAdmission
+    initialize
 };

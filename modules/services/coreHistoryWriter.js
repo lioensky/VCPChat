@@ -1,6 +1,6 @@
 'use strict';
 
-// 单聊话题的历史只由聊天核心写。这里把主进程里“读—算—写”的改动化成核心的 history 命令：
+// 单聊与群聊话题的历史只由聊天核心写。这里把主进程里“读—算—写”的改动化成核心的 history 命令：
 // 读文件时记下版本（内容的 SHA-256），写时带上；其间核心若写过文件，命令以冲突拒绝，不会盖掉它的内容。
 const { createHash } = require('crypto');
 const fs = require('fs-extra');
@@ -66,7 +66,12 @@ function planHistoryEdit(current, next) {
 function createCoreHistoryWriter({ command }) {
     if (typeof command !== 'function') throw new TypeError('核心历史写入需要 command');
 
-    const topicOf = scope => ({ ownerType: 'agent', ownerId: scope.itemId, topicId: scope.topicId });
+    const topicOf = scope => ({
+        ownerType: scope.itemType === 'group' ? 'group' : 'agent', ownerId: scope.itemId, topicId: scope.topicId,
+    });
+    const scopeOf = topic => ({
+        itemType: topic.ownerType === 'group' ? 'group' : 'agent', itemId: topic.ownerId, topicId: topic.topicId,
+    });
 
     async function load(historyPath) {
         let bytes;
@@ -134,14 +139,13 @@ function createCoreHistoryWriter({ command }) {
         const outcome = { updatedEntries: 0, updatedAttachments: 0, touchedScopes: [] };
         if (typeof mapAttachment !== 'function') return outcome;
         const scope = target?.scope?.itemId && target.scope.topicId ? target.scope : null;
-        if (mode === 'single' && scope && (scope.itemType || 'agent') !== 'agent') return outcome;
         const hash = typeof oldHash === 'string' ? oldHash.trim().toLowerCase() : '';
         const edits = new Map(); // 话题 -> 改过的消息
         for (const entry of await waiting(mode === 'single' ? scope : null)) {
             const message = entry?.message;
             if (!entry?.topic || !Array.isArray(message?.attachments) || !message.attachments.length) continue;
             if (mode === 'single' && target?.messageId && message.id !== target.messageId) continue;
-            const entryScope = { itemType: 'agent', itemId: entry.topic.ownerId, topicId: entry.topic.topicId };
+            const entryScope = scopeOf(entry.topic);
             let changed = false;
             const attachments = message.attachments.map((attachment, at) => {
                 if (mode === 'single' && changed) return attachment;
@@ -157,7 +161,7 @@ function createCoreHistoryWriter({ command }) {
                 return next;
             });
             if (!changed) continue;
-            const key = `${entryScope.itemId}/${entryScope.topicId}`;
+            const key = `${entryScope.itemType}/${entryScope.itemId}/${entryScope.topicId}`;
             if (!edits.has(key)) edits.set(key, { scope: entryScope, upsert: [] });
             edits.get(key).upsert.push({ ...message, attachments });
         }
@@ -169,32 +173,20 @@ function createCoreHistoryWriter({ command }) {
         return outcome;
     }
 
-    return { edit, replace, mutate, waiting, mutateQueuedMessageAttachments };
+    return { edit, replace, mutate, waiting, mutateQueuedMessageAttachments, scopeOf };
 }
 
 /**
- * 附件编辑眼里“还没进历史的消息”的来源：群聊等仍在 JS 入场队列里，单聊的在聊天核心里，两处都看。
+ * 附件编辑眼里“还没进历史的消息”的来源：单聊与群聊的排队、待退回消息都在聊天核心里。
  */
-function createQueuedMessageSource({ admission = null, core }) {
-    const sum = (a, b) => ({
-        updatedEntries: (a?.updatedEntries || 0) + (b?.updatedEntries || 0),
-        updatedAttachments: (a?.updatedAttachments || 0) + (b?.updatedAttachments || 0),
-        touchedScopes: [...(a?.touchedScopes || []), ...(b?.touchedScopes || [])],
-    });
+function createQueuedMessageSource({ core }) {
     return {
         async snapshot() {
-            const local = admission?.snapshot?.() || [];
-            const held = await core.waiting().catch(() => []); // 核心没起来时只按 JS 一侧的算
-            return [...local, ...held.filter(entry => entry?.topic && entry.message).map(entry => ({
-                scope: { itemType: 'agent', itemId: entry.topic.ownerId, topicId: entry.topic.topicId },
-                message: entry.message,
-            }))];
+            const held = await core.waiting().catch(() => []); // 核心没起来时没有在途消息可看
+            return held.filter(entry => entry?.topic && entry.message)
+                .map(entry => ({ scope: core.scopeOf(entry.topic), message: entry.message }));
         },
-        async mutateQueuedMessageAttachments(request) {
-            const local = admission?.mutateQueuedMessageAttachments
-                ? await admission.mutateQueuedMessageAttachments(request) : null;
-            return sum(local, await core.mutateQueuedMessageAttachments(request));
-        },
+        mutateQueuedMessageAttachments: request => core.mutateQueuedMessageAttachments(request),
     };
 }
 

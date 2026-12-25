@@ -166,6 +166,19 @@ test('queues.round：交给界面，变了才通知；排队行带着群话题�
     assert.equal(h.client.roundOf(null), null);
 });
 
+test('一轮群聊停着而没有排队：给出一行说明原因，可继续；单聊不加这一行', async t => {
+    const h = await harness(t);
+    const round = { id: 'round_p', mode: 'sequential', speaking: null, plan: ['a2'], deciding: false, closing: false };
+    h.send({ queues: [{ topic, queue: [], returned: [], paused: '成员的请求没有组装成', round }] });
+    await settle();
+    const [, entries] = h.of('queue')[0];
+    assert.deepEqual(entries.map(entry => [entry.entryId, entry.round, entry.state, entry.error, entry.topic]),
+        [['paused:round_p', true, 'failed', '成员的请求没有组装成', topic]]);
+    h.send({ queues: [{ topic: { ownerType: 'agent', ownerId: 'a1', topicId: 't9' }, queue: [], returned: [], paused: '失败', round: null }] });
+    await settle();
+    assert.deepEqual(h.of('queue')[1][1], []);
+});
+
 test('停止退回的群聊消息：放回输入框并向群话题签收', async t => {
     const h = await harness(t);
     const message = { id: 'm1', role: 'user', content: '没来得及说的' };

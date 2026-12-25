@@ -1,34 +1,4 @@
-const { createNativeToolCallStream } = require('../modules/chat/nativeToolCallStream.js');
-const { appendAssistantSegmentText, expandHostedHistoryMessage } = require('../modules/chat/hostedToolHistory.js');
-
-function createGroupStreamHistory() {
-    const decoder = createNativeToolCallStream();
-    let text = '', segments;
-    function consume(item) {
-        if (typeof item === 'string') {
-            text += item;
-            if (segments) segments = appendAssistantSegmentText(segments, item);
-        } else {
-            segments ??= text ? [{ content: text }] : [];
-            segments.push({ tool_calls: item.vcpHostedToolCalls });
-        }
-    }
-    return {
-        push(chunk) {
-            const before = text.length;
-            const normalized = typeof chunk.message?.content === 'string' && !chunk.choices?.length && !chunk.content && !chunk.delta?.content
-                ? { ...chunk, content: chunk.message.content } : chunk;
-            decoder.push(normalized).forEach(consume);
-            return text.length !== before;
-        },
-        get text() { return text; },
-        fields(finalText = text) {
-            decoder.flush().forEach(consume);
-            if (!segments || !finalText.startsWith(text)) return {};
-            return { assistantSegments: finalText === text ? segments : [...segments, { content: finalText.slice(text.length) }] };
-        },
-    };
-}
+const { expandHostedHistoryMessage } = require('../modules/chat/hostedToolHistory.js');
 
 // Return one floor (possibly a message array) until Tavern has applied floor depth.
 function projectGroupFloor(msg, parts, speaker, augmentedText, stamp) {
@@ -48,4 +18,4 @@ function projectGroupFloor(msg, parts, speaker, augmentedText, stamp) {
         return stamp({ role: 'assistant', content }, msg);
     });
 }
-module.exports = { createGroupStreamHistory, projectGroupFloor };
+module.exports = { projectGroupFloor };

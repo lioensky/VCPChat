@@ -27,7 +27,6 @@ import { mountInputOptimization } from './modules/renderer/inputOptimization.js'
 import { mountComposerContextPressure } from './modules/renderer/composerContextPressure.js';
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
-import { createReturnedMessageReceiver } from './modules/renderer/returnedMessages.js';
 import { prepareCoreReply, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
 import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
@@ -1881,9 +1880,6 @@ mainChatSettingsPresentationOwner.configureStartup({
         },
         notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
     });
-    const returnedMessages = createReturnedMessageReceiver({
-        api: chatAPI, restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges,
-    });
     const syncAdmissionHistory = async (scope, syncOptions = undefined) => {
         const selected = currentSelectedItemRef.get();
         if (selected?.id === scope.itemId && selected.type === scope.itemType
@@ -1891,13 +1887,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             await chatManager.syncHistoryFromFile(scope.itemId, scope.itemType, scope.topicId, syncOptions);
         }
     };
-    const stopAdmissionCommitted = chatAPI.onTopicAdmissionCommitted(({ scope, message }) => {
-        // 气泡已经在了，用主进程带回的那条核对即可。
-        if (chatManager.confirmOptimisticSend(scope, message)) return;
-        syncAdmissionHistory(scope).catch(error => console.error('[Admission] sync failed', error));
-    });
-    const stopAdmissionOptimistic = chatAPI.onTopicAdmissionChanged(chatManager.reconcileOptimisticSends);
-    // 聊天核心：单聊的排队、请求、收流与保存都在 Rust；这里订阅视图，并在核心要发请求时为它组装请求体。
+    // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，并在核心要发单聊请求时为它组装请求体。
     chatCoreClient = createChatCoreClient({
         api: chatAPI,
         getScope: currentChatScope,
@@ -1975,15 +1965,10 @@ mainChatSettingsPresentationOwner.configureStartup({
     ownedRendererSubscriptions.add({
         dispose() {
             stopAdmissionSelection();
-            stopAdmissionCommitted();
-            stopAdmissionOptimistic?.();
             stopAdmissionAdvance();
             admissionQueueView.dispose();
-            returnedMessages.dispose();
         },
     });
-    admissionQueueView.refresh().catch(error => console.error('[Admission] queue load failed', error));
-    returnedMessages.refresh().catch(error => console.error('[Admission] returned messages', error));
 
     // --- Initialize Flowlock Module ---
     if (window.initializeFlowlockIntegration) {

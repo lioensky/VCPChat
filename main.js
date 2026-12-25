@@ -1433,30 +1433,25 @@ if (!gotTheLock) {
         hostHooks.on('chat:runtime-changed', () => { void chatCoreHost.runtime.refresh(); });
         // 群话题的请求体与 JEV 裁决在主进程答复核心，不经窗口。
         require('./Groupmodules/groupRequest').configureGroupRequest({ loadAgent: getAgentConfigById, settingsFile: SETTINGS_FILE });
-        require('./modules/services/chatCoreGroup').createChatCoreGroup({
+        const chatCoreGroup = require('./modules/services/chatCoreGroup').createChatCoreGroup({
             core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
         });
-        // 主进程里的投递（来信、派工、桌宠）一律交给聊天核心；旧排队服务只剩窗口交来的群聊发言。
+        // 单聊与群聊的投递（窗口、来信、派工、桌宠）一律交给聊天核心；旧排队服务只剩一个历史写入口。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicAdmissionHost = await createTopicMessageAdmissionHost({
-            appDataRoot: APP_DATA_ROOT_IN_PROJECT,
             historyQueue: historyMutationQueue,
             validate: scope => topicConversationResolver.validate(scope),
             getMainWindow: () => mainWindow,
-            advanceGroup: request => groupChatHandlers.advanceTopicAdmission(request),
-            submitAgent: request => topicSubmission.submit(request),
             ipcMain,
         });
-        topicSubmission = createTopicSubmission({
-            groupAdmission: topicAdmissionHost.service, getChatCore: () => chatCoreHost,
-        });
-        // 旧版本留在 TopicMessageQueue/pending.json 里的单聊排队交给聊天核心，接收成功的才从日志去掉；
+        topicSubmission = createTopicSubmission({ getChatCore: () => chatCoreHost });
+        // 旧版本留在 TopicMessageQueue/pending.json 里的排队（单聊与群聊）交给聊天核心，接收成功的才从日志去掉；
         // 核心按消息标识认，重复交不会多出一份。没交成的留在日志里，下次启动再交。
-        void require('./modules/services/legacyQueueImport').importLegacyAgentQueue({
-            entries: topicAdmissionHost.service.legacyAgentEntries(),
+        void require('./modules/services/legacyQueueImport').importLegacyQueue({
+            store: require('./modules/services/topicMessageAdmissionStore')
+                .createTopicMessageAdmissionStore(path.join(APP_DATA_ROOT_IN_PROJECT, 'TopicMessageQueue', 'pending.json')),
             command: (name, body) => chatCoreHost.command(name, body),
-            forget: ids => topicAdmissionHost.service.forgetLegacyAgentEntries(ids),
-        }).catch(error => console.warn('[Admission] 旧版单聊排队未能交给聊天核心，暂留在日志中:', error?.message || error));
+        }).catch(error => console.warn('[Admission] 旧版排队未能交给聊天核心，暂留在日志中:', error?.message || error));
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
             submission: topicSubmission,
@@ -1498,7 +1493,7 @@ if (!gotTheLock) {
             && chatDataService.lifecycle.handshake?.topicArchiveV1 === true;
         const archiveHost = createTopicArchiveHost({ agentDir: AGENT_DIR, groupDir: archiveGroupDir,
             historyQueue: historyMutationQueue, agentConfigManager,
-            admission: createTopicIdleGate({ groupAdmission: topicAdmissionHost.service, getChatCore: () => chatCoreHost }),
+            admission: createTopicIdleGate({ getChatCore: () => chatCoreHost }),
             runGroupConfigOperation: require('./Groupmodules/groupchat').runGroupConfigOperation,
             withExclusiveSync: (scope, operation) => {
                 if (!archiveMayMove() || isFinalizingQuit || app.isQuitting) throw Object.assign(new Error('归档搬移需要独占桌面实例及兼容的 CDS 协调器'), { code: 'TOPIC_ARCHIVE_COORDINATOR_UNVERIFIED' });
@@ -1907,9 +1902,8 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
-                topicAdmissionHost?.service?.hasActiveWork?.()
-                || chatCoreHost?.hasActiveWork?.()
-                || groupChat.hasActiveGroupWork?.()
+                chatCoreHost?.hasActiveWork?.()
+                || chatCoreGroup.hasActiveRound()
                 || require('./modules/ipc/gameHandlers').hasActiveGameWork?.()
             ),
         });
@@ -1939,8 +1933,8 @@ if (!gotTheLock) {
             AGENT_DIR,
             GROUP_DIR: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             historyMutationQueue,
-            // 附件编辑要找的在途消息：群聊在入场队列里，单聊在聊天核心里
-            topicAdmission: createQueuedMessageSource({ admission: topicAdmissionHost?.service || null, core: coreHistoryWriter }),
+            // 附件编辑要找的在途消息：单聊与群聊的都在聊天核心里
+            topicAdmission: createQueuedMessageSource({ core: coreHistoryWriter }),
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
@@ -1960,8 +1954,7 @@ if (!gotTheLock) {
             startSelectionListener: assistantHandlers.startSelectionListener,
             fileWatcher, // Inject fileWatcher here as well
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost.service,
-            jevService: globalJevService,
+            chatCore: chatCoreHost,
             gameService
         });
         regexHandlers.initialize({ AGENT_DIR });
@@ -2537,7 +2530,7 @@ if (!gotTheLock) {
             console.log('VCPLog 收到消息:', event.data);
             try {
                 const data = JSON.parse(event.data.toString());
-                groupChat.noteToolApprovalMessage?.(data); // 群聊看门狗在审批挂着时不熔断
+                require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data); // 游戏请求在审批挂着时不熔断
                 if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-message', data);
             } catch (e) {
                 console.error('VCPLog 解析消息失败:', e);
@@ -2594,7 +2587,7 @@ if (!gotTheLock) {
         if (vcpLogWebSocket && vcpLogWebSocket.readyState === 1) { // 1 is WebSocket.OPEN
             console.log('VCPLog 发送消息:', data);
             vcpLogWebSocket.send(JSON.stringify(data));
-            groupChat.noteToolApprovalMessage?.(data);
+            require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data);
         } else {
             console.warn('VCPLog WebSocket 未连接或未就绪，无法发送消息:', data);
         }
@@ -2632,17 +2625,6 @@ ipcMain.handle('export-topic-as-markdown', async (event, exportData) => {
     } catch (e) {
         console.error(`[Export] 写入Markdown文件失败:`, e);
         return { success: false, error: `写入文件失败: ${e.message}` };
-    }
-});
-
-// --- Group Chat Interrupt Handler ---
-ipcMain.handle('interrupt-group-request', (event, messageId) => {
-    console.log(`[Main] Received interrupt-group-request for messageId: ${messageId}`);
-    if (groupChat && typeof groupChat.interruptGroupRequest === 'function') {
-        return groupChat.interruptGroupRequest(messageId);
-    } else {
-        console.error('[Main] groupChat module or interruptGroupRequest function is not available.');
-        return { success: false, error: 'Group chat module not initialized correctly.' };
     }
 });
 

@@ -203,11 +203,15 @@ test('话题已删除：HISTORY_DELETED，不重建目录', async t => {
     assert.equal(h.core.commands.length, 0);
 });
 
-test('分界：群聊、辅助对话和写入第一份历史仍由队列写文件，不经核心', async t => {
+test('分界：辅助对话和写入第一份历史仍由队列写文件，不经核心；群聊话题与单聊一样归核心', async t => {
     const h = await fixture(t);
     const group = { itemId: 'group-a', itemType: 'group', topicId: 'topic-g' };
     await h.queue.replace(group, [m('g1')]);
+    assert.equal(h.core.commands.length, 0, '第一份历史');
     await h.queue.mutate(group, history => [...history, m('g2')]);
+    assert.deepEqual(h.edits().map(edit => [edit.topic, edit.upsert.map(item => item.id)]),
+        [[{ ownerType: 'group', ownerId: 'group-a', topicId: 'topic-g' }, ['g2']]]);
+    h.core.commands.length = 0;
     const side = { itemId: 'agent-a', itemType: 'agent', topicId: 'sidechat_1_abc' };
     await fs.ensureDir(path.join(h.root, 'agent-a', 'topics', side.topicId));
     await h.queue.replace(side, [m('s1')]);
@@ -217,6 +221,7 @@ test('分界：群聊、辅助对话和写入第一份历史仍由队列写文�
     assert.equal(h.core.commands.length, 0);
     assert.deepEqual((await h.queue.read(group)).map(item => item.id), ['g1', 'g2']);
     assert.deepEqual((await h.queue.read(side)).map(item => item.id), ['s1', 's2']);
+    h.core.commands.length = 0;
     // 新话题有了第一份历史之后，再写就归核心
     await h.queue.replace(fresh, [m('first')]);
     assert.deepEqual(h.edits(), [{
@@ -245,25 +250,24 @@ test('排队中、待退回的消息改附件：用 waiting 找到，upsert 写�
     assert.deepEqual(h.core.commands.map(([name, body]) => [name, body.topic?.topicId]), [['waiting', 'topic-a'], ['history', 'topic-a']]);
     assert.deepEqual(h.core.held[0].message.attachments, [file('old'), file('new')]);
 
-    const admission = {
-        snapshot: () => [{ scope: { itemType: 'group', itemId: 'g', topicId: 't' }, message: m('local') }],
-        mutateQueuedMessageAttachments: async () => ({ updatedEntries: 1, updatedAttachments: 2, touchedScopes: ['群聊话题'] }),
-    };
-    const source = createQueuedMessageSource({ admission, core: writer });
+    const groupTopic = { ownerType: 'group', ownerId: 'g', topicId: 't' };
+    await fs.outputFile(h.core.file(groupTopic), '[]\n');
+    h.core.held.push({ topic: groupTopic, id: 'e4', state: 'queued', message: { ...m('gq'), attachments: [file('old'), file('old')] } });
+    const source = createQueuedMessageSource({ core: writer });
     const cascade = await source.mutateQueuedMessageAttachments({ mode: 'cascade', oldHash: 'OLD', mapAttachment: () => file('new') });
     assert.equal(cascade.updatedEntries, 4);
     assert.equal(cascade.updatedAttachments, 5);
     assert.equal(cascade.touchedScopes.length, 3);
     assert.deepEqual(h.core.held.map(entry => entry.message.attachments.map(item => item.hash)),
-        [['new', 'new'], ['old', 'new'], ['new']], '实时引用不跟着改');
+        [['new', 'new'], ['old', 'new'], ['new'], ['new', 'new']], '实时引用不跟着改');
     assert.deepEqual((await source.snapshot()).map(entry => [entry.scope.itemType, entry.scope.topicId, entry.message.id]),
-        [['group', 't', 'local'], ['agent', 'topic-a', 'q1'], ['agent', 'topic-a', 'r1'], ['agent', 'topic-b', 'q2']]);
+        [['agent', 'topic-a', 'q1'], ['agent', 'topic-a', 'r1'], ['agent', 'topic-b', 'q2'], ['group', 't', 'gq']]);
     assert.deepEqual(await fs.readFile(h.core.file(h.topic)), before, '历史文件没有动');
 
-    // 群聊目标不问核心
-    const count = h.core.commands.length;
-    await writer.mutateQueuedMessageAttachments({ target: { scope: { itemType: 'group', itemId: 'g', topicId: 't' } }, mapAttachment: () => file('x') });
-    assert.equal(h.core.commands.length, count);
+    // 群聊话题的排队同样问核心
+    await writer.mutateQueuedMessageAttachments({ mode: 'single', target: { scope: { itemType: 'group', itemId: 'g', topicId: 't' }, messageId: 'gq' }, mapAttachment: () => file('x') });
+    assert.deepEqual(h.core.commands.at(-1)[1].topic, groupTopic);
+    assert.deepEqual(h.core.held[3].message.attachments.map(item => item.hash), ['x', 'new']);
 });
 
 test('主窗口可以发 history 与 waiting 命令，失败带着核心的错误码', async t => {

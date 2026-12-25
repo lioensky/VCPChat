@@ -361,7 +361,6 @@ const rendererSource = source('renderer.js');
 const settingsPresentationOwnerSource = source('modules/renderer/mainChatSettingsPresentationOwner.js');
 const messageRendererSource = source('modules/messageRenderer.js');
 const mainChatEventBridgeSource = source('modules/renderer/mainChatEventBridge.js');
-const nonStreamingEventConsumerSource = source('modules/renderer/nonStreamingEventConsumer.js');
 const contentProcessorSource = source('modules/renderer/contentProcessor.js');
 const chatManagerSource = source('modules/chatManager.js');
 const settingsOwnerSource = source('modules/renderer/mainChatSettingsOwner.js');
@@ -450,9 +449,6 @@ assert.doesNotMatch(rendererSource, /window\.(?:globalSettings|applyChatPresenta
 assert.match(rendererSource, /createMainChatEventBridge/, 'renderer must construct the main chat event bridge');
 assert.match(mainChatEventBridgeSource, /chatAPI\.onVCPStreamEvent/, 'event bridge must consume the preload producer');
 assert.match(mainChatEventBridgeSource, /subscription\?\.dispose|subscription\(\)/, 'event bridge must retain a producer disposer');
-assert.match(rendererSource, /createNonStreamingEventConsumer/, 'renderer must construct the non-streaming event consumer');
-assert.match(nonStreamingEventConsumerSource, /renderFullMessageProjection/, 'non-streaming consumer must project durable full responses');
-assert.match(nonStreamingEventConsumerSource, /renderTarget\.removeMessage/, 'non-streaming consumer must remove through its owning Surface');
 assert.match(contentProcessorSource, /mainRefs\.messageCommands\?\.handleSendMessage/, 'content processor must use an injected Surface send capability');
 assert.doesNotMatch(contentProcessorSource, /getElementById\(['"]messageInput['"]\)/, 'content processor must not discover the main input by global DOM id');
 assert.match(chatManagerSource, /renderTarget\?\.removeMessage(?:ById)?/, 'ChatManager must remove placeholders through the initiating render target');

@@ -36,17 +36,14 @@ function createTopicSubmission({ getChatCore }) {
 }
 
 /**
- * 归档、搬移话题前确认它是空闲的。群聊由群聊排队在自己的串行锁里把关。
- * 单聊向聊天核心占住话题（hold）：忙就拒绝；占住期间到达的提交在核心里等着，放开（release）后照常处理，
- * 话题若已搬走则不被接受。核心 30 秒后自动放开，操作不应超过这个时间。核心没启动时没有事务可冲突。
+ * 归档、搬移话题前确认它是空闲的：向聊天核心占住话题（hold），忙就拒绝；群话题有一轮在进行也算忙。
+ * 占住期间到达的提交在核心里等着，放开（release）后照常处理，话题若已搬走则不被接受。
+ * 核心 30 秒后自动放开，操作不应超过这个时间。核心没启动时没有事务可冲突。
  */
-function createTopicIdleGate({ groupAdmission, getChatCore }) {
-    if (!groupAdmission?.withIdleTopic || typeof getChatCore !== 'function') {
-        throw new TypeError('话题空闲检查缺少群聊排队或聊天核心');
-    }
+function createTopicIdleGate({ getChatCore }) {
+    if (typeof getChatCore !== 'function') throw new TypeError('话题空闲检查缺少聊天核心');
     return {
         async withIdleTopic(scope, operation) {
-            if (scope?.itemType === 'group') return groupAdmission.withIdleTopic(scope, operation);
             if (typeof operation !== 'function') throw new TypeError('Topic operation required');
             const core = getChatCore();
             const topic = coreTopic(scope);
@@ -62,16 +59,4 @@ function createTopicIdleGate({ groupAdmission, getChatCore }) {
     };
 }
 
-/**
- * 附件编辑要看、要改“还在排队、没进历史”的消息里的附件。
- * 【待接通：聊天核心的排队附件】现在只覆盖群聊排队；单聊排队在核心里，主进程看不到完整消息。
- * 核心提供读取与改写排队附件的命令后，在这两个方法里并入单聊的结果（见交接报告）。
- */
-function createQueuedAttachmentAccess({ groupAdmission }) {
-    return {
-        snapshot: () => groupAdmission.snapshot(),
-        mutateQueuedMessageAttachments: request => groupAdmission.mutateQueuedMessageAttachments(request),
-    };
-}
-
-module.exports = { createTopicSubmission, createTopicIdleGate, createQueuedAttachmentAccess, coreTopic };
+module.exports = { createTopicSubmission, createTopicIdleGate, coreTopic };

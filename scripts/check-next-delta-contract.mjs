@@ -286,8 +286,6 @@ assert.match(read('modules/renderer/mainChatSendOwner.js'), /getAdapter\(\)\?\.c
 assert.doesNotMatch(read('renderer.js'), /mainChatAdapter\?\.cancelStream|function\s+interruptActiveResponseFromSendButton/,
     'renderer composition must not regain cancellation policy');
 const rendererStreamHandler = read('renderer.js');
-assert.match(rendererStreamHandler, /createNonStreamingEventConsumer/,
-    'non-streaming VCP events must have an explicit consumer');
 assert.match(rendererStreamHandler, /createMainChatEventBridge/,
     'main VCP event subscription must be owned by an explicit event bridge');
 assert.match(rendererStreamHandler, /mainChatEventBridge\?\.dispose/,

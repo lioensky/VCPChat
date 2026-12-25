@@ -1,7 +1,9 @@
 'use strict';
-// 新的群成员请求组装（Groupmodules/groupRequest.js）与旧路径逐字段对照。
-// 旧路径：拦住 fetch，录下 groupchat.js 发出的请求体；就在那一刻用同一份历史调用新函数。
-// 允许的差异只有 docs/VChat-Core-Group.md 第 3 节列为“不应照抄”的几条，每条在下面单独点名。
+// 群成员请求组装（Groupmodules/groupRequest.js）。
+// 旧的群聊发言路径删除之前，这里曾拦住 fetch、与 groupchat.js 发出的请求体逐字段对照（a744c131 上全部通过）；
+// 允许的差异只有 docs/VChat-Core-Group.md 第 3 节列为“不应照抄”的几条。旧路径删除后，那次对照通过的结果
+// 冻结在 tests/fixtures/group-request-golden.json：请求体变了这里就会失败，确认是有意改动后用
+// UPDATE_GROUP_REQUEST_GOLDEN=1 重新生成。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fsp = require('node:fs/promises');
@@ -64,7 +66,16 @@ const imageAttachment = { name: '图.png', type: 'image/png', internalPath: 'fil
 
 let activeRules = [];
 
-/** 在临时目录里建一个合成群，并拦住 fetch：每个旧请求到达时，用同一份历史让新函数组装一次。 */
+const GOLDEN_FILE = path.join(__dirname, 'fixtures', 'group-request-golden.json');
+const golden = require('node:fs').existsSync(GOLDEN_FILE) ? JSON.parse(require('node:fs').readFileSync(GOLDEN_FILE, 'utf8')) : {};
+const updateGolden = process.env.UPDATE_GROUP_REQUEST_GOLDEN === '1';
+test.after(async () => {
+    if (!updateGolden) return;
+    await fsp.mkdir(path.dirname(GOLDEN_FILE), { recursive: true });
+    await fsp.writeFile(GOLDEN_FILE, `${JSON.stringify(golden, null, 2)}\n`);
+});
+
+/** 在临时目录里建一个合成群；fetch 只为游戏自己发的请求拦住。 */
 async function fixture(t, { group, history, settings = {}, rules = [] }) {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'group-request-'));
     const settingsFile = path.join(root, 'settings.json');
@@ -89,7 +100,6 @@ async function fixture(t, { group, history, settings = {}, rules = [] }) {
     for (const message of history) await groupChat.appendGroupHistoryMessage(groupId, topicId, message);
 
     const records = [];
-    let current = {};
     let respond = null;
     const build = (request, overrides) => buildGroupSpeakerRequest(
         { groupId, topicId, ...request }, { groupChat, loadAgent, settingsFile, ...overrides });
@@ -97,8 +107,7 @@ async function fixture(t, { group, history, settings = {}, rules = [] }) {
     console.log = () => {};
     globalThis.fetch = async (url, options) => {
         const body = JSON.parse(options.body);
-        const fresh = current && await build({ agentId: body.vcpchatExtensions.requestContext.agentId, replyId: body.requestId, ...current });
-        records.push({ url, authorization: options.headers.Authorization, body, fresh });
+        records.push({ url, authorization: options.headers.Authorization, body });
         if (respond) return respond();
         if (!body.stream) {
             return new Response(JSON.stringify({ choices: [{ message: { content: '合成回复' } }] }), { headers: { 'Content-Type': 'application/json' } });
@@ -113,41 +122,35 @@ async function fixture(t, { group, history, settings = {}, rules = [] }) {
     });
     return {
         groupId, topicId, records, build,
-        /** 只录请求，不再对照旧路径；可指定响应。 */
-        recordOnly(factory = null) { current = null; respond = factory; },
-        /** 旧的发言路径：与 topicAdmissionGroup.advanceGroup 交给它的内容相同。 */
-        async speak(messageId) {
-            const message = (await groupChat.getGroupChatHistory(groupId, topicId)).find(item => item.id === messageId);
-            current = { answers: messageId };
-            await groupChat.handleGroupChatMessage(groupId, topicId, {
-                id: message.id,
-                name: message.name,
-                content: { text: typeof message._metadata?.groupRequestText === 'string' ? message._metadata.groupRequestText : message.content },
-                originalUserText: message.content,
-                attachments: structuredClone(message.attachments || []),
-            }, () => {}, loadAgent, { committedMessageId: messageId });
+        respondWith(factory = null) { respond = factory; },
+        /** 核心收完一位成员的回复后落盘的那一条。 */
+        async reply(agentId, id, timestamp) {
+            await groupChat.appendGroupHistoryMessage(groupId, topicId, {
+                id, role: 'assistant', name: AGENTS[agentId].name, agentId, content: '合成回复', timestamp,
+                isGroupMessage: true, groupId, topicId,
+            });
         },
-        /** 旧的邀请路径。 */
-        async invite(agentId, options = {}) {
-            current = options.invitePrompt ? { invitePrompt: options.invitePrompt } : {};
-            await groupChat.handleInviteAgentToSpeak(groupId, topicId, agentId, () => {}, loadAgent, { skipSummary: true, ...options });
+        /** 与冻结的结果逐字段相同；群与话题的标识每次不同，换成占位。 */
+        frozen(name, result) {
+            const value = JSON.parse(JSON.stringify(result).replaceAll(groupId, '<group>').replaceAll(topicId, '<topic>'));
+            if (updateGolden) golden[name] = value;
+            assert.ok(golden[name], `冻结结果里没有 ${name}`);
+            assert.deepEqual(value, golden[name]);
         },
     };
 }
 
-/** 地址、密钥与标识：新结果须能原样交给核心的 prepared（requestId == 回复标识）。 */
-function assertTransport(record) {
-    const { fresh, body, url, authorization } = record;
-    assert.deepEqual(Object.keys(fresh).sort(), ['author', 'body', 'name', 'transport']);
-    assert.deepEqual(Object.keys(fresh.transport).sort(), ['apiKey', 'interruptUrl', 'url']);
-    assert.equal(fresh.transport.url, url);
-    assert.equal(`Bearer ${fresh.transport.apiKey}`, authorization);
-    assert.equal(fresh.transport.interruptUrl, 'http://127.0.0.1:9/v1/interrupt');
-    assert.equal(fresh.body.requestId, body.requestId);
-    assert.equal(fresh.body.messageId, body.requestId);
+/** 地址、密钥与标识：结果须能原样交给核心的 prepared（requestId == 回复标识）。 */
+function assertTransport(result, replyId, route = 'chat') {
+    assert.deepEqual(Object.keys(result).sort(), ['author', 'body', 'name', 'transport']);
+    assert.deepEqual(result.transport, {
+        url: `http://127.0.0.1:9/v1/${route}/completions`, apiKey: 'synthetic-key', interruptUrl: 'http://127.0.0.1:9/v1/interrupt',
+    });
+    assert.equal(result.body.requestId, replyId);
+    assert.equal(result.body.messageId, replyId);
 }
 
-test('发言路径：顺序两位成员的请求体与旧路径一致，只多 max_tokens', async t => {
+test('发言路径：顺序两位成员各自的请求体', async t => {
     const f = await fixture(t, {
         group: {
             mode: 'sequential', members: ['a1', 'a2'], groupPrompt: '合成群规：发言从简。',
@@ -173,20 +176,17 @@ test('发言路径：顺序两位成员的请求体与旧路径一致，只多 m
             { id: 'q1', role: 'user', name: '合成用户', content: '今天做什么？{{VCPChatCanvas}}', timestamp: 1006 },
         ],
     });
-    await f.speak('q1');
-
-    assert.deepEqual(f.records.map(record => record.fresh.author.agentId), ['a1', 'a2']);
-    for (const record of f.records) {
-        assertTransport(record);
-        assert.equal(record.url, 'http://127.0.0.1:9/v1/chatvcp/completions');
-        // 允许的差异（第 3 节第 1 条）：旧的发言路径不带 max_tokens，邀请路径带；新函数一律带上。
-        assert.equal('max_tokens' in record.body, false);
-        const { max_tokens: maxTokens, ...rest } = plain(record.fresh.body);
-        assert.equal(maxTokens, record.fresh.author.agentId === 'a1' ? 2048 : undefined);
-        assert.deepEqual(rest, record.body);
-    }
-    // 对照确实覆盖了这些分支，而不是两边都空着。
-    const [first, second] = f.records.map(record => record.body);
+    const one = await f.build({ agentId: 'a1', replyId: 'reply_a1', answers: 'q1' });
+    await f.reply('a1', 'reply_a1', 1007);
+    const two = await f.build({ agentId: 'a2', replyId: 'reply_a2', answers: 'q1' });
+    assertTransport(one, 'reply_a1', 'chatvcp');
+    assertTransport(two, 'reply_a2', 'chatvcp');
+    f.frozen('speak.a1', one);
+    f.frozen('speak.a2', two);
+    // 第 3 节第 1 条：成员配置了输出上限就带上 max_tokens（旧的发言路径不带）。
+    assert.equal(one.body.max_tokens, 2048);
+    assert.equal(two.body.max_tokens, undefined);
+    const first = plain(one.body), second = plain(two.body);
     const texts = first.messages.map(textOf);
     assert.equal(texts.some(text => text.includes('这条在窗口之外')), false);
     assert.ok(texts[0].includes('[群聊设定]:\n合成群规：发言从简。') && texts[0].includes('合成系统后缀'));
@@ -199,13 +199,13 @@ test('发言路径：顺序两位成员的请求体与旧路径一致，只多 m
     assert.equal(first.tools[0].function.description, '合成的函数说明');
     assert.equal(first.vcpchatExtensions.messageTimestampBindings.length > 0, true);
     assert.ok(second.messages.some(message => textOf(message) === '[甲的发言]: 合成回复'));
-    assert.deepEqual(f.records[0].fresh.author, {
+    assert.deepEqual(one.author, {
         agentId: 'a1', avatarUrl: 'file:///synthetic/a1.png', avatarColor: 'rgb(1, 2, 3)', model: 'synthetic-model-a', modelSource: 'agent',
     });
-    assert.equal(f.records[0].fresh.name, '甲');
+    assert.equal(one.name, '甲');
 });
 
-test('发言路径：触发消息的正文一律由历史重拼，不再用窗口拼好的那份', async t => {
+test('触发消息的正文一律由历史重拼，不用窗口拼好的那份；发言与邀请两次相同', async t => {
     const rendererText = '看附件\n\n[附加文件: 窗口的写法.txt]\n合成的附件正文';
     const f = await fixture(t, {
         group: { mode: 'sequential', members: ['a1'] },
@@ -218,37 +218,19 @@ test('发言路径：触发消息的正文一律由历史重拼，不再用窗�
             },
         ],
     });
-    await f.speak('q1');
-    await f.invite('a1');
-    const [spoken, invited] = f.records;
+    const spoken = await f.build({ agentId: 'a1', replyId: 'reply_1', answers: 'q1' });
+    const invited = await f.build({ agentId: 'a1', replyId: 'reply_1' });
+    f.frozen('rebuilt.spoken', spoken);
     const rebuilt = '[合成用户的发言]: 看附件\n\n[附加文件: file:///synthetic/笔记.txt]\n合成的附件正文\n[/附加文件结束: 笔记.txt]';
     const at = spoken.body.messages.findIndex(message => textOf(message).includes('看附件'));
-    const textAt = (body, index) => textOf(body.messages[index]);
-    const tail = textAt(spoken.fresh.body, at).slice(rebuilt.length);
-
-    // 允许的差异（第 3 节第 2 条）：同一条用户消息，旧路径在触发它的那一轮用窗口拼好的正文并加用户后缀，
-    // 之后的邀请改由附件重拼且没有后缀；新函数两次都由历史重拼，后缀对最后一条用户消息生效。
-    assert.equal(textAt(spoken.body, at), `[合成用户的发言]: ${rendererText}${tail}`);
-    assert.equal(textAt(invited.body, at), rebuilt);
-    assert.ok(tail.startsWith('\n\n') && tail.includes('合成用户后缀'));
-    assert.equal(textAt(spoken.fresh.body, at), rebuilt + tail);
-    assert.equal(textAt(invited.fresh.body, at), rebuilt + tail);
-
-    // 除这一条的正文（及它的正文哈希）与 max_tokens（第 1 条）外，其余逐字段相同。
-    for (const record of f.records) {
-        assertTransport(record);
-        const mask = body => {
-            const copy = plain(body);
-            delete copy.max_tokens;
-            copy.messages[at].content[0].text = '';
-            copy.vcpchatExtensions.messageTimestampBindings.find(binding => binding.sentMessageIndex === at).sentMessageHash = '';
-            return copy;
-        };
-        assert.deepEqual(mask(record.fresh.body), mask(record.body));
-    }
+    const text = textOf(spoken.body.messages[at]);
+    // 第 3 节第 2 条：由历史重拼，用户后缀对最后一条用户消息生效。
+    assert.ok(text.startsWith(rebuilt) && text.slice(rebuilt.length).startsWith('\n\n') && text.includes('合成用户后缀'));
+    assert.equal(JSON.stringify(spoken.body).includes('窗口的写法'), false);
+    assert.deepEqual(plain(invited.body), plain(spoken.body));
 });
 
-test('邀请路径：请求体与旧路径完全一致', async t => {
+test('邀请路径：统一模型、思维链、Canvas 只替换最后一条用户消息', async t => {
     const f = await fixture(t, {
         group: { mode: 'invite_only', members: ['a1', 'a2'], groupPrompt: '合成群规。', useUnifiedModel: true, unifiedModel: ' synthetic-unified ' },
         settings: { enableThoughtChainInjection: true },
@@ -259,26 +241,27 @@ test('邀请路径：请求体与旧路径完全一致', async t => {
             { id: 'h3', role: 'user', name: '合成用户', content: '继续 {{VCPChatCanvas}}' },
         ],
     });
-    await f.invite('a1');
-    await f.invite('a2');
-    for (const record of f.records) {
-        assertTransport(record);
-        assert.equal(record.url, 'http://127.0.0.1:9/v1/chat/completions');
-        assert.deepEqual(plain(record.fresh.body), record.body);
-        assert.equal(record.body.model, 'synthetic-unified');
-        assert.equal(record.fresh.author.modelSource, 'group_unified');
+    const one = await f.build({ agentId: 'a1', replyId: 'reply_a1' });
+    await f.reply('a1', 'reply_a1', 3004);
+    const two = await f.build({ agentId: 'a2', replyId: 'reply_a2' });
+    f.frozen('invite.a1', one);
+    f.frozen('invite.a2', two);
+    for (const [result, replyId] of [[one, 'reply_a1'], [two, 'reply_a2']]) {
+        assertTransport(result, replyId);
+        assert.equal(result.body.model, 'synthetic-unified');
+        assert.equal(result.author.modelSource, 'group_unified');
     }
-    assert.equal(f.records[0].body.max_tokens, 2048);
-    assert.equal(f.records[0].body.stream, true);
-    const texts = f.records[1].body.messages.map(textOf);
-    // Canvas 占位符只替换最后一条用户消息（第 3 节第 3 条采用的就是邀请路径的做法）。
+    assert.equal(one.body.max_tokens, 2048);
+    assert.equal(one.body.stream, true);
+    const texts = two.body.messages.map(textOf);
+    // Canvas 占位符只替换最后一条用户消息（第 3 节第 3 条）。
     assert.ok(texts.some(text => text.startsWith('[合成用户的发言]: 早上好 {{VCPChatCanvas}}')));
     assert.ok(texts.some(text => text.includes('继续 \n[Canvas Content]\n合成画布正文')));
     assert.ok(texts.includes('[乙的发言]: 自带标记头的旧消息'));
     assert.ok(texts.includes('[甲的发言]: 合成回复'));
 });
 
-test('邀请路径：发言者名字的兜底与失败回复的处理按第 3 节改正', async t => {
+test('发言者名字取成员配置；失败且没有正文的回复不进其他成员的上下文', async t => {
     const f = await fixture(t, {
         group: { mode: 'invite_only', members: ['a1', 'a2'] },
         history: [
@@ -288,45 +271,31 @@ test('邀请路径：发言者名字的兜底与失败回复的处理按第 3 �
             { id: 'h4', role: 'assistant', name: '乙', agentId: 'a2', content: '说到一半\n\n> [!WARNING]\n> **流式响应中断**: 上游 502。已保存已接收的部分内容。', finishReason: 'failed', timestamp: 4004 },
         ],
     });
-    await f.invite('a1');
-    const [{ body, fresh }] = f.records;
-    const old = plain(body);
-    // 允许的差异（第 3 节第 4 条）：旧的邀请路径读历史里不存在的 agentName，落到“AI”；新函数用成员配置里的名字。
-    const unnamed = old.messages.findIndex(message => textOf(message) === '[AI的发言]: 没写名字的旧回复');
-    assert.notEqual(unnamed, -1);
-    old.messages[unnamed].content[0].text = '[乙的发言]: 没写名字的旧回复';
-    // 允许的差异（第 3 节第 5 条）：失败且没有正文的回复不再以“[乙的发言]: [系统错误] …”进入其他成员的上下文；
-    // 失败但留有正文的照常保留。
-    const failed = old.messages.findIndex(message => textOf(message) === '[乙的发言]: [系统错误] 上游 502');
-    assert.notEqual(failed, -1);
-    old.messages.splice(failed, 1);
-    assert.ok(old.messages.some(message => textOf(message).startsWith('[乙的发言]: 说到一半')));
-
-    // 这两处改动了正文与位置，时间戳绑定随之重算；其余逐字段相同。
-    const { vcpchatExtensions: oldExtensions, ...oldRest } = old;
-    const { vcpchatExtensions: freshExtensions, ...freshRest } = plain(fresh.body);
-    assert.deepEqual(freshRest, oldRest);
-    assert.deepEqual(freshExtensions.requestContext, oldExtensions.requestContext);
-    assert.deepEqual(freshExtensions.messageTimestampBindings.map(binding => binding.messageId), ['h1', 'h2', 'h4']);
-    assert.deepEqual(
-        freshExtensions.messageTimestampBindings.find(binding => binding.messageId === 'h1'),
-        oldExtensions.messageTimestampBindings.find(binding => binding.messageId === 'h1'));
+    const result = await f.build({ agentId: 'a1', replyId: 'reply_1' });
+    f.frozen('names', result);
+    const texts = result.body.messages.map(textOf);
+    // 第 3 节第 4 条：用成员配置里的名字，不落到“AI”。
+    assert.ok(texts.includes('[乙的发言]: 没写名字的旧回复'));
+    // 第 3 节第 5 条：失败且没有正文的不进上下文；失败但留有正文的照常保留。
+    assert.equal(texts.some(text => text.includes('[系统错误] 上游 502')), false);
+    assert.ok(texts.some(text => text.startsWith('[乙的发言]: 说到一半')));
+    assert.deepEqual(result.body.vcpchatExtensions.messageTimestampBindings.map(binding => binding.messageId), ['h1', 'h2', 'h4']);
 });
 
-test('游戏：私有邀请与规则进请求，不挂原生函数调用，不加用户后缀，与旧路径一致', async t => {
+test('游戏：私有邀请与规则进请求，不挂原生函数调用，不加用户后缀', async t => {
     const f = await fixture(t, {
         group: { mode: 'game', members: ['a1'], groupPrompt: '合成牌桌。', modeSettings: { game: { gameTypeId: 'doudizhu' } } },
         rules: [RULES.system, RULES.user, RULES.fc],
         history: [{ id: 'e1', role: 'user', name: '游戏事件', content: '合成公开事件', timestamp: 5001 }],
     });
-    await f.invite('a1', { invitePrompt: '合成私有手牌 {{VCPChatAgentName}}' });
-    const [record] = f.records;
-    assertTransport(record);
-    assert.deepEqual(plain(record.fresh.body), record.body);
-    assert.equal('tools' in record.body, false);
-    assert.ok(record.body.messages[0].content.includes('[斗地主规则]:'));
-    assert.equal(record.body.messages.at(-2).content[0].text, '[游戏事件的发言]: 合成公开事件');
-    assert.equal(record.body.messages.at(-1).content[0].text, '合成私有手牌 甲');
+    const result = await f.build({ agentId: 'a1', replyId: 'reply_game', invitePrompt: '合成私有手牌 {{VCPChatAgentName}}' });
+    assertTransport(result, 'reply_game');
+    f.frozen('game', result);
+    const body = plain(result.body);
+    assert.equal('tools' in body, false);
+    assert.ok(body.messages[0].content.includes('[斗地主规则]:'));
+    assert.equal(body.messages.at(-2).content[0].text, '[游戏事件的发言]: 合成公开事件');
+    assert.equal(body.messages.at(-1).content[0].text, '合成私有手牌 甲');
     await assert.rejects(f.build({ agentId: 'a1', replyId: 'reply_game' }), /游戏决策只能由对局运行时提供私有邀请/);
 
     // 游戏按座位改写成员配置：只换这一次的读取方法。
@@ -357,15 +326,11 @@ test('组装不了时说明原因，由调用方报给核心', async t => {
     assert.equal(f.records.length, 0);
 });
 
-test('游戏：gameHandlers 用同一个组装函数自己发一次请求，不经邀请路径，不写历史', async t => {
+test('游戏：gameHandlers 用同一个组装函数自己发一次请求，不写历史', async t => {
     const f = await fixture(t, {
         group: { mode: 'game', members: ['a1', 'a2'], modeSettings: { game: { gameTypeId: 'vtrade-duel' } } },
         history: [{ id: 'e1', role: 'user', name: '游戏事件', content: '合成公开事件', timestamp: 7001 }],
     });
-    const invited = groupChat.handleInviteAgentToSpeak;
-    groupChat.handleInviteAgentToSpeak = async () => { throw new Error('游戏不应再经过邀请路径'); };
-    t.after(() => { groupChat.handleInviteAgentToSpeak = invited; });
-    f.recordOnly();
     const decision = { groupId: f.groupId, topicId: f.topicId, invitePrompt: '合成私有邀请' };
     const before = await groupChat.getGroupChatHistory(f.groupId, f.topicId);
 
@@ -383,9 +348,9 @@ test('游戏：gameHandlers 用同一个组装函数自己发一次请求，不�
     assert.deepEqual(await groupChat.getGroupChatHistory(f.groupId, f.topicId), before);
 
     // 请求失败时抛出原因，对局随之暂停。
-    f.recordOnly(() => new Response(JSON.stringify({ error: { message: '合成限流', status: 429 } }), { status: 429 }));
+    f.respondWith(() => new Response(JSON.stringify({ error: { message: '合成限流', status: 429 } }), { status: 429 }));
     await assert.rejects(gameSeams.vtrade.runAgent({ ...decision, agentId: 'a1' }), /HTTP 429：合成限流/);
-    f.recordOnly(() => new Response(`data: ${JSON.stringify({ error: { message: '合成流内错误' } })}\n\ndata: [DONE]\n\n`,
+    f.respondWith(() => new Response(`data: ${JSON.stringify({ error: { message: '合成流内错误' } })}\n\ndata: [DONE]\n\n`,
         { headers: { 'Content-Type': 'text/event-stream' } }));
     await assert.rejects(gameSeams.vtrade.runAgent({ ...decision, agentId: 'a1' }), /合成流内错误/);
     await assert.rejects(gameSeams.vtrade.runAgent({ ...decision, agentId: 'a1', invitePrompt: '' }), /游戏决策只能由对局运行时提供私有邀请/);

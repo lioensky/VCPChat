@@ -243,6 +243,22 @@ test('JEV 裁决失败答复 error；裁决作废时不再等裁判也不答复'
     assert.deepEqual(h.group.building(), []);
 });
 
+test('退出前要问的工作：进行中的一轮算，停着等用户处理的不算', async t => {
+    const h = await harness(t);
+    const active = async expected => until(() => h.group.hasActiveRound() === expected, `hasActiveRound=${expected}`);
+    assert.equal(h.group.hasActiveRound(), false);
+    // 两位成员之间：没有回复在流，这一轮还在
+    h.send({ queues: [{ topic: G, queue: [], returned: [], paused: null, round: round({ speaking: null, plan: ['a2'] }) }] });
+    await active(true);
+    assert.equal(h.host.hasActiveWork(), false);
+    h.send({ queues: [{ topic: G, queue: [], returned: [], paused: '成员的请求没有组装成', round: round({ speaking: null, plan: ['a2'] }) }] });
+    await active(false);
+    h.send({ queues: [{ topic: G, queue: [], returned: [], paused: null, round: round({ mode: 'jev', speaking: null, deciding: true }) }] });
+    await active(true);
+    h.send({ queues: [{ topic: G, queue: [], returned: [], paused: null, round: null }] });
+    await active(false);
+});
+
 test('一轮结束后自动命名；被停止的一轮不命名', async t => {
     const h = await harness(t);
     const queues = value => ({ queues: [{ topic: G, queue: [], returned: [], paused: null, round: value }] });
