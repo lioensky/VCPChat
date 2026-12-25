@@ -238,3 +238,48 @@ test('a request refused for exceeding the context limit is an error, a tool loop
     assert.equal(chatResponseError(chunk('tool_loop')), null);
     assert.equal(chatResponseError({ choices: [{ delta: { content: 'hi' } }] }), null);
 });
+test('hidden tool results and hidden attachments are excluded while non-hidden blocks stay intact (with Invalid-Case)', () => {
+    const hiddenBlock = `[[VCP调用结果信息汇总: [HIDDEN]\n- 工具名称: Read\n- 返回内容: ${'密'.repeat(900)}\nVCP调用结果结束]]`;
+    const visibleMsg = { id: 'a1', role: 'assistant', content: `前言\n${hiddenBlock}\n结论` };
+    assert.equal(measureContextTokens([visibleMsg], '').total, estimateTextTokens('前言\n\n结论'));
+    // Invalid-Case: non-hidden tool result block must never be stripped from token estimation.
+    const unhiddenBlock = `[[VCP调用结果信息汇总:\n- 工具名称: Read\n- 返回内容: ${'明'.repeat(900)}\nVCP调用结果结束]]`;
+    assert.ok(measureContextTokens([{ id: 'a2', role: 'assistant', content: unhiddenBlock }], '').total > 600);
+    const withHiddenAtt = {
+        id: 'u1', role: 'user', content: 'hello',
+        attachments: [
+            { name: 'secret.png', type: 'image/png', hiddenInContext: true, _fileManagerData: { extractedText: '隐'.repeat(600) } },
+            { name: 'open.txt', _fileManagerData: { extractedText: 'abcdef' } },
+        ],
+    };
+    assert.equal(measureContextTokens([withHiddenAtt], '').total, estimateTextTokens('helloopen.txtabcdef'));
+    const allHiddenUser = {
+        id: 'u2', role: 'user', content: '',
+        attachments: [{ name: 'only.png', type: 'image/png', hiddenInContext: true }],
+    };
+    assert.equal(measureContextTokens([allHiddenUser], '').total, estimateTextTokens('(用户消息中的附件已从上下文隐藏)'));
+});
+
+test('scaled anchor branch preserves verified fixed overhead and accumulateFirstRoundUsage seals on round 2 (with Invalid-Case)', async () => {
+    const { createRequire } = await import('node:module');
+    const { accumulateFirstRoundUsage } = createRequire(import.meta.url)('../modules/modelTrajectory.js');
+    const sys = '系'.repeat(150); // 100 tokens
+    const history = [
+        { id: 'u1', role: 'user', content: 'x'.repeat(2100) }, // 700 est
+        { id: 'a1', role: 'assistant', content: 'ok', contextUsage: { inputTokens: 300, prefixEstimate: 700 } },
+    ];
+    const measured = measureContextTokens(history, sys);
+    assert.equal(measured.fixed, 100);
+    assert.equal(measured.total, 300 + 1);
+    const shrunk = [{ id: 'u1', role: 'user', content: 'x'.repeat(1050) }, history[1]];
+    assert.equal(measureContextTokens(shrunk, sys).total, 100 + 100 + 1);
+
+    let state = accumulateFirstRoundUsage(null, { input_tokens: 1200, cache_read_input_tokens: 300 });
+    state = accumulateFirstRoundUsage(state, { output_tokens: 45 });
+    assert.deepEqual(state.usage, { inputTokens: 1200, outputTokens: 45, totalTokens: 1245, cachedInputTokens: 300 });
+    assert.equal(state.sealed, false);
+    // Invalid-Case: second tool-loop round reports expanded input_tokens and must NOT overwrite or sum into firstUsage.
+    state = accumulateFirstRoundUsage(state, { input_tokens: 1850, output_tokens: 90 });
+    assert.equal(state.sealed, true);
+    assert.deepEqual(state.usage, { inputTokens: 1200, outputTokens: 45, totalTokens: 1245, cachedInputTokens: 300 });
+});
