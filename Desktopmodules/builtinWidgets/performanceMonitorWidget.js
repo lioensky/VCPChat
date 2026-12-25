@@ -77,6 +77,11 @@
                     <div id="perf-core-list"></div>
                 </div>
 
+                <div class="perf-section" id="perf-reply-section" hidden>
+                    <div class="perf-section-title">正在生成的回复</div>
+                    <div id="perf-reply-list"></div>
+                </div>
+
                 <!-- 桌面内容 -->
                 <div class="perf-section" style="flex: 1; overflow: auto;">
                     <div class="perf-section-title">活跃挂件 & 壁纸</div>
@@ -93,6 +98,8 @@
                     var pm = window.VCPDesktop.performanceManager;
                     var coreList = document.getElementById('perf-core-list');
                     var contentList = document.getElementById('perf-content-list');
+                    var replySection = document.getElementById('perf-reply-section');
+                    var replyList = document.getElementById('perf-reply-list');
                     var updateTimer = null;
 
                     if (!pm) return;
@@ -110,10 +117,37 @@
                         return labels[type] || type;
                     }
 
+                    var REPLY_STATES = { generating: '正在生成', tools: '正在执行工具', saving: '正在保存', unsaved: '尚未保存' };
+
+                    // 名称和正文来自对话，只作为文本写入
+                    function updateReplies(runs) {
+                        replySection.hidden = !runs || !runs.length;
+                        replyList.replaceChildren.apply(replyList, (runs || []).map(function(run) {
+                            var item = document.createElement('div');
+                            item.className = 'perf-item';
+                            var info = item.appendChild(document.createElement('div'));
+                            info.className = 'perf-item-info';
+                            var name = info.appendChild(document.createElement('div'));
+                            name.className = 'perf-item-name';
+                            name.textContent = run.name || run.itemId;
+                            var sub = info.appendChild(document.createElement('div'));
+                            sub.className = 'perf-item-sub';
+                            sub.textContent = (REPLY_STATES[run.state] || run.state) + ' | ' + Math.max(0, Math.round((Date.now() - run.startedAt) / 1000)) + ' 秒';
+                            if (run.tail) {
+                                var tail = info.appendChild(document.createElement('div'));
+                                tail.className = 'perf-item-sub';
+                                tail.textContent = run.tail;
+                            }
+                            return item;
+                        }));
+                    }
+
                     function updateUI() {
                         pm.getSnapshot().then(function(snap) {
-                            console.log('[PerfMonitor] Snapshot received:', snap);
+                            console.log('[PerfMonitor] Snapshot received:', Object.assign({}, snap, { replies: undefined }));
                             
+                            updateReplies(snap.replies);
+
                             // 1. 更新核心进程
                             var htmlCore = '';
                             if (snap.processes && snap.processes.length > 0) {

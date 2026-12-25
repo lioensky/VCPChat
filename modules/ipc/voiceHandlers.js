@@ -7,6 +7,7 @@ const { VoiceInputEngineAdapter } = require('../voice/voice-input-engine-adapter
 const { MainChatVoiceCoordinator } = require('./mainChatVoiceCoordinator');
 
 const { voiceChatSessions } = require('../voice/voiceChatSessions');
+const { stopSpeechFrom } = require('./sovitsHandlers');
 
 let mainWindow = null;
 let openChildWindows = [];
@@ -541,10 +542,14 @@ function createVoiceChatWindow(agentId) {
     voiceChatSessions.register(agentId, voiceChatWindow);
     const voiceWebContentsId = voiceChatWindow.webContents.id;
     const theme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
-    voiceChatWindow.webContents.once('did-finish-load', async () => {
+    // 每次载入（包括刷新）都要告诉页面是哪个助手。
+    voiceChatWindow.webContents.on('did-finish-load', () => {
         if (voiceChatWindow.isDestroyed() || voiceChatWindow.webContents.isDestroyed()) return;
         voiceChatWindow.webContents.send('voice-chat-data', { agentId, theme });
-
+    });
+    // 刷新后对话已清空，上一页还没念完的朗读一并停掉。
+    voiceChatWindow.webContents.on('did-navigate', () => stopSpeechFrom(voiceChatWindow.webContents));
+    voiceChatWindow.webContents.once('did-finish-load', async () => {
         try {
             const shortcutStatus = await configureNativeVoiceHotkey();
             if (!voiceChatWindow.isDestroyed() && !voiceChatWindow.webContents.isDestroyed()) {

@@ -114,7 +114,10 @@ test(`streaming regeneration expands workspace before transport: ${scenario}`, a
                         snapshot.activeWorkspaceId ? 'TREE_AGENT_1' : '尚未选择工作区'),
                 };
             },
-            sendToVCP: async (_url, _key, messages) => {
+            sendToVCP: async (_url, _key, messages, _model, _id, _isGroup, context) => {
+                // 默认由主进程写终稿：署名和头像要随请求带上
+                assert.equal(context.agentName, 'Nova');
+                assert.equal(context.avatarUrl, 'nova.png');
                 sentMessages = messages;
                 callOrder.push('transport');
                 return scenario === 'nonstream'

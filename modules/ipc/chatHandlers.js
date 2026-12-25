@@ -414,6 +414,7 @@ let requestLanes;
 let streamHost; // 应用级宿主；所有入口的开关都关闭时始终为空
 const windowReplies = new Set(); // 由窗口保存的回复；退出时窗口来不及，由主进程停下并写入
 let quitting = false, quitSource = null;
+let stopHostedReply = () => ({ success: false, code: 'STALE_OPERATION' });
 const findStreamTask = id => streamHost?.get(id) ?? requestLanes?.get(id);
 const INTERRUPT_TIMEOUT_MS = 5000;
 const INTERRUPT_SETTLE_MS = 3000; // 与 chatManager.js 里窗口等待收尾的时长一致
@@ -497,21 +498,22 @@ function initialize(mainWindow, context) {
     }
 
     // 只在启动时读一次：同一次运行里归属规则不变，新旧两条提交路径不会混用。
-    const hosted = {}; // 入口 → 是否归宿主，每个入口单独开关
-    try {
-        const saved = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json'));
-        hosted.main = saved.mainChatStreamHost === true && Boolean(contextService?.queuePreview);
-        hosted.side = saved.sideChatStreamHost === true;
-        hosted.assistant = saved.assistantStreamHost === true;
-        hosted.voice = saved.voiceStreamHost === true;
-    } catch { /* 首次运行没有设置文件，保持关闭 */ }
+    // 默认全部打开，设置里写 false 才走旧路径；首次运行没有设置文件，同样按打开处理。
+    let saved = {};
+    try { saved = fs.readJsonSync(path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json')) || {}; } catch { /* 没有设置文件 */ }
+    const hosted = { // 入口 → 是否归宿主，每个入口单独开关
+        main: saved.mainChatStreamHost !== false && Boolean(contextService?.queuePreview),
+        side: saved.sideChatStreamHost !== false,
+        assistant: saved.assistantStreamHost !== false,
+        voice: saved.voiceStreamHost !== false,
+    };
     let entries;
     if (Object.values(hosted).includes(true)) {
         const { createChatStreamHost, STREAM_ENTRIES } = require('../services/chatStreamHost');
         entries = STREAM_ENTRIES;
         streamHost = createChatStreamHost({
             historyQueue: historyMutationQueue, admission: contextService,
-            subscriptions: require('../services/streamSubscriptions').createStreamSubscriptions(),
+            subscriptions: (context.streamRuntime?.observe ?? (table => table))(require('../services/streamSubscriptions').createStreamSubscriptions()),
         });
     }
     // 归宿主时认当前主窗口（可能是关窗后重建的），否则仍只认启动时那个。
@@ -1757,6 +1759,7 @@ function initialize(mainWindow, context) {
                     claim?.toHost();
                     const cancelled = { type: 'end', cancelled: true, messageId, context };
                     op.stopSnapshot = () => finishHosted(cancelled, { silent: true });
+                    op.stopAndTell = () => finishHosted({ ...cancelled, finish_reason: 'cancelled' }); // 不是窗口自己停的，终态照常发给它
                     // 接回后侧聊界面收不到事件，已生成的正文没有窗口替它存，由宿主写。
                     op.stop = () => finishHosted(cancelled, { silent: true, defer: !op.published && !op.handedOver });
                 } else if (managed) {
@@ -1846,7 +1849,7 @@ function initialize(mainWindow, context) {
         const coreMode = managed && modelConfig?.stream === true ? (loadedStreamCore ??= require('../services/chatStreamCore')).resolveMode(settings) : 'js';
         const streamCore = coreMode === 'js' ? null : loadedStreamCore.streamCore();
         streamCore?.ensure(); // 首次用到才启动，响应头到达时通常已就绪
-        if (settings.chatWindowStreamFacts === true) {
+        if (settings.chatWindowStreamFacts !== false) {
             windowFacts = { streamFacts: true };
             if (entry && !entry.durable) streamTask.windowFacts = windowFacts;
         }
@@ -2097,7 +2100,7 @@ function initialize(mainWindow, context) {
                         })
                             .then(result => { if (!result?.success) settle(); }, settle);
                     },
-                    facts: settings.mainChatStreamFacts === true,
+                    facts: settings.mainChatStreamFacts !== false,
                     factsShadow: settings.mainChatStreamFactsShadow === true,
                 };
                 if (coreMode === 'rust') lane = require('../services/chatStreamCore/lane').createCoreLane(streamTask, laneOptions, streamCore);
@@ -2422,6 +2425,14 @@ function initialize(mainWindow, context) {
             if (!upstreamAccepted && !relay) stopReader('interrupt-local-fallback');
         }
     };
+    /** 窗口以外的显式停止（modules/services/streamRuntime）：操作号对不上就拒绝，已收到的部分照常保存。 */
+    stopHostedReply = ({ messageId, operationId }) => {
+        const op = streamHost?.get(messageId);
+        if (op?.operationId !== operationId || op.terminal || op.controller.signal.aborted) return { success: false, code: 'STALE_OPERATION' };
+        op.stopAndTell();
+        void interruptVcpRequest({ sender: op.sender }, { messageId, streamOperationId: operationId, closeLocal: true });
+        return { success: true };
+    };
     ipcMain.handle('interrupt-vcp-request', async (event, data) => {
         const matched = Boolean(findStreamTask(data?.messageId)); // 请求已登记，停止不会漏
         if (!matched) contextService?.stopLaunch?.(data?.messageId);
@@ -2666,6 +2677,7 @@ function initialize(mainWindow, context) {
 module.exports = {
     initialize,
     getVcpStreamTaskSnapshot,
+    stopHostedReply: target => stopHostedReply(target),
     saveRepliesForQuit: async () => { await quitSource?.saveRepliesForQuit(); },
     partialReplies: () => quitSource?.partialReplies() ?? [],
     hasActiveSideChatWork: () => streamHost?.hasActiveSideWork() ?? false,

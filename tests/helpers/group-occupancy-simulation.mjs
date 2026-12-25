@@ -19,7 +19,7 @@ const realFs = require('fs-extra');
 const readJson = file => {
     if (file.endsWith('history.json')) return structuredClone(world.history);
     if (file.endsWith('settings.json')) return { vcpServerUrl: 'http://model.invalid/v1/chat/completions', vcpApiKey: 'k', userName: '用户',
-        ...(world.enabled ? { groupChatStreamHost: { message: true, invite: true, redo: true } } : {}) };
+        groupChatStreamHost: world.enabled };
     if (file.includes('AgentGroups')) return { id: scope.itemId, name: '群', members: world.members, mode: world.mode, topics: [{ id: scope.topicId, name: '已命名的话题' }] };
     return { name: `成员${path.basename(path.dirname(file))}`, model: 'test-model', systemPrompt: '测试', streamOutput: world.stream };
 };

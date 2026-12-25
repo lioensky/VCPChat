@@ -4,6 +4,7 @@ import { createVcpStreamBridge } from '../chat/vcpStreamBridge.js';
 import { createMainChatStreamConsumer } from './mainChatStreamConsumer.js';
 import { isSideChatChildTopicId } from '../chat/sideChatSessionService.js';
 import { notifyDesktopTaskOutcome } from './desktopTaskNotificationNotifier.js';
+import { markPersistence } from './persistenceMark.js';
 
 import { createUnsavedReplyRecovery } from './unsavedReplyRecovery.js';
 
@@ -67,30 +68,7 @@ function createStreamCapabilities(root, services, recovery) {
                 throw error;
             }
         },
-        setPersistenceState(messageId, state, error = '') {
-            const messageItem = root.querySelector(`.message-item[data-message-id="${messageId}"]`)
-                || ownerDocument.querySelector(`.message-item[data-message-id="${messageId}"]`);
-            if (!messageItem) return false;
-            if (state) messageItem.dataset.vcpPersistenceState = state;
-            else if (!messageItem.dataset.vcpPersistenceState) return true;
-            else delete messageItem.dataset.vcpPersistenceState;
-            if (state === 'saved' || state === 'unsaved') {
-                delete messageItem.dataset.vcpTerminalPersisting;
-                if (typeof CustomEvent === 'function') {
-                    messageItem.dispatchEvent(new CustomEvent('vcp:persistence-settled', { detail: { state } }));
-                }
-            }
-            if (state === 'unsaved') {
-                messageItem.dataset.vcpPersistenceError = String(error || '持久化失败');
-                messageItem.setAttribute('aria-label', '消息尚未保存');
-                messageItem.title = `消息尚未保存：${error || '持久化失败'}`;
-            } else {
-                delete messageItem.dataset.vcpPersistenceError;
-                messageItem.removeAttribute('aria-label');
-                messageItem.removeAttribute('title');
-            }
-            return true;
-        },
+        setPersistenceState: (messageId, state, error) => markPersistence(root, messageId, state, error),
         dispatchTerminal: detail => services.dispatchTerminal?.(detail),
         onProjectionSettled(value) {
             services.onLiveStreamPressure?.({ messageId: value?.messageId, context: value?.context, active: false });

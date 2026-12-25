@@ -390,6 +390,7 @@ let appQuitCleanupPromise = null;
 let isFinalizingQuit = false;
 let quitCleanupDone = false;
 let receivedShutdownSignal = false;
+let streamRuntime = null; // 关窗后驻留、运行状态共享与崩溃恢复，见 modules/services/streamRuntime
 const composerDraftStore = createComposerDraftStore({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 const MAIN_RENDERER_CRASH_WINDOW_MS = 60_000;
 const MAIN_RENDERER_STABLE_RESET_MS = 30_000;
@@ -814,6 +815,7 @@ const quitReplyParts = () => ({ admission: topicAdmissionHost?.service, historyQ
 app.on('browser-window-created', (_event, win) => win.on('session-end', () => {
     if (!historyMutationQueue) return; // 退出清理已经把历史写完
     quitReplies.saveRepliesSync(quitReplyParts()); // 正常退出途中关机也补写，已经写上的不重复
+    streamRuntime?.finishSync();
     if (app.isQuitting) return;
     app.isQuitting = true;
     composerDraftStore.persistOnExitSync();
@@ -860,6 +862,7 @@ async function performQuitCleanup() {
             { name: 'VCP Loom', stop: () => loomManager?.shutdown() },
             { name: '流式数据面', stop: () => chatHandlers.stopStreamCore(), forceStop: () => chatHandlers.forceStopStreamCore() },
             { name: '工作区', stop: () => workspaceHandlers.dispose() },
+            { name: '运行状态', stop: () => quitReplies.within(streamRuntime?.dispose(), drainLimitMs) },
             { name: '话题准入', stop: () => quitReplies.within(topicAdmissionHost?.dispose?.(), drainLimitMs) },
             { name: '历史队列', stop: () => quitReplies.within(historyMutationQueue?.dispose?.(), drainLimitMs) },
             { name: '图表', stop: () => chartService && chartHandlers.shutdown() },
@@ -990,8 +993,12 @@ function createWindow({ deferLoad = false } = {}) {
             event.preventDefault();
             mainWindow.hide();
             console.log('[Main] Desktop window active — main window hidden to tray instead of closing.');
-        } else if (BrowserWindow.getAllWindows().length === 1) {
-            // 最后一个窗口：关窗即退出，走正常退出流程，先保存正在生成的回复。
+        } else if (streamRuntime?.hold(mainWindow)) {
+            // 主进程里还有回复在生成，或自动续聊已排好下一轮：隐到托盘，做完再退出。还开着别的窗口时也只隐藏，许多模块一直拿着这个窗口
+            event.preventDefault();
+        } else if (!BrowserWindow.getAllWindows().some(win => win !== mainWindow && win.isVisible())) {
+            // 用户看得见的最后一个窗口（启动时就建好的划词工具条等隐藏窗口不算）：
+            // 关窗即退出，走正常退出流程，先保存正在生成的回复。
             event.preventDefault();
             app.isQuitting = true;
             app.quit();
@@ -1380,6 +1387,7 @@ if (!gotTheLock) {
         const GROUP_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
         historyMutationQueue = new HistoryMutationQueue({
             userDataDir: USER_DATA_DIR,
+            shared: process.argv.includes('--allow-multiple-instances'),
             onActivity: activity => {
                 if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('topic-activity-changed', activity);
             },
@@ -1396,6 +1404,18 @@ if (!gotTheLock) {
             logger: console
         });
         await quitReplies.within(historyMutationQueue.mergePending(), 2000); // 上次退出没写上的回复，赶在有人读历史之前并回
+        const hasActiveReplies = () => Boolean(topicAdmissionHost?.service?.hasActiveWork?.() || chatHandlers.hasActiveSideChatWork() || groupChat.hasActiveGroupWork?.());
+        streamRuntime = require('./modules/services/streamRuntime/host').createStreamRuntimeHost({
+            app, BrowserWindow, dialog, ipcMain, hostHooks, stateSubscriptions, getMainWindow: () => mainWindow,
+            settingsFile: SETTINGS_FILE, userDataDir: USER_DATA_DIR, appDataRoot: APP_DATA_ROOT_IN_PROJECT,
+            exclusive: !process.argv.includes('--allow-multiple-instances'),
+            hasActiveReplies,
+            hasActiveGame: () => Boolean(require('./modules/ipc/gameHandlers').hasActiveGameWork?.()),
+            stopReply: run => chatHandlers.stopHostedReply(run),
+            stopGroupReply: run => groupChat.interruptGroupRequest(run.messageId),
+            log: (kind, fields) => stabilityLog.note(kind, fields),
+        });
+        await quitReplies.within(streamRuntime.recover(historyMutationQueue).catch(error => console.warn('[StreamRuntime] 上次中断的回复没能核对:', error?.message || error)), 2000);
         const { createTopicConversationResolver } = require('./modules/services/topicConversationResolver');
         const { createTopicMessageAdmissionHost } = require('./modules/services/topicMessageAdmissionHost');
         topicConversationResolver = createTopicConversationResolver({
@@ -1860,9 +1880,7 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
-                topicAdmissionHost?.service?.hasActiveWork?.()
-                || chatHandlers.hasActiveSideChatWork()
-                || groupChat.hasActiveGroupWork?.()
+                hasActiveReplies()
                 || require('./modules/ipc/gameHandlers').hasActiveGameWork?.()
             ),
         });
@@ -1905,6 +1923,7 @@ if (!gotTheLock) {
             await gameService.initialize();
         }
         groupChatHandlers.initialize(mainWindow, {
+            streamRuntime,
             AGENT_DIR,
             USER_DATA_DIR,
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
@@ -1919,6 +1938,7 @@ if (!gotTheLock) {
         });
         regexHandlers.initialize({ AGENT_DIR });
         chatHandlers.initialize(mainWindow, {
+            streamRuntime,
             AGENT_DIR,
             USER_DATA_DIR,
             APP_DATA_ROOT_IN_PROJECT,
@@ -2282,6 +2302,7 @@ if (!gotTheLock) {
         void loadMainWindow().catch((error) => {
             console.error('[Main] Main window load failed:', error);
         });
+        streamRuntime.startAccess().catch(error => console.error('[StreamRuntime] 外部连接未能开启:', error?.message || error));
 
         // --- 自动打开桌面窗口 ---
 

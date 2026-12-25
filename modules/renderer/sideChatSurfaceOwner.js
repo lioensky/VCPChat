@@ -19,6 +19,7 @@ import { createSideChatModelPicker } from './side-chat/model-picker.js';
 import { createSideChatAttachments } from './side-chat/attachments.js';
 import { createSideChatDraftCache } from './side-chat/draft-cache.js';
 import { createSideChatDraftStore } from './side-chat/draft-store.js';
+import { createReattachedReply } from './side-chat/reattached-reply.js';
 import { createSideChatBranchRail } from './side-chat/branch-rail.js';
 import { buildBranchNote } from './side-chat/note-exporter.js';
 import { createChatSurface } from '../chat/chatSurface.js';
@@ -122,6 +123,7 @@ export async function mountSideChatSurface(container, {
 
 
     let pendingRun = null; // 刷新前那条还没存上的回复，由应用收着
+    let reattached = null; // 它在画面上的气泡
     const unsavedReplies = new Set(); // 所有还没存上的回复 ID，含比 pendingRun 更早的
     const earlierRuns = new Set();
     let pendingWaiting = false; // 它还在生成或正在并入，先不能发送
@@ -142,6 +144,9 @@ export async function mountSideChatSurface(container, {
         const before = liveConversation?.historyRef?.get?.() || [], unsaved = new Set(unsavedHere);
         await hostsKnown;
         if (!repliesHosted && !unsavedReplies.size) return repository.saveHistory(...childRef, history);
+        // 删掉或改了宿主还在重试的那条：先接过来，免得它过后又按原样写回。
+        const hosted = reattached?.unsavedId, pick = list => JSON.stringify(list.find(message => message?.id === hosted));
+        if (hosted && pick(before) !== pick(history) && await takeOverUnsaved()) unsaved.add(hosted);
         const save = () => saveOntoDisk(history, before, unsaved);
         return lastSave = lastSave.then(save, save);
     }
@@ -783,6 +788,7 @@ export async function mountSideChatSurface(container, {
             restoreDraft();
         };
 
+        const hostedUnsaved = reattached?.unsavedId;
         try {
             if (needsSnapshotRefresh()) await refreshSnapshot();
             if (sendController.signal.aborted) {
@@ -799,6 +805,8 @@ export async function mountSideChatSurface(container, {
                 replacedMessageIds,
                 ...(repliesHosted || unsavedReplies.size ? { keepConcurrentReply: true } : {}),
                 ...(unsavedHere.size ? questionSaving() : {}),
+                ...(hostedUnsaved ? { withUnsavedReply: saved => withMessages(saved,
+                    enhancedConversation.historyRef.get() || [], new Set([hostedUnsaved])) } : {}),
                 propagateError: true
             });
 
@@ -847,6 +855,7 @@ export async function mountSideChatSurface(container, {
                 updateComposerState();
                 updateEmptyState();
                 pinToBottomIfSticky();
+                if (reattached?.unsavedId) void showUnsaved(); // 这一轮的结果不能盖掉它的提示
             }
         }
     }
@@ -888,6 +897,8 @@ export async function mountSideChatSurface(container, {
                 _fileManagerData: att._fileManagerData || {}
             }));
         const removed = history.slice(questionIndex);
+        if (removed.some(msg => msg.id === reattached?.unsavedId)) await takeOverUnsaved();
+        if (isDisposed) return;
         const unsavedRemoved = removed.map(msg => msg.id).filter(id => unsavedHere.delete(id)); // 正在换掉的不能再被别的保存写回
         for (const msg of removed) renderer.removeMessageById(msg.id, false);
         enhancedConversation.historyRef.set(history.slice(0, questionIndex));
@@ -935,7 +946,7 @@ export async function mountSideChatSurface(container, {
         else await surface.cancelMessage();
     };
 
-    // 窗口刷新后，归应用级宿主的上一条回复可能还在生成。只看状态不接正文，存上后重读历史。
+    // 窗口刷新后，归应用级宿主的上一条回复可能还在生成：用快照接回正文继续显示，存上后以磁盘上的终稿收尾。
     const stopPendingRun = () => Promise.resolve(chatCapabilities.electronAPI.interruptVcpRequest({
         messageId: pendingRun.messageId, closeLocal: true,
     })).catch(error => console.warn('[SideChat] stop failed', error));
@@ -951,11 +962,12 @@ export async function mountSideChatSurface(container, {
             form.setAttribute('aria-busy', 'true');
             updateComposerState();
         });
-        let run;
+        let run, failed = false;
+        const reply = createReattachedReply({ store, surface, renderer, conversation: enhancedConversation, selectedItem, topicId: descriptor.child.topicId, loaded: () => loadPromise });
         try {
-            run = await observeChatRun({ chatAPI, target: {
+            run = await observeChatRun({ chatAPI, level: 3, onFacts: reply.project, target: {
                 itemType: 'agent', itemId: descriptor.child.itemId, topicId: descriptor.child.topicId,
-            }, onEvent: event => { if (event.type === 'persist_failed') void showUnsaved(); } });
+            }, onEvent: event => { if (event.type === 'persist_failed') { failed = true; void showUnsaved(); } } });
         } catch (error) { release(); throw error; } finally { checked = true; }
         if (!run) {
             if (held && !isDisposed) await loadHistoryFn().catch(() => {});
@@ -964,10 +976,12 @@ export async function mountSideChatSurface(container, {
         }
         if (isDisposed) { run.dispose(); return; }
         pendingRun = run;
+        reattached = reply;
+        reply.attach(run);
         unsavedReplies.add(run.messageId);
         for (const id of run.earlier) void watchEarlierReply(chatAPI, id);
         setPendingWaiting(true);
-        if (run.failed) void showUnsaved();
+        if (run.failed || failed) void showUnsaved();
         const event = await run.done;
         await loadPromise;
         // 没存上时已放开输入，可能正在发送或编辑：等这一步做完再并入。
@@ -975,12 +989,15 @@ export async function mountSideChatSurface(container, {
         if (isDisposed) return;
         // 先并入再放开：重读会换掉整份历史，不能冲掉这期间提交的提问。
         setPendingWaiting(true);
-        if (event?.type === 'committed') await showSavedReply(run.messageId);
+        const takenOver = reattached !== reply;
+        if (event?.type === 'committed') await showSavedReply(run.messageId, reply);
+        else if (!takenOver) await reply.withdraw();
         if (isDisposed) return;
-        pendingRun = null;
+        pendingRun = reattached = null;
         unsavedReplies.delete(run.messageId);
         setPendingWaiting(false);
-        if (event?.type === 'withdrawn' && event.error) updateStatus(`上一条回复没有生成：${event.error}`, 'error');
+        updateEmptyState();
+        if (event?.type === 'withdrawn' && event.error && !takenOver) updateStatus(`上一条回复没有生成：${event.error}`, 'error');
         updateComposerState();
     }
 
@@ -1018,15 +1035,74 @@ export async function mountSideChatSurface(container, {
     }
     // 没存上：放开输入，继续等应用补存。
     async function showUnsaved() {
-        const run = pendingRun;
+        const run = pendingRun, reply = reattached;
         await loadPromise;
-        if (isDisposed || !run || pendingRun !== run || activeSendController) return;
+        const shown = await reply?.settleUnsaved();
+        if (isDisposed || !run || pendingRun !== run || reattached !== reply || activeSendController) return;
         if (pendingWaiting) setPendingWaiting(false);
-        updateStatus('上一条回复还没存上，应用会每分钟重试，存上后显示在这里', 'error');
+        if (shown && !reply.unsavedId) return; // 等待期间已经存上
+        if (shown) {
+            persistenceBadge.hidden = false;
+            persistenceBadge.textContent = '保存失败 (点击重试)';
+        }
+        updateStatus(`上一条回复还没存上，应用会每分钟重试${shown ? '' : '，存上后显示在这里'}`, 'error');
     }
-    async function showSavedReply(messageId) {
+    // 催宿主再存一次。keepRetrying：仍没存上时由它接着每分钟重试，否则从此归窗口。
+    const saveHosted = (id, keepRetrying) => Promise.resolve(chatCapabilities.electronAPI.topicAdmissionPersistAssistant(
+        { itemType: 'agent', itemId: descriptor.child.itemId, topicId: descriptor.child.topicId },
+        { ...(enhancedConversation.historyRef.get() || []).find(message => message?.id === id), id, role: 'assistant', keepRetrying },
+    )).catch(error => ({ success: false, error: error.message }));
+    /** 用户要动宿主还没存上的那条：宿主最后存一次，仍不成就归窗口，与刷新前的保存失败相同。返回是否归了窗口。 */
+    async function takeOverUnsaved() {
+        const reply = reattached, id = reply?.unsavedId;
+        if (!id) return false;
+        reattached = null; // 宿主随后发来的“不再负责”不能撤掉气泡
+        const result = await saveHosted(id, false);
+        if (isDisposed) return false;
+        if (result?.success) { reattached ??= reply; return false; }
+        reply.release();
+        unsavedHere.add(id);
+        hasUnsavedChanges = true;
+        lastPersistenceError = new Error(result?.error || '保存失败');
+        pendingSaveHistory = [...(enhancedConversation.historyRef.get() || [])];
+        persistenceBadge.hidden = false;
+        persistenceBadge.textContent = '保存失败 (点击重试)';
+        updateStatus('已生成但保存失败', 'error');
+        return true;
+    }
+    async function retryHosted() {
+        updateStatus('正在重试保存...');
+        const result = await saveHosted(reattached.unsavedId, true);
+        if (!isDisposed && !result?.success) void showUnsaved();
+    }
+    /** 接回的气泡就地收尾，不重画整份历史。画面与磁盘的消息对不上时返回 false。 */
+    async function settleReattached(messageId, reply) {
+        let disk = null;
+        const settled = await reply.settleSaved(async id => {
+            disk = await repository.getHistory(...childRef).catch(() => null);
+            return Array.isArray(disk) ? disk.find(message => message?.id === id) : null;
+        }).catch(error => { console.warn('[SideChat] reattached reply could not settle', error); return false; });
+        if (!settled) return false;
+        if (isDisposed) return true;
+        const live = enhancedConversation.historyRef.get() || [];
+        const next = hasUnsavedChanges ? withMessages(live.filter(message => message?.id !== messageId), disk, new Set([messageId])) : disk;
+        if (next.map(message => message?.id).join() !== live.map(message => message?.id).join()) return false;
+        enhancedConversation.historyRef.set(next);
+        if (!hasUnsavedChanges) {
+            persistenceBadge.hidden = true;
+            updateStatus('就绪');
+        }
+        return true;
+    }
+    async function showSavedReply(messageId, reply = null) {
+        if (reply && await settleReattached(messageId, reply)) return;
+        if (isDisposed) return;
+        const waiting = reattached !== reply && reattached?.unsavedId;
         // 这一轮的内容还没存下来时，磁盘不是最新的，只并入那一条。
-        if (!hasUnsavedChanges) return loadHistoryFn().catch(() => {});
+        if (!hasUnsavedChanges && !waiting) {
+            persistenceBadge.hidden = true;
+            return loadHistoryFn().catch(() => {});
+        }
         try {
             const disk = await repository.getHistory(...childRef);
             const live = enhancedConversation.historyRef.get() || [];
@@ -1034,6 +1110,7 @@ export async function mountSideChatSurface(container, {
             if (isDisposed || merged === live) return;
             enhancedConversation.historyRef.set(merged);
             await renderer.renderHistory(merged);
+            if (waiting) void showUnsaved();
         } catch (error) { console.warn('[SideChat] saved reply could not be shown', error); }
     }
 
@@ -1043,7 +1120,8 @@ export async function mountSideChatSurface(container, {
     if (persistenceBadge) {
         persistenceBadge.addEventListener('click', async (e) => {
             e.stopPropagation();
-            await retryPersistence();
+            if (reattached?.unsavedId) await retryHosted();
+            if (hasUnsavedChanges) await retryPersistence();
         });
         let confirmingDiscard = false;
         persistenceBadge.addEventListener('contextmenu', async (e) => {
@@ -1058,7 +1136,9 @@ export async function mountSideChatSurface(container, {
                     '这些消息还没有保存，关闭标签页后将丢失。', '放弃未保存的消息？', '放弃', '取消', true
                 );
                 // 确认期间可能又有新回复保存失败，那一份不在这次确认范围内
-                if (!confirmed || isDisposed || !hasUnsavedChanges || discarding !== pendingSaveHistory) return;
+                if (!confirmed || isDisposed) return;
+                if (reattached?.unsavedId) { if (!await takeOverUnsaved()) return; }
+                else if (!hasUnsavedChanges || discarding !== pendingSaveHistory) return;
                 unsavedHere.clear();
                 discardUnsaved();
                 uiHelper.showToastNotification?.('已放弃未保存的历史更改', 'info');
@@ -1407,6 +1487,7 @@ export async function mountSideChatSurface(container, {
         const keepReply = reason === 'window-unload' && repliesHosted && activeOperation?.streaming === true;
         const draftFlush = flushInputSave();
         isDisposed = true;
+        reattached?.release();
         pendingRun?.dispose();
         for (const run of earlierRuns) run.dispose();
         let cancelPromise = Promise.resolve();

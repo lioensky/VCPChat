@@ -69,10 +69,10 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
         const session = createStreamSession({ sessionId: operationId,
             conversationKey: conversationKey({ itemType: 'group', itemId: context.groupId, topicId: context.topicId }) });
         const op = { id, operationId, context, epoch, session, facts: null, phase: event, meta: [],
-            desktopPush: false, message: null, terminal: null };
+            desktopPush: false, draft: null, message: null, terminal: null };
         live.set(id, op);
         unseen.delete(id);
-        try { op.facts = subscriptions.open({ messageId: id, operationId, session }); }
+        try { op.facts = subscriptions.open({ messageId: id, operationId, session, context }); }
         catch (error) { logger.warn('[GroupStreamHost] subscription open failed', error.message); }
         let tail = '';
         session.subscribe(value => {
@@ -105,7 +105,8 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
             bodyLength: message.content.startsWith(text) ? text.length : 0 };
         const seen = deliver(op, op.terminal); // 先于订阅层的终态：窗口据此补齐最后一段再退订
         op.session.terminal(kind, { error: event.error });
-        fact(op, op.message ? 'commit' : 'close');
+        if (op.message) fact(op, 'commit');
+        else fact(op, 'close', { unsaved: failed, message: op.draft }); // 失败的说明也要写进历史；没有写成，就留住要写的那条或已收到的部分
         settle(op, seen);
     }
 
@@ -162,6 +163,8 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
             send,
             /** 解码后的一项：正文字符串，或 { vcpHostedToolCalls }。 */
             push(item) { if (active(current)) current.session.pushChunk(item); },
+            /** 正要写入历史的那条。 */
+            saving(message) { const op = mine.get(message?.id); if (active(op)) op.draft = message; },
             /** 终稿已写入历史，message 就是写入的那条。 */
             saved(message) { const op = mine.get(message?.id); if (active(op)) op.message = message; },
             /** 本次调用结束。还没有终态说明终稿没写成：明确报失败，不留悬空的气泡。 */

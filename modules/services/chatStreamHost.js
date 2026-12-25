@@ -114,7 +114,7 @@ function createChatStreamHost({
     /** lane 的 StreamSession 是唯一事实源；正文只经订阅层发给要它的窗口。 */
     function connect(op, session) {
         op.session = session;
-        try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session }); }
+        try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session, context: op.context }); }
         catch (error) { logger.warn('[ChatStreamHost] subscription open failed', error.message); }
         op.ready();
         let tail = '';
@@ -443,7 +443,7 @@ function createChatStreamHost({
             op.claimed = true;
             retire(op);
             step(op);
-        } else if (!op.entry.admitted) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次
+        } else if (!op.entry.admitted && !(op.handedOver && subject.keepRetrying)) { // 正文在窗口里，由它重试或放弃；宿主不能过后再写回旧内容，只在退出时替它再存一次。重开的窗口可以只催一次，仍由宿主重试
             if (!op.retired) historyQueue.hold(op.scope, finalMessage(op));
             abandon(op);
         }

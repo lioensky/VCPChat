@@ -186,6 +186,8 @@ test('chatHandlers persists topic marker, updates global presets, and enforces d
         await fs.remove(appDataRoot);
     });
 
+    // 本测试不涉及流式回复，没有把保存队列交给处理器。
+    await fs.writeJson(path.join(appDataRoot, 'settings.json'), { mainChatStreamHost: false, sideChatStreamHost: false, assistantStreamHost: false, voiceStreamHost: false });
     const { chatHandlers, handlers } = loadChatHandlersWithMockElectron();
     chatHandlers.initialize(fakeMainWindow, {
         AGENT_DIR: agentDir,

@@ -29,7 +29,7 @@ test('actual group IPC module injects admission and schedules committed generati
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
         module, exports: module.exports, console,
         require: name => {
-            if (name === 'electron') return { ipcMain: { handle: (key, value) => handlers.set(key, value) } };
+            if (name === 'electron') return { ipcMain: { handle: (key, value) => handlers.set(key, value), on() {}, removeHandler() {} } };
             if (name === '../../Groupmodules/groupchat') return groupChat;
             if (name === '../modelTrajectory') return {};
             return realRequire(name);

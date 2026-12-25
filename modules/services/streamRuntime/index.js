@@ -1,0 +1,142 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRunRegistry } = require('./runRegistry');
+const { createRunJournal } = require('./journal');
+const { createPartialReplies, INTERRUPTED } = require('./partialReplies');
+const { createResidency } = require('./residency');
+const { STREAM_LEVELS } = require('../streamSubscriptions');
+
+/**
+ * settings.json 的 streamRuntime。没写就是默认值；某一项或整个设为 false 退回原来的行为。
+ * 会让别的程序连进来的 remote、以及把正文给桌面挂件看的 monitorTail 默认关闭，只有写 true 才开。
+ */
+function readRuntimeSettings(file) {
+    let saved = {};
+    try { saved = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).streamRuntime ?? {}; }
+    catch { /* 首次运行没有设置文件，用默认值 */ }
+    if (saved === false) saved = { resident: false, monitor: false, recovery: false };
+    const { resident, monitor, recovery, monitorTail, remote, port } = saved;
+    return { resident: resident !== false, monitor: monitor !== false, recovery: recovery !== false,
+        monitorTail: monitorTail === true, remote: remote === true, port: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 0 };
+}
+
+/**
+ * 运行态的共享、驻留和崩溃恢复，设计见 docs/VChat-Stream-Core-Pn-Runtime.md。
+ * stopReply、stopGroupReply 是应用已有的停止，这里只在核对代际之后调用。
+ */
+function createStreamRuntime({ settings, dir, pendingDir, stopReply, stopGroupReply, confirm, residency: windows, onGrantsChanged = () => {},
+    log = () => {}, logger = console, timing = {} }) {
+    const registry = createRunRegistry({ logger });
+    const journal = settings.recovery ? createRunJournal({ file: path.join(dir, 'runs.jsonl'), logger }) : null;
+    const partials = settings.recovery ? createPartialReplies({ dir: pendingDir, logger, ...timing.partials }) : null;
+    let access = null, grants = null;
+    const endpointFile = path.join(dir, 'endpoint.json');
+
+    if (journal) registry.subscribe((type, run) => {
+        if (run.temporary) return; // 临时会话随窗口消失，没有可恢复的
+        if (type === 'open') { journal.open(run); partials.open(run); }
+        else if (type === 'text') partials.text(run);
+        else if (type === 'change' && run.state === 'saving') partials.settle(run);
+        else if (type === 'change' && run.state === 'unsaved') partials.save(run);
+        else if (type === 'end') {
+            journal.done(run.operationId);
+            if (run.outcome === 'unsaved') partials.keep(run);
+            else partials.remove(run);
+        }
+    });
+
+    const snapshot = ({ level = STREAM_LEVELS.STATUS } = {}) => ({
+        runs: registry.list().map(run => ({ ...registry.describe(run),
+            ...(level === STREAM_LEVELS.TAIL && !run.temporary ? { tail: registry.tailOf(run).text } : {}) })),
+        interrupted: journal?.interrupted ?? [],
+    });
+
+    const residency = settings.resident && windows ? createResidency({ generating: () => registry.list().some(run => run.state !== 'unsaved'), ...windows, connections: () => access?.connections ?? 0, log, logger, ...timing.residency }) : null;
+
+    let history = null;
+
+    /** 上次没做完的运行现在还该不该报：终稿已在、消息或话题已删除的不报；读不到历史的留着。 */
+    async function verify(runs) {
+        const left = [];
+        for (const run of runs) {
+            let messages;
+            try { messages = await history.peek(run); }
+            catch { left.push(run); continue; }
+            const message = messages?.find(item => item?.id === run.messageId && !item.isThinking);
+            if (message ? JSON.stringify(message.content ?? '').includes(INTERRUPTED) : messages && !run.reported) left.push({ ...run, reported: Boolean(message) });
+        }
+        return left;
+    }
+
+    /**
+     * 历史已由历史队列并好（mergePending）之后调用：核对上次没结束的运行。
+     * 只报告，不重新请求模型，也不重放工具。
+     */
+    async function recover(historyQueue) {
+        if (!journal) return [];
+        history = historyQueue;
+        const { pending, lost } = await journal.load();
+        const plain = ({ event: _event, ...run }) => run;
+        const known = await verify(lost.map(plain)), found = await verify(pending.map(plain));
+        await journal.settle([...known, ...found]);
+        if (found.length) log('replies-interrupted', { count: found.length });
+        return found;
+    }
+
+    /** 中断列表：给出之前再核对一次，其间删掉的不再报。 */
+    async function refresh() {
+        const listed = journal?.interrupted ?? [];
+        if (!listed.length || !history) return;
+        const left = await verify(listed);
+        if (left.length !== listed.length && journal.interrupted.length === listed.length) await journal.settle(left);
+    }
+
+    /** 正常退出时还没收到内容的：没有可留的，也不算中断。 */
+    const unanswered = () => (journal ? registry.list().filter(run => !run.temporary && !registry.received(run)) : []);
+
+    async function startAccess() {
+        if (!settings.remote || access) return null;
+        const { createGrants } = require('./grants');
+        const { createAccessServer } = require('./accessServer');
+        grants = createGrants({ file: path.join(dir, 'grants.json'), onRevoke: id => access?.disconnect(id), logger });
+        await grants.load();
+        const server = createAccessServer({ registry, grants, snapshot, refresh, confirm, port: settings.port, logger, onChange: onGrantsChanged,
+            stop: run => (run.itemType === 'group' ? stopGroupReply(run) : stopReply(run)), ...timing.access });
+        const port = await server.listen();
+        access = server;
+        await fs.promises.mkdir(dir, { recursive: true });
+        await fs.promises.writeFile(endpointFile, JSON.stringify({ port, pid: process.pid, key: server.key }), { mode: 0o600 });
+        onGrantsChanged();
+        return port;
+    }
+
+    return Object.freeze({
+        settings, observe: registry.observe, subscribe: registry.subscribe, snapshot, recover, startAccess,
+        hold: window => residency?.hold(window) ?? false,
+        refresh,
+        clearInterrupted: async () => { await journal?.settle([]); },
+        /** 系统关机：当场了结，不等异步写入。 */
+        finishSync() {
+            for (const run of unanswered()) { journal.doneSync(run.operationId); partials.remove(run); }
+            partials?.flushRemovedSync();
+        },
+        grants: () => grants?.list() ?? [],
+        async revoke(id) {
+            try { return await grants?.revoke(id) ?? false; }
+            finally { onGrantsChanged(); }
+        },
+        async dispose() {
+            residency?.dispose();
+            for (const run of unanswered()) { journal.done(run.operationId); partials.remove(run); }
+            if (access) {
+                await access.close();
+                await fs.promises.rm(endpointFile, { force: true }).catch(() => {});
+            }
+            await partials?.stop();
+            await journal?.flush();
+        },
+    });
+}
+
+module.exports = { createStreamRuntime, readRuntimeSettings };

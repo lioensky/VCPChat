@@ -1,10 +1,10 @@
 # 应用级宿主与正文订阅 | P2 第 2、3 条，首个入口：主窗普通单聊
 
-2026-12-24 · 默认关闭。实现：`modules/services/chatStreamHost.js`，`streamSubscriptions.js`（订阅）、`modules/renderer/hostedStreamFeed.js`（窗口侧）；接线：`modules/ipc/chatHandlers.js`、`preloads/api/chat.js`、`renderer.js`。只复用 Electron Main，不新建进程，不改 CDS；独立宿主与 CDS 的联合设计仍留待后续。
+2026-12-24 · 默认打开（2026-12-25 起）。实现：`modules/services/chatStreamHost.js`，`streamSubscriptions.js`（订阅）、`modules/renderer/hostedStreamFeed.js`（窗口侧）；接线：`modules/ipc/chatHandlers.js`、`preloads/api/chat.js`、`renderer.js`。只复用 Electron Main，不新建进程，不改 CDS；独立宿主与 CDS 的联合设计仍留待后续。
 
 ## 开关与归属
 
-`settings.json` 顶层 `"mainChatStreamHost": true`，启动时读一次，改后需重启。暂无界面入口。
+默认打开；`settings.json` 顶层写 `"mainChatStreamHost": false` 退回原路径。启动时读一次，改后需重启。暂无界面入口。
 
 每个请求在 `sendToVCP` 开始时定归属，之后不变：受管主窗单聊且带 `admissionToken` 的归宿主；其余（群聊、侧聊、语音、非流式、无租约）走原路径，仍是窗口提交、窗口消失即取消。`cancelOnNavigation` 未改。
 
@@ -101,16 +101,17 @@ running ─终态─→ committing ─成功─→ saved ─收尾─→ settled
 - 按消息 ID 写一次，已有终稿的不动；侧聊补存的回复按时间放回原位；单聊一个字都没收到的不写，群聊沿用手动停止的空记录。
 - 准入先冻结：占用照常归还，排队的消息留在日志里，重启后等用户继续。不再接受新请求。
 - 系统关机、注销不触发 `before-quit`。窗口的 `session-end` 里同步写完已生成的部分，再走正常退出；正常退出途中关机也会同步补写。此后进程随时会被系统结束，其余清理不保证做完。
+- 不经过右上角按钮直接关主窗口（Alt+F4、任务栏关闭）：没有别的看得见的窗口时按退出处理，不弹确认；启动时就建好的隐藏窗口不算。还有回复在主进程里生成时先驻留到做完，见 VChat-Stream-Core-Pn-Runtime.md。
 - 清理没做完时再次退出一律拦下，做完才放行。
 - 回复和历史写完之后，其余服务合计最多停 10 秒（`modules/services/quitCleanup.js`）。到点就把没停下的那一步记进 `stability.log`（`quit-timeout`），强制结束没停的服务和仍在运行的插件进程，再同步补写一次历史，然后退出。新增启动子进程的服务要给出 `forceStop`，只结束自己启动的进程。
 - 开关关闭时终稿由窗口保存，主进程在它存上之前留一份，最多留 30 秒，这期间退出或关机由主进程写。
 - 侧聊保存失败并交回窗口的回复仍算没存上，退出前会提醒，确认退出时主进程再试存一次；用户已删除的不写回。
-- 保存不到的：历史文件一直被占时，还排在队列里的提问和编辑（只另存回复）；非流式回复、临时会话（划词助手、语音）、进程被强制结束或断电；开关关闭时，以出错结束而窗口还没存的。
+- 保存不到的：历史文件一直被占时，还排在队列里的提问和编辑（只另存回复）；非流式回复、临时会话（划词助手、语音）、进程被强制结束或断电前最近约 5 秒的内容；开关关闭时，以出错结束而窗口还没存的。
 
 ## 已知边界
 
 - 重新回复时历史文件一直被占，退出前没能去掉旧回答（包括那次写入早已失败的），下次启动并回后新旧回答会同时出现，由用户自己删。并回只添不删：磁盘上多出来的回复也可能是手机同步等外部写入的，宁可多留。
-- 未保存的正文只在内存里，进程被强制结束时丢失。
+- 进程被强制结束时，由 `modules/services/streamRuntime` 另存的部分在下次启动并回，最多丢最近约 5 秒的内容；`streamRuntime.recovery` 设为 `false` 时未保存的正文全部丢失。
 - 重启应用时，被中断的那一轮不重放，待核实的正文不保留；后面的排队留着，等用户继续。
 - 磁盘一直写不进去时，该话题会一直占用，直到存上或重启。
 - 切回话题时补上的正文若不足 1024 字，会按平滑播放的速度追上，不是瞬间出现（`streamManager` 的突发阈值，本次未改）。

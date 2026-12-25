@@ -863,6 +863,11 @@ class FlowlockManager {
         return result;
     }
 
+    /** 有续聊正在进行或已排好下一轮；驻留中的主进程据此判断能不能退出。 */
+    hasScheduledRounds() {
+        return [...this.sessions.values()].some(session => session.status === 'active');
+    }
+
     /**
      * 获取指定 Agent 的 Session 状态
      */

@@ -10,14 +10,17 @@ const { mergeStoppedReply } = require('./quitReplies');
  *
  * 放在 UserData 旁边的 UserData.pending，不进话题目录：手机同步、索引等直接扫目录的都看不到，
  * 启动时也只需看这一个目录。每个文件是 { scope, replies }，只新建和删除，不改写。
+ * z- 开头的是生成途中的另存（streamRuntime/partialReplies.js）。shared：几个实例共用一份数据时，它们和临时文件
+ * 可能是别的实例正在写的，不读也不删。
  * 并回时只添不删：磁盘上多出来的可能是手机同步等外部写入的。
  */
 class PendingReplies {
-    constructor({ userDataDir, getHistoryPath, logger }) {
+    constructor({ userDataDir, getHistoryPath, logger, shared = false }) {
         this.dir = `${path.resolve(userDataDir)}.pending`;
         this.logger = logger;
         this.items = new Map(); // 历史文件路径 → [{ file, scope, replies, served, merged }]
         for (const name of this.list()) {
+            if (shared && (name.startsWith('z-') || name.endsWith('.tmp'))) continue;
             const file = path.join(this.dir, name);
             try {
                 const text = name.endsWith('.tmp') ? '' : fs.readFileSync(file, 'utf8');

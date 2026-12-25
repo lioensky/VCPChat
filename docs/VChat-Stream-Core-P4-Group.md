@@ -1,6 +1,6 @@
 # 群聊接入运行事实 | P4 群聊部分
 
-2026-12-24 · 默认关闭。实现：`Groupmodules/groupStreamHost.js`（主进程）、`modules/renderer/groupStreamSource.js`（窗口侧）；接线：`Groupmodules/groupchat.js`、`modules/ipc/groupChatHandlers.js`、`preloads/api/groupChat.js`、`renderer.js`。
+2026-12-24 · 默认打开（2026-12-25 起）。实现：`Groupmodules/groupStreamHost.js`（主进程）、`modules/renderer/groupStreamSource.js`（窗口侧）；接线：`Groupmodules/groupchat.js`、`modules/ipc/groupChatHandlers.js`、`preloads/api/groupChat.js`、`renderer.js`。
 
 ## 现状（开关关闭时不变）
 
@@ -26,13 +26,13 @@
 
 ## 开关
 
-`settings.json` 顶层，启动时读一次，改后需重启：
+默认三项都打开。要退回原路径，在 `settings.json` 顶层把对应项写成 `false`（整项写 `false` 则全部退回）；启动时读一次，改后需重启：
 
 ```json
-{ "groupChatStreamHost": { "message": true, "invite": true, "redo": true } }
+{ "groupChatStreamHost": { "message": false, "invite": false, "redo": false } }
 ```
 
-`message` 是用户发言后的顺序、随机两种模式；`invite` 是点名邀请和 JEV 会话中的每次发言（JEV 本来就走邀请路径）；`redo` 是重新回复。没写或不是 `true` 的入口走原路径。游戏对局的邀请不接入。一次发言开始时定归属，之后不变。
+`message` 是用户发言后的顺序、随机两种模式；`invite` 是点名邀请和 JEV 会话中的每次发言（JEV 本来就走邀请路径）；`redo` 是重新回复。游戏对局的邀请不接入。一次发言开始时定归属，之后不变。
 
 ## 已知边界
 
