@@ -10,7 +10,7 @@ function fixture(loadHistory) {
     const store = { currentDescriptor: descriptor, references: [], isHistoryLoaded: false, isDisposed: false };
     const emptyCalls = [];
     const owner = createSideChatPersistence({ store, descriptor, doc, textarea: doc.querySelector('textarea'), statusText: status,
-        persistenceBadge: doc.getElementById('badge'), repository: {}, getConversation: () => null,
+        getConversation: () => null,
         getSurface: () => ({ loadHistory }), saveDraft: () => ({ success: true }),
         updateStatus(text, type) { status.textContent = type === 'error' ? text : ''; },
         updateComposerState() {}, updateEmptyState: (options) => emptyCalls.push(options || {}),

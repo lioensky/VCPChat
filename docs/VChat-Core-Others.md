@@ -38,6 +38,8 @@
 
 行为变化：`removeFrom` 在入场时生效，回复失败时旧回答不再保留（与主聊天一致）；非流式变为流式接收。
 
+已完成（上表为改造前的现状）：侧栏的发送、停止、排队、重新回复都是 `submit`/`stop`，模型与父快照的去处放在 `submit.options`，由 `coreReplyRequest.js` 应用；侧栏可见时自带一个 `chatCoreClient`（`side-chat/core-session.js`），隐藏即断开；删子话题前先 `discard`；子话题的历史写入经 `coreHistoryWriter`。
+
 ### 1.2 语音聊天（`voicechat_<agentId>`）
 
 | 项 | 现状 |

@@ -10,6 +10,7 @@ import '../modules/ui-system/state-channel.js';
 import { createSidePaneController } from '../modules/ui-system/side-pane/side-pane-controller.js';
 import { defineChatTabType } from '../modules/ui-system/side-pane/tab-types/chat.js';
 import { mountSideChatSurface } from '../modules/renderer/sideChatSurfaceOwner.js';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -1014,7 +1015,7 @@ test('Parity: Side Chat Model Picker closes on selection and window blur, and fo
                 dispose: async () => {}
             };
         },
-        manager: { sendMessage: async () => ({ terminal: { event: { type: 'completed' } } }) },
+        ...coreStub().capabilities,
         listModels: async () => ({ ids: ['claude-3-5-sonnet', 'gemini-1.5-pro'], favorites: new Set() })
     };
 

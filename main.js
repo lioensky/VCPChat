@@ -1416,6 +1416,8 @@ if (!gotTheLock) {
         chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
             ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
         });
+        // 删辅助对话的子话题（单独删、随父话题删、随归档清除）之前，先让核心丢掉它的事务。
+        require('./modules/ipc/sideChatHandlers').useChatCore(() => chatCoreHost);
         // 单聊话题的投递一律交给聊天核心；旧排队服务只剩群聊。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicAdmissionHost = await createTopicMessageAdmissionHost({

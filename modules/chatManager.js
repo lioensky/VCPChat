@@ -5,6 +5,7 @@ import {
     updateFirstTextPart,
 } from './chat/singleChatRequestOrchestrator.js';
 import { equalHistoryJson } from './chat/historyJsonEquality.js';
+import { createOutgoingUserMessage } from './chat/outgoingUserMessage.js';
 import { publishConversationSelection } from './ui-system/sources/conversation-current.js';
 import { createContextCompactionService, shouldCompactContext, preflightContextSend, assertContextWithinLimit, providerUsageAnchor } from './chat/contextCompactionService.js';
 import { effectiveContextHistory, isContextCheckpoint, summarizeCompactionInput } from './chat/contextCompactionState.js';
@@ -397,8 +398,7 @@ export const chatManager = (() => {
         return next;
     }
 
-    // replacedIds：重新回复要换掉的旧问答，与新提问在同一次保存里替换
-    function persistOutgoingUserMessage(sendContext, userMessage, replacedIds = []) {
+    function persistOutgoingUserMessage(sendContext, userMessage) {
         const signature = `${sendContext.agentId}:${sendContext.topicId}`;
         const previous = outgoingPersistenceQueues.get(signature) || Promise.resolve();
         const operation = previous.catch(() => {}).then(async () => {
@@ -406,10 +406,9 @@ export const chatManager = (() => {
             if (!Array.isArray(persisted)) {
                 throw new Error(persisted?.error || '读取聊天记录失败');
             }
-            const kept = replacedIds.length ? persisted.filter(message => !replacedIds.includes(message?.id)) : persisted;
-            const nextHistory = kept.some(message => message?.id === userMessage.id)
-                ? kept
-                : [...kept, userMessage];
+            const nextHistory = persisted.some(message => message?.id === userMessage.id)
+                ? persisted
+                : [...persisted, userMessage];
             const saveResult = await saveHistory(
                 sendContext.agentId,
                 sendContext.itemType || 'agent',
@@ -2434,37 +2433,11 @@ export const chatManager = (() => {
             }
         }
 
-        const uiAttachments = [];
-        if (effectiveAttachedFiles.length > 0) {
-            for (const af of effectiveAttachedFiles) {
-                const fileManagerData = af._fileManagerData || {};
-                const editUid = af._clientEditUid || fileManagerData._clientEditUid;
-                uiAttachments.push({
-                    type: fileManagerData.type || af.file.type,
-                    src: af.localPath,
-                    name: af.originalName,
-                    size: af.file.size,
-                    ...(af.isLiveReference || fileManagerData.isLiveReference ? { isLiveReference: true } : {}),
-                    ...(editUid ? { _clientEditUid: editUid } : {}),
-                    _fileManagerData: fileManagerData
-                });
-            }
-        }
-
-        const userMessage = {
-            role: 'user',
-            name: globalSettings.userName || '用户',
-            content: content, // Use raw content for UI
-            timestamp: Date.now(),
-            id: `msg_${Date.now()}_user_${Math.random().toString(36).substring(2, 9)}`,
-            attachments: uiAttachments
-        };
+        const userMessage = createOutgoingUserMessage({
+            content, files: effectiveAttachedFiles, userName: globalSettings.userName,
+        });
 
         const agentConfig = currentSelectedItem.config || currentSelectedItem;
-        const replacedMessageIds = Array.isArray(request?.replacedMessageIds) ? request.replacedMessageIds : [];
-        const getExtraContextHistory = () => typeof request?.conversation?.getContextHistory === 'function'
-            ? (request.conversation.getContextHistory() || [])
-            : (Array.isArray(request?.contextHistory) ? request.contextHistory : []);
         const sendScope = { itemId: sendContext.agentId, itemType: sendContext.itemType, topicId: sendContext.topicId };
         const historyBeforeSend = sendHistoryRef.get();
         // 主输入框发送且话题空闲时先出气泡、清空输入框；回复进行中的仍走暂挂队列。
@@ -2497,12 +2470,11 @@ export const chatManager = (() => {
             uiHelper.showToastNotification('刚才的编辑没有保存成功，消息未发送，草稿已保留', 'error');
             return;
         }
-        // 主窗口单聊的预算核对与自动压缩在聊天核心请求组装时进行（coreReplyRequest）；这里只剩侧聊等仍由窗口发请求的会话。
+        // 走聊天核心的话题（主聊天、辅助对话）在请求组装时核对预算并压缩（coreReplyRequest）；这里只剩“独立聊天”。
         if (request?.conversation && globalSettings.enableContextCompaction === true) {
             const preflight = (afterCompaction, history) => preflightContextSend({
                 electronAPI, agentConfig, context: sendContext, createRequestTextOptions, afterCompaction,
                 history, pendingMessage: userMessage,
-                extraContextHistory: getExtraContextHistory(),
             });
             try {
                 const { shouldCompact } = await preflight(false, sendHistoryRef.get());
@@ -2519,12 +2491,7 @@ export const chatManager = (() => {
                             historyRef: sendHistoryRef, renderedHistoryRef: sendHistoryRef,
                             selectedRef: sendSelectedItemRef, topicRef: sendTopicIdRef,
                             renderTarget, allowPendingSend: true,
-                            // 磁盘上还留着待替换的旧问答：只压缩到它之前，压缩后也不带回画面
-                            ...(replacedMessageIds.length ? { throughMessageId: sendHistoryRef.get().at(-1)?.id } : {}),
                         });
-                        if (replacedMessageIds.length && isSendContextCurrent()) {
-                            sendHistoryRef.set(sendHistoryRef.get().filter(message => !replacedMessageIds.includes(message?.id)));
-                        }
                     } catch (error) {
                         throw new Error(`自动压缩失败：${error.message}`, { cause: error });
                     }
@@ -2619,7 +2586,7 @@ export const chatManager = (() => {
         // Save history with the user message before adding the thinking message or making API calls
         let sendHistory;
         try {
-            sendHistory = await persistOutgoingUserMessage(sendContext, userMessage, replacedMessageIds);
+            sendHistory = await persistOutgoingUserMessage(sendContext, userMessage);
         } catch (error) {
             // The draft is consumed only after the durable write succeeds. If
             // persistence fails, retract the optimistic projection and leave
@@ -2721,10 +2688,7 @@ export const chatManager = (() => {
         try {
             // 独立 Surface 可在历史落盘或请求准备期间取消，尚未发出的请求不再交给上游。
             if (request?.signal?.aborted) return await cancelPreparedSend();
-            const historySnapshotForVCP = [
-                ...getExtraContextHistory(),
-                ...sendHistory.filter(msg => !msg.isThinking)
-            ];
+            const historySnapshotForVCP = sendHistory.filter(msg => !msg.isThinking);
             const requestTextOptions = createRequestTextOptions(agentConfig, historySnapshotForVCP, userMessage.id);
             const orchestrated = await singleChatRequestOrchestrator.buildRequest({
                 settings: globalSettings,
