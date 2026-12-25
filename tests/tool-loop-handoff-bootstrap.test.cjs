@@ -28,6 +28,7 @@ test('real chat bootstrap injects admission queue and queued messages generate r
         assistantHandlers: {}, musicHandlers: {}, fileWatcher: {},
         agentConfigManager: {}, appSettingsManager: {}, historyMutationQueue: {}, composerDraftStore: null,
         topicAdmissionHost: { service },
+        chatCoreHost: null,
     });
     assert.equal(context.topicAdmission, service, 'single-chat bootstrap must inject central admission');
     // Match the subscription used by chatHandlers.initialize.

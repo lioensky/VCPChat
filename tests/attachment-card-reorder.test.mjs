@@ -1205,7 +1205,8 @@ test('3 秒停止撤回草稿联动 & 副屏行内编辑共存: 发出后调序�
                 attachFileBtn: dom.window.document.getElementById('attachBtn'),
             },
             electronAPI: {
-                topicAdmissionSubmit: async ({ message }) => {
+                chatCoreCommand: async (name, { message }) => {
+                    assert.equal(name, 'submit');
                     submittedUserMsg = structuredClone(message);
                     await mutationQueue.replace({ itemId: agentId, itemType: 'agent', topicId }, [submittedUserMsg]);
                     historyRef.set([structuredClone(submittedUserMsg)]);
