@@ -1,4 +1,5 @@
 mod config;
+mod core;
 mod domain;
 mod error;
 mod identity;
@@ -102,6 +103,7 @@ async fn run() -> Result<()> {
     let instance_id = Uuid::new_v4();
     let _instance_lock = InstanceLock::acquire(&config, instance_id)?;
     let auth_token = generate_auth_token();
+    let view_token = generate_auth_token();
 
     let database_open_started = Instant::now();
     startup::progress("database_open");
@@ -148,7 +150,18 @@ async fn run() -> Result<()> {
         .as_ref()
         .map(|runtime| runtime.metrics.clone());
 
+    let chat = core::ChatCore::new(
+        reconciler.clone(),
+        search.clone(),
+        reconcile_lock.clone(),
+        view_token.clone(),
+        cancellation.clone(),
+    )?;
+    // 先补存上次中断的回复，再对外服务，窗口不会读到缺尾的历史。
+    chat.recover().await;
+
     let state = AppState {
+        chat: chat.clone(),
         instance_id,
         auth_token: Arc::from(auth_token.clone()),
         started_at: now_ms(),
@@ -191,6 +204,7 @@ async fn run() -> Result<()> {
             port: address.port(),
             instance_id,
             auth_token,
+            view_token,
             topic_archive_v1: true,
         })?
     );
@@ -269,6 +283,7 @@ async fn run() -> Result<()> {
         .context("HTTP server failed")?;
 
     cancellation.cancel();
+    chat.finish().await;
     if let Some(runtime) = watcher_runtime {
         runtime.shutdown().await;
     }

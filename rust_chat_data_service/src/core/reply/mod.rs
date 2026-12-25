@@ -1,0 +1,252 @@
+//! 一条回复的解析：响应字节 → 正文、思考、原生调用、草稿、用量与最终内容。
+//! 不含时钟、线程与 IO。
+
+mod fc;
+pub mod js;
+// 工具返回边界（`tool_return_boundary`）供后续的工具中途接力使用。
+#[allow(dead_code)]
+mod regions;
+mod segments;
+mod sse;
+mod usage;
+
+use fc::{write_calls, CallAssembler, Drafts, Piece};
+use js::{get, parse, trim, u, write_str, JsStr, Value};
+use segments::{Segment, Session};
+use sse::{data_of, LineReader};
+pub use usage::Usage;
+
+/// 单行上限；超过即失败，不无界堆积。
+const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    Text(JsStr),
+    Reasoning(JsStr),
+    /// 一批完整的原生调用（JSON 数组）。
+    Calls(String),
+    /// 正在生成的调用草稿（JSON 数组）；None 表示草稿已作废或已成为正式调用。
+    Draft(Option<String>),
+}
+
+pub enum Outcome<'a> {
+    Completed,
+    Cancelled,
+    Failed(&'a str),
+}
+
+#[derive(Default)]
+pub struct Reply {
+    lines: LineReader,
+    session: Session,
+    native: CallAssembler,
+    drafts: Drafts,
+    usage: usage::FirstRound,
+    done: bool,
+}
+
+impl Reply {
+    /// 收到 `[DONE]`。
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
+    /// 解析一段字节。Err 为上游在流内报告的错误，或无法继续解析的原因。
+    pub fn read(&mut self, bytes: &[u8], out: &mut Vec<Event>) -> Result<(), String> {
+        self.lines.push(bytes);
+        self.drain(false, out)?;
+        if self.lines.partial() > MAX_LINE_BYTES {
+            return Err("单行响应超过 8 MiB".into());
+        }
+        Ok(())
+    }
+
+    /// 连接关闭：处理没有换行的最后一行。
+    pub fn end(&mut self, out: &mut Vec<Event>) -> Result<(), String> {
+        self.drain(true, out)
+    }
+
+    fn drain(&mut self, end: bool, out: &mut Vec<Event>) -> Result<(), String> {
+        while !self.done {
+            let Some((line, _)) = self.lines.next(end) else { break };
+            match data_of(&line) {
+                Some("[DONE]") => self.done = true,
+                Some(data) => self.accept(data, out)?,
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn accept(&mut self, data: &str, out: &mut Vec<Event>) -> Result<(), String> {
+        let chunk = match parse(&u(data)) {
+            Ok(Value::Null) | Err(js::ParseError::Invalid) => return Ok(()),
+            Err(js::ParseError::TooDeep) => return Err("响应嵌套过深".into()),
+            Ok(chunk) => chunk,
+        };
+        if let Some(error) = refusal(&chunk) {
+            return Err(error);
+        }
+        self.usage.observe(&chunk);
+        if let Some(preview) = chunk.get("vcp_fc_preview") {
+            self.drafts.update(preview);
+            out.push(Event::Draft(self.drafts.json()));
+            return Ok(());
+        }
+        let first = chunk.get("choices").and_then(Value::first);
+        let delta = get(first, "delta");
+        let reasoning = get(delta, "reasoning_content").or_else(|| get(delta, "reasoning"));
+        if let Some(text) = reasoning.and_then(Value::as_str).filter(|text| !text.is_empty()) {
+            push_text(out, text, true);
+        }
+        match self.native.push(&chunk) {
+            Ok(pieces) => {
+                for piece in pieces {
+                    self.push(piece, out);
+                }
+                Ok(())
+            }
+            Err(fc::Reject::Malformed) => Ok(()),
+            Err(fc::Reject::TooDeep) => Err("工具参数嵌套过深".into()),
+        }
+    }
+
+    fn push(&mut self, piece: Piece, out: &mut Vec<Event>) {
+        match piece {
+            Piece::Text(text) => {
+                self.session.push_text(&text);
+                push_text(out, &text, false);
+            }
+            Piece::Calls(calls) => {
+                if !self.drafts.is_empty() {
+                    self.drafts.clear();
+                    out.push(Event::Draft(None));
+                }
+                let mut json = String::new();
+                write_calls(&mut json, calls.iter());
+                out.push(Event::Calls(json));
+                self.session.push_calls(calls);
+            }
+        }
+    }
+
+    pub fn usage(&self) -> Option<&Usage> {
+        self.usage.usage()
+    }
+
+    /// 把 `"content":…`（以及需要时的 `"assistantSegments":…`）写入消息对象。
+    /// 规则与 `streamTerminalPayload.js` 的 `buildTerminalPayload` 相同。
+    /// 可在生成途中调用（写恢复日志），不改变解析状态。
+    pub fn write_content(&self, out: &mut String, outcome: Outcome) {
+        let draft = !self.drafts.is_empty();
+        let segmented = self.session.segments.is_some() || draft;
+        let blank = trim(&self.session.text).is_empty();
+        let mut content = self.session.text.clone();
+        let mut tail = None;
+        match outcome {
+            Outcome::Cancelled if blank && !segmented => content = u("用户已中止消息"),
+            Outcome::Failed(error) if blank && !segmented => content = u(&format!("[系统错误] {error}")),
+            Outcome::Failed(error) => {
+                let warning = u(&format!(
+                    "\n\n> [!WARNING]\n> **流式响应中断**: {error}。已保存已接收的部分内容。"
+                ));
+                content.extend_from_slice(&warning);
+                tail = Some(warning);
+            }
+            _ => {}
+        }
+        out.push_str("\"content\":");
+        write_str(out, &content);
+        if !segmented {
+            return;
+        }
+        out.push_str(",\"assistantSegments\":[");
+        let whole = [Segment::Content { start: 0, end: self.session.text.len(), receipt: false }];
+        let segments: &[Segment] = match &self.session.segments {
+            Some(segments) => segments,
+            None if self.session.text.is_empty() => &[],
+            None => &whole,
+        };
+        let from = out.len();
+        let separate = |out: &mut String| {
+            if out.len() > from {
+                out.push(',');
+            }
+        };
+        for segment in segments {
+            separate(out);
+            self.session.write_segment(out, segment);
+        }
+        if draft {
+            separate(out);
+            self.drafts.write_segment(out);
+        }
+        if let Some(warning) = tail {
+            separate(out);
+            out.push_str("{\"content\":");
+            write_str(out, &warning);
+            out.push('}');
+        }
+        out.push(']');
+    }
+
+    /// 流结束时尚未闭合的调用；完整则成为正式调用，不完整则丢弃。
+    pub fn settle(&mut self, out: &mut Vec<Event>) {
+        if let Ok(Some(piece)) = self.native.flush() {
+            self.push(piece, out);
+        }
+    }
+}
+
+fn push_text(out: &mut Vec<Event>, text: &[u16], reasoning: bool) {
+    match (out.last_mut(), reasoning) {
+        (Some(Event::Text(last)), false) | (Some(Event::Reasoning(last)), true) => last.extend_from_slice(text),
+        (_, false) => out.push(Event::Text(text.to_vec())),
+        (_, true) => out.push(Event::Reasoning(text.to_vec())),
+    }
+}
+
+/// 流内错误，规则与 `chatRequestError.js` 的 `chatResponseError` 相同。
+fn refusal(chunk: &Value) -> Option<String> {
+    let budget = get(chunk.get("vcp_context_budget"), "stage").and_then(Value::as_str);
+    if budget.is_some_and(|stage| js::eq(stage, "outbound")) {
+        let first = chunk.get("choices").and_then(Value::first);
+        let text = js::nullish(get(get(first, "delta"), "content"), get(get(first, "message"), "content"))
+            .and_then(Value::as_str)
+            .map(String::from_utf16_lossy)
+            .unwrap_or_default();
+        let text = text.trim();
+        let text = text.strip_prefix("[ERROR]").unwrap_or(text).trim();
+        return Some(if text.is_empty() { "请求超过上下文上限，未发送给模型。".into() } else { text.into() });
+    }
+    chunk.get("error").is_some_and(Value::truthy).then(|| describe_error(Some(chunk), None))
+}
+
+/// 规则与 `describeChatRequestError` 相同。
+pub fn describe_error(payload: Option<&Value>, http_status: Option<u16>) -> String {
+    let nested = get(payload, "error");
+    let number = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_num)
+            .filter(|n| n.fract() == 0.0 && (400.0..=599.0).contains(n))
+            .map(|n| n as u16)
+    };
+    let status = http_status
+        .filter(|status| (400..=599).contains(status))
+        .or_else(|| number(get(nested, "status")))
+        .or_else(|| number(get(payload, "status")));
+    let detail = [get(nested, "message"), get(payload, "message"), nested, payload]
+        .into_iter()
+        .filter_map(|value| value.and_then(Value::as_str))
+        .map(String::from_utf16_lossy)
+        .find(|text| !text.trim().is_empty() && text.trim() != "[object Object]")
+        .unwrap_or_else(|| "服务端未提供错误说明".into());
+    let message: String = detail.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+    match status {
+        Some(status) => format!("HTTP {status}：{message}"),
+        None => message,
+    }
+}
+
+#[cfg(test)]
+mod tests;
