@@ -368,6 +368,7 @@ let chatDataService = null; // Optional VCP-CDS shadow service.
 let topicArchiveStartup = Promise.resolve();
 let historyMutationQueue = null;
 let topicAdmissionHost = null;
+let chatCoreHost = null;
 let topicConversationResolver = null;
 let pluginAgentOperationService = null;
 let chartService = null;
@@ -861,6 +862,7 @@ async function performQuitCleanup() {
         }
 
         workspaceHandlers.dispose();
+        chatCoreHost?.stop();
         await topicAdmissionHost?.dispose?.();
         topicAdmissionHost = null;
         topicConversationResolver = null;
@@ -1412,6 +1414,9 @@ if (!gotTheLock) {
             advanceGroup: request => groupChatHandlers.advanceTopicAdmission(request),
             ipcMain,
         });
+        chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
+            ipcMain, getService: () => chatDataService, getWindow: () => mainWindow,
+        });
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
             admission: topicAdmissionHost.service,
@@ -1931,7 +1936,8 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             composerDraftStore,
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost.service
+            topicAdmission: topicAdmissionHost.service,
+            chatCore: chatCoreHost
         });
         scholarAgent = require('./modules/ipc/scholarHandlers').initializeScholar({
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),

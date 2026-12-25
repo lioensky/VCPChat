@@ -28,7 +28,8 @@ import { mountComposerContextPressure } from './modules/renderer/composerContext
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
 import { createReturnedMessageReceiver } from './modules/renderer/returnedMessages.js';
-import { prepareTopicAdmissionSingleChat } from './modules/chat/topicAdmissionSingleChat.js';
+import { prepareCoreReply } from './modules/chat/coreReplyRequest.js';
+import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
 import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
@@ -236,6 +237,7 @@ let mainChatSurface = null;
 let mainChatAdapter = null;
 let nonStreamingEventConsumer = null;
 let mainChatEventBridge = null;
+let chatCoreClient = null;
 const activeGroupQueueScopes = new Set();
 const toGroupQueueScopeKey = (groupId, topicId) => (groupId && topicId ? `${groupId}::${topicId}` : '');
 const ownedRendererSubscriptions = new Set();
@@ -1912,81 +1914,63 @@ mainChatSettingsPresentationOwner.configureStartup({
         syncAdmissionHistory(scope).catch(error => console.error('[Admission] sync failed', error));
     });
     const stopAdmissionOptimistic = chatAPI.onTopicAdmissionChanged(chatManager.reconcileOptimisticSends);
-    const stopAdmissionAdvance = chatAPI.onTopicAdmissionAdvance(request => {
-        void (async () => {
-            let acknowledged = false;
-            let placeholder = null;
-            let streaming = false;
-            const isVisible = () => {
-                const selected = currentSelectedItemRef.get();
-                return selected?.id === request.scope.itemId && selected.type === request.scope.itemType
-                    && currentTopicIdRef.get() === request.scope.topicId;
+    // 聊天核心：单聊的排队、请求、收流与保存都在 Rust；这里订阅视图，并在核心要发请求时为它组装请求体。
+    const currentScope = () => {
+        const selected = currentSelectedItemRef.get();
+        return selected?.id && currentTopicIdRef.get()
+            ? { itemType: selected.type, itemId: selected.id, topicId: currentTopicIdRef.get() } : null;
+    };
+    chatCoreClient = createChatCoreClient({
+        api: chatAPI,
+        getScope: currentScope,
+        describe: () => {
+            const selected = currentSelectedItemRef.get();
+            const config = selected?.config || selected || {};
+            return {
+                name: config.name || selected?.name,
+                avatarUrl: config.avatarUrl || selected?.avatarUrl,
+                avatarColor: config.avatarCalculatedColor || config.avatarColor,
             };
-            const removeThinking = async () => {
-                if (placeholder && isVisible()
-                    && mainHistoryRef.get().some(message => message.id === placeholder.id && message.isThinking)) {
-                    await messageRenderer.removeMessageById(placeholder.id, false);
-                }
-            };
-            try {
-                const operation = await prepareTopicAdmissionSingleChat({
-                    request, api: chatAPI, settings: mainChatSettingsOwner.get(),
-                    createRequestTextOptions: chatManager.createRequestTextOptions,
-                    persistAssistant: async (scope, message) => {
-                        const result = await chatRepository.persistAssistant(scope, message);
-                        if (!result?.success) throw new Error(result?.error || '终稿保存失败');
-                        return result;
-                    },
-                    onStarting: async value => {
-                        placeholder = value.message;
-                        streaming = value.streaming;
-                        // 要回的那条已在界面上时，不为它重读整份历史。
-                        if (!mainHistoryRef.get().some(message => message.id === request.messageId)) {
-                            await syncAdmissionHistory(request.scope);
-                        }
-                        if (streaming) {
-                            await mainChatAdapter.startStream({ ...placeholder, streamOperationId: placeholder.id });
-                        } else if (isVisible()) {
-                            mainHistoryRef.set([...mainHistoryRef.get(), placeholder]);
-                            const item = await messageRenderer.renderMessage(placeholder);
-                            if (!isVisible()) item?.remove?.();
-                        }
-                        mainChatSendOwner.update();
-                    },
-                    onCommitted: async scope => {
-                        if (!streaming) await removeThinking();
-                        await syncAdmissionHistory(scope, (!streaming && placeholder?.id)
-                            ? { autoRepairMessageId: placeholder.id }
-                            : undefined);
-                    },
-                    onFinalized: event => window.flowlockManager?.handleFinalizedMessage?.(event),
-                });
-                const receipt = await chatAPI.topicAdmissionAck(request.token);
-                if (!receipt?.success) return;
-                acknowledged = true;
-                window.flowlockManager?.adoptRelayMessage?.(
-                    request.scope.itemId, request.scope.topicId, operation.messageId, request.relayFrom);
-                await operation.start();
-            } catch (error) {
-                const detail = error.message || String(error);
-                if (placeholder) {
-                    if (streaming) {
-                        mainChatAdapter.acceptStreamEvent({
-                            type: 'error', messageId: placeholder.id, context: placeholder.context, error: detail,
-                        });
-                    } else {
-                        await removeThinking();
-                    }
-                    mainChatSendOwner.update();
-                }
-                // ACK transfers execution ownership; rejection after this point is not proof of no dispatch.
-                if (acknowledged) await chatAPI.topicAdmissionUncertain(request.scope, request.token, detail);
-                else await chatAPI.topicAdmissionAck(request.token, detail);
-                console.error('[Admission] advance paused', error);
-            }
-        })().catch(error => console.error('[Admission] failure reporting failed', error));
+        },
+        stream: streamManager,
+        history: {
+            sync: scope => syncAdmissionHistory(scope),
+            confirm: (scope, message) => chatManager.confirmOptimisticSend(scope, message),
+            reconcile: entries => chatManager.reconcileOptimisticSends(entries),
+            remove: id => messageRenderer.removeMessageById(id, false),
+            settled(id) {
+                const item = document.querySelector(`.message-item[data-message-id="${CSS.escape(id)}"]`);
+                if (!item) return;
+                item.dataset.vcpPersistenceState = 'saved';
+                delete item.dataset.vcpTerminalPersisting;
+                item.dispatchEvent(new CustomEvent('vcp:persistence-settled', { detail: { state: 'saved' } }));
+            },
+        },
+        queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },
+        returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
+        onActivity: event => window.itemListManager?.consumeStreamActivityEvent?.(event),
+        onChange: () => mainChatSendOwner.update(),
     });
-    const stopAdmissionSelection = chatManager.onSelectionChange(() => admissionQueueView.selectionChanged());
+    window.chatCoreClient = chatCoreClient;
+    const answerCorePrepare = request => {
+        prepareCoreReply({
+            request, api: chatAPI, settings: mainChatSettingsOwner.get(),
+            createRequestTextOptions: chatManager.createRequestTextOptions,
+        }).catch(error => {
+            console.error('[ChatCore] request not prepared', error);
+            return chatAPI.chatCorePrepareFailed(request.topic, request.id, error.message || String(error));
+        }).catch(error => console.error('[ChatCore] failure not reported', error));
+    };
+    const stopCorePrepare = chatAPI.onChatCorePrepare(answerCorePrepare);
+    // 刷新窗口前核心已经在等的请求，这里接着组装。
+    chatAPI.chatCoreWaiting().then(requests => requests?.forEach?.(answerCorePrepare))
+        .catch(error => console.error('[ChatCore] waiting requests', error));
+    const stopAdmissionAdvance = () => { stopCorePrepare?.(); chatCoreClient.dispose(); };
+    chatCoreClient.watch();
+    const stopAdmissionSelection = chatManager.onSelectionChange(() => {
+        admissionQueueView.selectionChanged();
+        chatCoreClient.watch();
+    });
     ownedRendererSubscriptions.add({
         dispose() {
             stopAdmissionSelection();

@@ -21,6 +21,7 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
     root.append(style);
     parent.insertBefore(root, before);
     let entries = [];
+    const coreEntries = new Map(); // 聊天核心管的话题：话题 -> 排队
     let disposed = false;
     let revision = 0;
     const pending = new Set();
@@ -32,13 +33,16 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
         pending.add(entry.entryId);
         render();
         try {
-            const result = resume === 'reconcile'
+            const topic = { ownerType: 'agent', ownerId: entry.scope.itemId, topicId: entry.scope.topicId };
+            const result = entry.core
+                ? await api.chatCoreCommand(resume ? 'resume' : 'withdraw', resume ? { topic } : { topic, id: entry.entryId })
+                : resume === 'reconcile'
                 ? await api.topicAdmissionReconcile(entry.scope, entry.entryId)
                 : resume
                     ? await api.topicAdmissionResume(entry.scope)
                     : await api.topicAdmissionWithdraw(entry.scope, entry.entryId);
             if (!result?.success) throw new Error(result?.error || result?.code || '操作失败');
-            await refresh();
+            if (!entry.core) await refresh();
         } catch (error) {
             notify?.(error.message || String(error), 'warning');
         } finally {
@@ -49,7 +53,7 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
     function render() {
         if (disposed) return;
         for (const child of [...root.children]) if (child !== style) child.remove();
-        const visible = entries.filter(entry => sameScope(entry.scope, getScope())
+        const visible = [...entries, ...[...coreEntries.values()].flat()].filter(entry => sameScope(entry.scope, getScope())
             && (['recovered', 'failed', 'uncertain'].includes(entry.state)
                 || (entry.state === 'queued' && !entry.committed && entry.deferred !== false)));
         root.hidden = !visible.length;
@@ -125,6 +129,12 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
     });
     return {
         refresh,
+        setCore(scope, list) {
+            const key = `${scope.itemId}/${scope.topicId}`;
+            if (list.length) coreEntries.set(key, list);
+            else coreEntries.delete(key);
+            render();
+        },
         selectionChanged: render,
         dispose() {
             disposed = true;

@@ -1,0 +1,197 @@
+/**
+ * 聊天核心在窗口的一端：订阅视图，把内容交给渲染器。
+ * 这里只显示：不发请求、不保存、不判断排队。窗口处理完一帧才取下一帧，画得慢时由核心合并内容。
+ */
+const SETTLED = new Set(['completed', 'cancelled', 'failed']);
+const FRAME_MS = 16;
+const RETRY_MS = [200, 500, 1000, 2000, 5000];
+
+export const toTopic = scope => ({ ownerType: 'agent', ownerId: scope.itemId, topicId: scope.topicId });
+export const toScope = topic => ({ itemType: 'agent', itemId: topic.ownerId, topicId: topic.topicId });
+const sameScope = (a, b) => (!a && !b) || (a && b && a.itemId === b.itemId && a.topicId === b.topicId);
+
+async function* readFrames(body) {
+    let buffer = '';
+    for await (const chunk of body.pipeThrough(new TextDecoderStream())) {
+        buffer += chunk;
+        for (let end; (end = buffer.indexOf('\n\n')) >= 0;) {
+            const event = buffer.slice(0, end);
+            buffer = buffer.slice(end + 2);
+            if (event.startsWith('data:')) yield JSON.parse(event.slice(5));
+        }
+    }
+}
+
+export function createChatCoreClient({
+    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, reportError = console.error,
+}) {
+    const turns = new Map(); // 回复标识 -> { context, started, terminal }
+    const restored = new Set();
+    let speaking = new Map();
+    let controller = null;
+    let watched = null;
+    let generation = 0;
+    let disposed = false;
+
+    const command = (name, body) => api.chatCoreCommand(name, body);
+
+    function forget() {
+        for (const [id, state] of turns) if (state.started) stream.discardStreamingMessage(id);
+        turns.clear();
+    }
+
+    async function applyTurn(turn, scope) {
+        const id = turn.id;
+        if (turn.gone) {
+            if (turns.get(id)?.started) stream.discardStreamingMessage(id);
+            turns.delete(id);
+            await history.sync(scope);
+            return;
+        }
+        let state = turns.get(id);
+        if (!state) {
+            if (!turn.topic) return;
+            state = { context: { agentId: turn.topic.ownerId, topicId: turn.topic.topicId }, started: false, terminal: null };
+            turns.set(id, state);
+        }
+        const settled = SETTLED.has(turn.phase);
+        const context = state.context;
+        if (!state.started && !(settled && !turn.append?.length)) {
+            await stream.startStreamingMessage({
+                id, role: 'assistant', ...describe(scope), agentId: context.agentId, topicId: context.topicId,
+                content: '', isThinking: true, timestamp: Date.now(), context, streamOperationId: id,
+            });
+            state.started = true;
+            onChange?.();
+        }
+        for (const item of turn.append || []) {
+            if (typeof item.text === 'string') stream.appendStreamChunk(id, item.text, context, id);
+            else if (item.calls) stream.appendStreamChunk(id, { vcpHostedToolCalls: item.calls }, context, id);
+        }
+        if (state.started && 'draft' in turn) {
+            const preview = turn.draft ? { replace: true, parts: turn.draft } : null;
+            stream.appendStreamChunk(id, { vcpFcPreview: preview }, context, id);
+        }
+        if (!settled) return;
+        turns.delete(id);
+        const message = state.terminal;
+        if (state.started && message) {
+            await stream.projectStreamTerminal(id, message.finishReason, context, {
+                fullResponse: message.content, assistantSegments: message.assistantSegments,
+                terminalMessage: message, error: turn.error, streamOperationId: id,
+            });
+            history.settled(id);
+        } else if (state.started) {
+            // 请求没有发出：没有回复可显示，原因在排队那一行。
+            stream.discardStreamingMessage(id);
+            history.remove(id);
+        } else if (message) await history.sync(scope);
+        onChange?.();
+    }
+
+    function applyQueues(queues) {
+        for (const item of queues) {
+            const scope = toScope(item.topic);
+            const entries = item.queue.map((entry, index) => ({
+                entryId: entry.id, core: true, scope, committed: false, deferred: true,
+                state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
+                message: { id: entry.messageId, content: entry.preview || (entry.continuation ? '继续未完成的任务' : '') },
+            }));
+            queue.set(scope, entries);
+            history.reconcile(entries);
+            const fresh = item.returned.filter(entry => !restored.has(entry.id));
+            if (!fresh.length) continue;
+            for (const entry of fresh) restored.add(entry.id);
+            returned.restore(fresh.map(entry => entry.message).filter(Boolean), scope);
+            returned.flush(); // 草稿先送到主进程，再签收
+            command('confirm-returned', { topic: item.topic, ids: fresh.map(entry => entry.id) })
+                .then(result => { if (!result?.success) throw new Error(result?.error || '签收失败'); })
+                .catch(error => reportError('[ChatCore] returned messages', error));
+        }
+    }
+
+    function applyActivity(list) {
+        const next = new Map(list.map(item => [item.id, item]));
+        const event = (type, item) => onActivity?.({
+            type, messageId: item.id, streamOperationId: item.id,
+            context: { agentId: item.topic.ownerId, topicId: item.topic.topicId },
+        });
+        for (const [id, item] of speaking) if (!next.has(id)) event('end', item);
+        for (const [id, item] of next) if (!speaking.has(id)) event('start', item);
+        speaking = next;
+    }
+
+    async function accept(frame, scope) {
+        let sync = false;
+        if (frame.reset) {
+            forget();
+            sync = Boolean(scope); // 订阅之前的改动不会再给
+        }
+        if (frame.reread?.length) sync = true;
+        for (const turn of frame.turns || []) {
+            if (turn.topic && !turns.has(turn.id) && !turn.gone) {
+                turns.set(turn.id, {
+                    context: { agentId: turn.topic.ownerId, topicId: turn.topic.topicId }, started: false, terminal: null,
+                });
+            }
+        }
+        for (const change of frame.changes || []) {
+            const reply = change.upsert && turns.get(change.upsert.id);
+            if (reply) reply.terminal = change.upsert;
+            else if (!change.upsert || !history.confirm(toScope(change.topic), change.upsert)) sync = true;
+        }
+        if (frame.queues) applyQueues(frame.queues);
+        if (sync && scope) await history.sync(scope);
+        for (const turn of frame.turns || []) await applyTurn(turn, scope);
+        if (frame.activity) applyActivity(frame.activity);
+    }
+
+    async function run(mine, signal, scope) {
+        for (let attempt = 0; mine === generation && !disposed;) {
+            try {
+                const endpoint = await api.chatCoreView();
+                if (!endpoint?.success) throw new Error(endpoint?.error || '聊天核心未启动');
+                const response = await fetch(endpoint.url, {
+                    method: 'POST', signal,
+                    headers: { Authorization: `Bearer ${endpoint.token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ topics: scope ? [toTopic(scope)] : [], intervalMs: FRAME_MS }),
+                });
+                if (!response.ok) throw new Error(`视图订阅失败（HTTP ${response.status}）`);
+                attempt = 0;
+                for await (const frame of readFrames(response.body)) {
+                    if (mine !== generation || disposed) return;
+                    try { await accept(frame, scope); }
+                    catch (error) { reportError('[ChatCore] frame failed', error); }
+                }
+            } catch (error) {
+                if (signal.aborted) return;
+                reportError('[ChatCore] view lost', error);
+            }
+            await new Promise(resolve => setTimeout(resolve, RETRY_MS[Math.min(attempt++, RETRY_MS.length - 1)]));
+        }
+    }
+
+    /** 当前话题变了就换订阅；新订阅的第一帧带着进行中回复的全部内容。 */
+    function watch() {
+        if (disposed) return;
+        const scope = getScope();
+        const next = scope?.itemType === 'agent' && scope.itemId && scope.topicId ? scope : null;
+        if (controller && sameScope(next, watched)) return;
+        controller?.abort();
+        forget();
+        watched = next;
+        controller = new AbortController();
+        void run(++generation, controller.signal, next);
+    }
+
+    return {
+        watch,
+        command,
+        isReplying: scope => [...speaking.values()].some(item => sameScope(toScope(item.topic), scope)),
+        dispose() {
+            disposed = true;
+            ++generation;
+            controller?.abort();
+        },
+    };
+}

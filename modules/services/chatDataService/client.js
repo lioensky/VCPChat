@@ -202,6 +202,34 @@ class ChatDataServiceClient {
         }
     }
 
+    chat(command, body) {
+        return this.request('POST', `/v1/chat/${command}`, body);
+    }
+
+    /** 聊天核心给主进程的事件流；连接断开即结束。 */
+    async *chatHostFrames({ signal } = {}) {
+        const response = await fetch(`${this.baseUrl}/v1/chat/host`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${this.authToken}`, 'Content-Type': 'application/json' },
+            body: '{}',
+            signal
+        });
+        if (!response.ok || !response.body) {
+            throw new ChatDataServiceError(`VCP-CDS event stream failed with HTTP ${response.status}.`, {
+                code: 'HTTP_ERROR', status: response.status
+            });
+        }
+        let buffer = '';
+        for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+            buffer += chunk;
+            for (let end; (end = buffer.indexOf('\n\n')) >= 0;) {
+                const event = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                if (event.startsWith('data:')) yield JSON.parse(event.slice(5));
+            }
+        }
+    }
+
     async *requestNdjson(method, pathname, body, options = {}) {
         const controller = new AbortController();
         const maxLineBytes = options.maxLineBytes ?? 32 * 1024 * 1024;

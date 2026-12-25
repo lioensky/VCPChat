@@ -2853,18 +2853,13 @@ export const chatManager = (() => {
             }
         };
 
-        if (!request?.conversation && !request?.checkpointMessageId
-            && typeof electronAPI.topicAdmissionSubmit === 'function') {
+        if (!request?.conversation && !request?.checkpointMessageId) {
             try {
-                const accepted = await electronAPI.topicAdmissionSubmit({
-                    scope: {
-                        itemId: sendContext.agentId,
-                        itemType: 'agent',
-                        topicId: sendContext.topicId,
-                    },
+                // 交给聊天核心：入场、排队、请求与保存都由它负责，这里只等它确认收下。
+                const accepted = await electronAPI.chatCoreCommand('submit', {
+                    topic: { ownerType: 'agent', ownerId: sendContext.agentId, topicId: sendContext.topicId },
                     message: userMessage,
-                    requestId: userMessage.id,
-                    triggerPolicy: 'reply',
+                    trigger: 'reply',
                 });
                 if (!accepted?.success) {
                     throw new Error(accepted?.error || accepted?.code || '消息暂挂失败');

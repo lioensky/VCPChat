@@ -462,6 +462,7 @@ function initialize(mainWindow, context) {
     } = context;
 
     const contextService = context.topicAdmission;
+    const chatCore = context.chatCore;
     const activeHandoffs = new Map();
     const handoffs = createToolLoopHandoff({
         async sendControl(payload, transport) {
@@ -1565,7 +1566,10 @@ function initialize(mainWindow, context) {
         let lane = null;
         let relayTimer;
         let sentTerminal = false;
-        const managed = modelConfig?.stream === true && !isGroupCall && mainWindow?.webContents === event.sender
+        // 聊天核心在等这条回复的请求体：这里只组装，请求由核心发出。
+        const forCore = !isGroupCall && chatCore?.isWaiting(messageId) === true && context?.coreReply === messageId
+            && mainWindow?.webContents === event.sender;
+        const managed = !forCore && modelConfig?.stream === true && !isGroupCall && mainWindow?.webContents === event.sender
             && context?.agentId && context.topicId && !context.groupId && !context.isGroupMessage
             && !/^(?:sidechat_|voicechat_|assistant_chat$)/.test(context.topicId)
             && agentConfigManager?.readAgentConfig && historyMutationQueue?.readCached && contextService?.queuePreview;
@@ -1618,7 +1622,7 @@ function initialize(mainWindow, context) {
                 claim = contextService.claimDispatch(context.admissionToken, event.sender, document);
                 if (!claim) return { streamError: true, aborted: true, error: '话题占用已失效，请求未发出' };
             }
-            if (modelConfig?.stream === true) {
+            if (modelConfig?.stream === true && !forCore) {
                 if (managed) {
                     requestLanes ??= require('../services/chatStreamLane').createRequestLanes();
                     streamTask = requestLanes.begin(event.sender, messageId, streamOperationId, context);
@@ -1870,7 +1874,7 @@ function initialize(mainWindow, context) {
                 applyHostedNativeFc(requestBody, context.hostedNativeFc);
             }
             // 同一个句柄也喂给助手的长期心情（modules/agentMood.js）：用户这句话现在算，回复结束时再算一次
-            trajectoryCall = teeCall(beginTrajectoryCall({
+            trajectoryCall = forCore ? { chunk() {}, finish() {} } : teeCall(beginTrajectoryCall({
                 sessionKey: sessionKeyFromContext(context),
                 requestId: messageId,
                 source: sourceFromContext(context),
@@ -1902,6 +1906,29 @@ function initialize(mainWindow, context) {
                 return { error: `请求体序列化失败: ${serializeError.message}` };
             }
 
+            if (forCore) {
+                const scope = { itemType: 'agent', itemId: context.agentId, topicId: context.topicId };
+                const [config, history] = await Promise.all([
+                    agentConfigManager.readAgentConfig(context.agentId),
+                    historyMutationQueue.readCached(scope, { clone: false }),
+                ]);
+                const { measureContextTokens, estimateHistoryPrefixTokens } = require('../chat/contextCompactionService.js');
+                const limit = Number(config.contextTokenLimit);
+                const measured = settings.enableContextCompaction === true && limit > 0 && Number.isFinite(limit)
+                    ? measureContextTokens(history, config.systemPrompt || '') : null;
+                const answer = await chatCore.prepared({
+                    topic: { ownerType: 'agent', ownerId: context.agentId, topicId: context.topicId },
+                    id: messageId,
+                    request: {
+                        transport: { url: finalVcpUrl, interruptUrl: vcpServerEndpoint(vcpUrl, 'interrupt'), apiKey: vcpApiKey },
+                        body: requestBody,
+                        name: context.agentName,
+                        prefixEstimate: Math.round(estimateHistoryPrefixTokens(history, history.length)) || 0,
+                        ...(measured && measured.fixed < limit ? { budget: { base: measured.total, limit } } : {}),
+                    },
+                });
+                return answer.success ? { streamingStarted: true } : { streamError: true, error: answer.error };
+            }
             if (modelConfig.stream === true && !isGroupCall && context?.admissionToken
                 && context.agentId && context.topicId
                 && !/^sidechat_[0-9]+_[0-9a-f]+$/.test(context.topicId)) {

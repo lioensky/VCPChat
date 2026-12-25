@@ -89,6 +89,13 @@ module.exports = {
         onTopicAdmissionCommitted: on('topic-admission:committed'),
         onTopicAdmissionAdvance: advanceSubscription,
 
+        // 聊天核心：意图交给 Rust，正文由窗口直接订阅视图
+        chatCoreCommand: invoke('chat-core:command', 'name', 'body'),
+        chatCoreView: invoke('chat-core:view'),
+        chatCoreWaiting: invoke('chat-core:waiting'),
+        chatCorePrepareFailed: invoke('chat-core:prepare-failed', 'topic', 'id', 'error'),
+        onChatCorePrepare: on('chat-core:prepare'),
+
         // 发送与流式响应
         sendToVCP: owned(invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context')),
         onVCPStreamEvent: custom('subscription', 'vcp-stream-event', ({ ipcRenderer }) => callback => {
