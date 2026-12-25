@@ -5,10 +5,10 @@ const {createScholarDispatch}=require('../modules/scholar/taskDispatch');
 const {createTaskApi}=require('../modules/scholar/taskApi');
 test('超时先封卷，再用同一 requestId 中止；迟到回复不可修改任务',async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'scholar-expire-'));let chatId,interruptId,ticket;
- const prepareDispatch=createScholarDispatch({readAgent:async()=>({model:'fixture'}),readSettings:async()=>({vcpServerUrl:'https://fixture.invalid'}),resolveConversationContext:async()=>({success:true,rules:[]}),transport:()=>({
-  interrupt:async id=>{interruptId=id;return {success:true};},send:async(signal,url,key,messages,model,id)=>{
-   chatId=id;ticket=JSON.stringify(messages).match(/taskId：([^\\\s"]+)/)[1];return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));}
- })});
+ const prepareDispatch=createScholarDispatch({readAgent:async()=>({model:'fixture'}),readSettings:async()=>({vcpServerUrl:'https://fixture.invalid'}),resolveConversationContext:async()=>({success:true,rules:[]}),service:{
+  interrupt:async id=>{interruptId=id;return true;},complete:async({signal,messages,requestId})=>{
+   chatId=requestId;ticket=JSON.stringify(messages).match(/taskId：([^\\\s"]+)/)[1];return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true}));}
+ }});
  const service=createScholarTasks({root,timeoutMs:50,prepareDispatch,listAgents:async()=>[{id:'a',name:'Agent'}],getLibrary:async()=>({get:id=>({record:{title:id}})})});const api=createTaskApi(service);
  try{await api.request('setTaskSettings',{radarAgentId:null,compareAgentId:'a'});const ref=await api.request('startComparison',{paperIds:['x','y'],dimensions:['z'],mode:'abstract'});
  let job;for(let n=0;n<100;n++){job=await api.request('getTask',ref);if(job.interruptStatus==='accepted')break;await new Promise(r=>setTimeout(r,20));}

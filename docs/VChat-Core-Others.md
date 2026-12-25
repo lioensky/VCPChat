@@ -70,6 +70,8 @@
 
 它**不是聊天**，是唯一经 `sendToVCP` 的一次性调用：改为主进程的 `complete({messages, modelConfig, requestId, context, signal})`（非流式，带中止）。位置：新文件 `modules/services/vcpComplete.js`，请求体构造从 `sendToVCP`（`chatHandlers.js` 约 1630-1915）抽到 `modules/services/chatRequestBody.js`，与 `prepare` 共用。不必进 Rust：没有话题、队列和保存。
 
+**已完成（B）。** 请求体的最后一段加工在 `modules/chat/chatRequestBody.js`（`normalizeRequestMessages`、`buildChatRequestBody`），`sendToVCP` 与 `modules/services/vcpComplete.js` 共用；`createVcpComplete({readSettings, getMusicState, appDataRoot})` 给出 `complete({messages, model | modelConfig, requestId, context, signal, settings}) → 正文` 与 `interrupt(requestId)`。学术任务已改走它，`backgroundTransport` 已删。一次性请求不触发 `chat:*` 挂钩，不记调用轨迹、心情和模型使用频率。
+
 ### 1.5 主聊天里尚未走核心的调用（归主聊天）
 
 | 调用 | 位置 | 换法 |

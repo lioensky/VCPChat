@@ -29,12 +29,11 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admi
         ['path', require('node:path')], ['crypto', require('node:crypto')],
         ['../services/senderTaskRegistry', require('../modules/services/senderTaskRegistry.js')],
         ['../services/toolLoopHandoff', require('../modules/services/toolLoopHandoff.js')],
-        ['../contextSanitizer', require('../modules/contextSanitizer.js')],
         // 真实的调用轨迹模块：没有配置记录目录时只返回空操作，不写盘
         ['../modelTrajectory', require('../modules/modelTrajectory.js')],
         ['../chat/sleepStreamIdle', require('../modules/chat/sleepStreamIdle.js')],
         ['../chat/sleepStreamRequests', require('../modules/chat/sleepStreamRequests.js')],
-        ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
+        ['../chat/chatRequestBody', require('../modules/chat/chatRequestBody.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],

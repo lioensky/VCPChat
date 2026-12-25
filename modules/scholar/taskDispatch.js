@@ -1,14 +1,14 @@
 'use strict';
 function createScholarDispatch({ readSettings, readAgent,
-    transport = () => require('../ipc/chatHandlers').getBackgroundChatTransport(),
+    // 学术任务不是聊天：自带单条消息的一次性请求，结果由模型调 ScholarController 交卷
+    service = require('../services/vcpComplete').createVcpComplete({ readSettings }),
     resolveConversationContext = owner => require('../services/conversationContext').resolve(owner),
     expandWorkspacePlaceholders = async (text,snapshot) => ({success:true,text:await require('../ipc/workspaceHandlers').expandPlaceholders(text,snapshot)}) }) {
     return async ({ agent, messageId }) => {
         const [config, settings, {createSingleChatRequestOrchestrator}] = await Promise.all([readAgent(agent.id),readSettings(),import('../chat/singleChatRequestOrchestrator.js')]);
         if (!config || config.error) throw new Error(config?.error || 'Agent 配置不存在');
-        const central = transport();
         const controller = new AbortController();
-        const orchestrator = createSingleChatRequestOrchestrator({tavernEngine:require('../tavernRulesEngine'),electronAPI:{resolveConversationContext,expandWorkspacePlaceholders,sendToVCP:(...args)=>central.send(controller.signal,...args)}});
+        const orchestrator = createSingleChatRequestOrchestrator({tavernEngine:require('../tavernRulesEngine'),electronAPI:{resolveConversationContext,expandWorkspacePlaceholders}});
         return {
             async send(scope) {
                 const format = scope.type === 'radar'
@@ -26,11 +26,11 @@ function createScholarDispatch({ readSettings, readAgent,
                 const inputId = `${messageId}_input`;
                 const prepared = await orchestrator.buildRequest({settings,agentConfig:config,messageId,context:{agentId:agent.id,agentName:agent.name,itemType:'agent',topicId:messageId},history:[{id:inputId,timestamp:Date.now(),role:'user',content:`${instruction}\n${user}`}],currentUserMessageId:inputId,modelConfigOverrides:{stream:false}});
                 controller.signal.throwIfAborted();
-                const result = await orchestrator.sendPrepared(prepared,settings);
-                if (!Array.isArray(result?.response?.choices)) throw new Error(result?.error || '中央管线未返回有效回复');
+                // 回复正文不用：只要请求成功结束，交卷看 SubmitTaskResult 的回执
+                await service.complete({messages:prepared.messages,modelConfig:prepared.modelConfig,requestId:messageId,context:prepared.context,signal:controller.signal,settings});
             },
             async interrupt() {
-                return (await central.interrupt(messageId))?.success === true;
+                return await service.interrupt(messageId,{settings}) === true;
             },
             abort: () => controller.abort(),
         };

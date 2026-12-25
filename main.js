@@ -1960,7 +1960,8 @@ if (!gotTheLock) {
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
             readAgent: id => agentConfigManager.readAgentConfig(id),
             appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow: () => mainWindow, openChildWindows,
-            readSettings: () => appSettingsManager.readSettings()
+            readSettings: () => appSettingsManager.readSettings(),
+            getMusicState: musicHandlers.getMusicState
         });
         require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
             getMainWindow: () => mainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
