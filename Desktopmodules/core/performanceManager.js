@@ -120,6 +120,9 @@ class PerformanceManager {
             }
         });
 
+        // 正在生成的回复（只读）；功能关闭时为 null
+        const replies = await Promise.resolve(desktopApi.getStreamRuntime?.()).catch(() => null) ?? null;
+
         // 3. 获取壁纸状态
         let wallpaperInfo = { type: 'none', source: '' };
         if (window.VCPDesktop.wallpaper) {
@@ -138,7 +141,8 @@ class PerformanceManager {
             duration: deltaTotal,
             processes: processData,
             widgets: widgetMetrics,
-            wallpaper: wallpaperInfo
+            wallpaper: wallpaperInfo,
+            replies: replies?.runs ?? null
         };
     }
 }

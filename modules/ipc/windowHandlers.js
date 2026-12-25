@@ -76,6 +76,8 @@ function initialize(mainWindow, openChildWindows, options = {}) {
         const desktopWindow = require('./desktopHandlers').getDesktopWindow();
         return Boolean(desktopWindow && !desktopWindow.isDestroyed());
     };
+    // 还有回复在生成时先不退出：窗口都隐藏，做完再走正常退出（modules/services/streamRuntime/residency.js）
+    const holdForReplies = () => options.holdForReplies?.(BrowserWindow.getAllWindows()) ?? false;
     const quitFromMainWindow = () => {
         // Hide immediately while the existing before-quit cleanup runs.
         app.isQuitting = true;
@@ -151,6 +153,7 @@ function initialize(mainWindow, openChildWindows, options = {}) {
                 win.hide();
                 return 'hidden';
             }
+            if (holdForReplies()) return 'hidden';
             if (intent === 'busy' || hasActiveMainChatWork()) return 'confirm';
         }
         quitFromMainWindow();
@@ -176,7 +179,7 @@ function initialize(mainWindow, openChildWindows, options = {}) {
                     // 桌面窗口存在时，主窗口关闭 → 最小化到托盘
                     console.log('[WindowHandlers] Desktop window is active. Hiding main window to tray instead of quitting.');
                     win.hide();
-                } else {
+                } else if (!holdForReplies()) {
                     // 桌面窗口不存在时，正常退出
                     quitFromMainWindow();
                 }

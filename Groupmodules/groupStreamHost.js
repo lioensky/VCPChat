@@ -72,7 +72,7 @@ function createGroupStreamHost({ entries = {}, getWindow, subscriptions = create
             desktopPush: false, message: null, terminal: null };
         live.set(id, op);
         unseen.delete(id);
-        try { op.facts = subscriptions.open({ messageId: id, operationId, session }); }
+        try { op.facts = subscriptions.open({ messageId: id, operationId, session, context }); }
         catch (error) { logger.warn('[GroupStreamHost] subscription open failed', error.message); }
         let tail = '';
         session.subscribe(value => {

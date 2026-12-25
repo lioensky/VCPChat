@@ -27,7 +27,7 @@ async function waitFor(predicate, message = 'condition not reached') {
     }
 }
 
-async function fixture({ enabled = true, needsBody = () => true, settings = {} } = {}) {
+async function fixture({ enabled = true, needsBody = () => true, settings = {}, runtime = null } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-host-'));
     fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ mainChatStreamHost: enabled, ...settings }));
     const userData = path.join(root, 'UserData');
@@ -78,6 +78,7 @@ async function fixture({ enabled = true, needsBody = () => true, settings = {} }
     module.exports.initialize(window, {
         USER_DATA_DIR: userData, APP_DATA_ROOT_IN_PROJECT: root, historyMutationQueue: queue, topicAdmission: admission.service,
         agentConfigManager: { readAgentConfig: async () => ({}) }, getMainWindow: () => window,
+        streamRuntime: runtime?.({ root, userData, stopReply: run => module.exports.stopHostedReply(run) }),
     });
 
     const openDocument = (webContents = window.webContents) => {

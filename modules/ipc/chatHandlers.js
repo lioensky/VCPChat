@@ -414,6 +414,7 @@ let requestLanes;
 let streamHost; // 应用级宿主；所有入口的开关都关闭时始终为空
 const windowReplies = new Set(); // 由窗口保存的回复；退出时窗口来不及，由主进程停下并写入
 let quitting = false, quitSource = null;
+let stopHostedReply = () => ({ success: false, code: 'STALE_OPERATION' });
 const findStreamTask = id => streamHost?.get(id) ?? requestLanes?.get(id);
 const INTERRUPT_TIMEOUT_MS = 5000;
 const INTERRUPT_SETTLE_MS = 3000; // 与 chatManager.js 里窗口等待收尾的时长一致
@@ -508,7 +509,7 @@ function initialize(mainWindow, context) {
         entries = STREAM_ENTRIES;
         streamHost = createChatStreamHost({
             historyQueue: historyMutationQueue, admission: contextService,
-            subscriptions: require('../services/streamSubscriptions').createStreamSubscriptions(),
+            subscriptions: (context.streamRuntime?.observe ?? (table => table))(require('../services/streamSubscriptions').createStreamSubscriptions()),
         });
     }
     // 归宿主时认当前主窗口（可能是关窗后重建的），否则仍只认启动时那个。
@@ -1752,6 +1753,7 @@ function initialize(mainWindow, context) {
                     claim?.toHost();
                     const cancelled = { type: 'end', cancelled: true, messageId, context };
                     op.stopSnapshot = () => finishHosted(cancelled, { silent: true });
+                    op.stopAndTell = () => finishHosted({ ...cancelled, finish_reason: 'cancelled' }); // 不是窗口自己停的，终态照常发给它
                     // 接回后侧聊界面收不到事件，已生成的正文没有窗口替它存，由宿主写。
                     op.stop = () => finishHosted(cancelled, { silent: true, defer: !op.published && !op.handedOver });
                 } else if (managed) {
@@ -2378,6 +2380,14 @@ function initialize(mainWindow, context) {
             if (!upstreamAccepted && !relay) stopReader('interrupt-local-fallback');
         }
     };
+    /** 窗口以外的显式停止（modules/services/streamRuntime）：操作号对不上就拒绝，已收到的部分照常保存。 */
+    stopHostedReply = ({ messageId, operationId }) => {
+        const op = streamHost?.get(messageId);
+        if (op?.operationId !== operationId || op.terminal || op.controller.signal.aborted) return { success: false, code: 'STALE_OPERATION' };
+        op.stopAndTell();
+        void interruptVcpRequest({ sender: op.sender }, { messageId, streamOperationId: operationId, closeLocal: true });
+        return { success: true };
+    };
     ipcMain.handle('interrupt-vcp-request', async (event, data) => {
         const matched = Boolean(findStreamTask(data?.messageId)); // 请求已登记，停止不会漏
         if (!matched) contextService?.stopLaunch?.(data?.messageId);
@@ -2622,6 +2632,7 @@ function initialize(mainWindow, context) {
 module.exports = {
     initialize,
     getVcpStreamTaskSnapshot,
+    stopHostedReply: target => stopHostedReply(target),
     saveRepliesForQuit: async () => { await quitSource?.saveRepliesForQuit(); },
     partialReplies: () => quitSource?.partialReplies() ?? [],
     hasActiveSideChatWork: () => streamHost?.hasActiveSideWork() ?? false,

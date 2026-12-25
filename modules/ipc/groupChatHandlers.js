@@ -6,6 +6,7 @@ const fs = require('fs-extra');
 const { pathToFileURL } = require('url');
 const groupChat = require('../../Groupmodules/groupchat');
 const { HistoryMutationQueue } = require('../services/historyMutationQueue');
+const { createStreamSubscriptions } = require('../services/streamSubscriptions');
 const { clearTrajectoryOf, clearTrajectoriesOfOwner } = require('../modelTrajectory');
 
 /**
@@ -79,7 +80,8 @@ function initialize(mainWindow, context) {
     try { streamEntries = fs.readJsonSync(path.join(path.dirname(USER_DATA_DIR), 'settings.json')).groupChatStreamHost; }
     catch { /* 首次运行没有设置文件，保持关闭 */ }
     const streamHost = ['message', 'invite', 'redo'].some(entry => streamEntries?.[entry] === true)
-        ? require('../../Groupmodules/groupStreamHost').createGroupStreamHost({ entries: streamEntries, getWindow: () => currentWindow() })
+        ? require('../../Groupmodules/groupStreamHost').createGroupStreamHost({ entries: streamEntries, getWindow: () => currentWindow(),
+            ...(context.streamRuntime ? { subscriptions: context.streamRuntime.observe(createStreamSubscriptions()) } : {}) })
         : null;
     // 有宿主时认当前主窗口（可能是关窗后重建的），否则仍只认启动时那个。
     const currentWindow = () => (streamHost && context.getMainWindow ? context.getMainWindow() : mainWindow);

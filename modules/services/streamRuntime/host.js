@@ -1,0 +1,66 @@
+'use strict';
+const path = require('node:path');
+const { createStreamRuntime, readRuntimeSettings } = require('./index');
+const { createApplicationSenderGuard } = require('../../ipc/applicationSender');
+const { STREAM_LEVELS } = require('../streamSubscriptions');
+
+const TOPIC = 'stream-runtime';
+const DESKTOP = 'Desktopmodules/desktop.html', FORGE = 'ProjectForgemodules/projectforge.html';
+const PUBLISH_EVERY_MS = 500;
+
+/** 把运行态接到 Electron：读哪些窗口、怎样退出、谁能看。规则都在 index.js 等文件里。 */
+function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHooks, stateSubscriptions, getMainWindow, settingsFile, userDataDir,
+    appDataRoot, exclusive, hasActiveReplies, stopReply, stopGroupReply, log, logger = console }) {
+    const settings = readRuntimeSettings(settingsFile);
+    // 多个实例共用一份数据时，分不清哪些运行是别人正在做的，也不能抢同一个连接入口。
+    if (!exclusive) Object.assign(settings, { recovery: false, remote: false });
+    const visible = window => !window.isDestroyed() && window.isVisible();
+
+    const runtime = createStreamRuntime({
+        settings, dir: path.join(appDataRoot, 'stream-runtime'), pendingDir: `${path.resolve(userDataDir)}.pending`,
+        stopReply, stopGroupReply, log, logger,
+        residency: {
+            busy: hasActiveReplies,
+            visible: () => {
+                const main = getMainWindow(), windows = BrowserWindow.getAllWindows();
+                return { main: Boolean(main) && visible(main), other: windows.some(window => window !== main && visible(window)) };
+            },
+            quitting: () => Boolean(app.isQuitting),
+            quit: () => { app.isQuitting = true; app.quit(); },
+        },
+        onGrantsChanged: () => hostHooks.emit('tray:refresh', true),
+        async confirm({ name, tail, stop }) {
+            const { response } = await dialog.showMessageBox({
+                type: 'question', title: 'VChat 外部连接', noLink: true, buttons: ['拒绝', '允许'], defaultId: 0, cancelId: 0,
+                message: `是否允许“${name}”连接 VChat？`,
+                detail: `允许后，该程序可以查看正在生成的回复的状态${tail ? '和正文末尾的一小段' : ''}${stop ? '，并可以停止指定的回复' : ''}。\n连接仅限本机，可随时在托盘菜单中撤销。`,
+            });
+            return response === 1;
+        },
+    });
+
+    hostHooks.on('tray:menu-items', () => {
+        const grants = runtime.grants();
+        if (!grants.length) return [];
+        return [{ label: '外部连接', submenu: grants.map(grant => ({ label: `撤销“${grant.name}”`,
+            click: () => { runtime.revoke(grant.id).catch(error => dialog.showErrorBox('撤销未能保存', `连接已断开，但授权记录写入失败，重新启动后仍会有效：${error.message}`)); } })) }];
+    });
+
+    // 应用内只读：V工程收推送，桌面的性能监视器按自己的节奏来取。
+    let timer = null;
+    if (settings.monitor) runtime.subscribe(type => {
+        if (type === 'text' || timer || !stateSubscriptions.windowsFor(TOPIC)) return;
+        timer = setTimeout(() => { timer = null; stateSubscriptions.publish(TOPIC, '', 'stream-runtime:changed', runtime.snapshot()); }, PUBLISH_EVERY_MS);
+        timer.unref?.();
+    });
+    stateSubscriptions.declare(TOPIC, { describe: () => (settings.monitor ? runtime.snapshot() : null) });
+    const isDesktop = createApplicationSenderGuard({ pages: [DESKTOP] }), isForge = createApplicationSenderGuard({ pages: [FORGE] });
+    ipcMain.handle('stream-runtime:snapshot', event => {
+        if (!settings.monitor) return null;
+        if (isDesktop(event)) return runtime.snapshot({ level: settings.monitorTail ? STREAM_LEVELS.TAIL : STREAM_LEVELS.STATUS });
+        return isForge(event) ? runtime.snapshot() : null;
+    });
+    return runtime;
+}
+
+module.exports = { createStreamRuntimeHost };

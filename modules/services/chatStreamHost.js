@@ -114,7 +114,7 @@ function createChatStreamHost({
     /** lane 的 StreamSession 是唯一事实源；正文只经订阅层发给要它的窗口。 */
     function connect(op, session) {
         op.session = session;
-        try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session }); }
+        try { op.facts = subscriptions?.open({ messageId: op.id, operationId: op.operationId, session, context: op.context }); }
         catch (error) { logger.warn('[ChatStreamHost] subscription open failed', error.message); }
         op.ready();
         let tail = '';
