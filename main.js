@@ -822,7 +822,7 @@ app.on('browser-window-created', (_event, win) => win.on('session-end', () => {
     app.quit();
 }));
 
-async function performQuitCleanup() {
+async function performQuitCleanup(windowsSaved = null) {
     if (appQuitCleanupPromise) {
         return appQuitCleanupPromise;
     }
@@ -848,6 +848,7 @@ async function performQuitCleanup() {
         }
         composerDraftStore.persistOnExitSync();
         const { complete } = await savingReplies;
+        await windowsSaved?.(); // 历史队列还开着，划词助手和语音窗口能把对话存完
         const drainLimitMs = complete ? quitReplies.QUIT_SAVE_TIMEOUT_MS : 500; // 磁盘写不动时不再逐个等满
 
         // 回复和历史已写完，其余服务合计限时停下，见 modules/services/quitCleanup.js。
@@ -2382,6 +2383,7 @@ if (!gotTheLock) {
         event.preventDefault();
         if (isFinalizingQuit) return; // 清理还没做完，做完会再次退出
 
+        const windowsSaved = quitCleanup.trackSavingWindows(BrowserWindow.getAllWindows());
         // 优化：立即隐藏所有窗口提供即时反馈，因为主进程清理（如音频引擎、分布式服务器）可能耗时数秒
         BrowserWindow.getAllWindows().forEach(w => {
             if (!w.isDestroyed()) w.hide();
@@ -2389,7 +2391,7 @@ if (!gotTheLock) {
 
         isFinalizingQuit = true;
         try {
-            await performQuitCleanup();
+            await performQuitCleanup(windowsSaved);
         } catch (error) {
             console.warn('[Main] Cleanup before quit encountered an issue:', error);
         } finally {

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { describe } from 'node:test';
+import { EventEmitter } from 'node:events';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-fixture.mjs';
@@ -11,6 +12,7 @@ import { fixture, scope, sse, text, waitFor } from './helpers/chat-stream-host-f
 const require = createRequire(import.meta.url);
 const { saveRepliesForQuit, saveRepliesSync, within } = require('../modules/services/quitReplies.js');
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue.js');
+const { trackSavingWindows } = require('../modules/services/quitCleanup.js');
 const fsExtra = require('fs-extra');
 const { createTopicMessageAdmissionHost } = require('../modules/services/topicMessageAdmissionHost.js');
 
@@ -688,12 +690,30 @@ test('清理没做完时再次退出一律拦下，做完才放行', async () =>
         quit() { let prevented = false; quitting({ preventDefault() { prevented = true; } }); exits.push(prevented ? '拦下' : '放行'); },
     };
     const performQuitCleanup = () => { cleanups++; return new Promise(resolve => { finish = resolve; }); };
-    new Function('app', 'BrowserWindow', 'performQuitCleanup', `let isFinalizingQuit = false, quitCleanupDone = false, historyMutationQueue = null;\n${handler}`)(app, { getAllWindows: () => [] }, performQuitCleanup);
+    new Function('app', 'BrowserWindow', 'performQuitCleanup', 'quitCleanup', `let isFinalizingQuit = false, quitCleanupDone = false, historyMutationQueue = null;\n${handler}`)(app, { getAllWindows: () => [] }, performQuitCleanup, { trackSavingWindows });
     app.quit();
     app.quit();
     finish();
     await pause(5);
     assert.deepEqual([exits, cleanups], [['拦下', '拦下', '放行'], 1]);
+});
+
+test('退出时等已经关掉、还在存对话的助手和语音窗口；看得见的、别的窗口都不等，到点放行', async () => {
+    const window = (page, visible, minimized = false) => Object.assign(new EventEmitter(), { isDestroyed: () => false, isVisible: () => visible, isMinimized: () => minimized,
+        webContents: { getURL: () => `file:///D:/app/${page}.html` } });
+    const saving = [window('rust_assistant_engine/ui/assistant', false), window('Voicechatmodules/voicechat', false)];
+    const others = [window('rust_assistant_engine/ui/assistant-bar', false), window('rust_assistant_engine/ui/assistant', true), window('Voicechatmodules/voicechat', false, true), window('main', false)];
+    let saved = null;
+    const waiting = trackSavingWindows([...saving, ...others])(3000).then(value => { saved = value; });
+    await pause(20);
+    saving[0].emit('closed');
+    await pause(20);
+    assert.equal(saved, null);
+    saving[1].emit('closed');
+    await waiting;
+    assert.equal(saved, true);
+    assert.equal(await trackSavingWindows(others)(3000), true);
+    assert.equal(await trackSavingWindows([window('rust_assistant_engine/ui/assistant', false)])(20), false);
 });
 
 test('直接关掉看得见的最后一个窗口就退出，隐藏的工具条不算', () => {

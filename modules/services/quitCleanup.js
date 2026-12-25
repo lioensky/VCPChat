@@ -30,4 +30,16 @@ async function runQuitSteps(steps, { limitMs = QUIT_CLEANUP_LIMIT_MS, forceMs = 
     return overdue;
 }
 
-module.exports = { QUIT_CLEANUP_LIMIT_MS, runQuitSteps };
+/**
+ * 划词助手和语音窗口关闭时先隐藏，把对话存成话题后才真正关掉。退出时等还在存的存完，到点放行。
+ * 在应用自己隐藏全部窗口之前调用，此时隐藏着的就是用户已经关掉的。返回的函数用来等待。
+ */
+const WINDOW_SAVE_LIMIT_MS = 3000;
+function trackSavingWindows(windows) {
+    const saving = windows.filter(window => !window.isDestroyed() && !window.isVisible() && !window.isMinimized()
+        && /\/(assistant|voicechat)\.html/.test(window.webContents.getURL()));
+    const closed = Promise.all(saving.map(window => new Promise(resolve => window.once('closed', resolve))));
+    return (limitMs = WINDOW_SAVE_LIMIT_MS) => (saving.length ? within(closed, limitMs) : Promise.resolve(true));
+}
+
+module.exports = { QUIT_CLEANUP_LIMIT_MS, runQuitSteps, trackSavingWindows };

@@ -53,6 +53,15 @@ function createStreamRuntimeHost({ app, BrowserWindow, dialog, ipcMain, hostHook
         },
     });
 
+    // 不驻留时主窗口可能先关。之后看得见的窗口也都关了就退出：启动时建好的划词工具条一直隐藏着，不会触发 window-all-closed。
+    if (!settings.resident && process.platform !== 'darwin') {
+        let opened = false; // 启动途中主窗口还没建好时不算
+        app.on('browser-window-created', (_event, window) => window.on('closed', () => {
+            opened ||= Boolean(getMainWindow());
+            if (opened && !app.isQuitting && !getMainWindow() && !shownWindows().other) app.quit();
+        }));
+    }
+
     // 授权和中断记录都只在有的时候才占一行菜单
     hostHooks.on('tray:menu-items', () => {
         const grants = runtime.grants(), interrupted = runtime.snapshot().interrupted.length;
