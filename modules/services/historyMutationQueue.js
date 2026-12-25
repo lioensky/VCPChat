@@ -1,6 +1,7 @@
 const fs = require('fs-extra');
 const path = require('path');
 const { randomUUID } = require('crypto');
+const { renameOver } = require('../utils/atomicReplace');
 const topicOutline = require('./topicOutline');
 const { createTopicHistoryCache } = require('./topicHistoryCache');
 
@@ -203,7 +204,8 @@ class HistoryMutationQueue {
         try {
             await fs.writeJson(tempPath, clone(history), { spaces: 2 });
             writtenStamp = await topicOutline.stat(tempPath).catch(() => null);
-            await fs.rename(tempPath, historyPath);
+            await renameOver(tempPath, historyPath); // 历史文件被别的程序短暂占用时稍等再试
+            this.fileWatcher?.signalInternalSave?.(); // 重试可能超出前一次标记的时间窗口
         } catch (error) {
             await fs.remove(tempPath).catch(() => {});
             throw error;

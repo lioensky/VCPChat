@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs-extra');
+const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue');
@@ -164,4 +165,34 @@ test('topic activity comes from persisted conversation timestamps, including old
     await queue.replace(target, []);
     assert.equal(events.at(-1).time, 0);
     await assert.rejects(() => queue.getActivityTimes(target.itemId, ['../invalid']));
+});
+
+test('历史文件被短暂占用时重试后写入，换好后重新标记为内部保存', async t => {
+    const queue = await fixture(t);
+    await queue.replace(descriptor(), [{ id: 'old' }]);
+    const events = [];
+    queue.fileWatcher = { signalInternalSave: () => events.push('signal') };
+    const { rename } = fsp;
+    let refused = 0;
+    t.mock.method(fsp, 'rename', async (...args) => {
+        if (path.basename(args[1]) !== 'history.json') return rename(...args); // 话题大纲缓存
+        if (refused++ < 2) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+        await rename(...args);
+        events.push('renamed');
+    });
+    await queue.mutate(descriptor(), history => [...history, { id: 'new' }]);
+    assert.deepEqual((await queue.read(descriptor())).map(message => message.id), ['old', 'new']);
+    assert.deepEqual(events, ['signal', 'renamed', 'signal']);
+});
+
+test('历史文件一直被占用时报错，原内容不变，不留临时文件', async t => {
+    const queue = await fixture(t);
+    await queue.replace(descriptor(), [{ id: 'old' }]);
+    t.mock.method(fsp, 'rename', async () => {
+        throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' });
+    });
+    await assert.rejects(queue.mutate(descriptor(), history => [...history, { id: 'new' }]), { code: 'EBUSY' });
+    assert.deepEqual((await queue.read(descriptor())).map(message => message.id), ['old']);
+    const files = await fs.readdir(path.dirname(queue.getHistoryPath('agent-a', 'topic-a')));
+    assert.deepEqual(files.filter(name => name.includes('tmp')), []);
 });
