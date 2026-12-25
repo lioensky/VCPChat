@@ -1466,6 +1466,9 @@ pub(crate) fn write_history_atomic(
         }
     };
 
+    // 同一进程里有两个写入者（聊天核心与移动同步），比对与替换之间不能插入另一次替换。
+    static REPLACE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _replace = REPLACE.lock();
     let current_hash = match sha256_file(path) {
         Ok(current_hash) => Some(current_hash),
         Err(error) if error.kind() == ErrorKind::NotFound => None,

@@ -157,8 +157,7 @@ async fn run() -> Result<()> {
         view_token.clone(),
         cancellation.clone(),
     )?;
-    // 先补存上次中断的回复，再对外服务，窗口不会读到缺尾的历史。
-    chat.recover().await;
+    chat.recover();
 
     let state = AppState {
         chat: chat.clone(),

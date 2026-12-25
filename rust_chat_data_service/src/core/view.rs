@@ -1,35 +1,37 @@
-//! 视图投影：每条回复一份累积内容，每个订阅者一个游标。
+//! 视图投影：话题的排队、历史改动与回复内容；每个订阅者一个游标。
 //!
 //! 不排队、不广播分片。订阅者来取时，把游标之后的内容合成一帧；取得慢就自然合并，
 //! 没有人看的话题不产生任何帧。新订阅者的游标为零，第一帧就是完整快照。
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use tokio::{sync::watch, time::Instant};
 
-use super::reply::{
-    js::{write_str, JsStr},
-    Event,
+use super::{
+    reply::{
+        js::{write_str, JsStr},
+        Event,
+    },
+    store::topic_key,
 };
-use crate::{domain::TopicKey, error::ServiceError};
+use crate::domain::TopicKey;
 
-/// 回复落盘后视图再保留这么久，让暂时落后的订阅者取到结果；之后以历史为准。
+/// 已结束的回复与历史改动再保留这么久，让暂时落后的订阅者取到；之后以历史为准。
 const RETAIN: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
-    /// 用户消息已保存，正在等待响应。
+    /// 正在准备请求或等待响应。
     Waiting,
     Streaming,
-    Saving,
     Completed,
     Cancelled,
     Failed,
-    /// 回复已结束但没能写入历史；内容仍在核心与恢复日志里。
+    /// 回复已结束但还没能写入历史；核心会继续重试。
     Unsaved,
 }
 
@@ -47,14 +49,41 @@ enum Part {
 
 struct Turn {
     topic: TopicKey,
+    key: String,
     phase: Phase,
     parts: Vec<Part>,
     draft: Option<String>,
     draft_revision: u64,
-    /// 本次事务写入历史的消息，按写入顺序；最后一条可能是回复本身。
-    messages: Vec<Box<RawValue>>,
     error: Option<String>,
     settled_at: Option<Instant>,
+}
+
+struct Change {
+    serial: u64,
+    key: String,
+    json: String,
+    at: Instant,
+}
+
+struct Queue {
+    topic: TopicKey,
+    revision: u64,
+    json: String,
+}
+
+struct Prepare {
+    serial: u64,
+    id: String,
+    json: String,
+}
+
+#[derive(Default)]
+struct Board {
+    serial: u64,
+    turns: Vec<(String, Turn)>,
+    changes: Vec<Change>,
+    queues: HashMap<String, Queue>,
+    prepares: Vec<Prepare>,
 }
 
 #[derive(Default)]
@@ -63,31 +92,56 @@ struct Seen {
     part: usize,
     offset: usize,
     draft: u64,
-    messages: usize,
 }
 
-#[derive(Default)]
+pub enum Scope {
+    Topics(Vec<TopicKey>),
+    /// 主进程：所有话题，另加待组装的请求。
+    Host,
+}
+
 pub struct Cursor {
     started: bool,
-    topics: Vec<TopicKey>,
+    host: bool,
+    topics: Vec<String>,
+    changes: u64,
+    prepares: u64,
+    queues: HashMap<String, u64>,
     seen: HashMap<String, Seen>,
     activity: Option<String>,
 }
 
 impl Cursor {
-    pub fn new(topics: Vec<TopicKey>) -> Self {
-        Self { topics, ..Self::default() }
+    pub fn new(scope: Scope) -> Self {
+        let (host, topics) = match scope {
+            Scope::Topics(topics) => (false, topics.iter().map(topic_key).collect()),
+            Scope::Host => (true, vec![]),
+        };
+        Self {
+            started: false,
+            host,
+            topics,
+            changes: 0,
+            prepares: 0,
+            queues: HashMap::new(),
+            seen: HashMap::new(),
+            activity: None,
+        }
+    }
+
+    fn watches(&self, key: &str) -> bool {
+        self.host || self.topics.iter().any(|topic| topic == key)
     }
 }
 
 pub struct Views {
-    turns: Mutex<Vec<(String, Turn)>>,
+    board: Mutex<Board>,
     changed: watch::Sender<u64>,
 }
 
 impl Default for Views {
     fn default() -> Self {
-        Self { turns: Mutex::default(), changed: watch::Sender::new(0) }
+        Self { board: Mutex::default(), changed: watch::Sender::new(0) }
     }
 }
 
@@ -96,68 +150,106 @@ impl Views {
         self.changed.subscribe()
     }
 
-    /// 占用话题。同一话题同时只有一个事务。
-    pub fn open(&self, id: &str, topic: &TopicKey) -> Result<(), ServiceError> {
-        let mut turns = self.turns.lock();
-        purge(&mut turns);
-        if turns.iter().any(|(open, _)| open == id) {
-            return Err(ServiceError::Conflict("该回复已经开始".into()));
-        }
-        if turns.iter().any(|(_, turn)| turn.topic == *topic && !turn.phase.settled()) {
-            return Err(ServiceError::Conflict("该话题正在回复".into()));
-        }
-        // 同一话题的下一次事务开始后，上一次的视图不再有意义。
-        turns.retain(|(_, turn)| turn.topic != *topic);
-        turns.push((
-            id.to_owned(),
-            Turn {
-                topic: topic.clone(),
-                phase: Phase::Waiting,
-                parts: vec![],
-                draft: None,
-                draft_revision: 0,
-                messages: vec![],
-                error: None,
-                settled_at: None,
-            },
-        ));
-        drop(turns);
-        self.notify();
-        Ok(())
+    fn update<T>(&self, change: impl FnOnce(&mut Board) -> T) -> T {
+        let value = change(&mut self.board.lock());
+        self.changed.send_modify(|version| *version += 1);
+        value
     }
 
-    /// 事务没有产生任何历史改动就失败，撤销占用。
-    pub fn close(&self, id: &str) {
-        self.turns.lock().retain(|(open, _)| open != id);
-        self.notify();
+    pub fn open(&self, id: &str, topic: &TopicKey) {
+        self.update(|board| {
+            board.turns.push((
+                id.to_owned(),
+                Turn {
+                    topic: topic.clone(),
+                    key: topic_key(topic),
+                    phase: Phase::Waiting,
+                    parts: vec![],
+                    draft: None,
+                    draft_revision: 0,
+                    error: None,
+                    settled_at: None,
+                },
+            ));
+        });
     }
 
+    #[cfg(test)]
     pub fn phase(&self, id: &str) -> Option<Phase> {
-        self.turns.lock().iter().find(|(open, _)| open == id).map(|(_, turn)| turn.phase)
-    }
-
-    /// 该话题里写入失败、等待补存的回复。
-    pub fn unsaved(&self, topic: &TopicKey) -> Option<String> {
-        self.turns.lock().iter().find(|(_, t)| t.topic == *topic && t.phase == Phase::Unsaved).map(|(id, _)| id.clone())
+        self.board.lock().turns.iter().find(|(open, _)| open == id).map(|(_, turn)| turn.phase)
     }
 
     pub fn set_phase(&self, id: &str, phase: Phase, error: Option<String>) {
-        self.update(id, |turn| {
+        self.turn(id, |turn| {
             turn.phase = phase;
             turn.error = error;
             turn.settled_at = phase.settled().then(Instant::now);
         });
     }
 
-    pub fn push_message(&self, id: &str, message: Box<RawValue>) {
-        self.update(id, |turn| turn.messages.push(message));
+    fn turn(&self, id: &str, change: impl FnOnce(&mut Turn)) {
+        self.update(|board| {
+            if let Some((_, turn)) = board.turns.iter_mut().find(|(open, _)| open == id) {
+                change(turn);
+            }
+        });
+    }
+
+    /// 历史新增或替换了一条消息。
+    pub fn upserted(&self, topic: &TopicKey, message: &RawValue, after: Option<&str>) {
+        let after = serde_json::to_string(&after).unwrap_or_default();
+        self.change(topic, format!("{{\"upsert\":{},\"after\":{after}}}", message.get()));
+    }
+
+    /// 历史从这条消息起（含）被移除。
+    pub fn removed_from(&self, topic: &TopicKey, id: &str) {
+        self.change(topic, format!("{{\"removeFrom\":{}}}", quote(id)));
+    }
+
+    fn change(&self, topic: &TopicKey, change: String) {
+        let topic_json = serde_json::to_string(topic).unwrap_or_default();
+        self.update(|board| {
+            board.serial += 1;
+            board.changes.push(Change {
+                serial: board.serial,
+                key: topic_key(topic),
+                json: format!("{{\"topic\":{topic_json},{}", &change[1..]),
+                at: Instant::now(),
+            });
+        });
+    }
+
+    pub fn set_queue(&self, topic: &TopicKey, json: String) {
+        self.update(|board| {
+            let queue = board.queues.entry(topic_key(topic)).or_insert_with(|| Queue {
+                topic: topic.clone(),
+                revision: 0,
+                json: String::new(),
+            });
+            if queue.json != json {
+                queue.revision += 1;
+                queue.json = json;
+            }
+        });
+    }
+
+    /// 请主进程组装这条回复的请求。
+    pub fn ask_prepare(&self, id: &str, json: String) {
+        self.update(|board| {
+            board.serial += 1;
+            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json });
+        });
+    }
+
+    pub fn close_prepare(&self, id: &str) {
+        self.update(|board| board.prepares.retain(|prepare| prepare.id != id));
     }
 
     pub fn apply(&self, id: &str, events: Vec<Event>) {
         if events.is_empty() {
             return;
         }
-        self.update(id, |turn| {
+        self.turn(id, |turn| {
             turn.phase = Phase::Streaming;
             for event in events {
                 match event {
@@ -179,54 +271,109 @@ impl Views {
         });
     }
 
-    fn update(&self, id: &str, change: impl FnOnce(&mut Turn)) {
-        if let Some((_, turn)) = self.turns.lock().iter_mut().find(|(open, _)| open == id) {
-            change(turn);
-        }
-        self.notify();
-    }
-
-    fn notify(&self) {
-        self.changed.send_modify(|version| *version += 1);
-    }
-
     /// 游标之后的内容；没有新内容时返回 None。
     pub fn frame(&self, cursor: &mut Cursor) -> Option<String> {
-        let mut turns = self.turns.lock();
-        purge(&mut turns);
-        let mut out = Vec::new();
-        for (id, turn) in turns.iter().filter(|(_, turn)| cursor.topics.contains(&turn.topic)) {
+        let mut board = self.board.lock();
+        board.purge();
+        let first = !std::mem::replace(&mut cursor.started, true);
+        if first && !cursor.host {
+            // 此刻之前的改动都已在历史里。窗口先订阅、再读历史，就不会漏。
+            cursor.changes = board.serial;
+        }
+        let mut fields = vec![];
+        if first {
+            fields.push("\"reset\":true".to_owned());
+        }
+
+        let changes: Vec<_> = board
+            .changes
+            .iter()
+            .filter(|change| change.serial > cursor.changes && cursor.watches(&change.key))
+            .map(|change| change.json.as_str())
+            .collect();
+        if !changes.is_empty() {
+            fields.push(format!("\"changes\":[{}]", changes.join(",")));
+        }
+        cursor.changes = board.serial;
+
+        let mut queues = vec![];
+        for (key, queue) in &board.queues {
+            if cursor.watches(key) && cursor.queues.get(key) != Some(&queue.revision) {
+                cursor.queues.insert(key.clone(), queue.revision);
+                let topic = serde_json::to_string(&queue.topic).unwrap_or_default();
+                queues.push(format!("{{\"topic\":{topic},{}", &queue.json[1..]));
+            }
+        }
+        if !queues.is_empty() {
+            fields.push(format!("\"queues\":[{}]", queues.join(",")));
+        }
+
+        let mut turns = vec![];
+        for (id, turn) in &board.turns {
+            if !cursor.watches(&turn.key) {
+                continue;
+            }
+            if first && !cursor.host && turn.phase.settled() {
+                // 结果已在历史里，窗口不必再看一遍。
+                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.draft_revision };
+                cursor.seen.insert(id.clone(), seen);
+                continue;
+            }
             if let Some(frame) = turn.frame(id, cursor.seen.entry(id.clone()).or_default()) {
-                out.push(frame);
+                turns.push(frame);
             }
         }
         // 视图已经清除而订阅者还没看到结局：让窗口改读历史。
         cursor.seen.retain(|id, seen| {
-            let alive = turns.iter().any(|(open, _)| open == id);
+            let alive = board.turns.iter().any(|(open, _)| open == id);
             if !alive && !seen.phase.is_some_and(Phase::settled) {
-                out.push(format!("{{\"id\":{},\"gone\":true}}", quote(id)));
+                turns.push(format!("{{\"id\":{},\"gone\":true}}", quote(id)));
             }
             alive
         });
-        let activity = activity(&turns);
-        drop(turns);
-
-        let mut frame = String::from("{");
-        if !cursor.started {
-            frame.push_str("\"reset\":true,");
+        if !turns.is_empty() {
+            fields.push(format!("\"turns\":[{}]", turns.join(",")));
         }
-        frame.push_str("\"turns\":[");
-        frame.push_str(&out.join(","));
-        frame.push(']');
-        let moved = cursor.activity.as_ref() != Some(&activity);
-        if moved {
-            frame.push_str(",\"activity\":");
-            frame.push_str(&activity);
+
+        if cursor.host {
+            let fresh = board.prepares.iter().filter(|prepare| prepare.serial > cursor.prepares);
+            let prepares: Vec<_> = fresh.map(|prepare| prepare.json.as_str()).collect();
+            if !prepares.is_empty() {
+                fields.push(format!("\"prepare\":[{}]", prepares.join(",")));
+            }
+            cursor.prepares = board.serial;
+        }
+
+        let activity = board.activity();
+        if cursor.activity.as_ref() != Some(&activity) {
+            fields.push(format!("\"activity\":{activity}"));
             cursor.activity = Some(activity);
         }
-        frame.push('}');
-        let first = !std::mem::replace(&mut cursor.started, true);
-        (first || moved || !out.is_empty()).then_some(frame)
+        (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))
+    }
+}
+
+impl Board {
+    fn purge(&mut self) {
+        self.turns.retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
+        self.changes.retain(|change| change.at.elapsed() < RETAIN);
+    }
+
+    /// 所有进行中的回复，供侧栏等只关心状态的界面使用。
+    fn activity(&self) -> String {
+        #[derive(Serialize)]
+        struct Item<'a> {
+            id: &'a str,
+            topic: &'a TopicKey,
+            phase: Phase,
+        }
+        let items: Vec<_> = self
+            .turns
+            .iter()
+            .filter(|(_, turn)| !turn.phase.settled())
+            .map(|(id, turn)| Item { id, topic: &turn.topic, phase: turn.phase })
+            .collect();
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
     }
 }
 
@@ -243,13 +390,6 @@ impl Turn {
             seen.draft = self.draft_revision;
             out.push_str(",\"draft\":");
             out.push_str(self.draft.as_deref().unwrap_or("null"));
-        }
-        if seen.messages < self.messages.len() {
-            out.push_str(",\"messages\":[");
-            let messages: Vec<_> = self.messages[seen.messages..].iter().map(|message| message.get()).collect();
-            out.push_str(&messages.join(","));
-            out.push(']');
-            seen.messages = self.messages.len();
         }
         if seen.phase != Some(self.phase) {
             seen.phase = Some(self.phase);
@@ -286,7 +426,7 @@ impl Turn {
             };
             let mut end = text.len();
             // 代理对的另一半可能还没到，先不送出前一半。
-            if last && !self.phase.settled() && text.last().is_some_and(|c| (0xd800..0xdc00).contains(c)) {
+            if last && text.last().is_some_and(|c| (0xd800..0xdc00).contains(c)) {
                 end -= 1;
             }
             if end > seen.offset {
@@ -310,28 +450,6 @@ impl Turn {
     }
 }
 
-fn purge(turns: &mut Vec<(String, Turn)>) {
-    turns.retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
-}
-
-/// 所有进行中的回复，供侧栏等只关心状态的界面使用。
-fn activity(turns: &[(String, Turn)]) -> String {
-    #[derive(Serialize)]
-    struct Item<'a> {
-        id: &'a str,
-        topic: &'a TopicKey,
-        phase: Phase,
-    }
-    let items: Vec<_> = turns
-        .iter()
-        .filter(|(_, turn)| !turn.phase.settled())
-        .map(|(id, turn)| Item { id, topic: &turn.topic, phase: turn.phase })
-        .collect();
-    serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
-}
-
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_default()
 }
-
-pub type SharedViews = Arc<Views>;

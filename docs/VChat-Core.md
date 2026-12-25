@@ -1,44 +1,55 @@
 # VChat Core 约定
 
 聊天事务由 Rust 持有，与 CDS 同一进程。Electron 只提交用户意图、显示视图；JS 专注渲染。
-本文是接口约定；“进度”一节说明哪些已经实现。
 
 ## 所有权
 
-- 一条回复是一个事务：保存用户消息 → 请求 → 收流 → 保存回复。每一步只由核心推进，与窗口是否存在无关。
-- 同一话题同时只有一个事务；不同话题互不等待。
-- `history.json` 仍是真源，SQLite 与搜索索引仍是镜像。核心写入前比对来源，来源变化就在最新内容上重做；未改动的消息保持原始字节。
-- 历史写入失败时，回复留在核心和恢复日志里，状态为 `unsaved`；同一话题下一次提交前先补存。读不懂的历史文件不覆盖。
-- 核心异常退出后，下次启动补存已收到的部分，标为失败；不自动重发，避免工具重复执行。
+- **话题是唯一的单位。** 每个话题至多一个所有者任务，串行推进排队、请求、收流、保存与接续；空闲即退出。话题的身份是历史文件的位置。
+- 话题的持久状态只有一份记录（排队、待退回的消息、进行中的回复），视图由它派生。
+- 事务与窗口是否存在无关。
+- `history.json` 仍是真源，SQLite 与搜索索引仍是镜像。核心写入前比对来源，来源变化就在最新内容上重做；未改动的消息保持原始字节；不为已删除的话题重建目录。
+
+## 规则
+
+- 消息依次入场。工具执行期间收到的消息，在下一个工具返回处接手；模型已经接着写时，等到下一处或回复结束。
+- 上下文达到预算时，在工具返回处中止，请主进程先压缩，再接着做原来的任务。
+- 停止：保留已收到的部分；没入场的用户消息退回输入框，别处来的消息照常入场但不再触发回复。
+- 失败：排队暂停，等用户继续。没有用户参与时，连续自动回复最多 8 轮。
+- 写入失败：回复留在记录里并持续重试，保存成功前不推进排队。
+- 异常退出：重启后补存已收到的部分，排队保留并暂停。已发出的请求不自动重发，避免工具重复执行；尚未发出的由用户继续时重来。
 
 ## 命令（Electron 主进程，服务令牌）
 
 | 接口 | 内容 |
 |---|---|
-| `POST /v1/chat/submit` | `topic`、`edit`、`reply`、`transport`、`body`；用户消息落盘后返回 |
-| `POST /v1/chat/stop` | `id`；保留已收到的部分，并通知后端中止 |
-| `POST /v1/chat/save` | `id`；再次保存 `unsaved` 的回复 |
+| `POST /v1/chat/submit` | `topic`，以及 `message`、`removeFrom`、`trigger`、`prompt`、`immediate`；意图落盘后返回 |
+| `POST /v1/chat/stop` | 停止当前回复并清空排队 |
+| `POST /v1/chat/withdraw` | 撤回一条排队 |
+| `POST /v1/chat/resume` | 继续暂停的排队 |
+| `POST /v1/chat/confirm-returned` | 已把退回的消息放回输入框 |
+| `POST /v1/chat/host` | 主进程的事件流：全部话题的视图，另加 `prepare` |
+| `POST /v1/chat/prepared` | 答复 `prepare`：请求体与地址，或失败原因 |
 
-- `edit.removeFrom`：从这条消息起（含）移除，用于重新回复。`edit.append`：追加的消息，须带标识。
-- `reply.id` 既是消息标识也是 `requestId`，不可重复使用。
-- `body` 是完整请求体。由 JS 组装是过渡做法，上下文构建移入核心后取消。
-- 被拒绝的提交（话题正在回复、标识已存在、话题已归档）不改动历史。
+- 发送、重新回复、续写、心跳都是 `submit`：`removeFrom` 从这条消息起移除；没有 `message` 时只请求回复；`immediate` 在话题忙时拒绝而不排队。
+- `prepare` 是唯一的过渡接口：核心决定何时请求，由主进程组装请求体。上下文组装移入核心后取消。重连后，尚未答复的会再次给出。
+- 桌宠、心情、通知、自动命名、调用记录等附带功能订阅主进程事件流，不再挂在请求代码上。
 
 ## 视图（窗口直连，只读令牌）
 
-`POST /v1/chat/view`，`{ topics, intervalMs }`，返回 SSE。换话题就断开重连，每个窗口只保持一条连接（同一来源的 HTTP/1.1 连接数上限为 6）。
+`POST /v1/chat/view`，`{ topics, intervalMs }`，返回 SSE。每个窗口一条连接；同一来源的 HTTP/1.1 连接上限为 6。
 
 ```
-{ reset?, turns: [{ id, topic?, append?, draft?, messages?, phase?, error?, gone? }], activity? }
+{ reset?, changes?, queues?, turns?, activity? }
 ```
 
 - 每个订阅者一个游标，每帧是“上次之后的全部新内容”。读得慢自然合并，不丢失、不重复；无人观看的话题不产生正文帧。
-- 第一帧 `reset: true`，内容是完整快照。刷新、重连、切换话题走同一条路。
-- `append` 的每项是 `{ part, text | reasoning | calls }`；同一 `part` 的文字接在后面。`draft` 每次给出完整草稿，`null` 表示清除。
-- `messages` 是本次事务写入历史的消息原文，窗口以它为准替换临时内容。
-- `phase`：`waiting`、`streaming`、`saving`、`completed`、`cancelled`、`failed`、`unsaved`。
-- `gone` 表示结果已不在视图里，应重读历史。`activity` 是全部进行中的回复，供侧栏使用。
-- 视图只说“是什么”，不含 HTML 与样式。`intervalMs` 由窗口的渲染调度决定，例如可见时取短、不可见时取长。
+- 第一帧 `reset: true`，含进行中回复的完整内容。窗口先订阅、再读历史；刷新、重连、切换话题走同一条路。
+- `changes`：历史的改动，`{ topic, upsert, after }` 或 `{ topic, removeFrom }`。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。
+- `queues`：`{ topic, queue, returned, paused }`，每次给出全部。马上入场的消息不算排队。
+- `turns`：`{ id, topic?, append?, draft?, phase?, error?, gone? }`。`append` 的每项是 `{ part, text | reasoning | calls }`；`draft` 每次给出完整草稿，`null` 表示清除；`gone` 表示应重读历史。
+- `phase`：`waiting`、`streaming`、`completed`、`cancelled`、`failed`、`unsaved`。
+- `activity`：全部进行中的回复，供侧栏使用。
+- 视图只说“是什么”，不含 HTML 与样式。`intervalMs` 由窗口的渲染调度决定。
 
 ## 渲染侧职责
 
@@ -46,5 +57,5 @@
 
 ## 进度
 
-已实现：普通回复的提交、停止、重新回复、保存、恢复与视图。
-未实现：窗口接入；排队与插话；工具返回处接力；上下文构建与压缩；群聊、侧聊、语音；其他历史写入口改经核心。
+已实现：单聊话题的全部上述规则。
+未实现：窗口与主进程接入；其他历史写入口改经核心；上下文组装与压缩；群聊、侧聊、语音。

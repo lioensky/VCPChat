@@ -61,6 +61,14 @@ fn slot(value: Option<&Value>) -> Option<u32> {
 }
 
 impl CallAssembler {
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty() || self.invalid
+    }
+
+    pub fn pending(&self) -> impl Iterator<Item = &Call> {
+        self.pending.iter().map(|(_, call)| call)
+    }
+
     pub fn flush(&mut self) -> Result<Option<Piece>, Reject> {
         let mut entries = std::mem::take(&mut self.pending);
         entries.sort_by_key(|(index, _)| *index);

@@ -19,9 +19,15 @@ pub struct Session {
     ended: bool,
     /// 最近一批调用的回执是否还没等到，以及它之后的正文从哪里开始。
     awaiting: Option<usize>,
+    /// 最近一个结构化回执（不含角色包裹）的结束位置。
+    pub receipt_end: usize,
 }
 
 impl Session {
+    pub fn awaiting_receipt(&self) -> bool {
+        self.awaiting.is_some()
+    }
+
     pub fn push_calls(&mut self, calls: Vec<Call>) {
         let end = self.text.len();
         self.segments
@@ -49,8 +55,9 @@ impl Session {
         if !self.ended || !fresh.windows(3).any(|w| w == [62, 62, 62]) {
             return;
         }
-        if let Some((_, raw_end)) = leading_receipt(&self.text[start..]) {
+        if let Some((batch_end, raw_end)) = leading_receipt(&self.text[start..]) {
             let end = start + raw_end;
+            self.receipt_end = start + batch_end;
             self.awaiting = None;
             segments.pop();
             segments.push(Segment::Content { start, end, receipt: true });
@@ -64,7 +71,7 @@ impl Session {
         match segment {
             Segment::Content { start, end, receipt } => {
                 out.push_str("{\"content\":");
-                write_str(out, &self.text[*start..*end]);
+                write_str(out, super::whole(&self.text[*start..*end]));
                 out.push_str(if *receipt { ",\"receipt\":true}" } else { "}" });
             }
             Segment::Calls(calls) => {

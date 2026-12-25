@@ -1,9 +1,10 @@
 //! VCP Chat Core：聊天事务的唯一所有者。约定见 `docs/VChat-Core.md`。
 
 mod history;
-mod journal;
 mod reply;
-mod turn;
+mod store;
+mod topic;
+mod upstream;
 mod view;
 
 #[cfg(test)]
@@ -25,7 +26,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use futures::Stream;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::{sync::Mutex, time::Instant};
@@ -37,17 +38,16 @@ use crate::{
     ingest::Reconciler,
     search::SearchRuntime,
 };
-use turn::{Submit, Turns};
-use view::Cursor;
+use topic::{Prepared, Submit, Topics};
+use view::{Cursor, Scope};
 
 /// 请求体含图片等附件的内联数据。
 const MAX_SUBMIT_BYTES: usize = 256 * 1024 * 1024;
-const RECOVER_WAIT: Duration = Duration::from_secs(2);
 const MAX_WATCHED_TOPICS: usize = 64;
 
 #[derive(Clone)]
 pub struct ChatCore {
-    turns: Turns,
+    topics: Topics,
     /// 只能观看，不能提交；交给窗口使用。
     view_token: Arc<str>,
     closing: CancellationToken,
@@ -61,24 +61,22 @@ impl ChatCore {
         view_token: String,
         closing: CancellationToken,
     ) -> anyhow::Result<Self> {
-        let journal = journal::Journal::new(reconciler.config().app_data.join("databases").join("chat_core_turns"));
+        let store = store::Store::new(reconciler.config().app_data.join("databases").join("chat_core"));
         let history = history::History::new(reconciler, search, reconcile_lock);
         Ok(Self {
-            turns: Turns::new(Arc::default(), history, journal, closing.clone())?,
+            topics: Topics::new(history, store, closing.clone())?,
             view_token: Arc::from(view_token),
             closing,
         })
     }
 
-    /// 补存上次中断的回复。通常立即完成；文件被占用时不拖住启动，在后台继续。
-    pub async fn recover(&self) {
-        let turns = self.turns.clone();
-        let work = tokio::spawn(async move { turns.recover().await });
-        let _ = tokio::time::timeout(RECOVER_WAIT, work).await;
+    /// 接管上次留下的话题，在后台补存中断的回复。
+    pub fn recover(&self) {
+        self.topics.recover();
     }
 
     pub async fn finish(&self) {
-        self.turns.finish().await;
+        self.topics.finish().await;
     }
 }
 
@@ -87,7 +85,11 @@ pub fn command_routes() -> Router<ChatCore> {
     Router::new()
         .route("/v1/chat/submit", post(submit))
         .route("/v1/chat/stop", post(stop))
-        .route("/v1/chat/save", post(save))
+        .route("/v1/chat/withdraw", post(withdraw))
+        .route("/v1/chat/resume", post(resume))
+        .route("/v1/chat/confirm-returned", post(confirm_returned))
+        .route("/v1/chat/prepared", post(prepared))
+        .route("/v1/chat/host", post(host))
         .layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))
 }
 
@@ -102,27 +104,69 @@ pub fn view_routes(core: ChatCore) -> Router<ChatCore> {
 #[derive(Serialize)]
 struct Accepted {
     ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
 }
+
+const OK: Json<Accepted> = Json(Accepted { ok: true, id: None });
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
+    topic: TopicKey,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entries {
+    topic: TopicKey,
+    ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneEntry {
+    topic: TopicKey,
     id: String,
 }
 
-async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> ServiceResult<Json<Accepted>> {
-    core.turns.submit(request).await?;
-    Ok(Json(Accepted { ok: true }))
+type Answer = ServiceResult<Json<Accepted>>;
+
+async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> Answer {
+    let id = core.topics.submit(request).await?;
+    Ok(Json(Accepted { ok: true, id: Some(id) }))
 }
 
-async fn stop(State(core): State<ChatCore>, Json(target): Json<Target>) -> ServiceResult<Json<Accepted>> {
-    core.turns.stop(&target.id)?;
-    Ok(Json(Accepted { ok: true }))
+async fn stop(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
+    core.topics.stop(&target.topic).await?;
+    Ok(OK)
 }
 
-async fn save(State(core): State<ChatCore>, Json(target): Json<Target>) -> ServiceResult<Json<Accepted>> {
-    core.turns.save_again(&target.id).await?;
-    Ok(Json(Accepted { ok: true }))
+async fn withdraw(State(core): State<ChatCore>, Json(target): Json<OneEntry>) -> Answer {
+    core.topics.withdraw(&target.topic, target.id).await?;
+    Ok(OK)
+}
+
+async fn resume(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
+    core.topics.resume(&target.topic).await?;
+    Ok(OK)
+}
+
+async fn confirm_returned(State(core): State<ChatCore>, Json(target): Json<Entries>) -> Answer {
+    core.topics.confirm_returned(&target.topic, target.ids).await?;
+    Ok(OK)
+}
+
+async fn prepared(State(core): State<ChatCore>, Json(request): Json<Prepared>) -> Answer {
+    core.topics.prepared(request).await?;
+    Ok(OK)
+}
+
+type Frames = Sse<axum::response::sse::KeepAliveStream<futures::stream::BoxStream<'static, Result<Event, Infallible>>>>;
+
+/// 主进程的事件流：所有话题，另加待组装的请求。
+async fn host(State(core): State<ChatCore>) -> Frames {
+    frames(core, Scope::Host, Duration::ZERO)
 }
 
 #[derive(Deserialize)]
@@ -134,38 +178,37 @@ struct Watch {
     interval_ms: u64,
 }
 
-async fn view(
-    State(core): State<ChatCore>,
-    Json(watch): Json<Watch>,
-) -> ServiceResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+async fn view(State(core): State<ChatCore>, Json(watch): Json<Watch>) -> ServiceResult<Frames> {
     if watch.topics.len() > MAX_WATCHED_TOPICS {
         return Err(ServiceError::InvalidRequest("订阅的话题过多".into()));
     }
-    let interval = Duration::from_millis(watch.interval_ms.min(1000));
-    let changed = core.turns.views.subscribe();
-    let start = (core, Cursor::new(watch.topics), changed, None::<Instant>);
-    // 只在连接可写时才被轮询：窗口读得慢，内容就留在核心里合并。
+    Ok(frames(core, Scope::Topics(watch.topics), Duration::from_millis(watch.interval_ms.min(1000))))
+}
+
+fn frames(core: ChatCore, scope: Scope, interval: Duration) -> Frames {
+    let changed = core.topics.views().subscribe();
+    let start = (core, Cursor::new(scope), changed, None::<Instant>);
+    // 只在连接可写时才被轮询：对方读得慢，内容就留在核心里合并。
     let frames = futures::stream::unfold(start, move |(core, mut cursor, mut changed, last)| async move {
         loop {
+            if let Some(last) = last {
+                tokio::select! {
+                    () = core.closing.cancelled() => {}
+                    () = tokio::time::sleep_until(last + interval) => {}
+                }
+            }
             changed.mark_unchanged();
-            if let Some(frame) = core.turns.views.frame(&mut cursor) {
+            if let Some(frame) = core.topics.views().frame(&mut cursor) {
                 let event = Ok(Event::default().data(frame));
                 return Some((event, (core, cursor, changed, Some(Instant::now()))));
             }
-            let next = async {
-                changed.changed().await.ok()?;
-                if let Some(last) = last {
-                    tokio::time::sleep_until(last + interval).await;
-                }
-                Some(())
-            };
             tokio::select! {
                 () = core.closing.cancelled() => return None,
-                next = next => next?,
+                changed = changed.changed() => changed.ok()?,
             }
         }
     });
-    Ok(Sse::new(frames).keep_alive(KeepAlive::default()))
+    Sse::new(frames.boxed()).keep_alive(KeepAlive::default())
 }
 
 async fn admit_window(State(core): State<ChatCore>, request: Request, next: Next) -> Response {

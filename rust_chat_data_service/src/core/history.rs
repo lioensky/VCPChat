@@ -1,22 +1,26 @@
 //! 历史提交：读取、修改、比对来源后原子替换。未改动的消息保持原始字节，不经过重新序列化。
+//! 同一话题的调用由它唯一的所有者串行发出。
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{fmt, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
-use serde::Deserialize;
+use serde::{
+    de::{MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
 use serde_json::value::RawValue;
-use tokio::time::Instant;
+use tokio::{sync::Mutex, time::Instant};
 
 use crate::{
     domain::TopicKey,
     error::ServiceError,
     ingest::{sha256_hex, write_history_atomic, Reconciler, SnapshotStale},
     search::SearchRuntime,
+    storage::now_ms,
 };
 
 /// 其他程序短暂占用文件时的总等待时间。
-const BLOCKED_FOR: Duration = Duration::from_secs(10);
+const BLOCKED_FOR: Duration = Duration::from_secs(5);
 const STALE_RETRIES: usize = 20;
 
 pub type Messages = Vec<Box<RawValue>>;
@@ -25,64 +29,133 @@ pub type Messages = Vec<Box<RawValue>>;
 pub struct History {
     reconciler: Reconciler,
     search: Option<SearchRuntime>,
-    reconcile_lock: Arc<tokio::sync::Mutex<()>>,
-    locks: Arc<Mutex<HashMap<TopicKey, Arc<tokio::sync::Mutex<()>>>>>,
+    reconcile_lock: Arc<Mutex<()>>,
+}
+
+#[derive(Default, Deserialize)]
+struct Head {
+    #[serde(default, deserialize_with = "lenient")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    role: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    timestamp: Option<f64>,
+}
+
+/// 旧数据里字段类型不一，读不懂就当没有。
+fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
+fn head(message: &RawValue) -> Head {
+    serde_json::from_str(message.get()).unwrap_or_default()
 }
 
 pub fn message_id(message: &RawValue) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Id {
-        id: Option<String>,
-    }
-    serde_json::from_str::<Id>(message.get()).ok()?.id
+    head(message).id
+}
+
+pub fn message_role(message: &RawValue) -> Option<String> {
+    head(message).role
 }
 
 pub fn position(messages: &Messages, id: &str) -> Option<usize> {
     messages.iter().rposition(|message| message_id(message).as_deref() == Some(id))
 }
 
+/// 入场时间：不早于历史里最晚的一条，保证按时间排序时次序不变。
+pub fn next_timestamp(messages: &Messages) -> i64 {
+    let latest = messages.iter().filter_map(|message| head(message).timestamp).fold(0.0, f64::max);
+    now_ms().max(latest as i64 + 1)
+}
+
+/// 只改时间戳，其余字段的顺序与写法不变。
+pub fn with_timestamp(message: &RawValue, timestamp: i64) -> Result<Box<RawValue>, serde_json::Error> {
+    struct Fields(Vec<(String, Box<RawValue>)>);
+    impl<'de> Deserialize<'de> for Fields {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct Collect;
+            impl<'de> Visitor<'de> for Collect {
+                type Value = Fields;
+                fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                    formatter.write_str("a message object")
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
+                    let mut fields = vec![];
+                    while let Some(entry) = map.next_entry()? {
+                        fields.push(entry);
+                    }
+                    Ok(Fields(fields))
+                }
+            }
+            deserializer.deserialize_map(Collect)
+        }
+    }
+    let Fields(mut fields) = serde_json::from_str(message.get())?;
+    let value = RawValue::from_string(timestamp.to_string())?;
+    match fields.iter_mut().find(|(key, _)| key == "timestamp") {
+        Some((_, current)) => *current = value,
+        None => fields.push(("timestamp".into(), value)),
+    }
+    let mut out = String::from("{");
+    for (index, (key, value)) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&serde_json::to_string(key)?);
+        out.push(':');
+        out.push_str(value.get());
+    }
+    out.push('}');
+    RawValue::from_string(out)
+}
+
 impl History {
-    pub fn new(reconciler: Reconciler, search: Option<SearchRuntime>, reconcile_lock: Arc<tokio::sync::Mutex<()>>) -> Self {
-        Self { reconciler, search, reconcile_lock, locks: Arc::default() }
+    pub fn new(reconciler: Reconciler, search: Option<SearchRuntime>, reconcile_lock: Arc<Mutex<()>>) -> Self {
+        Self { reconciler, search, reconcile_lock }
     }
 
-    fn path(&self, topic: &TopicKey) -> Result<PathBuf, ServiceError> {
-        for segment in [&topic.owner_id, &topic.topic_id] {
-            if !valid_segment(segment) {
-                return Err(ServiceError::InvalidRequest("无效的话题标识".into()));
-            }
+    pub fn check(topic: &TopicKey) -> Result<(), ServiceError> {
+        if valid_segment(&topic.owner_id) && valid_segment(&topic.topic_id) {
+            Ok(())
+        } else {
+            Err(ServiceError::InvalidRequest("无效的话题标识".into()))
         }
+    }
+
+    fn path(&self, topic: &TopicKey) -> PathBuf {
         let owner = self.reconciler.config().user_data_dir.join(&topic.owner_id);
-        let marker = format!("{}.json", topic.topic_id);
-        for (path, message) in [
-            (owner.join("topic-archive-intents").join(&marker), "话题正在归档或恢复，请稍后重试"),
-            (owner.join("topic-archive-tombstones").join(&marker), "话题已永久删除"),
-            (owner.join("archived-topics").join(&topic.topic_id), "话题已归档，请先恢复"),
-        ] {
-            if path.symlink_metadata().is_ok() {
-                return Err(ServiceError::Conflict(message.into()));
-            }
-        }
-        Ok(owner.join("topics").join(&topic.topic_id).join("history.json"))
+        owner.join("topics").join(&topic.topic_id).join("history.json")
     }
 
-    /// 在最新历史上执行一次修改。`change` 可能因并发写入而重跑，不应有副作用。
+    pub async fn exists(&self, topic: &TopicKey) -> Result<bool, ServiceError> {
+        Self::check(topic)?;
+        tokio::fs::try_exists(self.path(topic)).await.map_err(ServiceError::internal)
+    }
+
+    /// 在最新历史上执行一次修改。话题必须存在：不为已删除的话题重建目录。
+    /// `change` 可能因并发写入而重跑，不应有副作用。
     pub async fn mutate<T, F>(&self, topic: &TopicKey, change: F) -> Result<T, ServiceError>
     where
         T: Send + 'static,
         F: Fn(&mut Messages) -> Result<T, ServiceError> + Send + Sync + 'static,
     {
-        let lock = self.locks.lock().entry(topic.clone()).or_default().clone();
-        let guard = lock.clone().lock_owned().await;
-        let path = self.path(topic)?;
+        Self::check(topic)?;
+        let owner = self.reconciler.config().user_data_dir.join(&topic.owner_id);
+        let topic_id = topic.topic_id.clone();
+        let path = self.path(topic);
         let change = Arc::new(change);
         let began = Instant::now();
         let (mut stale, mut pause) = (0, Duration::from_millis(20));
         let result = loop {
-            let (path, change) = (path.clone(), change.clone());
-            let attempt = tokio::task::spawn_blocking(move || commit(&path, &*change))
-                .await
-                .map_err(ServiceError::internal)?;
+            let (owner, topic_id, path, change) = (owner.clone(), topic_id.clone(), path.clone(), change.clone());
+            let attempt = tokio::task::spawn_blocking(move || {
+                refuse_archived(&owner, &topic_id)?;
+                commit(&path, &*change)
+            })
+            .await
+            .map_err(ServiceError::internal)?;
             match attempt {
                 Err(ServiceError::Internal(error)) if error.is::<SnapshotStale>() && stale < STALE_RETRIES => stale += 1,
                 Err(ServiceError::Internal(error)) if blocked(&error) && began.elapsed() < BLOCKED_FOR => {
@@ -92,12 +165,6 @@ impl History {
                 other => break other,
             }
         };
-        drop(guard);
-        let mut locks = self.locks.lock();
-        if Arc::strong_count(&lock) <= 2 {
-            locks.remove(topic);
-        }
-        drop(locks);
         if result.is_ok() {
             self.mirror(path);
         }
@@ -123,19 +190,33 @@ impl History {
     }
 }
 
-fn commit<T>(path: &std::path::Path, change: &dyn Fn(&mut Messages) -> Result<T, ServiceError>) -> Result<T, ServiceError> {
+fn refuse_archived(owner: &Path, topic_id: &str) -> Result<(), ServiceError> {
+    let marker = format!("{topic_id}.json");
+    let present = |path: PathBuf| path.symlink_metadata().is_ok();
+    if present(owner.join("topic-archive-intents").join(&marker)) {
+        return Err(ServiceError::Conflict("话题正在归档或恢复，请稍后重试".into()));
+    }
+    if present(owner.join("topic-archive-tombstones").join(&marker)) {
+        return Err(ServiceError::NotFound("话题已删除".into()));
+    }
+    if present(owner.join("archived-topics").join(topic_id)) {
+        return Err(ServiceError::Conflict("话题已归档，请先恢复".into()));
+    }
+    Ok(())
+}
+
+fn commit<T>(path: &Path, change: &dyn Fn(&mut Messages) -> Result<T, ServiceError>) -> Result<T, ServiceError> {
     let bytes = match std::fs::read(path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ServiceError::NotFound("话题已删除".into()));
+        }
         Err(error) => return Err(ServiceError::Internal(anyhow::Error::new(error).context("读取历史失败"))),
     };
-    let source = bytes.as_deref().map(sha256_hex);
-    let mut messages: Messages = match &bytes {
-        Some(bytes) => serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-            .context("历史记录已损坏，未做改动")
-            .map_err(ServiceError::Internal)?,
-        None => vec![],
-    };
+    let source = sha256_hex(&bytes);
+    let mut messages: Messages = serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
+        .context("历史记录已损坏，未做改动")
+        .map_err(ServiceError::Internal)?;
     let value = change(&mut messages)?;
     let body = if messages.is_empty() {
         "[]\n".to_string()
@@ -143,7 +224,7 @@ fn commit<T>(path: &std::path::Path, change: &dyn Fn(&mut Messages) -> Result<T,
         let items: Vec<_> = messages.iter().map(|message| message.get()).collect();
         format!("[\n  {}\n]\n", items.join(",\n  "))
     };
-    write_history_atomic(path, body.as_bytes(), source.as_deref()).map_err(ServiceError::Internal)?;
+    write_history_atomic(path, body.as_bytes(), Some(&source)).map_err(ServiceError::Internal)?;
     Ok(value)
 }
 

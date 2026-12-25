@@ -3,9 +3,8 @@
 
 mod fc;
 pub mod js;
-// 工具返回边界（`tool_return_boundary`）供后续的工具中途接力使用。
-#[allow(dead_code)]
 mod regions;
+mod relay;
 mod segments;
 mod sse;
 mod usage;
@@ -14,6 +13,7 @@ use fc::{write_calls, CallAssembler, Drafts, Piece};
 use js::{get, parse, trim, u, write_str, JsStr, Value};
 use segments::{Segment, Session};
 use sse::{data_of, LineReader};
+pub use relay::Boundary;
 pub use usage::Usage;
 
 /// 单行上限；超过即失败，不无界堆积。
@@ -42,6 +42,7 @@ pub struct Reply {
     native: CallAssembler,
     drafts: Drafts,
     usage: usage::FirstRound,
+    relay: relay::Scanner,
     done: bool,
 }
 
@@ -115,6 +116,7 @@ impl Reply {
         match piece {
             Piece::Text(text) => {
                 self.session.push_text(&text);
+                self.relay.text(&self.session.text, text.len());
                 push_text(out, &text, false);
             }
             Piece::Calls(calls) => {
@@ -125,9 +127,33 @@ impl Reply {
                 let mut json = String::new();
                 write_calls(&mut json, calls.iter());
                 out.push(Event::Calls(json));
+                self.relay.calls(&calls);
                 self.session.push_calls(calls);
             }
         }
+    }
+
+    /// 上下文预算：除本条回复外已占用的 token 与上限。
+    pub fn set_budget(&mut self, base: f64, limit: f64) {
+        self.relay.set_budget(base, limit);
+    }
+
+    /// 加上正在生成的内容后，上下文是否已到上限。
+    pub fn over_budget(&self) -> bool {
+        self.relay.over_budget(self.native.pending())
+    }
+
+    /// 新出现的工具返回处：可以在此中止并接续。每处只报告一次。
+    pub fn boundary(&mut self) -> Option<Boundary> {
+        if self.native.has_pending() {
+            return None;
+        }
+        self.relay.scan(&self.session.text, self.session.awaiting_receipt(), self.session.receipt_end)
+    }
+
+    /// 正在等待工具执行；期间没有数据属于正常。
+    pub fn awaiting_tool(&self) -> bool {
+        self.session.awaiting_receipt() || relay::ends_with_request(&self.session.text)
     }
 
     pub fn usage(&self) -> Option<&Usage> {
@@ -141,7 +167,9 @@ impl Reply {
         let draft = !self.drafts.is_empty();
         let segmented = self.session.segments.is_some() || draft;
         let blank = trim(&self.session.text).is_empty();
-        let mut content = self.session.text.clone();
+        // 停在代理对中间时，落单的一半没有意义，还会让严格的 JSON 解析失败。
+        let whole_text = whole(&self.session.text);
+        let mut content = whole_text.to_vec();
         let mut tail = None;
         match outcome {
             Outcome::Cancelled if blank && !segmented => content = u("用户已中止消息"),
@@ -161,7 +189,7 @@ impl Reply {
             return;
         }
         out.push_str(",\"assistantSegments\":[");
-        let whole = [Segment::Content { start: 0, end: self.session.text.len(), receipt: false }];
+        let whole = [Segment::Content { start: 0, end: whole_text.len(), receipt: false }];
         let segments: &[Segment] = match &self.session.segments {
             Some(segments) => segments,
             None if self.session.text.is_empty() => &[],
@@ -195,6 +223,14 @@ impl Reply {
         if let Ok(Some(piece)) = self.native.flush() {
             self.push(piece, out);
         }
+    }
+}
+
+/// 去掉末尾落单的高位代理。
+fn whole(text: &[u16]) -> &[u16] {
+    match text.last() {
+        Some(0xd800..=0xdbff) => &text[..text.len() - 1],
+        _ => text,
     }
 }
 
