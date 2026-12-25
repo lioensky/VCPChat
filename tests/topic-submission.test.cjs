@@ -56,20 +56,73 @@ test('核心没有接受或没有启动时抛出，由调用方保留原文；�
     assert.equal(core.length, 0);
 });
 
-test('归档前的空闲检查：群聊由群聊排队把关，单聊看聊天核心的状态', async () => {
-    let busy = true;
-    const calls = [];
+test('归档前占住话题：群聊由群聊排队把关，单聊向聊天核心占住、做完放开', async () => {
+    let answer = { success: false, code: 'CONFLICT', error: '话题正在回复' };
+    const calls = [], commands = [];
+    const core = { command: async (name, body) => { commands.push([name, body]); return name === 'hold' ? answer : { success: true }; } };
     const gate = createTopicIdleGate({
         groupAdmission: { withIdleTopic: async (scope, operation) => { calls.push(scope); return operation(); } },
-        getChatCore: () => ({ isBusy: scope => busy && scope.topicId === 'topic_1' }),
+        getChatCore: () => core,
     });
+    const topic = { ownerType: 'agent', ownerId: 'Nova', topicId: 'topic_1' };
     assert.equal(await gate.withIdleTopic(group, () => 'moved'), 'moved');
-    assert.deepEqual(calls, [group]);
+    assert.deepEqual([calls, commands], [[group], []]);
     await assert.rejects(gate.withIdleTopic(single, () => assert.fail('忙时不执行')), error => error.code === 'TOPIC_BUSY');
-    assert.equal(await gate.withIdleTopic({ ...single, topicId: 'topic_2' }, () => 'other'), 'other');
-    busy = false;
-    assert.equal(await gate.withIdleTopic(single, async () => 'archived'), 'archived');
+    assert.deepEqual(commands, [['hold', { topic }]]);
+    answer = { success: false, code: 'INTERNAL', error: '磁盘错误' };
+    await assert.rejects(gate.withIdleTopic(single, () => assert.fail('占不住就不执行')), /磁盘错误/);
+    // 占住之后才执行；成功、失败都放开。
+    answer = { success: true, lease: 'lease-1' };
+    commands.length = 0;
+    assert.equal(await gate.withIdleTopic(single, async () => { commands.push('operation'); return 'archived'; }), 'archived');
+    await assert.rejects(gate.withIdleTopic(single, async () => { throw new Error('搬不动'); }), /搬不动/);
+    const release = ['release', { topic, lease: 'lease-1' }];
+    assert.deepEqual(commands, [['hold', { topic }], 'operation', release, ['hold', { topic }], release]);
+    // 核心没启动：没有事务可冲突，直接执行。
+    answer = { success: false, code: 'CORE_UNAVAILABLE' };
+    assert.equal(await gate.withIdleTopic(single, () => 'offline'), 'offline');
     assert.equal(calls.length, 1);
+});
+
+test('派工带上回执凭据，核心认出重发时如实带回', async () => {
+    const { submission, core } = fixture({ success: true, ok: true, id: 'entry-1', replayed: true, queued: false });
+    const dispatch = { key: 'k'.repeat(64), fingerprint: 'f'.repeat(64), extra: '不外传' };
+    const accepted = await submission.submit({ scope: single, message: letter, triggerPolicy: 'reply', dispatch });
+    assert.deepEqual(core[0].body.receipt, { key: dispatch.key, fingerprint: dispatch.fingerprint });
+    assert.deepEqual(accepted, { success: true, queued: true, entryId: 'entry-1', replayed: true });
+});
+
+test('旧版本留下的单聊排队按话题交给核心，交成的才从日志去掉', async () => {
+    const { importLegacyAgentQueue } = require('../modules/services/legacyQueueImport');
+    const entry = (entryId, topicId, id, more = {}) => ({
+        entryId, scope: { itemType: 'agent', itemId: 'Nova', topicId }, message: { id, role: 'user', content: id },
+        state: 'recovered', triggerPolicy: 'reply', invitePrompt: '', ...more,
+    });
+    const entries = [
+        entry('e1', 't1', 'u1'), entry('e2', 't1', 'a1', { triggerPolicy: 'none', invitePrompt: '请回应' }),
+        entry('e3', 't1', 'r1', { state: 'returned' }), entry('e4', 't2', 'r2', { state: 'returned' }),
+        entry('e5', 'gone', 'u5'), entry('e6', 'down', 'u6'),
+    ];
+    const commands = [], forgotten = [];
+    const result = await importLegacyAgentQueue({
+        entries,
+        command: async (name, body) => {
+            commands.push([name, body]);
+            if (body.topic.topicId === 'gone') return { success: false, code: 'NOT_FOUND' };
+            return body.topic.topicId === 'down' ? { success: false, code: 'CORE_UNAVAILABLE' } : { success: true };
+        },
+        forget: async ids => { forgotten.push(...ids); },
+    });
+    assert.deepEqual(commands[0], ['import', {
+        topic: { ownerType: 'agent', ownerId: 'Nova', topicId: 't1' },
+        queue: [{ message: entries[0].message, trigger: 'reply' }, { message: entries[1].message, trigger: 'none', prompt: '请回应' }],
+        returned: [{ message: entries[2].message }],
+        paused: '旧版本留下的排队，等待继续',
+    }]);
+    assert.deepEqual(commands[1][1], { topic: { ownerType: 'agent', ownerId: 'Nova', topicId: 't2' }, queue: [], returned: [{ message: entries[3].message }] });
+    assert.deepEqual(forgotten, ['e1', 'e2', 'e3', 'e4', 'e5'], '话题已不在的也去掉，核心没接到的留着');
+    assert.deepEqual(result, { imported: 4, kept: 1 });
+    assert.deepEqual(await importLegacyAgentQueue({ entries: [], command: assert.fail, forget: assert.fail }), { imported: 0, kept: 0 });
 });
 
 test('排队附件的读取与改写目前只覆盖群聊排队', async () => {

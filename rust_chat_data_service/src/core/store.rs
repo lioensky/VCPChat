@@ -69,6 +69,19 @@ pub struct ReplyRecord {
     pub replaced: Vec<String>,
 }
 
+/// 一次带回执的提交当时得到的答复：同一个键再来时原样给出，哪怕那项意图早已处理完。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub key: String,
+    pub fingerprint: String,
+    pub id: Option<String>,
+    pub message_id: Option<String>,
+    pub queued: bool,
+    /// 记下的时间（毫秒）。
+    pub at: i64,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -79,13 +92,17 @@ pub struct Record {
     pub returned: Vec<Entry>,
     #[serde(default)]
     pub reply: Option<ReplyRecord>,
+    /// 最近的回执，按时间先后；条数与保留时间都有上限。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<Receipt>,
 }
 
 impl Record {
     pub fn new(topic: TopicKey) -> Self {
-        Self { topic, queue: vec![], returned: vec![], reply: None }
+        Self { topic, queue: vec![], returned: vec![], reply: None, receipts: vec![] }
     }
 
+    /// 没有进行中的事务。回执不算：只剩回执的话题不需要所有者。
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty() && self.returned.is_empty() && self.reply.is_none()
     }
@@ -118,7 +135,7 @@ impl Store {
     /// 空记录即删除文件。
     pub fn save(&self, record: &Record) -> std::io::Result<()> {
         let path = self.path(&record.topic);
-        if record.is_empty() {
+        if record.is_empty() && record.receipts.is_empty() {
             return match fs::remove_file(path) {
                 Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
                 _ => Ok(()),

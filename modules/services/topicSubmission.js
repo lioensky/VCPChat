@@ -8,7 +8,7 @@ function createTopicSubmission({ groupAdmission, getChatCore }) {
     if (!groupAdmission?.submit || typeof getChatCore !== 'function') {
         throw new TypeError('话题投递缺少群聊排队或聊天核心');
     }
-    async function submitToCore({ scope, message, triggerPolicy = 'none', invitePrompt = '' }) {
+    async function submitToCore({ scope, message, triggerPolicy = 'none', invitePrompt = '', dispatch = null }) {
         if (!scope?.itemId || !scope.topicId) throw new TypeError('投递目标无效');
         if (!message?.id || !['user', 'assistant'].includes(message.role)) {
             throw new TypeError('Message id and role required');
@@ -20,10 +20,12 @@ function createTopicSubmission({ groupAdmission, getChatCore }) {
         const receipt = await core.command('submit', {
             topic: coreTopic(scope), message, trigger: reply ? 'reply' : 'none',
             ...(reply && invitePrompt ? { prompt: String(invitePrompt) } : {}),
+            // 派工的幂等凭据：同一个键再来时，核心给出第一次的答复；内容不同则拒绝。
+            ...(dispatch ? { receipt: { key: dispatch.key, fingerprint: dispatch.fingerprint } } : {}),
         });
         // 核心没有接受：与旧服务校验失败时一样抛出，由调用方保留原文。
         if (!receipt?.success) throw Object.assign(new Error(receipt?.error || '聊天核心没有接受这条消息'), { code: receipt?.code });
-        return { success: true, queued: true, entryId: receipt.id };
+        return { success: true, queued: true, entryId: receipt.id, ...(dispatch ? { replayed: receipt.replayed === true } : {}) };
     }
     return {
         coreTopic,
@@ -35,8 +37,8 @@ function createTopicSubmission({ groupAdmission, getChatCore }) {
 
 /**
  * 归档、搬移话题前确认它是空闲的。群聊由群聊排队在自己的串行锁里把关。
- * 【待接通：聊天核心的独占】单聊现在只能看核心事件流里的状态，检查与执行之间到达的提交拦不住；
- * 核心提供“占住空闲话题”的命令后，这一处改为先占住、执行、再放开（见交接报告）。
+ * 单聊向聊天核心占住话题（hold）：忙就拒绝；占住期间到达的提交在核心里等着，放开（release）后照常处理，
+ * 话题若已搬走则不被接受。核心 30 秒后自动放开，操作不应超过这个时间。核心没启动时没有事务可冲突。
  */
 function createTopicIdleGate({ groupAdmission, getChatCore }) {
     if (!groupAdmission?.withIdleTopic || typeof getChatCore !== 'function') {
@@ -46,10 +48,16 @@ function createTopicIdleGate({ groupAdmission, getChatCore }) {
         async withIdleTopic(scope, operation) {
             if (scope?.itemType === 'group') return groupAdmission.withIdleTopic(scope, operation);
             if (typeof operation !== 'function') throw new TypeError('Topic operation required');
-            if (getChatCore()?.isBusy?.(scope)) {
-                throw Object.assign(new Error('话题正在生成或有待处理消息'), { code: 'TOPIC_BUSY' });
+            const core = getChatCore();
+            const topic = coreTopic(scope);
+            const held = core?.command ? await core.command('hold', { topic }) : { success: false, code: 'CORE_UNAVAILABLE' };
+            if (!held.success) {
+                if (held.code === 'CORE_UNAVAILABLE') return operation();
+                if (held.code === 'CONFLICT') throw Object.assign(new Error('话题正在生成或有待处理消息'), { code: 'TOPIC_BUSY' });
+                throw Object.assign(new Error(held.error || '无法占住话题'), { code: held.code });
             }
-            return operation();
+            try { return await operation(); }
+            finally { await core.command('release', { topic, lease: held.lease }); }
         },
     };
 }

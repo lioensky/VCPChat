@@ -120,16 +120,15 @@ function createTopicSponsorDelivery({ submission, resolver, findAgent, prepareDi
         const accepted = await submission.submit({
             scope: target.scope, message,
             requestId,
+            ...(dispatch && target.scope.itemType !== 'group' ? { dispatch } : {}),
             triggerPolicy: triggersReply ? 'reply' : 'none',
             invitePrompt: isDispatch
                 ? '[系统提示:] 这是从另一个话题派来的独立任务。请按首条留言推进；需要回报时，使用 TopicSponsor 回复来源话题。'
                 : policy.prompt || DEFAULT_INVITE,
         });
         if (isDispatch) {
-            // 【待接通：聊天核心的派工回执】同一请求重发时，凭话题配置里的 taskDispatch 认出旧话题，
-            // 首条留言的标识固定，核心不会重复写入、也不会重复回复。核心提供回执后，这里改为
-            // submit 带 receipt:{key,fingerprint}，由核心给出 replayed 与 queued（见交接报告）。
-            return dispatchResult({ ...accepted, accepted: true, replayed: target.replayed === true },
+            // 同一请求重发：话题凭配置里的 taskDispatch 认出，首条留言凭核心的回执认出（内容不同时核心拒绝）。
+            return dispatchResult({ ...accepted, accepted: true, replayed: target.replayed === true || accepted.replayed === true },
                 target.scope, message.id, flowlock);
         }
         return {

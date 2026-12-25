@@ -31,11 +31,12 @@
 
 用户改写或删除消息、附件编辑、分支、压缩、插件，都经 `history` 命令交给话题的所有者，与排队和回复在同一处串行。
 
-- `upsert` 按标识替换一条消息；历史里没有的，插在 `after` 之后（`after` 为空或不存在时放在末尾）。`remove` 按标识删除，不存在的标识不算错。`replace` 整体替换。顺序是先替换、再删除、后增改。
+- `upsert` 按标识替换一条消息；历史里没有的，插在 `after` 之后：不给 `after` 时放在末尾，`after: null` 是最前面，给的标识不在历史里时放在末尾。连着的几条依次排在一起。`insert: [{ after, messages }]` 是另外几段，各有各的位置，规则相同；一条命令因此能表达多处插入，不必整体替换。`remove` 按标识删除，不存在的标识不算错。`replace` 整体替换。顺序是先替换、再删除、后增改。
+- 替换历史里已有的消息时沿用它原来的 `timestamp`：消息进历史的时间由核心定，改写方手里的可能是入场之前的那份。要改时间只能整体替换。
 - 内容没变的消息沿用原来的字节（比较方式同 JS 对 `JSON.stringify` 结果的比较：数字按值，键按顺序）；整份都没变时不重写文件，也不产生 `changes`。
 - 版本：历史文件内容的 SHA-256（十六进制）。每次 `history` 命令返回改动后的版本；空命令只返回当前版本。带 `expect` 时，只有文件仍是该版本才修改，否则以 `CONFLICT` 拒绝。读—算—写的写入口（压缩、分支）应带上。
 - 回复进行中：按标识的增改与删除随时可做，回复保存时仍放回原位；但不能删除进行中的回复所回应的那条消息，也不能增改或删除回复本身，否则以 `CONFLICT` 拒绝（先停止）。整体替换只在请求尚未发出时允许（空闲、暂停、等待主进程组装或压缩），请求发出后到回复存好之前拒绝。
-- 还没进历史的消息（排队中、待退回）：`upsert` 命中它们时就地更新，不进历史；之后入场或退回的是更新后的那份。`waiting` 命令给出这些消息的全文，供附件编辑查找引用。
+- 还没进历史的消息（排队中、待退回）：`upsert` 命中它们时就地更新，不进历史；之后入场或退回的是更新后的那份。`waiting` 命令给出这些消息的全文，供附件编辑查找引用。改排队消息里的附件就是这两步：`waiting` 找到带那个附件（按消息标识或旧哈希）的消息，改好后 `upsert` 回去；其间消息若已入场，同一条 `upsert` 改的是历史里的那份。
 - 话题不存在或已删除时以 `NOT_FOUND` 拒绝，不重建目录。新建话题（写入第一份空历史）不属于聊天事务，仍由主进程完成。
 
 ## 命令（Electron 主进程，服务令牌）
@@ -45,7 +46,10 @@
 | `POST /v1/chat/submit` | `topic`，以及 `message`、`removeFrom`、`trigger`、`prompt`、`immediate`、`options`；意图落盘后返回 `{ id?, messageId?, replayed, queued }` |
 | `POST /v1/chat/stop` | 停止当前回复并清空排队；带 `retractWithinMs` 且提问入场不超过这么久时，连同提问撤回 |
 | `POST /v1/chat/discard` | `topic`。删除话题之前调用：停下回复且不保存，排队、待退回的消息与记录一并丢弃。可以重复调用，没有事务的话题也不算错；只在主进程使用 |
-| `POST /v1/chat/history` | `topic`，以及 `expect`、`replace`、`upsert`、`after`、`remove`；返回 `revision` |
+| `POST /v1/chat/hold` | `topic`。占住一个空闲的话题（归档、搬移之前），返回 `lease`；话题有回复、排队、待退回的消息或已被占住时以 `CONFLICT` 拒绝 |
+| `POST /v1/chat/release` | `topic`、`lease`。放开；凭据不符或已过期的不算错 |
+| `POST /v1/chat/import` | `topic`，以及 `queue: [{ message, trigger?, prompt? }]`、`returned: [{ message }]`、`paused`（原因）。接收旧版本留在主进程日志里的排队 |
+| `POST /v1/chat/history` | `topic`，以及 `expect`、`replace`、`upsert`、`after`、`insert`、`remove`；返回 `revision` |
 | `POST /v1/chat/waiting` | `topic` 可省略（全部话题）；返回 `waiting: [{ topic, id, state, message }]`，`state` 为 `queued` 或 `returned` |
 | `POST /v1/chat/withdraw` | 撤回一条排队 |
 | `POST /v1/chat/resume` | 继续暂停的排队 |
@@ -55,6 +59,9 @@
 | `POST /v1/chat/prepared` | 答复 `prepare`：请求体与地址，或失败原因 |
 
 - 发送、重新回复、续写、心跳都是 `submit`：`removeFrom` 从这条消息起移除；没有 `message` 时只请求回复；`immediate` 在话题忙时拒绝而不排队。
+- 回执（`submit` 的 `receipt: { key, fingerprint }`，各 1 到 256 个字符）：同一个 `key` 再来时，不看消息、不再排队，原样给出第一次的答复 `{ id, messageId, queued }` 并带 `replayed: true`，哪怕那项意图早已处理完、程序重启过；`fingerprint` 不同则以 `CONFLICT` 拒绝。回执记在话题的记录文件里，每个话题只留最近 32 条、最多 30 天，随话题的 `discard` 一起清除；超出的旧回执被忘掉后，重发仍按消息标识去重。只剩回执的话题没有所有者。
+- 占住（`hold`）期间到达的 `submit` 不拒绝也不丢：在核心里等着，`release` 之后按到达的先后照常处理；话题若在这期间被删除或搬走，它们以 `NOT_FOUND` 结束，原文留在调用方。持有方 30 秒内没有放开的，核心自动放开。其他命令不受影响。
+- `import`：按消息标识，已在排队、待退回、正在回复或历史里的不再接收，所以可以重复提交；用户消息一律请求回复，其余按 `trigger`。给了 `paused` 且确有新接收的排队时，排队先暂停并显示这个原因，等用户继续。话题不存在时以 `NOT_FOUND` 拒绝。
 - `options` 是提交方给组装方的参数（JSON 对象，至多 64 KiB），例如模型覆盖、系统提示追加。核心不解读，随排队项保存（重启后仍在），在 `prepare` 里原样带回；接续沿用原任务的，合在一轮回应的来信以最后一封的为准、没有则沿用前一封的。它会写进记录文件，不放地址与密钥。
 - `prepare` 是唯一的过渡接口：核心决定何时请求，由主进程组装请求体。上下文组装移入核心后取消。重连后，尚未答复的会再次给出。内容：`{ topic, id, answers, automatic, continuation, compress, prompt, options, replaces }`。60 秒内没有答复（`compress` 为真或收到 `preparing` 后是 25 分钟）或答复无效，排队暂停并说明原因。
 - `prepared` 的 `request`：`transport`（地址与密钥，只在内存里）、`body`、`name`、`prefixEstimate`、`budget`。回复完成且上游报告了用量时，存入历史的消息带 `contextUsage: { inputTokens, outputTokens?, prefixEstimate? }`，`prefixEstimate` 即这里给的值；停止或失败的回复不带。`budget: { base, limit }` 只用来决定何时在工具返回处中止并压缩，不进消息。
@@ -65,7 +72,8 @@
 
 - 插件回信与派工、桌宠闲聊、窗口经 `topic-admission:submit` 交来的消息，统一走 `modules/services/topicSubmission.js`：单聊话题交给 `submit`，群聊话题仍进群聊排队（`topicMessageAdmission.js`，已不含单聊的占用、接续与派工回执）。
 - 派工的幂等凭据是话题配置里的 `taskDispatch` 与固定的首条消息标识；核心按标识去重，重发不重复写入、不重复回复。
-- 尚未接通、代码里标有“待接通”的四处：派工回执、归档前占住空闲话题、排队消息的附件读取与改写、旧版 `TopicMessageQueue/pending.json` 里单聊排队的接收。
+- 派工另带回执（`receipt`），首条留言由核心认出重发。归档、搬移前向核心 `hold`，做完 `release`。旧版 `TopicMessageQueue/pending.json` 里的单聊排队在启动时经 `import` 交给核心（`modules/services/legacyQueueImport.js`），交成的才从日志去掉。
+- 尚未接通、代码里标有“待接通”的一处：排队消息的附件读取与改写（核心一侧已具备，见“其他写入口”）。
 
 ## 视图（窗口直连，只读令牌）
 
@@ -77,7 +85,7 @@
 
 - 每个订阅者一个游标，每帧是“上次之后的全部新内容”。读得慢自然合并，不丢失、不重复；无人观看的话题不产生正文帧。
 - 第一帧 `reset: true`，含进行中回复的完整内容。窗口先订阅、再读历史；刷新、重连、切换话题走同一条路。
-- `changes`：历史的改动，`{ topic, upsert, after }`、`{ topic, remove: [标识] }` 或 `{ topic, reread: true }`（整体替换，应重读历史）。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。
+- `changes`：历史的改动，`{ topic, upsert, after }`、`{ topic, remove: [标识] }` 或 `{ topic, reread: true }`（整体替换，或有消息插到了最前面，应重读历史）。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。
 - `reread`：这些话题的改动已过保留期（30 秒），应重读历史。
 - `queues`：`{ topic, queue, returned, paused }`，每次给出全部。排队项只含标识与正文开头，退回项含完整消息。马上入场的消息不算排队。
 - `turns`：`{ id, topic?, replaces?, append?, draft?, phase?, error?, gone? }`。`replaces` 随 `topic` 一起、只在请求还没发出时给出：这条回复发出请求时会换掉的消息标识，此刻它们还在历史里；发出后另有 `remove` 改动，没发出就结束的则什么都没换。`append` 的每项是 `{ part, text | reasoning | calls }`；`draft` 每次给出完整草稿，`null` 表示清除；`gone` 表示应重读历史。
