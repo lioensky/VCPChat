@@ -1,6 +1,6 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-22 12:47:21  
+> 自动生成于：2026-12-25 13:01:03  
 
 > 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
@@ -10,22 +10,22 @@
 
 ## 文件统计
 
-- **总目录数**：271
-- **总文件数**：2254
+- **总目录数**：275
+- **总文件数**：2291
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1419 |
-| CSS | `.css` | 214 |
+| JavaScript | `.js` | 1437 |
+| CSS | `.css` | 218 |
 | Rust | `.rs` | 165 |
-| JSON | `.json` | 162 |
-| Markdown | `.md` | 79 |
-| HTML | `.html` | 59 |
+| JSON | `.json` | 164 |
+| Markdown | `.md` | 78 |
+| HTML | `.html` | 61 |
 | Python | `.py` | 37 |
-| JavaScript (CommonJS) | `.cjs` | 24 |
+| JavaScript (CommonJS) | `.cjs` | 34 |
+| JavaScript (ESM) | `.mjs` | 20 |
 | .example | `.example` | 20 |
-| JavaScript (ESM) | `.mjs` | 18 |
 | Batch Script | `.bat` | 10 |
 | TOML | `.toml` | 9 |
 | Plain Text | `.txt` | 8 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2254** |
+| **合计** | - | **2291** |
 
 ## 目录结构树
 
@@ -401,6 +401,24 @@ VCPChat/
 │   │   ├── style.css
 │   │   ├── tool-result.cjs
 │   │   └── ui.js
+│   ├── magic-dice-duel/
+│   │   ├── arena.css
+│   │   ├── arena.js
+│   │   ├── art.js
+│   │   ├── catalog.cjs
+│   │   ├── engine.cjs
+│   │   ├── index.html
+│   │   ├── ladder.cjs
+│   │   ├── matches.cjs
+│   │   ├── physics.cjs
+│   │   ├── preload.cjs
+│   │   ├── presets.json
+│   │   ├── profiles.cjs
+│   │   ├── scoring.cjs
+│   │   ├── service.cjs
+│   │   ├── solo.cjs
+│   │   ├── ui.js
+│   │   └── workshop.js
 │   ├── srpg/
 │   │   ├── src/
 │   │   │   ├── ui/
@@ -572,6 +590,7 @@ VCPChat/
 │   │   ├── streamConsumerRegistry.js
 │   │   ├── streamCoordinator.js
 │   │   ├── streamSession.js
+│   │   ├── streamTerminalPayload.js
 │   │   ├── streamTransientHistory.js
 │   │   ├── surfaceConversation.js
 │   │   ├── topicAdmissionSingleChat.js
@@ -738,10 +757,12 @@ VCPChat/
 │   │   │   ├── exportMath.js
 │   │   │   ├── index.js
 │   │   │   ├── layout.js
+│   │   │   ├── livePreview.js
 │   │   │   ├── pageFormats.js
 │   │   │   ├── preview.css
 │   │   │   ├── preview.js
 │   │   │   └── shareImage.css
+│   │   ├── captureDocument.mjs
 │   │   ├── captureEngine.js
 │   │   ├── captureHost.html
 │   │   ├── captureSession.js
@@ -795,6 +816,7 @@ VCPChat/
 │   │   ├── fcDraft.js
 │   │   ├── floatingSelectionButton.js
 │   │   ├── forwardMessageOwner.js
+│   │   ├── hljsMarkdownLanguage.js
 │   │   ├── hostedToolCallRendering.js
 │   │   ├── hostedToolSummary.js
 │   │   ├── htmlThemeAdapter.js
@@ -842,6 +864,7 @@ VCPChat/
 │   │   ├── renderWorker.js
 │   │   ├── renderWorkerClient.js
 │   │   ├── renderWorkerRuntime.js
+│   │   ├── returnedMessages.js
 │   │   ├── sideChatSurfaceOwner.js
 │   │   ├── sideChatWiring.js
 │   │   ├── sidePaneCommands.js
@@ -935,6 +958,7 @@ VCPChat/
 │   │   ├── chartDataSourceService.js
 │   │   ├── chartEmbedProtocol.js
 │   │   ├── chartService.js
+│   │   ├── chatStreamLane.js
 │   │   ├── composerDraftStore.js
 │   │   ├── conversationContext.js
 │   │   ├── conversationOverrides.js
@@ -1025,7 +1049,10 @@ VCPChat/
 │   │   ├── chatFontPresets.js
 │   │   ├── close-confirm-modal.js
 │   │   ├── code-context-format.js
+│   │   ├── defaultAvatar.js
 │   │   ├── embeddedAppAllowlist.js
+│   │   ├── messagePlainText.js
+│   │   ├── messagePlainText.mjs
 │   │   ├── modal-shell.js
 │   │   ├── oversize-file-modal.js
 │   │   ├── source-link-helper.js
@@ -1381,7 +1408,6 @@ VCPChat/
 │   │   ├── archive-wall.css
 │   │   ├── archive-wall.js
 │   │   ├── archive.css
-│   │   ├── CLAUDE.md
 │   │   ├── prism-mirror-actions.js
 │   │   ├── prism-mirror-crystal.js
 │   │   ├── prism-mirror-detail.css
@@ -1394,7 +1420,6 @@ VCPChat/
 │   │   └── prism-mirror.css
 │   ├── music-dock/
 │   │   ├── AGENTS.md
-│   │   ├── CLAUDE.md
 │   │   ├── music-dialog.js
 │   │   ├── music-dock-drawer-width.js
 │   │   ├── music-dock-drawer.css
@@ -1493,7 +1518,6 @@ VCPChat/
 │   │   │   ├── tunnel-manager.js
 │   │   │   └── tunnel.css
 │   │   ├── AGENTS.md
-│   │   ├── CLAUDE.md
 │   │   ├── DIORAMA-DIRECTION.md
 │   │   ├── LYRIC-PERFORMANCE-PORT.md
 │   │   ├── music-stage-advanced-modes.js
@@ -1519,7 +1543,6 @@ VCPChat/
 │   │   └── music-tokens.css
 │   ├── AGENTS.md
 │   ├── architecture.json
-│   ├── CLAUDE.md
 │   ├── music-ambient-pixi.js
 │   ├── music-app-hooks.js
 │   ├── music-channels.js
@@ -2116,6 +2139,10 @@ VCPChat/
 │   └── style.css
 ├── VCPDistributedServer/
 │   ├── Plugin/
+│   │   ├── AgentSoulSideCard/
+│   │   │   ├── plugin.css
+│   │   │   ├── plugin.js
+│   │   │   └── README.md
 │   │   ├── BladeGame/
 │   │   │   ├── blade-electron.css
 │   │   │   ├── blade-electron.html
@@ -2168,6 +2195,14 @@ VCPChat/
 │   │   ├── GameController/
 │   │   │   ├── GameControllerService.js
 │   │   │   └── plugin-manifest.json
+│   │   ├── GuanLanTerminal/
+│   │   │   ├── app.js
+│   │   │   ├── plugin.css
+│   │   │   ├── plugin.js
+│   │   │   ├── README.md
+│   │   │   ├── styles.css
+│   │   │   ├── ui_refresh.js
+│   │   │   └── window.html
 │   │   ├── LoomController/
 │   │   │   ├── LoomControllerService.js
 │   │   │   ├── LoomSkillService.js
@@ -2191,6 +2226,10 @@ VCPChat/
 │   │   │   ├── terminalOutputSanitizer.js
 │   │   │   ├── test_interactive_sequence.js
 │   │   │   └── test_security_check.js
+│   │   ├── MagicDiceDuel/
+│   │   │   ├── duel-service.js
+│   │   │   ├── plugin-manifest.json
+│   │   │   └── readme.md
 │   │   ├── MediaShot/
 │   │   │   ├── config.env.example
 │   │   │   ├── media_shot.py
@@ -2223,6 +2262,7 @@ VCPChat/
 │   │   │   ├── plugin-manifest.json
 │   │   │   ├── PowerShellExecutor.js
 │   │   │   ├── secretRedactor.js
+│   │   │   ├── shellEditor.js
 │   │   │   ├── terminalOutputSanitizer.js
 │   │   │   ├── terminalPool.js
 │   │   │   ├── test_approval_order.js
@@ -2305,6 +2345,7 @@ VCPChat/
 │   │   │   ├── PTYShellExecutor.js
 │   │   │   ├── PULL_REQUEST.md
 │   │   │   ├── README.md
+│   │   │   ├── shellEditor.js
 │   │   │   ├── ShellOutputPipeline.js
 │   │   │   ├── ShellThemeBridge.js
 │   │   │   └── terminalKeyParser.js
