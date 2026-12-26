@@ -22,6 +22,9 @@ function describeState(status, code) {
     if (status === 'starting') return '聊天核心正在启动';
     if (status === 'restarting') return '聊天核心未运行，正在重新启动';
     if (status === 'stopped') return '聊天核心已停止';
+    if (code === 'CORE_INCOMPATIBLE') {
+        return '聊天核心程序缺少本应用需要的功能（版本过旧），无法启动。请重新构建或更新聊天核心程序，然后重试。';
+    }
     if (code === 'PROTOCOL_MISMATCH' || code === 'SCHEMA_MISMATCH' || code === 'CDS_ARCHIVE_UNSUPPORTED') {
         return '聊天核心程序与本应用的版本不一致，无法启动。请重新构建或更新聊天核心程序，然后重试。';
     }
@@ -248,6 +251,7 @@ class ChatDataServiceLifecycle extends EventEmitter {
                         protocolVersion: PROTOCOL_VERSION
                     });
                     await client.health();
+                    await requireChatRoutes(client);
                     if (settled || this.stopping || this.process !== child) return;
                     handshakeReceived = true;
                     this.handshake = frame;
@@ -395,6 +399,26 @@ function validateHandshake(handshake) {
         throw new ChatDataServiceError('VCP-CDS handshake is incomplete.', {
             code: 'INVALID_HANDSHAKE'
         });
+    }
+    // 协议号相同的旧程序没有聊天核心：握手里没有窗口订阅视图用的只读令牌。当作就绪的话，窗口永远订阅不上，却没有任何说明。
+    if (typeof handshake.viewToken !== 'string' || !handshake.viewToken) {
+        throw new ChatDataServiceError('VCP-CDS runtime has no chat core (handshake lacks viewToken).', {
+            code: 'CORE_INCOMPATIBLE', retryable: false
+        });
+    }
+}
+
+/** 握手之外再实际问一次聊天命令的路由（只读的 waiting）：没有这条路由的程序同样不能当作就绪。 */
+async function requireChatRoutes(client) {
+    try {
+        await client.chat('waiting', {});
+    } catch (error) {
+        if (error?.status === 404 || error?.status === 405) {
+            throw new ChatDataServiceError('VCP-CDS runtime has no chat command routes.', {
+                code: 'CORE_INCOMPATIBLE', retryable: false, cause: error
+            });
+        }
+        throw error;
     }
 }
 
