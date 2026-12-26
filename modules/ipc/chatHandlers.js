@@ -336,6 +336,19 @@ function initialize(mainWindow, context) {
                     return { success: false, code: 'MANAGER_UNAVAILABLE', error: 'AgentConfigManager 未初始化。' };
                 }
 
+                // 这位助手还有别的单聊回复在进行（或排队马上开始）时延后认领：现状来自聊天核心的事件流。
+                // completingMessageId 是窗口正在收尾的那条回复，它结束了才会来认领，不算在内。
+                const completingMessageId = typeof constraints.completingMessageId === 'string' && constraints.completingMessageId.trim()
+                    ? constraints.completingMessageId.trim()
+                    : null;
+                if (chatCore?.isAgentReplying?.(agentId, { except: completingMessageId })) {
+                    return {
+                        success: false,
+                        code: 'AGENT_STREAM_ACTIVE',
+                        error: '目标 Agent 当前仍有正在执行的单聊流或工具循环，延后认领。'
+                    };
+                }
+
                 const config = await agentConfigManager.readAgentConfig(agentId);
                 const topics = Array.isArray(config.topics) ? config.topics : [];
                 const requestId = typeof constraints.requestId === 'string' && constraints.requestId.trim()
@@ -378,10 +391,12 @@ function initialize(mainWindow, context) {
                     if (request.idleOnly) {
                         const history = await historyMutationQueue.read({ itemId: agentId, itemType: 'agent', topicId: topic.id });
                         const initialIndex = history.findIndex(message => message.id === request.initialMessageId);
+                        // 首轮回复已经结束并存好：聊天核心存下的回复都带结局（finishReason）；旧历史里是 admissionTerminal。
                         if (initialIndex < 0 || !history.slice(initialIndex + 1).some(message =>
-                            message.role === 'assistant' && message.admissionTerminal === true
+                            message.role === 'assistant'
+                            && (message.admissionTerminal === true || typeof message.finishReason === 'string')
                             && message.agentId === agentId && !message.isThinking && !message.isPendingStream
-                            && message.finishReason !== 'error'
+                            && message.finishReason !== 'error' && message.finishReason !== 'failed'
                             && !/^\s*\[ERROR\]/i.test(typeof message.content === 'string' ? message.content : '')
                         )) continue;
                     }

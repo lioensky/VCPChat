@@ -317,6 +317,9 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
         const AgentConfigManager = require('../modules/utils/agentConfigManager');
         const agentConfigManager = new AgentConfigManager(agentDir);
 
+        // 假的聊天核心现状：这位助手有没有别的回复在进行
+        let coreReplying = false;
+        const coreAsked = [];
         const handlers = new Map();
         const fakeIpcMain = {
             handle: (channel, fn) => handlers.set(channel, fn),
@@ -343,6 +346,7 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
                     USER_DATA_DIR: userDataDir,
                     APP_DATA_ROOT_IN_PROJECT: tmpRoot,
                     agentConfigManager,
+                    chatCore: { isAgentReplying: (id, options) => { coreAsked.push([id, options]); return coreReplying; } },
                 }
             );
         } finally {
@@ -356,6 +360,15 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
 
         const claimHandler = handlers.get('claim-pending-flowlock-topic');
         assert.equal(typeof claimHandler, 'function');
+
+        // 0. 助手还有别的回复在进行：延后认领，请求原样留着；正在收尾的那条回复交给核心排除
+        coreReplying = true;
+        const busyRes = await claimHandler({}, agentId, { topicId: 'topic_specific_3', completingMessageId: ' reply-1 ' });
+        assert.equal(busyRes.success, false);
+        assert.equal(busyRes.code, 'AGENT_STREAM_ACTIVE');
+        assert.deepEqual(coreAsked, [[agentId, { except: 'reply-1' }]]);
+        assert.equal((await listHandler()).requests.length, 3);
+        coreReplying = false;
 
         // 1. 先测试按 topicId 精准认领 topic_specific_3（不影响其他 pending）
         const byTopicRes = await claimHandler({}, agentId, { topicId: 'topic_specific_3' });
@@ -406,6 +419,11 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
         assert.equal((await claimHandler({}, agentId, { topicId })).code, 'NOT_FOUND');
         await writeHistory({ ...terminal, content: '首轮完成' });
         assert.equal((await claimHandler({}, agentId, { topicId, skipIdleOnly: true })).code, 'NOT_FOUND');
+        // 聊天核心存下的回复没有 admissionTerminal，只有结局；失败的不算首轮完成
+        const coreSaved = { id: 'terminal', role: 'assistant', agentId, isThinking: false };
+        await writeHistory({ ...coreSaved, content: '', finishReason: 'failed' });
+        assert.equal((await claimHandler({}, agentId, { topicId })).code, 'NOT_FOUND');
+        await writeHistory({ ...coreSaved, content: '首轮完成', finishReason: 'completed' });
         const idleClaim = await claimHandler({}, agentId, { topicId });
         assert.equal(idleClaim.success, true);
         assert.equal(idleClaim.claim.idleOnly, true);

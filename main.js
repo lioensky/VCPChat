@@ -2157,6 +2157,8 @@ if (!gotTheLock) {
                 embeddedSessions: embedded.sessions,
                 activeEmbeddedAction: embedded.activeAction,
                 tasks: embeddedAppTasks.snapshot(),
+                // 进行中的回复：聊天核心事件流里的现状
+                chatTasks: chatCoreHost?.activity() || [],
                 domains: domainActivator.snapshot(),
                 subscriptions: stateSubscriptions.snapshot(),
                 gitWatchers: gitHandlers.watchSnapshot(),

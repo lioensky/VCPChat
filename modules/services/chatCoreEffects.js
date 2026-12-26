@@ -137,8 +137,12 @@ function createChatCoreEffects({
         if (reply) finishEffects(id, reply, 'failed', error);
     }
 
-    function finished(id, reply, phase, error) {
-        send('chat-core:finished', { id, topic: reply.topic, phase, error: error || null, message: reply.message });
+    // usage：这条回复最后一次请求的用量（核心的写法），窗口的上下文读数用；没有报告时为 null。
+    function finished(id, reply, phase, error, settled = null) {
+        send('chat-core:finished', {
+            id, topic: reply.topic, phase, error: error || null, message: reply.message,
+            usage: settled?.lastUsage || settled?.usage || null,
+        });
     }
 
     // 再也看不到结局的回复：挂钩功能与主窗口（表情、心流锁等）都要收到失败，否则一直停在进行中。
@@ -176,7 +180,7 @@ function createChatCoreEffects({
             replies.delete(turn.id);
             reported.add(turn.id);
             if (reported.size > REPORTED_LIMIT) reported.delete(reported.values().next().value);
-            finished(turn.id, reply, turn.phase, turn.error);
+            finished(turn.id, reply, turn.phase, turn.error, turn.settled);
         }
         if (frame.reset) {
             // 核心服务重启过：第一帧里没有的回复不会再有结局。

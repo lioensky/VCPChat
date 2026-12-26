@@ -52,7 +52,7 @@ test('正文、思考、工具调用转成上游分片，保存的消息早到�
     assert.deepEqual(payloads[0].context, contextOf('r1'));
     assert.deepEqual(payloads.map(payload => payload.type), ['data', 'data', 'data', 'data', 'end']);
     assert.equal(payloads.at(-1).usage.inputTokens, 9);
-    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved }]]);
+    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved, usage: { input: 9, output: 3 } }]]);
 });
 
 test('请求发出时：通知挂钩、记一次模型使用、开始调用记录；重连后再给的 sent 不重来', async () => {
@@ -193,7 +193,7 @@ test('重连后再给一遍的结束事实按回复标识去重：挂钩、调�
     effects.accept({ turns: [{ id: 'r1', topic, phase: 'completed', settled }] });
     assert.deepEqual({ payloads: payloads.length, chunks: chunks.length }, once);
     assert.equal(finishes.length, 1);
-    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved }]]);
+    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved, usage: settled.usage }]]);
     // 断线期间结束的回复，重连后第一次见到：通知一次。
     effects.accept({ reset: true, turns: [
         { id: 'r1', topic, phase: 'completed', settled },
@@ -201,4 +201,14 @@ test('重连后再给一遍的结束事实按回复标识去重：挂钩、调�
     ] });
     effects.accept({ reset: true, turns: [{ id: 'r2', topic, phase: 'completed', settled: { message: { ...saved, id: 'r2' } } }] });
     assert.deepEqual(sent.map(([, event]) => event.id), ['r1', 'r2']);
+});
+
+test('结束通知带最后一次请求的用量：多轮时取 lastUsage，没有报告时为 null', () => {
+    const { effects, sent } = setup();
+    const first = { inputTokens: 9, outputTokens: 3 };
+    const last = { inputTokens: 40, outputTokens: 5 };
+    effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'waiting' }, { id: 'r2', topic, phase: 'waiting' }] });
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed', settled: { message: saved, usage: first, lastUsage: last } }] });
+    effects.accept({ turns: [{ id: 'r2', phase: 'cancelled' }] });
+    assert.deepEqual(sent.map(([, payload]) => payload.usage), [last, null]);
 });

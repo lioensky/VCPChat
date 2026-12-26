@@ -289,3 +289,42 @@ test('丢弃话题只在主进程可用', async t => {
     assert.equal((await h.host.discard(topic)).success, true);
     assert.deepEqual(h.client.commands, [['discard', { topic }]]);
 });
+
+test('助手名下有回复在进行或排队马上开始时算忙；正在收尾的那条、停着的排队、群话题都不算', async t => {
+    const h = harness(t);
+    const stream = await h.open();
+    const other = { ownerType: 'agent', ownerId: 'a', topicId: 't2' };
+    const group = { ownerType: 'group', ownerId: 'a', topicId: 'g' };
+    stream.send({ reset: true, activity: [
+        { id: 'r1', topic: agentTopic, phase: 'streaming' },
+        { id: 'g1', topic: group, speaker: 'b', phase: 'waiting' },
+    ] });
+    await until(() => h.host.hasActiveWork(), '活动名单到达');
+    assert.equal(h.host.isAgentReplying('a'), true);
+    assert.equal(h.host.isAgentReplying('A'), true);
+    assert.equal(h.host.isAgentReplying('a', { except: 'r1' }), false); // 群话题与助手同名也不算
+    assert.equal(h.host.isAgentReplying('b'), false); // 群里发言的成员不算单聊
+    assert.deepEqual(h.host.activity().map(({ ageMs, ...task }) => task), [
+        { requestId: 'r1', operation: 'chat:reply', state: 'streaming', ownerType: 'agent', ownerId: 'a', topicId: 't' },
+        { requestId: 'g1', operation: 'chat:reply', state: 'waiting', ownerType: 'group', ownerId: 'a', topicId: 'g', speaker: 'b' },
+    ]);
+
+    // 另一个话题有排队：没停着的马上开始，算忙；停着等用户处理的不算
+    stream.send({ queues: [{ topic: other, queue: [{ id: 'e1' }], returned: [], paused: null }] });
+    await until(() => h.host.isAgentReplying('a', { except: 'r1' }), '排队到达');
+    stream.send({ queues: [{ topic: other, queue: [{ id: 'e1' }], returned: [], paused: 'stopped' }] });
+    await until(() => !h.host.isAgentReplying('a', { except: 'r1' }), '排队停住');
+    assert.equal(h.host.isBusy({ itemId: 'a', topicId: 't2' }), true);
+
+    // 回复结束：名单里没有了
+    stream.send({ activity: [] });
+    await until(() => !h.host.hasActiveWork(), '活动名单清空');
+    assert.equal(h.host.isAgentReplying('a'), false);
+    assert.deepEqual(h.host.activity(), []);
+
+    // 事件流重置：之前记下的排队不再作数
+    stream.send({ queues: [{ topic: other, queue: [{ id: 'e1' }], returned: [], paused: null }] });
+    await until(() => h.host.isAgentReplying('a'), '排队恢复');
+    stream.send({ reset: true });
+    await until(() => !h.host.isAgentReplying('a'), '重置');
+});
