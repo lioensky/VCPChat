@@ -75,6 +75,8 @@ export function createMainChatDraftOwner({
     syncInputOptimization = null,
     chatAPI = null,
     syncDebounceMs = 150,
+    // 用户把某个话题的草稿清空了（发出后清空也算）：告知 { itemType, itemId, topicId }
+    onDraftCleared = null,
     windowRef = typeof window !== 'undefined' ? window : null,
 } = {}) {
     const drafts = new Map();
@@ -152,7 +154,12 @@ export function createMainChatDraftOwner({
         const defaultEmptyText = resolveDefaultEmptyText();
         const isDefaultPlaceholderOnly = Boolean(defaultEmptyText && text.trim() === defaultEmptyText.trim());
         if ((!text.trim() || isDefaultPlaceholderOnly) && attachments.length === 0) {
-            deleteDraft(key);
+            if (deleteDraft(key) && typeof onDraftCleared === 'function') {
+                // 键是 类型:对象:话题；类型与话题标识里没有冒号
+                const [itemType, topicId] = [key.slice(0, key.indexOf(':')), key.slice(key.lastIndexOf(':') + 1)];
+                try { onDraftCleared({ itemType, itemId: key.slice(itemType.length + 1, key.lastIndexOf(':')), topicId }); }
+                catch (error) { console.warn('[MainChatDraftOwner] draft-cleared listener failed:', error); }
+            }
             return;
         }
         const textChanged = previous?.text !== text;

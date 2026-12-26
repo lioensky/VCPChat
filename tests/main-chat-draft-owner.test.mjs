@@ -355,3 +355,29 @@ test('saveChanges 等主进程把草稿写到磁盘才完成；取回旧草稿�
         owner.dispose();
     }
 });
+
+test('草稿被清空时告知调用方：那份草稿带着的“没等到答复的提交”记录不再用', () => {
+    const dom = new JSDOM('<textarea id="input"></textarea>');
+    try {
+        const input = dom.window.document.getElementById('input');
+        const cleared = [];
+        const owner = createMainChatDraftOwner({
+            inputElement: input,
+            attachmentOwner: { get: () => [], set() {} },
+            selectedItemRef: ref({ id: 'nova', type: 'agent' }),
+            topicIdRef: ref('topic_a'),
+            windowRef: dom.window,
+            onDraftCleared: scope => cleared.push(scope),
+        });
+        input.value = '在吗';
+        owner.onInput();
+        assert.deepEqual(cleared, []);
+        input.value = '';
+        owner.onInput();
+        assert.deepEqual(cleared, [{ itemType: 'agent', itemId: 'nova', topicId: 'topic_a' }]);
+        input.value = '';
+        owner.onInput();
+        assert.equal(cleared.length, 1, '本来就空的不算');
+        owner.dispose?.();
+    } finally { dom.window.close(); }
+});

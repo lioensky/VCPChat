@@ -57,7 +57,10 @@ export function createAuxChatSession({
     }
     /** 输入框的内容变了（用户改动、发送后清空）：空了就可以签收。窗口在输入事件里调用。 */
     function composerChanged() {
-        if (!held || closed || typeof composer.isEmpty !== 'function' || composer.isEmpty() !== true) return;
+        if (closed || typeof composer.isEmpty !== 'function' || composer.isEmpty() !== true) return;
+        // 输入框清空了：它带着的“没等到答复的提交”记录不再用，之后再写的是新消息
+        if (topicId && !submitting) unconfirmed.forget(toTopic(scope()));
+        if (!held) return;
         held.release();
         held = null;
     }

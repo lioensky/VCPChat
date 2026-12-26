@@ -335,6 +335,8 @@ const mainChatDraftOwner = createMainChatDraftOwner({
     selectedItemRef: currentSelectedItemRef,
     topicIdRef: currentTopicIdRef,
     getDefaultEmptyText: () => (chatManager?.isCanvasAutoFillActive?.() ? '{{VCPChatCanvas}}' : ''),
+    // 草稿清空后，它带着的“没等到答复的提交”记录不再用：之后再写的是新消息
+    onDraftCleared: scope => unconfirmedSubmits().forget({ ownerType: scope.itemType, ownerId: scope.itemId, topicId: scope.topicId }),
     autoResize: () => uiHelperFunctions?.autoResizeTextarea?.(messageInput),
     notifySendStateChanged: () => mainChatSendOwner?.update?.(),
     syncInputOptimization: () => {
