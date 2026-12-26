@@ -7,6 +7,29 @@ const user = (id, content) => ({ id, role: 'user', name: '用户', content, time
 const answer = (id, content) => ({ id, role: 'assistant', content, finishReason: 'completed' });
 const texts = f => [...f.doc.querySelectorAll('.side-chat-messages-container .message-item')].map(node => node.textContent);
 
+test('未确认的侧栏草稿原样重发沿用回执，清空再写同一句则重新提交', async t => {
+    const values = new Map();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+        getItem: k => values.get(k), setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k),
+    } });
+    t.after(() => previous ? Object.defineProperty(globalThis, 'localStorage', previous) : delete globalThis.localStorage);
+    const receipt = { key: 'side', fingerprint: 'a' };
+    const f = await fixture(t, { onCommand: () => ({ success: false, code: 'SUBMIT_UNCONFIRMED', receipt }) });
+    await f.frame({ reset: true });
+    await f.submit('原文');
+    await f.submit('原文');
+    assert.deepEqual(f.submitted()[1].receipt, receipt);
+    f.textarea.value = '';
+    f.textarea.dispatchEvent(new f.doc.defaultView.Event('input'));
+    await f.submit('原文');
+    assert.equal(f.submitted()[2].receipt, undefined);
+    assert.notEqual(f.submitted()[2].message.id, f.submitted()[0].message.id);
+    f.handle.setDraft('');
+    await f.submit('原文');
+    assert.equal(f.submitted()[3].receipt, undefined);
+});
+
 test('空闲时发送：先出气泡，提交给核心，自己不保存；回复由视图带来', async t => {
     const f = await fixture(t, { contextMode: 'parent-snapshot',
         capabilities: { refreshParentSnapshot: async () => ({ ok: true, snapshotId: 's1', messages: [{ role: 'user', content: '父话题' }] }) } });

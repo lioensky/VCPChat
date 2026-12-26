@@ -192,6 +192,13 @@ export async function mountSideChatSurface(container, {
     });
     const { updateStatus, updateEmptyState, updateComposerState } = composerStateOwner;
 
+    // 送出时清空控件只是临时交接，原样重发仍要带回执。
+    let takingAttachments = false;
+    function forgetEmptyDraft() {
+        if (coreSession && !takingAttachments && !textarea.value.trim() && !references.length && !attachmentsOwner.count) {
+            unconfirmedSubmits().forget(coreSession.topic());
+        }
+    }
     const attachmentsOwner = createSideChatAttachments({
         chatCapabilities,
         descriptor,
@@ -201,7 +208,7 @@ export async function mountSideChatSurface(container, {
         textarea,
         dropTarget: root,
         getWindow: () => doc.defaultView,
-        onChange: () => updateComposerState()
+        onChange: () => { forgetEmptyDraft(); updateComposerState(); }
     });
 
     const scrollingOwner = createSideChatScrolling({
@@ -622,6 +629,7 @@ export async function mountSideChatSurface(container, {
     textarea.addEventListener('compositionend', () => { isComposing = false; });
 
     textarea.addEventListener('input', () => {
+        forgetEmptyDraft();
         textarea.style.height = 'auto';
         textarea.style.height = `${Math.min(textarea.scrollHeight, 120)}px`;
         updateComposerState();
@@ -727,7 +735,10 @@ export async function mountSideChatSurface(container, {
         const submittedText = rawText;
         const submittedReferenceIds = new Set(references.map(r => r.id));
         const submittedReferences = [...references];
-        const pickedAttachments = attachmentsOwner.take();
+        takingAttachments = true;
+        let pickedAttachments;
+        try { pickedAttachments = attachmentsOwner.take(); }
+        finally { takingAttachments = false; }
         const submittedAttachments = [...pickedAttachments, ...braceAttachments];
 
         // Compose payload with references if present
@@ -1099,6 +1110,7 @@ export async function mountSideChatSurface(container, {
             const index = references.findIndex(r => r.id === refId);
             if (index !== -1) {
                 references.splice(index, 1);
+                forgetEmptyDraft();
                 renderReferences();
                 updateComposerState();
                 scheduleInputSave();
@@ -1119,6 +1131,7 @@ export async function mountSideChatSurface(container, {
         setDraft(text) {
             if (isDisposed) return;
             textarea.value = String(text || '');
+            forgetEmptyDraft();
             updateComposerState();
             scheduleInputSave();
         },

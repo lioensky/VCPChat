@@ -99,6 +99,27 @@ async function mount(t, { selectedItem = agent, results = {} } = {}) {
 const reply = extra => ({ id: 'reply-1', topic, phase: 'streaming', ...extra });
 const queueFrame = (queue, returned = [], paused = null) => ({ queues: [{ topic, queue, returned, paused }] });
 
+test('独立聊天清空草稿后再写同一句不沿用未确认回执', async t => {
+    const storage = new JSDOM('', { url: 'https://test.invalid' });
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage.window.localStorage });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+        else delete globalThis.localStorage;
+        storage.window.close();
+    });
+    const receipt = { key: 'standalone', fingerprint: 'a' };
+    const app = await mount(t, { results: { submit: { success: false, code: 'SUBMIT_UNCONFIRMED', receipt } } });
+    await app.send('原文');
+    await app.send('原文');
+    assert.deepEqual(app.commands()[1][2].receipt, receipt);
+    app.input.value = '';
+    app.input.dispatchEvent(new window.Event('input'));
+    await app.send('原文');
+    assert.equal(app.commands()[2][2].receipt, undefined);
+    assert.notEqual(app.commands()[2][2].message.id, app.commands()[0][2].message.id);
+});
+
 test('提交给聊天核心，画面来自自己订阅的视图', async t => {
     const app = await mount(t);
     await until(() => app.connection(), '订阅');

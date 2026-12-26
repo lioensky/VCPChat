@@ -203,6 +203,10 @@ export function mountInteractiveChat(container, context = {}) {
         awaiting = false;
         status.textContent = '已取消';
     };
+    const onInput = () => {
+        if (agentScope && !input.value.trim()) unconfirmedSubmits().forget(toTopic(agentScope));
+    };
+    input.addEventListener('input', onInput);
     form.addEventListener('submit', onSubmit);
     cancelButton.addEventListener('click', onCancel);
     // 先订阅，视图的第一帧到达时再读历史。
@@ -211,6 +215,7 @@ export function mountInteractiveChat(container, context = {}) {
     return async () => {
         disposed = true;
         submitInteractiveContent = null;
+        input.removeEventListener('input', onInput);
         form.removeEventListener('submit', onSubmit);
         cancelButton.removeEventListener('click', onCancel);
         client?.dispose();
