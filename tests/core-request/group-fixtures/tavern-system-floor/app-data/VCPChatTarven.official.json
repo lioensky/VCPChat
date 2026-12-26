@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "o_sys",
+      "name": "o_sys",
+      "type": "system_suffix",
+      "content": "官方预置：保持礼貌。",
+      "enabled": false,
+      "scope": "global",
+      "wrap": true,
+      "builtinKey": "o_sys"
+    }
+  ]
+}

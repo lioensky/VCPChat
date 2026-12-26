@@ -1,0 +1,34 @@
+{
+  "description": "最后一条用户发言里的 Canvas 占位符换成 Canvas 内容；内容里的 $&、$$、$'、$` 按替换串的规则生效。",
+  "covers": [
+    "canvas placeholder",
+    "replacement patterns"
+  ],
+  "request": {
+    "topic": {
+      "ownerType": "group",
+      "ownerId": "group_reading",
+      "topicId": "group_topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "kind": "reply",
+    "speaker": "agent_lin",
+    "answers": "msg_u2",
+    "prompt": null,
+    "invited": false
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "agentsRoot": "H:\\VCPChat\\AppData\\Agents",
+    "now": 1790003723456,
+    "historyStat": {
+      "mtimeMs": 1790000700000,
+      "size": 553
+    },
+    "canvas": {
+      "content": "const price = \"$$5\"; // $& 与 $' 与 $` 与 $1",
+      "path": "D:\\Canvas\\demo.js",
+      "errors": ""
+    }
+  }
+}

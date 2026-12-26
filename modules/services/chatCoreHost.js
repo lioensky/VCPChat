@@ -86,7 +86,7 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         // 单聊话题（主聊天、辅助对话、语音、划词）的请求体由核心自己组装，到这里的只有“先压缩上下文”。
         // 主窗口刷新期间到的留在 waiting 里，页面起来后经 chat-core:waiting 取走。
         for (const request of frame.prepare || []) {
-            // 群话题的请求在主进程组装与裁决（chatCoreGroup 订阅同一帧），不转给窗口。
+            // 群话题到这里的只有 JEV 裁决，由主进程答复（chatCoreGroup 订阅同一帧），不转给窗口。
             if (request.topic?.ownerType === 'group') continue;
             // 压缩只有主窗口能做：没有窗口就当场答复，免得核心一直等到超时。
             if (request.kind === 'compact' && !liveContents()) {
@@ -167,9 +167,6 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         discard: topic => command('discard', { topic }),
         /** 推给核心的运行态；来源变了调 refresh()。没有配置来源时为 null。 */
         runtime,
-        // 群聊的请求仍在主进程组装：它的调用记录由组装方登记（单聊的从事件流里的 sent 开始）。
-        track: effects.track,
-        abandon: effects.abandon,
         /** 话题正在回复，或还有排队、待退回的消息。scope 是主进程通用的 { itemId, topicId }。 */
         isBusy(scope) {
             const key = keyOf({ ownerId: scope?.itemId, topicId: scope?.topicId });

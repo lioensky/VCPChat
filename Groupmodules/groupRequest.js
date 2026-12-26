@@ -1,6 +1,8 @@
 'use strict';
-// 群成员一次发言的请求：系统提示、历史投影、邀请指令、模型参数与地址。
-// 取代 groupchat.js 里“发言”与“邀请”两份几乎相同的组装；只读配置与历史，不发请求、不保存、不通知窗口。
+// 群成员一次发言的请求：系统提示、历史投影、邀请指令、模型参数与地址。只读配置与历史，不发请求、不保存、不通知窗口。
+// 群聊的回复已由聊天核心自己组装（rust_chat_data_service/src/core/context/group.rs，规则与这里逐字节相同）；
+// 这份 JS 只剩游戏对局的决策请求在用（modules/ipc/gameHandlers.js），并作为核心验收夹具的录制基准
+// （tests/core-request/record-group-fixtures.cjs）。改这里的规则时两边要一起改、重录夹具。
 
 const fs = require('fs-extra');
 const path = require('path');
@@ -16,16 +18,6 @@ const WORKSPACE_PLACEHOLDER_HINT = '{{VCPChatWorkSpace';
 const DEFAULT_INVITE_PROMPT = '[系统邀请指令:] 现在轮到你 {{VCPChatAgentName}} 发言了。';
 // 核心给失败且没有正文的回复写的终稿（reply/mod.rs 的 write_content）。
 const FAILED_REPLY_PREFIX = '[系统错误] ';
-
-let configured = {};
-
-/**
- * 主进程启动时给出依赖。loadAgent(agentId) 返回成员配置；settingsFile 是全局设置文件；
- * groupChat 缺省为 groupchat.js（只用它的 getAgentGroupConfig）。
- */
-function configureGroupRequest({ loadAgent, settingsFile, groupChat } = {}) {
-    configured = { loadAgent, settingsFile, groupChat };
-}
 
 async function readGlobalSettings(settingsFile) {
     const settings = await fs.pathExists(settingsFile) ? await fs.readJson(settingsFile) : {};
@@ -242,15 +234,16 @@ function stripThoughtChains(messages) {
  * @param {string} request.replyId 回复标识，写进请求体的 messageId 与 requestId
  * @param {string} [request.answers] 触发本轮的消息标识；邀请、开场、重做、游戏没有
  * @param {string} [request.invitePrompt] 本次的邀请指令；游戏群必须给出，其他群缺省用群配置
- * @param {object} [overrides] 只换这一次的依赖（游戏按座位改写成员配置）
+ * @param {object} deps loadAgent(agentId) 返回成员配置（游戏按座位改写）；groupChat 缺省为 groupchat.js
+ *   （只用它的 getAgentGroupConfig）；settingsFile 缺省按数据目录推出
  * @returns {Promise<{transport: {url: string, interruptUrl: string, apiKey: string}, body: object, name: string, author: object}>}
  */
-async function buildGroupSpeakerRequest({ groupId, topicId, agentId, replyId, answers, invitePrompt } = {}, overrides = {}) {
+async function buildGroupSpeakerRequest({ groupId, topicId, agentId, replyId, answers, invitePrompt } = {}, deps = {}) {
     for (const [label, value] of Object.entries({ groupId, topicId, agentId, replyId })) {
         if (typeof value !== 'string' || !value.trim()) throw new TypeError(`群聊请求缺少 ${label}`);
     }
-    const { loadAgent, settingsFile, groupChat = require('./groupchat') } = { ...configured, ...overrides };
-    if (typeof loadAgent !== 'function') throw new Error('群聊请求组装尚未初始化：缺少成员配置的读取方法');
+    const { loadAgent, settingsFile, groupChat = require('./groupchat') } = deps;
+    if (typeof loadAgent !== 'function') throw new Error('群聊请求组装缺少成员配置的读取方法');
 
     const groupConfig = await groupChat.getAgentGroupConfig(groupId);
     if (!groupConfig || groupConfig.error) throw new Error(`未找到群组配置: ${groupId}`);
@@ -406,4 +399,4 @@ async function buildGroupSpeakerRequest({ groupId, topicId, agentId, replyId, an
     };
 }
 
-module.exports = { buildGroupSpeakerRequest, configureGroupRequest };
+module.exports = { buildGroupSpeakerRequest };

@@ -1,0 +1,15 @@
+{
+  "transport": {
+    "url": "https://vcp.example.invalid:8443/v1/chatvcp/completions",
+    "interruptUrl": "https://vcp.example.invalid:8443/v1/interrupt",
+    "apiKey": ""
+  },
+  "name": "林",
+  "author": {
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "model": "demo-model-1",
+    "modelSource": "agent"
+  }
+}

@@ -67,6 +67,7 @@ test('运行态整份推送：没变不重发，变了重发，重连后再发�
         logger: quiet,
         sources: {
             userDataRoot: 'H:\\VCPChat\\AppData\\UserData',
+            agentsRoot: 'H:\\VCPChat\\AppData\\Agents',
             song: () => song,
             systemAppend: () => append,
             projectHome: async topicId => homes[topicId] ?? null,
@@ -75,7 +76,8 @@ test('运行态整份推送：没变不重发，变了重发，重连后再发�
     await runtime.refresh();
     assert.equal(core.runtime.length, 1);
     assert.deepEqual({ ...core.runtime[0], utcOffsets: null }, {
-        userDataRoot: 'H:\\VCPChat\\AppData\\UserData', music: { song: null }, systemAppend: {}, projectHome: {}, utcOffsets: null,
+        userDataRoot: 'H:\\VCPChat\\AppData\\UserData', agentsRoot: 'H:\\VCPChat\\AppData\\Agents',
+        music: { song: null }, systemAppend: {}, projectHome: {}, utcOffsets: null,
     });
     await runtime.refresh();
     assert.equal(core.runtime.length, 1, '没变就不发');
@@ -344,6 +346,26 @@ test('materials 请求：答复与 needs 一一对应并带回 ask；正在算�
     materials.accept({ turns: [{ id: 'x' }] });
     await settle();
     assert.equal(core.materials.length, 2);
+});
+
+test('工作区占位符按话题的归属取会话：群话题按群，单聊按助手', async () => {
+    const core = fakeCore();
+    const owners = [];
+    const sources = {
+        ...mainSources(),
+        conversation: async owner => { owners.push(owner); return { workspaces: [] }; },
+        workspace: async text => `${text}!`,
+    };
+    const materials = createChatCoreMaterials({ client: core.client, sources, logger: quiet });
+    const needs = [{ kind: 'workspace', text: '{{VCPChatWorkSpace}}' }];
+    materials.accept({ materials: [
+        { topic: { ownerType: 'group', ownerId: 'group_reading', topicId: 't1' }, id: 'reply_g', ask: 'ask_g', needs },
+        { topic: { ownerType: 'agent', ownerId: 'agent_lin', topicId: 't2' }, id: 'reply_a', ask: 'ask_a', needs },
+    ] });
+    await settle();
+    assert.deepEqual(owners.sort((a, b) => a.type.localeCompare(b.type)), [{ type: 'agent', id: 'agent_lin' }, { type: 'group', id: 'group_reading' }]);
+    assert.equal(core.materials.length, 2);
+    assert.ok(core.materials.every(answer => answer.materials[0].expanded === '{{VCPChatWorkSpace}}!'));
 });
 
 test('同一条回复的第二次问在第一次的答复还没返回时就到了：照样答复', async () => {

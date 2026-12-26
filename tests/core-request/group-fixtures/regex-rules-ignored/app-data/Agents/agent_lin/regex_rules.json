@@ -1,0 +1,12 @@
+[
+  {
+    "id": "r1",
+    "findPattern": "/《(.+?)》/g",
+    "replaceWith": "（不该出现）",
+    "applyToContext": true,
+    "applyToRoles": [
+      "user",
+      "assistant"
+    ]
+  }
+]

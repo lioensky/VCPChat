@@ -1,8 +1,8 @@
 'use strict';
 // 发给 VCP 的请求体的最后一段加工：消息规范化、音乐信息、思维链与隐藏工具结果清理、
 // 上下文净化、vcpchatExtensions、话题首页、原生函数调用。
-// 只有一次性请求（services/vcpComplete.js）用它；聊天回复的请求体由聊天核心（Rust）组装，
-// 群聊成员的请求体在 Groupmodules/groupRequest.js。话题首页的读取与订阅另供主进程推给核心。
+// 只有一次性请求（services/vcpComplete.js）用它；单聊与群聊回复的请求体都由聊天核心（Rust）组装，
+// 游戏对局的决策请求在 Groupmodules/groupRequest.js。话题首页的读取与订阅另供主进程推给核心。
 const path = require('path');
 const crypto = require('crypto');
 const contextSanitizer = require('../contextSanitizer');

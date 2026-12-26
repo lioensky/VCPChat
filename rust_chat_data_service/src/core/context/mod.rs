@@ -8,6 +8,7 @@
 mod body;
 mod content;
 pub mod estimate;
+pub mod group;
 pub mod inputs;
 mod jsx;
 mod regex_rules;

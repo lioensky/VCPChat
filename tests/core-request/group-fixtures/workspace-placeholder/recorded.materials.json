@@ -1,0 +1,9 @@
+{
+  "workspace": [
+    {
+      "text": "你是林。\n{{VCPChatWorkSpace}}\n\n[群聊设定]:\n资料在 {{VCPChatWorkSpace:Archive}}。\n\n规则里的：{{VCPChatWorkSpace:Books}}",
+      "expanded": "你是林。\n[VCPChat 工作区: Books]\n根目录: D:\\Books\n已索引文件数: 2\n以下为相对根目录的路径，已应用 .gitignore 与默认忽略规则（.git、node_modules、虚拟环境等）。\n因字符预算限制，目录只展开到第 2 层（设置为 3 层）。\n需要文件内容时，请按\"根目录 + 相对路径\"读取真实文件。\n\n书单.md\n目录/\n  A 区.txt\n[/VCPChat 工作区: Books]\n\n[群聊设定]:\n资料在 [VCPChat 工作区: Archive]\n根目录: D:\\Archive\n已索引文件数: 1（已达索引上限，部分文件未收录）\n以下为相对根目录的路径，已应用 .gitignore 与默认忽略规则（.git、node_modules、虚拟环境等）。\n另有 2 个顶层条目因字符预算被省略。\n需要文件内容时，请按\"根目录 + 相对路径\"读取真实文件。\n\n旧档.txt\n[/VCPChat 工作区: Archive]。\n\n规则里的：[VCPChat 工作区: Books]\n根目录: D:\\Books\n已索引文件数: 2\n以下为相对根目录的路径，已应用 .gitignore 与默认忽略规则（.git、node_modules、虚拟环境等）。\n因字符预算限制，目录只展开到第 2 层（设置为 3 层）。\n需要文件内容时，请按\"根目录 + 相对路径\"读取真实文件。\n\n书单.md\n目录/\n  A 区.txt\n[/VCPChat 工作区: Books]"
+    }
+  ],
+  "sanitized": []
+}

@@ -1,0 +1,30 @@
+{
+  "id": "group_reading",
+  "name": "读书会",
+  "avatar": null,
+  "members": [
+    "agent_lin",
+    "agent_qiao"
+  ],
+  "mode": "sequential",
+  "memberTags": {},
+  "groupPrompt": "",
+  "invitePrompt": "",
+  "useUnifiedModel": false,
+  "unifiedModel": "",
+  "createdAt": 1790000000000,
+  "topics": [
+    {
+      "id": "group_topic_1790000000000",
+      "name": "主要群聊",
+      "createdAt": 1790000000000
+    }
+  ],
+  "conversationOverrides": {
+    "rules": {
+      "user:u_sys": false,
+      "user:u_user_off": true,
+      "official:o_sys": false
+    }
+  }
+}

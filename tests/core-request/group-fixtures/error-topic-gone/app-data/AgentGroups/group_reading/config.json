@@ -1,0 +1,23 @@
+{
+  "id": "group_reading",
+  "name": "读书会",
+  "avatar": null,
+  "members": [
+    "agent_lin",
+    "agent_qiao"
+  ],
+  "mode": "sequential",
+  "memberTags": {},
+  "groupPrompt": "",
+  "invitePrompt": "",
+  "useUnifiedModel": false,
+  "unifiedModel": "",
+  "createdAt": 1790000000000,
+  "topics": [
+    {
+      "id": "another_topic",
+      "name": "别的",
+      "createdAt": 1
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "userName": "",
+  "vcpServerUrl": "https://vcp.example.invalid:8443/v1/chat/completions",
+  "enableVcpToolInjection": true
+}
