@@ -186,6 +186,11 @@ test('平时的改动随后也落盘：发出去的草稿不会在强行结束�
         store.applyPatch({ 'agent:nova:topic_3': { text: '刚写的', attachments: [] } });
         assert.equal(store.takePersisted().drafts['agent:nova:topic_3'].text, '刚写的');
 
+        // 退出流程被取消（确认框里选了不退出）之后，落盘照常进行
+        store.persistOnExitSync();
+        await store.save({ 'agent:nova:topic_4': { text: '退出取消之后', attachments: [] } });
+        assert.equal(readDrafts(store.filePath)['agent:nova:topic_4'].text, '退出取消之后');
+
         const blocked = createComposerDraftStore({ appDataRoot: path.join(dir, 'file-not-dir') });
         fs.writeFileSync(path.join(dir, 'file-not-dir'), 'x');
         await assert.rejects(blocked.save({ 'agent:nova:topic_1': { text: '写不进去', attachments: [] } }));

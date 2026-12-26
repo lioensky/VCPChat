@@ -144,7 +144,7 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
     let fileRead = false; // 文件只在本次运行第一次取草稿时读；之后以内存为准
     let writing = Promise.resolve();
     let writeTimer = null;
-    let closed = false;
+    let syncWrites = 0; // 退出时同步写入的次数：正在进行的异步写入据此让位，不拿旧内容盖掉它
     const liveTmpPath = `${filePath}.${process.pid}.tmp`;
 
     /** 把当前草稿写到磁盘，返回的 Promise 在写完（或删掉空文件）后才完成；失败时拒绝。 */
@@ -154,7 +154,7 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
             writeTimer = null;
         }
         const run = async () => {
-            if (closed) return;
+            const startedAt = syncWrites;
             const clean = sanitizeDraftMap(inMemoryDrafts, { validateFiles: false });
             if (Object.keys(clean).length === 0) {
                 await fs.promises.rm(filePath, { force: true });
@@ -162,7 +162,7 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
             }
             await fs.promises.mkdir(resolvedRoot, { recursive: true });
             await fs.promises.writeFile(liveTmpPath, JSON.stringify({ version: 1, savedAt: Date.now(), drafts: clean }, null, 2), 'utf8');
-            if (closed) { // 退出时的同步写入已经落下更新的一份
+            if (startedAt !== syncWrites) { // 这期间退出流程已经同步写下更新的一份
                 await fs.promises.rm(liveTmpPath, { force: true });
                 return;
             }
@@ -173,7 +173,7 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
     }
 
     function schedulePersist() {
-        if (closed || writeTimer !== null) return;
+        if (writeTimer !== null) return;
         writeTimer = setTimeout(() => {
             writeTimer = null;
             persist().catch(error => console.warn('[ComposerDraftStore] Failed to persist drafts:', error.message));
@@ -251,7 +251,7 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
     }
 
     function persistOnExitSync() {
-        closed = true;
+        syncWrites += 1;
         if (writeTimer !== null) {
             clearTimeout(writeTimer);
             writeTimer = null;
