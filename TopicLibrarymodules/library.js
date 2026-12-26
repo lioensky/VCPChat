@@ -128,6 +128,10 @@ function card(item) {
         if (/^#[\da-f]{6}$/i.test(category.color)) dot.style.backgroundColor = category.color;
         badge.append(dot, node('span', category.name));
         meta.append(badge);
+    } else if (item.categoryId == null && item.jevUnmatched) {
+        const badge = node('small', 'JEV 判无匹配', 'category-badge category-badge-unmatched');
+        badge.title = 'JEV 已审阅摘要并判为不属于当前已有分类';
+        meta.append(badge);
     }
 
     header.append(meta);
@@ -603,7 +607,9 @@ function showClassification(next) {
     if (version && version !== jevCardVersion && sameOwner(next.scope, scope())) void load(true);
     jevCardVersion = version;
     const states = { running: '运行中', paused: '待恢复', finished: '完成', canceled: '已取消' };
-    $('jev-status').textContent = jevError || (next ? `JEV ${next.draining ? '正在停止' : states[next.state] ?? next.state}：已分类 ${next.counts.done}，待处理 ${next.counts.pending}，跳过 ${next.counts.skipped}，失败 ${next.counts.failed}${next.failures[0] ? `（${next.failures[0].error}）` : ''}` : '');
+    const classified = next?.counts?.classified ?? next?.counts?.done ?? 0;
+    const unmatched = next?.counts?.unmatched ?? 0;
+    $('jev-status').textContent = jevError || (next ? `JEV ${next.draining ? '正在停止' : states[next.state] ?? next.state}：归入分类 ${classified}，判为无匹配 ${unmatched}，待处理 ${next.counts.pending}，跳过 ${next.counts.skipped}，失败 ${next.counts.failed}${next.failures[0] ? `（${next.failures[0].error}）` : ''}` : '');
     refreshSelection();
 }
 async function runClassification(action) {
@@ -623,7 +629,8 @@ $('jev-preview').addEventListener('click', () => void runClassification(async ()
     const data = await window.topicLibrary.classificationPreview(request);
     if (!sameOwner(owner, scope())) return;
     const { ready, needsOutline, empty, classified, missing } = data.counts;
-    $('jev-counts').textContent = `就绪 ${ready}；待补 ${needsOutline}；空摘要 ${empty}；已分类跳过 ${classified}；无历史 ${missing}`;
+    const unmatchedHint = data.previouslyUnmatched ? `（其中 ${data.previouslyUnmatched} 项曾判无匹配）` : '';
+    $('jev-counts').textContent = `就绪 ${ready}；待补 ${needsOutline}${unmatchedHint}；空摘要 ${empty}；已分类跳过 ${classified}；无历史 ${missing}`;
     $('jev-options').textContent = `候选：${data.options.join('、')}、不属于以上分类`;
     $('jev-samples').replaceChildren(...data.samples.map(sample => {
         const detail = node('details');

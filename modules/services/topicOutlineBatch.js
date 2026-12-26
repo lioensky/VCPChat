@@ -6,7 +6,7 @@ const { conversationKey } = require('./historyMutationQueue');
 const { inspect, readOutline } = require('./topicOutline');
 
 function createTopicOutlineBatch({ statePath, historyQueue, validateTopic, logger = console,
-    prepare, execute, checkpointEvery = 16, workersFor = () => 1, onActivityChange }) {
+    prepare, execute, checkpointEvery = 16, workersFor = () => 1, onActivityChange, onLoad, extraCounts }) {
     let job;
     let serial = Promise.resolve();
     let active = false;
@@ -32,6 +32,7 @@ function createTopicOutlineBatch({ statePath, historyQueue, validateTopic, logge
             if (doc?.version !== 1 || !doc.job || !Array.isArray(doc.job.items)) throw new Error('摘要任务记录格式无效');
             job = doc.job;
             if (job.state === 'running') job.state = 'paused';
+            await onLoad?.(job);
         } catch (error) { if (error.code !== 'ENOENT') throw error; }
         loaded = true;
     }
@@ -43,6 +44,7 @@ function createTopicOutlineBatch({ statePath, historyQueue, validateTopic, logge
             counts[item.state]++;
             if (item.state === 'failed' && failures.length < 30) failures.push({ topicId: item.topicId, error: item.error });
         }
+        if (extraCounts) Object.assign(counts, extraCounts(job.items));
         return { id: job.id, state: job.state, scope: job.scope, total: job.items.length,
             counts, failures, concurrency: job.concurrency, error: job.error ?? null,
             draining: active && job.state === 'canceled' };

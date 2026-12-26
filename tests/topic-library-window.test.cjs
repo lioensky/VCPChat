@@ -73,3 +73,59 @@ test('window shows real speaker avatar, follows sidebar, and submits frozen cros
     assert.match($('selection-count').textContent, /已选 0/);
     assert.equal(calls.at(-1).sortMode, 'created');
 });
+
+test('window distinguishes classified vs unmatched JEV counts, preview hints, and unmatched card badges', async t => {
+    const dom = new JSDOM(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), { runScripts: 'outside-only' });
+    t.after(() => dom.window.close());
+    const { window } = dom;
+    const $ = id => window.document.getElementById(id);
+    window.HTMLDialogElement.prototype.showModal ??= function showModal() { this.open = true; };
+    window.HTMLDialogElement.prototype.close ??= function close() { this.open = false; };
+    window.topicLibrary = {
+        owners: async () => ({ owners: [{ itemType: 'agent', itemId: 'a1', name: '星阑' }],
+            initialScope: { itemType: 'agent', itemId: 'a1' }, sortPreferences: null, userAvatar: null }),
+        onSortChanged() {},
+        onOwnerChanged() {},
+        categories: async () => [{ id: 'c1', name: '华空城工程', color: '#4f86f7' }],
+        classificationStatus: async () => ({
+            id: 'job-1',
+            state: 'finished',
+            scope: { itemType: 'agent', itemId: 'a1' },
+            counts: { pending: 0, done: 5, classified: 3, unmatched: 2, skipped: 1, failed: 0 },
+            failures: [],
+        }),
+        classificationPreview: async () => ({
+            options: ['华空城工程'],
+            counts: { ready: 2, needsOutline: 0, empty: 1, classified: 0, missing: 0 },
+            previouslyUnmatched: 2,
+            samples: ['### 用户\n> 示例'],
+            token: 'tok-1',
+        }),
+        query: async () => ({
+            page: 1,
+            total: 3,
+            items: [
+                { id: 't1', title: '已分话题', status: 'ready', categoryId: 'c1', jevUnmatched: false, rows: [] },
+                { id: 't2', title: '跨界话题', status: 'ready', categoryId: null, jevUnmatched: true, rows: [] },
+                { id: 't3', title: '新建话题', status: 'empty', categoryId: null, jevUnmatched: false, rows: [] },
+            ],
+        }),
+        preview: async () => ({ status: 'ready', rows: [] }),
+        select: async () => ['t2', 't3'],
+        batchStatus: async () => null,
+    };
+    window.eval(fs.readFileSync(path.join(root, 'library.js'), 'utf8'));
+    await tick();
+    await tick();
+    assert.match($('jev-status').textContent, /归入分类 3，判为无匹配 2，待处理 0，跳过 1，失败 0/);
+    const cards = [...$('cards').querySelectorAll('.card')];
+    assert.equal(cards[0].querySelector('.category-badge')?.textContent, '华空城工程');
+    assert.equal(cards[0].querySelector('.category-badge-unmatched'), null);
+    assert.equal(cards[1].querySelector('.category-badge-unmatched')?.textContent, 'JEV 判无匹配');
+    assert.equal(cards[2].querySelector('.category-badge'), null);
+
+    $('select-page').click();
+    $('jev-preview').click();
+    await tick();
+    assert.match($('jev-counts').textContent, /就绪 2；待补 0（其中 2 项曾判无匹配）；空摘要 1/);
+});

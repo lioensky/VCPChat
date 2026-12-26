@@ -172,7 +172,9 @@ function createTopicLibraryQuery({ agentDir, groupDir, historyQueue, inspect = o
         const decorate = topics => mapBounded(topics, async row => ({
             id: row.id, title: row.name ?? '', createdAt: row.createdAt ?? null,
             archivedAt: location === 'archive' ? row.archivedAt ?? null : null,
-            categoryId: row.categoryId ?? null, ...await inspectTopic(topicScope(row), config, location),
+            categoryId: row.categoryId ?? null,
+            jevUnmatched: row.categoryId == null && typeof row.categoryJobId === 'string' && row.categoryJobId.length > 0,
+            ...await inspectTopic(topicScope(row), config, location),
         }));
         if (status == null) {
             if (idsOnly) return sorted.map(row => row.id);

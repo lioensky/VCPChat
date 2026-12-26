@@ -28,3 +28,29 @@ test('create cannot edit a supplied category id, edit preserves it, and merge re
     const edited = apply(config, { action: 'edit', categoryId: 'a', name: '改', color: '#334455' });
     assert.equal(edited.topicCategories[0].id, 'a');
 });
+
+test('manual assign, clear, merge and remove strip stale JEV categoryJobId to prevent false unmatched badges', () => {
+    const config = {
+        topics: [
+            { id: 't1', categoryId: 'a', categoryJobId: 'job-1', categoryRevision: 'r1' },
+            { id: 't2', categoryId: null, categoryJobId: 'job-1', categoryRevision: 'r2' },
+            { id: 't3', categoryId: 'b', categoryJobId: 'job-1', categoryRevision: 'r3' },
+        ],
+        topicCategories: [
+            { id: 'a', name: '甲', color: '#111111' },
+            { id: 'b', name: '乙', color: '#222222' },
+        ],
+    };
+    const cleared = apply(config, { action: 'assign', categoryId: null, topicIds: ['t1', 't2'] }, { idFactory: () => 'rev-clear' });
+    assert.equal('categoryJobId' in cleared.topics[0], false);
+    assert.equal('categoryJobId' in cleared.topics[1], false);
+    assert.equal(cleared.topics[2].categoryJobId, 'job-1');
+
+    const merged = apply(config, { action: 'merge', categoryId: 'a', targetCategoryId: 'b' }, { idFactory: () => 'rev-merge' });
+    assert.equal(merged.topics[0].categoryId, 'b');
+    assert.equal('categoryJobId' in merged.topics[0], false);
+
+    const removed = apply(config, { action: 'remove', categoryId: 'b' }, { idFactory: () => 'rev-rm' });
+    assert.equal(removed.topics[2].categoryId, null);
+    assert.equal('categoryJobId' in removed.topics[2], false);
+});
