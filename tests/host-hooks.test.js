@@ -9,8 +9,6 @@ const quiet = () => {
 
 test('with nothing registered every call is a no-op', async () => {
     const { hooks } = quiet();
-    const messages = [{ role: 'user', content: 'hi' }];
-    assert.equal(hooks.pipe('chat:request-messages', messages, {}), messages);
     assert.equal(hooks.every('tts:speak', {}, {}), true);
     assert.deepEqual(hooks.collect('tray:menu-items'), []);
     assert.equal(hooks.emit('chat:request-start', 'm1', {}), undefined);
@@ -22,15 +20,7 @@ test('unknown hook names and the wrong call style throw', () => {
     assert.throws(() => hooks.on('chat:typo', () => {}), /Unknown host hook/);
     assert.throws(() => hooks.emit('tts:speak'), /called with every/);
     assert.throws(() => hooks.on('tools:result', 'nope'), /needs a function/);
-    for (const kind of Object.values(HOOKS)) assert.ok(['emit', 'emitAsync', 'pipe', 'every', 'collect'].includes(kind));
-});
-
-test('pipe chains handlers; undefined keeps the value', () => {
-    const { hooks } = quiet();
-    hooks.on('chat:request-messages', (messages, context) => [...messages, context.agentId]);
-    hooks.on('chat:request-messages', () => undefined);
-    hooks.on('chat:request-messages', (messages) => [...messages, 'last']);
-    assert.deepEqual(hooks.pipe('chat:request-messages', ['first'], { agentId: 'Nova' }), ['first', 'Nova', 'last']);
+    for (const kind of Object.values(HOOKS)) assert.ok(['emit', 'emitAsync', 'every', 'collect'].includes(kind));
 });
 
 test('every is false when any handler says false; collect concatenates arrays', () => {
@@ -56,8 +46,6 @@ test('a failing handler is logged and skipped, the others still run', async () =
     hooks.emit('chat:stream-payload', { type: 'end' });
     assert.deepEqual(seen, ['end']);
 
-    hooks.on('chat:request-messages', () => { throw new Error('bad pipe'); });
-    assert.deepEqual(hooks.pipe('chat:request-messages', ['kept'], {}), ['kept']);
     hooks.on('tts:speak', () => { throw new Error('bad gate'); });
     assert.equal(hooks.every('tts:speak', null, {}), true);
     hooks.on('tray:menu-items', () => { throw new Error('bad menu'); });
@@ -68,7 +56,7 @@ test('a failing handler is logged and skipped, the others still run', async () =
     hooks.on('agent:removed', async (agentId) => { await Promise.resolve(); order.push(agentId); });
     await hooks.emitAsync('agent:removed', 'Nova');
     assert.deepEqual(order, ['Nova']);
-    assert.equal(warnings.length, 5);
+    assert.equal(warnings.length, 4);
 });
 
 test('a handler that unregisters itself mid-call does not skip the next one', () => {

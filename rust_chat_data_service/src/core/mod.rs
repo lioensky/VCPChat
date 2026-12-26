@@ -107,7 +107,6 @@ pub fn command_routes() -> Router<ChatCore> {
         .route("/v1/chat/release", post(release))
         .route("/v1/chat/withdraw", post(withdraw))
         .route("/v1/chat/resume", post(resume))
-        .route("/v1/chat/preparing", post(preparing))
         .route("/v1/chat/confirm-returned", post(confirm_returned))
         .route("/v1/chat/waiting", post(waiting))
         .route("/v1/chat/host", post(host))
@@ -242,11 +241,6 @@ async fn withdraw(State(core): State<ChatCore>, Json(target): Json<OneEntry>) ->
 
 async fn resume(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
     core.topics.resume(&target.topic).await?;
-    Ok(OK)
-}
-
-async fn preparing(State(core): State<ChatCore>, Json(target): Json<OneEntry>) -> Answer {
-    core.topics.preparing(&target.topic, target.id).await?;
     Ok(OK)
 }
 

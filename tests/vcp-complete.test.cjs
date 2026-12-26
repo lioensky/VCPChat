@@ -34,10 +34,9 @@ test('complete posts one non-stream request and returns the reply text', async t
     silence(t);
     const { seen, url } = await upstream(t, (_call, res) => json(res, 200, answer('好的')));
     const hooked = [];
-    for (const name of ['chat:request-start', 'chat:stream-payload', 'chat:full-response']) {
+    for (const name of ['chat:request-start', 'chat:stream-payload']) {
         t.after(hostHooks.on(name, () => hooked.push(name)));
     }
-    t.after(hostHooks.on('chat:request-messages', messages => { hooked.push('chat:request-messages'); return messages; }));
     const service = createVcpComplete({ readSettings: async () => ({ vcpServerUrl: url, vcpApiKey: 'k-fixture' }) });
     const text = await service.complete({
         messages: [{ role: 'user', content: [{ type: 'text', text: '问' }], id: 'private' }],

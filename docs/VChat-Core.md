@@ -57,7 +57,6 @@
 | `POST /v1/chat/resume` | `topic`。继续暂停的排队 |
 | `POST /v1/chat/confirm-returned` | `topic`、`ids`。退回的消息已放回输入框 |
 | `POST /v1/chat/host` | 主进程的事件流：全部话题的视图，另加 `prepare`、`materials`，以及回复发出时的 `sent` |
-| `POST /v1/chat/preparing` | `topic`、`id`：这次组装要先压缩上下文，时限放宽（目前主进程没有调用方） |
 | `POST /v1/chat/prepared` | 答复 `prepare`：群话题给请求体与地址或裁决；单聊话题只答 `compacted: true`；或失败原因 |
 | `POST /v1/chat/runtime` | 主进程整份推送的运行态（数据目录、当前曲目、系统提示词的追加段落、话题首页、UTC 偏移表），只放在内存里 |
 | `POST /v1/chat/materials` | 答复 `materials`：与 `needs` 按下标对应的材料，或失败原因 |
@@ -71,7 +70,7 @@
   - `materials: [{ topic, id, ask, needs }]`：这次请求要用而只有主进程拿得到的材料（附件帧、实时引用、工作区占位符、Canvas、HTML 净化）。主进程答 `POST /v1/chat/materials`，带回 `ask`：同一条回复可能先后问几次，每次的 `ask` 不同，核心只收正在等的那一次的答复。
   - `prepare: [{ topic, id, kind: "compact", through, replaces }]`：上下文放不下（估算达到上限的 85%），或接续的任务此前因预算中止（`compress`），请主窗口先把历史压缩到 `through` 为止（`null` 为全部）。窗口经核心的写入口改完历史后答 `prepared { topic, id, compacted: true }`，核心重读文件再组装；压缩后仍放不下、这一轮自己就放不下、或没有可用的窗口，排队暂停并说明原因。一条回复只请求压缩一次。单聊话题的 `prepared` 不接受请求体。
 - 请求发出的那一刻，主进程事件流上该回复的 `turns` 项带一次 `sent: { name, body }`（署名与完整请求体；窗口的视图没有这一项）。请求体可能内嵌整份附件，而等工具可以等上半天，所以核心不一直留着它：交给主进程之后再留 30 秒，这期间重连的还能再拿到一次；之后重连、或回复已经结束的，不再给。`chat:request-start` 挂钩、模型使用次数、调用轨迹、心情都从它开始（`modules/services/chatCoreEffects.js`）。
-- 群话题的 `prepare` 仍由主进程组装请求体，内容：`{ topic, id, kind, speaker, answers, automatic, continuation, compress, prompt, options, replaces }`；60 秒内没有答复（`compress` 为真或收到 `preparing` 后是 25 分钟）或答复无效，排队暂停并说明原因。
+- 群话题的 `prepare` 仍由主进程组装请求体，内容：`{ topic, id, kind, speaker, answers, automatic, continuation, compress, prompt, options, replaces }`；60 秒内没有答复（`compress` 为真时是 25 分钟）或答复无效，排队暂停并说明原因。
 - 群话题 `prepared` 的 `request`：`transport`（地址与密钥，只在内存里）、`body`、`name`、`prefixEstimate`、`budget`、`author`。回复完成且上游报告了用量时，存入历史的消息带 `contextUsage: { inputTokens, outputTokens?, prefixEstimate? }`；停止或失败的回复不带。`budget: { base, limit }` 只用来决定何时在工具返回处中止并压缩，不进消息。单聊话题的这几项由核心自己算（`context/estimate.rs`）。
 - 后端支持在工具返回处让出时（响应头 `x-vcp-tool-loop-handoff: 1`），预约与撤销逐个发送，前一个有了答复才发下一个：后端按 `revision` 与 `handoffId` 判断新旧，撤销若抢在它对应的预约之前到会被拒绝，预约随后生效，后端就在下一个工具返回处空等。中止不排在它们后面，立刻发出。
 - 桌宠、心情、通知、自动命名、调用记录等附带功能订阅主进程事件流，不再挂在请求代码上。

@@ -29,11 +29,9 @@ function register(host) {
     handlers.initialize(options);
 
     const offs = [
-        hooks.on('chat:request-messages', (messages, context) => handlers.appendProtocolToMessages(messages, context?.agentId)),
         hooks.on('chat:system-append', handlers.systemAppend),
         hooks.on('chat:request-start', handlers.onRequestStart),
         hooks.on('chat:stream-payload', handlers.onStreamPayload),
-        hooks.on('chat:full-response', handlers.onFullResponse),
         hooks.on('tools:result', handlers.onDistributedToolResult),
         hooks.on('agent:removed', handlers.forgetAgent),
         hooks.on('tts:speak', voice.allowSpeech),

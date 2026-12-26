@@ -226,9 +226,7 @@ test('hidden tool results and hidden attachments are excluded while non-hidden b
     assert.equal(measureContextTokens([allHiddenUser], '').total, estimateTextTokens('(用户消息中的附件已从上下文隐藏)'));
 });
 
-test('scaled anchor branch preserves verified fixed overhead and accumulateFirstRoundUsage seals on round 2 (with Invalid-Case)', async () => {
-    const { createRequire } = await import('node:module');
-    const { accumulateFirstRoundUsage } = createRequire(import.meta.url)('../modules/modelTrajectory.js');
+test('scaled anchor branch preserves verified fixed overhead', () => {
     const sys = '系'.repeat(150); // 100 tokens
     const history = [
         { id: 'u1', role: 'user', content: 'x'.repeat(2100) }, // 700 est
@@ -239,13 +237,4 @@ test('scaled anchor branch preserves verified fixed overhead and accumulateFirst
     assert.equal(measured.total, 300 + 1);
     const shrunk = [{ id: 'u1', role: 'user', content: 'x'.repeat(1050) }, history[1]];
     assert.equal(measureContextTokens(shrunk, sys).total, 100 + 100 + 1);
-
-    let state = accumulateFirstRoundUsage(null, { input_tokens: 1200, cache_read_input_tokens: 300 });
-    state = accumulateFirstRoundUsage(state, { output_tokens: 45 });
-    assert.deepEqual(state.usage, { inputTokens: 1200, outputTokens: 45, totalTokens: 1245, cachedInputTokens: 300 });
-    assert.equal(state.sealed, false);
-    // Invalid-Case: second tool-loop round reports expanded input_tokens and must NOT overwrite or sum into firstUsage.
-    state = accumulateFirstRoundUsage(state, { input_tokens: 1850, output_tokens: 90 });
-    assert.equal(state.sealed, true);
-    assert.deepEqual(state.usage, { inputTokens: 1200, outputTokens: 45, totalTokens: 1245, cachedInputTokens: 300 });
 });

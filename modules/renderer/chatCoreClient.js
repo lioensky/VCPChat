@@ -136,7 +136,6 @@ export function createChatCoreClient({
                 fullResponse: message.content, assistantSegments: message.assistantSegments,
                 terminalMessage: message, error: turn.error, streamOperationId: id,
             });
-            history.settled(id);
         } else if (state.started) {
             // 请求没有发出：没有回复可显示，原因在排队那一行。
             stream.discardStreamingMessage(id);

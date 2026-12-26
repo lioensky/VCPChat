@@ -582,7 +582,6 @@ VCPChat/
 │   │   ├── hostedToolHistory.js
 │   │   ├── mainChatStateAuthority.js
 │   │   ├── memoryChatRepository.js
-│   │   ├── nativeToolCallStream.js
 │   │   ├── sideChatSessionService.js
 │   │   ├── singleChatRequestOrchestrator.js
 │   │   ├── sleepStreamIdle.js
@@ -891,7 +890,6 @@ VCPChat/
 │   │   ├── toolRequestMarkers.js
 │   │   ├── toolRequestScanner.js
 │   │   ├── toolResultRegions.js
-│   │   ├── toolReturnBoundary.js
 │   │   ├── topicAdmissionQueueView.js
 │   │   ├── topicSelectionReadiness.js
 │   │   ├── ttsSurfaceOwner.js

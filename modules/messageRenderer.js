@@ -422,43 +422,10 @@ function generateUniqueId() {
  * and then calls the Mermaid API to render them.
  * @param {HTMLElement} container The container element to search within.
  */
-async function waitForTerminalPersistence(messageDom, timeoutMs = 4000) {
-    if (!messageDom) return;
-    if (messageDom.dataset?.vcpTerminalPersisting === 'true' && !messageDom.dataset?.vcpPersistenceState) {
-        // Allow the terminal projection one brief turn to advance to setPersistenceState('saving').
-        await new Promise((resolve) => setTimeout(resolve, 30));
-    }
-    if (messageDom.dataset?.vcpPersistenceState !== 'saving') return;
-
-    await new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            messageDom.removeEventListener?.('vcp:persistence-settled', finish);
-            resolve();
-        };
-        const timer = setTimeout(finish, timeoutMs);
-        messageDom.addEventListener?.('vcp:persistence-settled', finish, { once: true });
-    });
-}
-
 async function persistRepairedMermaidInHistory({ messageId, originalCode, fixedCode, targetContext, messageDom, isAutoRepair = false, manual = false }) {
     if (!messageId || !originalCode || !fixedCode) return;
 
-    await waitForTerminalPersistence(messageDom);
     if (rendererDisposed) return;
-
-    if (messageDom?.dataset?.vcpPersistenceState === 'unsaved') {
-        if (manual) {
-            mainRendererReferences?.uiHelper?.showToastNotification?.(
-                '原消息尚未保存至历史记录，本次图表仅临时显示修复结果；请先重试保存原消息',
-                'warning'
-            );
-        }
-        return;
-    }
 
     if (messageDom?._vcpMessageModel && messageDom._vcpMessageModel.id === messageId) {
         const modelPatch = patchMessageMermaidContent(messageDom._vcpMessageModel, originalCode, fixedCode);
@@ -506,7 +473,7 @@ async function persistRepairedMermaidInHistory({ messageId, originalCode, fixedC
 
         try {
             const found = await tryMutateDisk();
-            // Auxiliary windows (without vcpPersistenceState) may settle persistTerminal right after DOM projection.
+            // Auxiliary windows may settle persistTerminal right after DOM projection.
             if (!found && isAutoRepair && !rendererDisposed) {
                 await new Promise((resolve) => setTimeout(resolve, 150));
                 if (!rendererDisposed) {

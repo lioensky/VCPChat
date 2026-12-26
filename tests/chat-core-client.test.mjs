@@ -79,7 +79,6 @@ function harness(t, { scope = scopeA, gates = {}, confirm = () => false, command
             confirm: (target, item) => { record('confirm', target, item); return confirm(item); },
             reconcile: entries => record('reconcile', entries),
             remove: id => record('remove', id),
-            settled: id => record('settled', id),
         },
         queue: { set: (target, entries) => record('queue', target, entries) },
         returned: { restore: (items, target) => record('restore', items, target), flush: () => record('flush') },
@@ -180,7 +179,8 @@ for (const [label, frames] of [
         const connection = await h.open();
         connection.send({ turns: [reply({ append: [{ part: 0, text: '全' }] })] });
         for (const frame of frames) connection.send(frame);
-        await until(() => h.of('settled').length === 1);
+        await until(() => h.of('terminal').length === 1);
+        await settle();
         const [id, reason, ctx, payload] = h.of('terminal')[0];
         assert.deepEqual([id, reason, ctx], ['reply-1', 'completed', context]);
         assert.equal(payload.fullResponse, '全文');

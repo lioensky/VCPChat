@@ -91,10 +91,6 @@ export function mountInteractiveChat(container, context = {}) {
             confirm: () => false,
             reconcile: () => {},
             remove: id => renderer.removeMessage(id, false),
-            settled(id) {
-                const item = [...root.querySelectorAll('.message-item')].find(node => node.dataset.messageId === id);
-                if (item) item.dataset.vcpPersistenceState = 'saved';
-            },
         },
         queue: {
             set(_scope, entries) {
