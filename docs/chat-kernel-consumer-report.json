@@ -1038,6 +1038,7 @@
     "modules/renderer/topicAdmissionQueueView.js",
     "modules/renderer/topicSelectionReadiness.js",
     "modules/renderer/ttsSurfaceOwner.js",
+    "modules/renderer/unconfirmedSubmits.js",
     "modules/renderer/vcpDocumentScanner.js",
     "modules/renderer/vcpParseContext.js",
     "modules/renderer/visibilityOptimizer.js",
@@ -1539,6 +1540,8 @@
     "tests/chat-composer-inset.test.mjs",
     "tests/chat-context-pipeline.test.mjs",
     "tests/chat-context.test.mjs",
+    "tests/chat-core-attachment-parity.test.js",
+    "tests/chat-core-attachment-text.test.js",
     "tests/chat-core-client-changes.test.mjs",
     "tests/chat-core-client-group.test.mjs",
     "tests/chat-core-client-history-gate.test.mjs",
@@ -1771,7 +1774,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 47,
+          "line": 48,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "js",
@@ -1779,7 +1782,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 955,
+          "line": 956,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -1787,7 +1790,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 999,
+          "line": 1000,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -1795,7 +1798,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1015,
+          "line": 1017,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayTopicTimestampBubble",
@@ -1803,7 +1806,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1057,
+          "line": 1059,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "processFilesData",
@@ -1811,7 +1814,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1058,
+          "line": 1060,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "addAttachmentsToMessage",
@@ -1819,7 +1822,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1059,
+          "line": 1061,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeAttachmentFromMessage",
@@ -1827,7 +1830,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1060,
+          "line": 1062,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "toggleAttachmentVisibilityInMessage",
@@ -1835,7 +1838,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1061,
+          "line": 1063,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "replaceAttachmentInMessage",
@@ -1843,7 +1846,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1062,
+          "line": 1064,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "reorderAttachmentsInMessage",
@@ -1851,7 +1854,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1063,
+          "line": 1065,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncNextUiEmptyStateWithMessages",
@@ -1859,7 +1862,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1064,
+          "line": 1066,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -1867,7 +1870,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1393,
+          "line": 1395,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleTopicDeletion",
@@ -1875,7 +1878,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1406,
+          "line": 1408,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -1883,7 +1886,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1419,
+          "line": 1421,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "init",
@@ -1891,7 +1894,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1463,
+          "line": 1465,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "compactContext",
@@ -1899,7 +1902,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1464,
+          "line": 1466,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "isContextCompacting",
@@ -1907,7 +1910,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1467,
+          "line": 1469,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionIntent",
@@ -1915,7 +1918,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1468,
+          "line": 1470,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -1923,7 +1926,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1482,
+          "line": 1484,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "hasActiveWork",
@@ -1931,7 +1934,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1563,
+          "line": 1565,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayNoItemSelected",
@@ -1939,7 +1942,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1596,
+          "line": 1598,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -1947,7 +1950,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1607,
+          "line": 1610,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "setSendGate",
@@ -1955,7 +1958,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1627,
+          "line": 1630,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "confirmOptimisticSend",
@@ -1963,7 +1966,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1628,
+          "line": 1631,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "showsHistoryChange",
@@ -1971,7 +1974,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1629,
+          "line": 1632,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "reconcileOptimisticSends",
@@ -1979,7 +1982,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1631,
+          "line": 1634,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "whenHistoryAttachable",
@@ -1987,15 +1990,15 @@
         },
         {
           "file": "renderer.js",
-          "line": 1643,
+          "line": 1646,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "restoreSentDrafts",
-          "snippet": "returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },"
+          "snippet": "returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.saveChanges },"
         },
         {
           "file": "renderer.js",
-          "line": 1665,
+          "line": 1668,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "compactForCoreReply",
@@ -2003,7 +2006,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1678,
+          "line": 1681,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionIntent",
@@ -2011,7 +2014,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1679,
+          "line": 1682,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -2019,7 +2022,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1702,
+          "line": 1705,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "restoreLastOpenState",
@@ -2027,7 +2030,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1867,
+          "line": 1870,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayNoItemSelected",
@@ -2035,7 +2038,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1901,
+          "line": 1904,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2043,7 +2046,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1951,
+          "line": 1954,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2051,7 +2054,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1952,
+          "line": 1955,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2069,7 +2072,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 50,
+          "line": 59,
           "surface": "test",
           "access": "explicit-provider",
           "member": "js",
@@ -2077,7 +2080,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 212,
+          "line": 222,
           "surface": "test",
           "access": "compatibility-global",
           "member": "init",
@@ -2085,7 +2088,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 337,
+          "line": 347,
           "surface": "test",
           "access": "explicit-provider",
           "member": "isReady",
@@ -2093,7 +2096,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 342,
+          "line": 352,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2101,7 +2104,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 344,
+          "line": 354,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2109,7 +2112,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 364,
+          "line": 374,
           "surface": "test",
           "access": "explicit-provider",
           "member": "restoreLastOpenState",
@@ -2117,7 +2120,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 384,
+          "line": 394,
           "surface": "test",
           "access": "explicit-provider",
           "member": "restoreLastOpenState",
@@ -2125,7 +2128,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 404,
+          "line": 414,
           "surface": "test",
           "access": "explicit-provider",
           "member": "restoreLastOpenState",
@@ -2133,7 +2136,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 411,
+          "line": 421,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2141,7 +2144,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 433,
+          "line": 443,
           "surface": "test",
           "access": "explicit-provider",
           "member": "restoreLastOpenState",
@@ -2149,7 +2152,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 444,
+          "line": 454,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2157,7 +2160,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 450,
+          "line": 460,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2165,7 +2168,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 452,
+          "line": 462,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2173,7 +2176,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 471,
+          "line": 481,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2181,7 +2184,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 486,
+          "line": 496,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2189,7 +2192,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 493,
+          "line": 503,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2197,7 +2200,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 496,
+          "line": 506,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2205,7 +2208,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 518,
+          "line": 528,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2213,7 +2216,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 525,
+          "line": 535,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2221,7 +2224,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 538,
+          "line": 548,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2229,7 +2232,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 544,
+          "line": 554,
           "surface": "test",
           "access": "explicit-provider",
           "member": "setSendGate",
@@ -2237,7 +2240,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 547,
+          "line": 557,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2245,7 +2248,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 553,
+          "line": 563,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2253,7 +2256,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 558,
+          "line": 568,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2261,7 +2264,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 566,
+          "line": 576,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2269,7 +2272,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 580,
+          "line": 590,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2277,7 +2280,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 607,
+          "line": 617,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2285,7 +2288,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 633,
+          "line": 643,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2293,7 +2296,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 637,
+          "line": 647,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2301,7 +2304,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 648,
+          "line": 658,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2309,7 +2312,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 655,
+          "line": 665,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2317,7 +2320,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 657,
+          "line": 667,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2325,7 +2328,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 672,
+          "line": 682,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2333,7 +2336,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 677,
+          "line": 687,
           "surface": "test",
           "access": "explicit-provider",
           "member": "createNewTopicForItem",
@@ -2341,7 +2344,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 679,
+          "line": 689,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2349,7 +2352,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 696,
+          "line": 706,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2357,7 +2360,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 709,
+          "line": 719,
           "surface": "test",
           "access": "explicit-provider",
           "member": "createNewTopicForItem",
@@ -2365,7 +2368,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 714,
+          "line": 724,
           "surface": "test",
           "access": "explicit-provider",
           "member": "createNewTopicForItem",
@@ -2373,7 +2376,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 718,
+          "line": 728,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2381,7 +2384,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 719,
+          "line": 729,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2389,7 +2392,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 740,
+          "line": 750,
           "surface": "test",
           "access": "explicit-provider",
           "member": "createNewTopicForItem",
@@ -2397,7 +2400,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 743,
+          "line": 753,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2405,7 +2408,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 756,
+          "line": 766,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2413,7 +2416,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 761,
+          "line": 771,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleTopicDeletion",
@@ -2421,7 +2424,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 778,
+          "line": 788,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2429,7 +2432,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 786,
+          "line": 796,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleTopicDeletion",
@@ -2437,7 +2440,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 805,
+          "line": 815,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2445,7 +2448,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 806,
+          "line": 816,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2453,7 +2456,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 812,
+          "line": 822,
           "surface": "test",
           "access": "explicit-provider",
           "member": "isReady",
@@ -2461,7 +2464,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 817,
+          "line": 827,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2469,7 +2472,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 846,
+          "line": 856,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2477,7 +2480,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 884,
+          "line": 894,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2485,7 +2488,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 893,
+          "line": 903,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2493,7 +2496,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 902,
+          "line": 912,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2501,7 +2504,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 905,
+          "line": 915,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2509,7 +2512,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 922,
+          "line": 932,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2517,7 +2520,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 931,
+          "line": 941,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2525,7 +2528,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 934,
+          "line": 944,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2533,7 +2536,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 977,
+          "line": 987,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2541,7 +2544,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1003,
+          "line": 1013,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2549,7 +2552,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1022,
+          "line": 1032,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2557,7 +2560,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1031,
+          "line": 1041,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2565,7 +2568,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1049,
+          "line": 1059,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2573,7 +2576,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1052,
+          "line": 1062,
           "surface": "test",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -2581,7 +2584,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1053,
+          "line": 1063,
           "surface": "test",
           "access": "explicit-provider",
           "member": "createNewTopicForItem",
@@ -2589,7 +2592,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1060,
+          "line": 1070,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2597,7 +2600,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1067,
+          "line": 1077,
           "surface": "test",
           "access": "explicit-provider",
           "member": "onSelectionIntent",
@@ -2605,7 +2608,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1068,
+          "line": 1078,
           "surface": "test",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -2613,7 +2616,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1070,
+          "line": 1080,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2621,7 +2624,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1085,
+          "line": 1095,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2629,7 +2632,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1090,
+          "line": 1100,
           "surface": "test",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -2637,7 +2640,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1093,
+          "line": 1103,
           "surface": "test",
           "access": "explicit-provider",
           "member": "displayNoItemSelected",
@@ -2645,7 +2648,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1103,
+          "line": 1113,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2653,7 +2656,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1109,
+          "line": 1119,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2661,7 +2664,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1142,
+          "line": 1152,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2669,7 +2672,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1148,
+          "line": 1158,
           "surface": "test",
           "access": "explicit-provider",
           "member": "compactContext",
@@ -2677,7 +2680,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1154,
+          "line": 1164,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2685,7 +2688,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1160,
+          "line": 1170,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -2693,7 +2696,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1183,
+          "line": 1193,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2701,7 +2704,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1212,
+          "line": 1222,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2709,7 +2712,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1219,
+          "line": 1229,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2717,7 +2720,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1228,
+          "line": 1238,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2725,7 +2728,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1232,
+          "line": 1242,
           "surface": "test",
           "access": "explicit-provider",
           "member": "confirmOptimisticSend",
@@ -2733,7 +2736,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1235,
+          "line": 1245,
           "surface": "test",
           "access": "explicit-provider",
           "member": "confirmOptimisticSend",
@@ -2741,7 +2744,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1260,
+          "line": 1270,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2749,55 +2752,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1295,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "const sending = fixture.chatManager.handleSendMessage();"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1307,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "confirmOptimisticSend",
-          "snippet": "assert.equal(fixture.chatManager.confirmOptimisticSend({ itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }, requests[0].message), false);"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1330,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "const sending = fixture.chatManager.handleSendMessage();"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1359,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "const sending = Promise.all([fixture.chatManager.handleSendMessage(), fixture.chatManager.handleSendMessage()]);"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1359,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "const sending = Promise.all([fixture.chatManager.handleSendMessage(), fixture.chatManager.handleSendMessage()]);"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1363,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "selectTopic",
-          "snippet": "if (kind === 'switched') await fixture.chatManager.selectTopic('topic-b-2');"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1380,
+          "line": 1296,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2805,39 +2760,95 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1385,
+          "line": 1300,
           "surface": "test",
           "access": "explicit-provider",
-          "member": "reconcileOptimisticSends",
-          "snippet": "fixture.chatManager.reconcileOptimisticSends([entry]);"
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1387,
+          "line": 1306,
           "surface": "test",
           "access": "explicit-provider",
-          "member": "reconcileOptimisticSends",
-          "snippet": "fixture.chatManager.reconcileOptimisticSends([{ ...entry, deferred: true }]);"
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1392,
+          "line": 1311,
           "surface": "test",
           "access": "explicit-provider",
-          "member": "restoreSentDrafts",
-          "snippet": "fixture.chatManager.restoreSentDrafts([stopped]);"
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1395,
+          "line": 1318,
           "surface": "test",
           "access": "explicit-provider",
-          "member": "restoreSentDrafts",
-          "snippet": "fixture.chatManager.restoreSentDrafts([{ id: 'reloaded', content: '刷新前', attachments: ["
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1415,
+          "line": 1321,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1348,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "const sending = fixture.chatManager.handleSendMessage();"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1360,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "confirmOptimisticSend",
+          "snippet": "assert.equal(fixture.chatManager.confirmOptimisticSend({ itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }, requests[0].message), false);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1383,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "const sending = fixture.chatManager.handleSendMessage();"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1412,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "const sending = Promise.all([fixture.chatManager.handleSendMessage(), fixture.chatManager.handleSendMessage()]);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1412,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "const sending = Promise.all([fixture.chatManager.handleSendMessage(), fixture.chatManager.handleSendMessage()]);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1416,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "selectTopic",
+          "snippet": "if (kind === 'switched') await fixture.chatManager.selectTopic('topic-b-2');"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1433,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -2848,44 +2859,52 @@
           "line": 1438,
           "surface": "test",
           "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "const sending = fixture.chatManager.handleSendMessage();"
+          "member": "reconcileOptimisticSends",
+          "snippet": "fixture.chatManager.reconcileOptimisticSends([entry]);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1440,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "reconcileOptimisticSends",
+          "snippet": "fixture.chatManager.reconcileOptimisticSends([{ ...entry, deferred: true }]);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1445,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "restoreSentDrafts",
+          "snippet": "fixture.chatManager.restoreSentDrafts([stopped]);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1448,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "restoreSentDrafts",
+          "snippet": "fixture.chatManager.restoreSentDrafts([{ id: 'reloaded', content: '刷新前', attachments: ["
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
           "line": 1468,
           "surface": "test",
           "access": "explicit-provider",
-          "member": "syncHistoryFromFile",
-          "snippet": "await fixture.chatManager.syncHistoryFromFile('agent-a', 'agent', 'topic-a');"
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1485,
+          "line": 1491,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
-          "snippet": "const sending = fixture.chatManager.handleSendMessage({ content: 'send', attachments: [] });"
+          "snippet": "const sending = fixture.chatManager.handleSendMessage();"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1489,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "syncHistoryFromFile",
-          "snippet": "await fixture.chatManager.syncHistoryFromFile('agent-a', 'agent', 'topic-a');"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1512,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "selectItem",
-          "snippet": "const selecting = fixture.chatManager.selectItem('agent-a', 'agent', 'A', null, fixture.configs['agent-a']);"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1520,
+          "line": 1521,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2896,12 +2915,44 @@
           "line": 1538,
           "surface": "test",
           "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "const sending = fixture.chatManager.handleSendMessage({ content: 'send', attachments: [] });"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1542,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "syncHistoryFromFile",
+          "snippet": "await fixture.chatManager.syncHistoryFromFile('agent-a', 'agent', 'topic-a');"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1565,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "selectItem",
+          "snippet": "const selecting = fixture.chatManager.selectItem('agent-a', 'agent', 'A', null, fixture.configs['agent-a']);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1573,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "syncHistoryFromFile",
+          "snippet": "await fixture.chatManager.syncHistoryFromFile('agent-a', 'agent', 'topic-a');"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1591,
+          "surface": "test",
+          "access": "explicit-provider",
           "member": "addAttachmentsToMessage",
           "snippet": "const adding = fixture.chatManager.addAttachmentsToMessage('a-message', []);"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1548,
+          "line": 1601,
           "surface": "test",
           "access": "explicit-provider",
           "member": "removeAttachmentFromMessage",
@@ -2909,7 +2960,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1551,
+          "line": 1604,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2917,7 +2968,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1558,
+          "line": 1611,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleCreateBranch",
@@ -2925,7 +2976,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1560,
+          "line": 1613,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2933,7 +2984,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1566,
+          "line": 1619,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2941,7 +2992,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1594,
+          "line": 1647,
           "surface": "test",
           "access": "explicit-provider",
           "member": "compactContext",
@@ -2949,7 +3000,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1600,
+          "line": 1653,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2957,7 +3008,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1603,
+          "line": 1656,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2965,7 +3016,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1616,
+          "line": 1669,
           "surface": "test",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2973,7 +3024,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1620,
+          "line": 1673,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2981,7 +3032,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1633,
+          "line": 1686,
           "surface": "test",
           "access": "explicit-provider",
           "member": "compactContext",
@@ -2989,7 +3040,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1638,
+          "line": 1691,
           "surface": "test",
           "access": "explicit-provider",
           "member": "dispose",
@@ -2997,7 +3048,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1657,
+          "line": 1710,
           "surface": "test",
           "access": "explicit-provider",
           "member": "isCanvasAutoFillActive",
@@ -3005,7 +3056,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1662,
+          "line": 1715,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -3013,59 +3064,11 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1669,
+          "line": 1722,
           "surface": "test",
           "access": "explicit-provider",
           "member": "restoreSentDrafts",
           "snippet": "fixture.chatManager.restoreSentDrafts([requests[0].message]);"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1675,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "await fixture.chatManager.handleSendMessage();"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1683,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "isCanvasAutoFillActive",
-          "snippet": "assert.equal(fixture.chatManager.isCanvasAutoFillActive(), false);"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1686,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "await fixture.chatManager.handleSendMessage();"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1691,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "isCanvasAutoFillActive",
-          "snippet": "assert.equal(fixture.chatManager.isCanvasAutoFillActive(), false);"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1693,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "handleSendMessage",
-          "snippet": "await fixture.chatManager.handleSendMessage();"
-        },
-        {
-          "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1718,
-          "surface": "test",
-          "access": "explicit-provider",
-          "member": "selectItem",
-          "snippet": "const selecting = fixture.chatManager.selectItem('group-jev', 'group', 'JEV Group', null, fixture.configs['group-jev']);"
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
@@ -3077,7 +3080,15 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1735,
+          "line": 1736,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "isCanvasAutoFillActive",
+          "snippet": "assert.equal(fixture.chatManager.isCanvasAutoFillActive(), false);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1739,
           "surface": "test",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -3085,7 +3096,47 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1744,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "isCanvasAutoFillActive",
+          "snippet": "assert.equal(fixture.chatManager.isCanvasAutoFillActive(), false);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
           "line": 1746,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1771,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "selectItem",
+          "snippet": "const selecting = fixture.chatManager.selectItem('group-jev', 'group', 'JEV Group', null, fixture.configs['group-jev']);"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1781,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1788,
+          "surface": "test",
+          "access": "explicit-provider",
+          "member": "handleSendMessage",
+          "snippet": "await fixture.chatManager.handleSendMessage();"
+        },
+        {
+          "file": "tests/chat-manager-selection-race.test.js",
+          "line": 1799,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -3093,7 +3144,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1753,
+          "line": 1806,
           "surface": "test",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -3249,7 +3300,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1542,
+          "line": 1552,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3257,7 +3308,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1548,
+          "line": 1558,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3265,7 +3316,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1552,
+          "line": 1562,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3273,7 +3324,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1556,
+          "line": 1566,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3281,7 +3332,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1561,
+          "line": 1571,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3289,7 +3340,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1564,
+          "line": 1574,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3297,7 +3348,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1567,
+          "line": 1577,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3305,7 +3356,7 @@
         },
         {
           "file": "Groupmodules/grouprenderer.js",
-          "line": 1568,
+          "line": 1578,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3353,7 +3404,7 @@
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 313,
+          "line": 314,
           "surface": "voice-chat",
           "access": "explicit-provider",
           "member": "initializeMessageRenderer",
@@ -3361,7 +3412,7 @@
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 383,
+          "line": 384,
           "surface": "voice-chat",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3369,7 +3420,7 @@
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 384,
+          "line": 385,
           "surface": "voice-chat",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3377,7 +3428,7 @@
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 386,
+          "line": 387,
           "surface": "voice-chat",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3385,7 +3436,7 @@
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 388,
+          "line": 389,
           "surface": "voice-chat",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3393,7 +3444,7 @@
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 404,
+          "line": 407,
           "surface": "voice-chat",
           "access": "explicit-provider",
           "member": "setContextMenuDependencies",
@@ -3401,7 +3452,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 718,
+          "line": 719,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentSelectedItem",
@@ -3409,7 +3460,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 719,
+          "line": 720,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3417,7 +3468,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 720,
+          "line": 721,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentItemAvatar",
@@ -3425,7 +3476,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 721,
+          "line": 722,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentItemAvatarColor",
@@ -3433,7 +3484,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 796,
+          "line": 797,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3441,7 +3492,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 805,
+          "line": 806,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3449,7 +3500,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 816,
+          "line": 817,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3457,7 +3508,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 823,
+          "line": 824,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3465,7 +3516,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 827,
+          "line": 828,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3473,7 +3524,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 838,
+          "line": 839,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3481,7 +3532,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 842,
+          "line": 843,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3489,7 +3540,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 850,
+          "line": 851,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3497,7 +3548,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 942,
+          "line": 943,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3505,7 +3556,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 944,
+          "line": 945,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3513,7 +3564,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1000,
+          "line": 1001,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3521,7 +3572,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1056,
+          "line": 1057,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3529,7 +3580,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1057,
+          "line": 1058,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3537,7 +3588,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1058,
+          "line": 1059,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3545,7 +3596,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1116,
+          "line": 1117,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3553,7 +3604,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1127,
+          "line": 1128,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3561,7 +3612,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1133,
+          "line": 1134,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3569,7 +3620,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1139,
+          "line": 1140,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3577,7 +3628,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1155,
+          "line": 1156,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3585,7 +3636,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1170,
+          "line": 1171,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3593,7 +3644,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1213,
+          "line": 1214,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3601,7 +3652,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1217,
+          "line": 1218,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3609,7 +3660,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1258,
+          "line": 1259,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3617,7 +3668,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1290,
+          "line": 1291,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3625,7 +3676,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2103,
+          "line": 2109,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3633,7 +3684,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2234,
+          "line": 2242,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3641,7 +3692,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2235,
+          "line": 2243,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3649,7 +3700,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2596,
+          "line": 2604,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3657,7 +3708,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2609,
+          "line": 2617,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageUI",
@@ -3665,7 +3716,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2610,
+          "line": 2618,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageUI",
@@ -3673,7 +3724,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2614,
+          "line": 2622,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageContent",
@@ -3681,7 +3732,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2615,
+          "line": 2623,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageContent",
@@ -3689,7 +3740,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2631,
+          "line": 2639,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3769,7 +3820,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1462,
+          "line": 1464,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "setContextMenuDependencies",
@@ -3777,7 +3828,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1632,
+          "line": 1635,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3785,7 +3836,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1637,
+          "line": 1640,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3865,7 +3916,7 @@
         },
         {
           "file": "rust_assistant_engine/ui/assistant.js",
-          "line": 238,
+          "line": 240,
           "surface": "rust-assistant",
           "access": "explicit-provider",
           "member": "setContextMenuDependencies",
@@ -3875,7 +3926,7 @@
       "tests": [
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 834,
+          "line": 844,
           "surface": "test",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3883,7 +3934,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 835,
+          "line": 845,
           "surface": "test",
           "access": "explicit-provider",
           "member": "renderHistory",
@@ -3891,7 +3942,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 867,
+          "line": 877,
           "surface": "test",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3899,7 +3950,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 868,
+          "line": 878,
           "surface": "test",
           "access": "explicit-provider",
           "member": "renderHistory",
@@ -3907,7 +3958,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 874,
+          "line": 884,
           "surface": "test",
           "access": "explicit-provider",
           "member": "updateMessageUI",
@@ -3915,7 +3966,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1502,
+          "line": 1555,
           "surface": "test",
           "access": "explicit-provider",
           "member": "renderHistory",
@@ -3923,7 +3974,7 @@
         },
         {
           "file": "tests/chat-manager-selection-race.test.js",
-          "line": 1503,
+          "line": 1556,
           "surface": "test",
           "access": "explicit-provider",
           "member": "renderHistory",
@@ -4023,7 +4074,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4581,
+          "line": 4582,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -4031,7 +4082,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4582,
+          "line": 4583,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -4039,7 +4090,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4703,
+          "line": 4704,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -4047,7 +4098,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4953,
+          "line": 4954,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "startStreamingMessage",
@@ -4055,7 +4106,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4957,
+          "line": 4958,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "discardStreamingMessage",
@@ -4063,7 +4114,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4962,
+          "line": 4963,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "appendStreamChunk",
@@ -4071,7 +4122,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4966,
+          "line": 4967,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "projectStreamTerminal",
@@ -4079,7 +4130,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 5351,
+          "line": 5337,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -4087,7 +4138,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 5573,
+          "line": 5559,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageActive",
@@ -4095,7 +4146,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 5743,
+          "line": 5729,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageInitialized",
@@ -4103,7 +4154,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 5744,
+          "line": 5730,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "isMessageInitialized",
@@ -4135,7 +4186,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 49,
+          "line": 50,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "getDiagnostics",
@@ -4983,7 +5034,7 @@
       "definitions": [
         {
           "file": "renderer.js",
-          "line": 1964,
+          "line": 1967,
           "syntax": "dot-assignment",
           "snippet": "window.chatCoreClient = chatCoreClient;"
         }
@@ -4997,9 +5048,9 @@
         },
         {
           "file": "DeskPetmodules/mainWindow/bridge.js",
-          "line": 66,
+          "line": 67,
           "surface": "shared-renderer",
-          "snippet": "const result = await window.chatCoreClient.command('stop', { topic });"
+          "snippet": "const result = await window.chatCoreClient.command('stop', { topic, reply: messageId });"
         }
       ],
       "tests": [
@@ -5209,13 +5260,13 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1134,
+          "line": 1136,
           "surface": "main-window",
           "snippet": "if (window.ComposerModelSelect) {"
         },
         {
           "file": "renderer.js",
-          "line": 1135,
+          "line": 1137,
           "surface": "main-window",
           "snippet": "const composerModelSelect = window.ComposerModelSelect.init({"
         }
@@ -5445,25 +5496,25 @@
         },
         {
           "file": "renderer.js",
-          "line": 911,
+          "line": 912,
           "surface": "main-window",
           "snippet": "if (window.emoticonManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 912,
+          "line": 913,
           "surface": "main-window",
           "snippet": "window.emoticonManager.initialize({"
         },
         {
           "file": "renderer.js",
-          "line": 1831,
+          "line": 1834,
           "surface": "main-window",
           "snippet": "if (attachFileBtn && emoticonTriggerBtn && window.emoticonManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1839,
+          "line": 1842,
           "surface": "main-window",
           "snippet": "window.emoticonManager.togglePanel(emoticonTriggerBtn);"
         }
@@ -5526,31 +5577,31 @@
         },
         {
           "file": "renderer.js",
-          "line": 542,
+          "line": 543,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 907,
+          "line": 908,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1476,
+          "line": 1478,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1765,
+          "line": 1768,
           "surface": "main-window",
           "snippet": "if (window.filterManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1766,
+          "line": 1769,
           "surface": "main-window",
           "snippet": "window.filterManager.init({"
         }
@@ -5666,43 +5717,43 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 746,
+          "line": 747,
           "surface": "shared-renderer",
           "snippet": "window.flowlockManager?.syncCurrentHeaderIndicator?.();"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 780,
+          "line": 781,
           "surface": "shared-renderer",
           "snippet": "? window.flowlockManager?.getLockedTopicId?.(itemId)"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 899,
+          "line": 900,
           "surface": "shared-renderer",
           "snippet": "? window.flowlockManager?.getLockedTopicId?.(selectedItemForLock.id)"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 989,
+          "line": 990,
           "surface": "shared-renderer",
           "snippet": "if (currentSelectedItem.type === 'agent' && window.flowlockManager?.claimPendingTopicForSelection) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 990,
+          "line": 991,
           "surface": "shared-renderer",
           "snippet": "Promise.resolve(window.flowlockManager.claimPendingTopicForSelection(currentSelectedItem.id, topicId)).catch(err => {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2186,
+          "line": 2194,
           "surface": "shared-renderer",
           "snippet": "if (itemType === 'agent' && window.flowlockManager?.isAgentLocked?.(itemId)) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2324,
+          "line": 2332,
           "surface": "shared-renderer",
           "snippet": "if (currentSelectedItem?.type === 'agent' && window.flowlockManager?.isAgentLocked?.(currentSelectedItem.id)) {"
         },
@@ -5738,7 +5789,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1423,
+          "line": 1425,
           "surface": "main-window",
           "snippet": "flowlockManager: window.flowlockManager,"
         }
@@ -5913,37 +5964,37 @@
         },
         {
           "file": "renderer.js",
-          "line": 968,
+          "line": 969,
           "surface": "main-window",
           "snippet": "if (window.GroupRenderer) {"
         },
         {
           "file": "renderer.js",
-          "line": 986,
+          "line": 987,
           "surface": "main-window",
           "snippet": "window.GroupRenderer.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1025,
+          "line": 1027,
           "surface": "main-window",
           "snippet": "console.log('[Renderer POST-INIT GroupRenderer] window.GroupRenderer.init has been called.');"
         },
         {
           "file": "renderer.js",
-          "line": 1431,
+          "line": 1433,
           "surface": "main-window",
           "snippet": "groupRenderer: window.GroupRenderer,"
         },
         {
           "file": "renderer.js",
-          "line": 1615,
+          "line": 1618,
           "surface": "main-window",
           "snippet": "if (speaker && scope?.itemType === 'group') return window.GroupRenderer?.describeMember?.(speaker) || null;"
         },
         {
           "file": "renderer.js",
-          "line": 1649,
+          "line": 1652,
           "surface": "main-window",
           "snippet": "onRound: (scope, round) => window.GroupRenderer?.showRound?.(scope, round),"
         }
@@ -5996,13 +6047,13 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1967,
+          "line": 1970,
           "surface": "main-window",
           "snippet": "if (window.initializeFlowlockIntegration) {"
         },
         {
           "file": "renderer.js",
-          "line": 1968,
+          "line": 1971,
           "surface": "main-window",
           "snippet": "window.initializeFlowlockIntegration({"
         }
@@ -6022,19 +6073,19 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1113,
+          "line": 1115,
           "surface": "main-window",
           "snippet": "if (window.inputEnhancer) {"
         },
         {
           "file": "renderer.js",
-          "line": 1114,
+          "line": 1116,
           "surface": "main-window",
           "snippet": "window.inputEnhancer.initializeInputEnhancer({"
         },
         {
           "file": "renderer.js",
-          "line": 1129,
+          "line": 1131,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.inputEnhancer.dispose?.() });"
         }
@@ -6086,25 +6137,25 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4474,
+          "line": 4475,
           "surface": "shared-renderer",
           "snippet": ": (typeof window !== 'undefined' && typeof window.itemListManager?.getLoadedItems === 'function'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4475,
+          "line": 4476,
           "surface": "shared-renderer",
           "snippet": "? window.itemListManager.getLoadedItems()"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4528,
+          "line": 4529,
           "surface": "shared-renderer",
           "snippet": "const loadedItems = typeof window !== 'undefined' && window.itemListManager?.getLoadedItems"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4529,
+          "line": 4530,
           "surface": "shared-renderer",
           "snippet": "? window.itemListManager.getLoadedItems()"
         },
@@ -6170,85 +6221,85 @@
         },
         {
           "file": "renderer.js",
-          "line": 942,
+          "line": 943,
           "surface": "main-window",
           "snippet": "if (window.itemListManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 943,
+          "line": 944,
           "surface": "main-window",
           "snippet": "window.itemListManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 996,
+          "line": 997,
           "surface": "main-window",
           "snippet": "loadItems: () => window.itemListManager ? window.itemListManager.loadItems() : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 996,
+          "line": 997,
           "surface": "main-window",
           "snippet": "loadItems: () => window.itemListManager ? window.itemListManager.loadItems() : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1004,
+          "line": 1005,
           "surface": "main-window",
           "snippet": "highlightActiveItem: (itemId, itemType) => window.itemListManager ? window.itemListManager.highlightActiveItem(itemId, itemType) : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1004,
+          "line": 1005,
           "surface": "main-window",
           "snippet": "highlightActiveItem: (itemId, itemType) => window.itemListManager ? window.itemListManager.highlightActiveItem(itemId, itemType) : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1382,
+          "line": 1384,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1429,
+          "line": 1431,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1475,
+          "line": 1477,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1564,
+          "line": 1566,
           "surface": "main-window",
           "snippet": "await window.itemListManager.loadItems();"
         },
         {
           "file": "renderer.js",
-          "line": 1646,
+          "line": 1649,
           "surface": "main-window",
           "snippet": "if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);"
         },
         {
           "file": "renderer.js",
-          "line": 1699,
+          "line": 1702,
           "surface": "main-window",
           "snippet": "await window.itemListManager.loadItems(); // Load both agents and groups"
         },
         {
           "file": "renderer.js",
-          "line": 1714,
+          "line": 1717,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1802,
+          "line": 1805,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         }
@@ -6433,43 +6484,43 @@
       "production": [
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1179,
+          "line": 1167,
           "surface": "shared-renderer",
           "snippet": "if (!window.nextUiApps?.register) return null;"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1181,
+          "line": 1169,
           "surface": "shared-renderer",
           "snippet": "if (window.nextUiApps.get?.('guanlan-terminal')) {"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1182,
+          "line": 1170,
           "surface": "shared-renderer",
           "snippet": "window.nextUiApps.unregister?.('guanlan-terminal');"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1185,
+          "line": 1173,
           "surface": "shared-renderer",
           "snippet": "return window.nextUiApps.register({"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1210,
+          "line": 1198,
           "surface": "shared-renderer",
           "snippet": "if (window.nextUiApps?.register) {"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1229,
+          "line": 1217,
           "surface": "shared-renderer",
           "snippet": "if (window.nextUiApps?.get?.('guanlan-terminal')) {"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1230,
+          "line": 1218,
           "surface": "shared-renderer",
           "snippet": "window.nextUiApps.unregister?.('guanlan-terminal');"
         },
@@ -6555,43 +6606,43 @@
         },
         {
           "file": "renderer.js",
-          "line": 515,
+          "line": 516,
           "surface": "main-window",
           "snippet": "notificationRenderer: window.notificationRenderer,"
         },
         {
           "file": "renderer.js",
-          "line": 541,
+          "line": 542,
           "surface": "main-window",
           "snippet": "window.notificationRenderer?.configureCapabilities?.({"
         },
         {
           "file": "renderer.js",
-          "line": 906,
+          "line": 907,
           "surface": "main-window",
           "snippet": "window.notificationRenderer?.configureCapabilities?.({"
-        },
-        {
-          "file": "renderer.js",
-          "line": 1307,
-          "surface": "main-window",
-          "snippet": "consumeLogStatus: statusUpdate => window.notificationRenderer?.updateVCPLogStatus(statusUpdate, vcpLogConnectionStatusDiv),"
         },
         {
           "file": "renderer.js",
           "line": 1309,
           "surface": "main-window",
+          "snippet": "consumeLogStatus: statusUpdate => window.notificationRenderer?.updateVCPLogStatus(statusUpdate, vcpLogConnectionStatusDiv),"
+        },
+        {
+          "file": "renderer.js",
+          "line": 1311,
+          "surface": "main-window",
           "snippet": "if (!window.notificationRenderer) return;"
         },
         {
           "file": "renderer.js",
-          "line": 1320,
+          "line": 1322,
           "surface": "main-window",
           "snippet": "window.notificationRenderer.renderVCPLogNotification(logData, null, notificationsListUl, themeColors);"
         },
         {
           "file": "renderer.js",
-          "line": 1477,
+          "line": 1479,
           "surface": "main-window",
           "snippet": "notificationRenderer: window.notificationRenderer,"
         }
@@ -7039,7 +7090,7 @@
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 326,
+          "line": 327,
           "surface": "voice-chat",
           "snippet": "pretextBridge: window.pretextBridge,"
         },
@@ -7123,25 +7174,25 @@
         },
         {
           "file": "renderer.js",
-          "line": 520,
+          "line": 521,
           "surface": "main-window",
           "snippet": "getPretextBridge: () => window.pretextBridge,"
         },
         {
           "file": "renderer.js",
-          "line": 560,
+          "line": 561,
           "surface": "main-window",
           "snippet": "pretextBridge: window.pretextBridge,"
         },
         {
           "file": "renderer.js",
-          "line": 619,
+          "line": 620,
           "surface": "main-window",
           "snippet": "const surfacePretextBridge = createSurfacePretextBridge(window.pretextBridge);"
         },
         {
           "file": "renderer.js",
-          "line": 1050,
+          "line": 1052,
           "surface": "main-window",
           "snippet": "pretextBridge: window.pretextBridge,"
         },
@@ -8908,85 +8959,85 @@
         },
         {
           "file": "renderer.js",
-          "line": 518,
+          "line": 519,
           "surface": "main-window",
           "snippet": "getSettingsManager: () => window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 545,
+          "line": 546,
           "surface": "main-window",
           "snippet": "window.settingsManager?.configureCapabilities?.({ settings: mainChatSettingsOwner });"
         },
         {
           "file": "renderer.js",
-          "line": 1005,
+          "line": 1006,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1005,
+          "line": 1006,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1452,
+          "line": 1454,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager.displaySettingsForItem(),"
         },
         {
           "file": "renderer.js",
-          "line": 1512,
+          "line": 1514,
           "surface": "main-window",
           "snippet": "if (window.settingsManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1513,
+          "line": 1515,
           "surface": "main-window",
           "snippet": "window.settingsManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1570,
+          "line": 1572,
           "surface": "main-window",
           "snippet": "if (window.settingsManager.prewarmPromptManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1571,
+          "line": 1573,
           "surface": "main-window",
           "snippet": "window.settingsManager.prewarmPromptManager();"
         },
         {
           "file": "renderer.js",
-          "line": 1713,
+          "line": 1716,
           "surface": "main-window",
           "snippet": "settingsManager: window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1803,
+          "line": 1806,
           "surface": "main-window",
           "snippet": "settingsManager: window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1924,
+          "line": 1927,
           "surface": "main-window",
           "snippet": "if (window.settingsManager && typeof window.settingsManager.reloadAgentSettings === 'function') {"
         },
         {
           "file": "renderer.js",
-          "line": 1924,
+          "line": 1927,
           "surface": "main-window",
           "snippet": "if (window.settingsManager && typeof window.settingsManager.reloadAgentSettings === 'function') {"
         },
         {
           "file": "renderer.js",
-          "line": 1925,
+          "line": 1928,
           "surface": "main-window",
           "snippet": "const result = await window.settingsManager.reloadAgentSettings(agentId);"
         }
@@ -9161,13 +9212,13 @@
       "production": [
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 330,
+          "line": 331,
           "surface": "voice-chat",
           "snippet": "summarizeTopicFromMessages: window.summarizeTopicFromMessages || (async () => \"\"),"
         },
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 402,
+          "line": 405,
           "surface": "voice-chat",
           "snippet": "summarize: window.summarizeTopicFromMessages || null,"
         },
@@ -9179,7 +9230,7 @@
         },
         {
           "file": "rust_assistant_engine/ui/assistant.js",
-          "line": 236,
+          "line": 238,
           "surface": "rust-assistant",
           "snippet": "summarize: window.summarizeTopicFromMessages || null,"
         }
@@ -9248,13 +9299,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 1859,
+          "line": 1862,
           "surface": "main-window",
           "snippet": "if (window.TavernManager?.togglePopover) {"
         },
         {
           "file": "renderer.js",
-          "line": 1860,
+          "line": 1863,
           "surface": "main-window",
           "snippet": "window.TavernManager.togglePopover(quickNewTopicBtn);"
         }
@@ -9424,19 +9475,19 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 261,
+          "line": 262,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1175,
+          "line": 1176,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2131,
+          "line": 2137,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
@@ -9538,61 +9589,61 @@
         },
         {
           "file": "renderer.js",
-          "line": 1006,
+          "line": 1007,
           "surface": "main-window",
           "snippet": "loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1006,
+          "line": 1007,
           "surface": "main-window",
           "snippet": "loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1358,
+          "line": 1360,
           "surface": "main-window",
           "snippet": "await window.topicListManager?.loadTopicList?.();"
         },
         {
           "file": "renderer.js",
-          "line": 1368,
+          "line": 1370,
           "surface": "main-window",
           "snippet": "if (window.topicListManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1369,
+          "line": 1371,
           "surface": "main-window",
           "snippet": "window.topicListManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1430,
+          "line": 1432,
           "surface": "main-window",
           "snippet": "topicListManager: window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1469,
+          "line": 1471,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.topicListManager.dispose?.() });"
         },
         {
           "file": "renderer.js",
-          "line": 1656,
+          "line": 1659,
           "surface": "main-window",
           "snippet": "getTopicList: () => window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1805,
+          "line": 1808,
           "surface": "main-window",
           "snippet": "topicListManager: window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1854,
+          "line": 1857,
           "surface": "main-window",
           "snippet": "window.topicListManager.setupTopicSearch(); // Ensure this is called after DOM for topic search input is ready"
         }
@@ -9777,19 +9828,19 @@
         },
         {
           "file": "renderer.js",
-          "line": 931,
+          "line": 932,
           "surface": "main-window",
           "snippet": "if (window.topTabManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 932,
+          "line": 933,
           "surface": "main-window",
           "snippet": "window.topTabManager.init();"
         },
         {
           "file": "renderer.js",
-          "line": 1479,
+          "line": 1481,
           "surface": "main-window",
           "snippet": "topTabManager: window.topTabManager,"
         }
@@ -9851,13 +9902,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 921,
+          "line": 922,
           "surface": "main-window",
           "snippet": "if (window.trayManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 922,
+          "line": 923,
           "surface": "main-window",
           "snippet": "window.trayManager.init();"
         }
@@ -10346,13 +10397,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 208,
+          "line": 209,
           "surface": "main-window",
           "snippet": "const uiHelperFunctions = window.uiHelperFunctions;"
         },
         {
           "file": "renderer.js",
-          "line": 1983,
+          "line": 1986,
           "surface": "main-window",
           "snippet": "uiHelperFunctions: window.uiHelperFunctions,"
         },
@@ -10535,61 +10586,61 @@
         },
         {
           "file": "renderer.js",
-          "line": 550,
+          "line": 551,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 557,
+          "line": 558,
           "surface": "main-window",
           "snippet": "getUiManager: () => window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1020,
+          "line": 1022,
           "surface": "main-window",
           "snippet": "switchToTab: (tab) => window.uiManager ? window.uiManager.switchToTab(tab) : console.error('[GroupRenderer] uiManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1020,
+          "line": 1022,
           "surface": "main-window",
           "snippet": "switchToTab: (tab) => window.uiManager ? window.uiManager.switchToTab(tab) : console.error('[GroupRenderer] uiManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1381,
+          "line": 1383,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1474,
+          "line": 1476,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1705,
+          "line": 1708,
           "surface": "main-window",
           "snippet": "if (window.uiManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1706,
+          "line": 1709,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.uiManager.dispose?.() });"
         },
         {
           "file": "renderer.js",
-          "line": 1707,
+          "line": 1710,
           "surface": "main-window",
           "snippet": "await window.uiManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1804,
+          "line": 1807,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         }
@@ -10731,19 +10782,19 @@
         },
         {
           "file": "renderer.js",
-          "line": 519,
+          "line": 520,
           "surface": "main-window",
           "snippet": "getAppearance: () => window.VCPAppearance,"
         },
         {
           "file": "renderer.js",
-          "line": 549,
+          "line": 550,
           "surface": "main-window",
           "snippet": "appearance: window.VCPAppearance,"
         },
         {
           "file": "renderer.js",
-          "line": 1817,
+          "line": 1820,
           "surface": "main-window",
           "snippet": "getAppearance: () => window.VCPAppearance,"
         }
@@ -10793,7 +10844,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1478,
+          "line": 1480,
           "surface": "main-window",
           "snippet": "appearanceStudio: window.VCPAppearanceStudio,"
         }
@@ -10875,25 +10926,25 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 625,
+          "line": 626,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 625,
+          "line": 626,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 739,
+          "line": 740,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.setTitle({ classic: classicTitle, capsule: `${itemName}${itemTypeLabel}` });"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 739,
+          "line": 740,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.setTitle({ classic: classicTitle, capsule: `${itemName}${itemTypeLabel}` });"
         },
@@ -10923,13 +10974,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 1558,
+          "line": 1560,
           "surface": "main-window",
           "snippet": "if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });"
         },
         {
           "file": "renderer.js",
-          "line": 1558,
+          "line": 1560,
           "surface": "main-window",
           "snippet": "if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });"
         }
@@ -13161,25 +13212,25 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2525,
+          "line": 2513,
           "surface": "shared-renderer",
           "snippet": "window.VCPFrontendPlugins?.register(PLUGIN_ID, {"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1143,
+          "line": 1131,
           "surface": "shared-renderer",
           "snippet": "if (window.VCPFrontendPlugins?.get(PLUGIN_ID)) return;"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1314,
+          "line": 1302,
           "surface": "shared-renderer",
           "snippet": "window.VCPFrontendPlugins?.registry?.delete?.(PLUGIN_ID);"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1317,
+          "line": 1305,
           "surface": "shared-renderer",
           "snippet": "window.VCPFrontendPlugins?.register(PLUGIN_ID, {"
         },
@@ -13403,7 +13454,7 @@
       "definitions": [
         {
           "file": "renderer.js",
-          "line": 152,
+          "line": 153,
           "syntax": "define-property",
           "snippet": "Object.defineProperty(window, 'VCPMainChatState', {"
         }
@@ -13559,7 +13610,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1085,
+          "line": 1087,
           "surface": "main-window",
           "snippet": "provideCapabilities: window.VCPNextShellController?.provideChatCapabilities,"
         }
@@ -13800,7 +13851,7 @@
       "production": [
         {
           "file": "Voicechatmodules/voicechat.js",
-          "line": 469,
+          "line": 472,
           "surface": "voice-chat",
           "snippet": "const RecorderClass = window.VcpVoice?.AudioRecorder;"
         },
@@ -14197,7 +14248,7 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 546,
+          "line": 547,
           "surface": "main-window",
           "snippet": "window.weatherService?.configureCapabilities?.({ settings: mainChatSettingsOwner });"
         }
@@ -18946,7 +18997,7 @@
       "mutableMaps": 7
     },
     "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js": {
-      "windowReferences": 15,
+      "windowReferences": 13,
       "documentReferences": 18,
       "electronReferences": 0,
       "timers": 9,
@@ -20642,11 +20693,11 @@
       "mutableMaps": 0
     },
     "Voicechatmodules/voicechat.js": {
-      "windowReferences": 45,
+      "windowReferences": 46,
       "documentReferences": 20,
-      "electronReferences": 36,
+      "electronReferences": 37,
       "timers": 2,
-      "listeners": 11,
+      "listeners": 12,
       "mutableMaps": 0
     },
     "apps/bootstrap-installer/index.html": {
@@ -23108,7 +23159,7 @@
     "modules/renderer/middleClickHandler.js": {
       "windowReferences": 3,
       "documentReferences": 10,
-      "electronReferences": 12,
+      "electronReferences": 11,
       "timers": 9,
       "listeners": 8,
       "mutableMaps": 2
@@ -23593,6 +23644,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/renderer/unconfirmedSubmits.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/renderer/vcpDocumentScanner.js": {
       "windowReferences": 0,
       "documentReferences": 4,
@@ -24013,7 +24072,7 @@
       "windowReferences": 9,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 1,
+      "timers": 2,
       "listeners": 0,
       "mutableMaps": 4
     },
@@ -24069,7 +24128,7 @@
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 0,
+      "timers": 1,
       "listeners": 0,
       "mutableMaps": 0
     },
@@ -24293,7 +24352,7 @@
       "windowReferences": 0,
       "documentReferences": 0,
       "electronReferences": 0,
-      "timers": 0,
+      "timers": 1,
       "listeners": 0,
       "mutableMaps": 1
     },
@@ -27434,11 +27493,11 @@
       "mutableMaps": 0
     },
     "rust_assistant_engine/ui/assistant.js": {
-      "windowReferences": 27,
+      "windowReferences": 28,
       "documentReferences": 20,
-      "electronReferences": 14,
+      "electronReferences": 15,
       "timers": 0,
-      "listeners": 8,
+      "listeners": 9,
       "mutableMaps": 0
     },
     "rust_audio_engine/build-runtime.js": {

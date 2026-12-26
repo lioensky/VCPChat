@@ -549,6 +549,7 @@
     "modules/renderer/topicAdmissionQueueView.js",
     "modules/renderer/topicSelectionReadiness.js",
     "modules/renderer/ttsSurfaceOwner.js",
+    "modules/renderer/unconfirmedSubmits.js",
     "modules/renderer/vcpDocumentScanner.js",
     "modules/renderer/vcpParseContext.js",
     "modules/renderer/visibilityOptimizer.js",
@@ -1124,12 +1125,12 @@
         },
         {
           "file": "modules/services/chatDataService/client.js",
-          "line": 138,
+          "line": 142,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/services/chatDataService/client.js",
-          "line": 254,
+          "line": 258,
           "kind": "custom-event-listener"
         },
         {
@@ -1290,13 +1291,13 @@
         },
         {
           "file": "modules/services/chatDataService/client.js",
-          "line": 138,
+          "line": 142,
           "kind": "custom-event-listener",
           "match": "options.signal.addEventListener('abort'"
         },
         {
           "file": "modules/services/chatDataService/client.js",
-          "line": 254,
+          "line": 258,
           "kind": "custom-event-listener",
           "match": "options.signal.addEventListener('abort'"
         },
@@ -2183,7 +2184,7 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1293,
+          "line": 1281,
           "kind": "custom-event-listener"
         },
         {
@@ -2208,7 +2209,7 @@
         },
         {
           "file": "modules/renderer/middleClickHandler.js",
-          "line": 1151,
+          "line": 1102,
           "kind": "custom-event-listener"
         },
         {
@@ -2259,7 +2260,7 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1293,
+          "line": 1281,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('beforeunload'"
         },
@@ -2289,7 +2290,7 @@
         },
         {
           "file": "modules/renderer/middleClickHandler.js",
-          "line": 1151,
+          "line": 1102,
           "kind": "custom-event-listener",
           "match": "ownerWindow.addEventListener('beforeunload'"
         },
@@ -4865,14 +4866,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 145,
+          "line": 189,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 145,
+          "line": 189,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:command'"
         },
@@ -4896,14 +4897,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 149,
+          "line": 193,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 149,
+          "line": 193,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:compacted'"
         },
@@ -4965,14 +4966,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 148,
+          "line": 192,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 148,
+          "line": 192,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:prepare-failed'"
         },
@@ -4996,14 +4997,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 161,
+          "line": 205,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 161,
+          "line": 205,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:retry'"
         },
@@ -5027,7 +5028,7 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 159,
+          "line": 203,
           "kind": "event-listener"
         },
         {
@@ -5039,7 +5040,7 @@
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 159,
+          "line": 203,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:state'"
         },
@@ -5069,14 +5070,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 152,
+          "line": 196,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 152,
+          "line": 196,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:view'"
         },
@@ -5131,14 +5132,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 150,
+          "line": 194,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 150,
+          "line": 194,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:waiting'"
         },
@@ -5331,14 +5332,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1202,
+          "line": 1213,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1202,
+          "line": 1213,
           "kind": "event-listener",
           "match": "ipcMain.handle('clear-agent-auto-unread'"
         },
@@ -5356,102 +5357,102 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 913,
+          "line": 912,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 930,
+          "line": 929,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 943,
+          "line": 942,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 966,
+          "line": 965,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 982,
+          "line": 981,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1701,
+          "line": 1700,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1793,
+          "line": 1792,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1850,
+          "line": 1849,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1865,
+          "line": 1864,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1877,
+          "line": 1876,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1906,
+          "line": 1905,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1913,
+          "line": 1912,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1946,
+          "line": 1945,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2062,
+          "line": 2061,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2106,
+          "line": 2105,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2124,
+          "line": 2123,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2154,
+          "line": 2153,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2196,
+          "line": 2195,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2247,
+          "line": 2246,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2365,
+          "line": 2364,
           "kind": "custom-event-listener"
         },
         {
@@ -5566,47 +5567,47 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 733,
+          "line": 732,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 775,
+          "line": 774,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 805,
+          "line": 804,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 876,
+          "line": 875,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 888,
+          "line": 887,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 899,
+          "line": 898,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 912,
+          "line": 911,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 926,
+          "line": 925,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 941,
+          "line": 940,
           "kind": "custom-event-listener"
         },
         {
@@ -6051,17 +6052,17 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3885,
+          "line": 3886,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3986,
+          "line": 3987,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4127,
+          "line": 4128,
           "kind": "custom-event-listener"
         },
         {
@@ -6091,7 +6092,7 @@
         },
         {
           "file": "modules/renderer/auxChatSession.js",
-          "line": 361,
+          "line": 407,
           "kind": "custom-event-listener"
         },
         {
@@ -6161,7 +6162,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 169,
+          "line": 174,
           "kind": "custom-event-listener"
         },
         {
@@ -6356,12 +6357,12 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 869,
+          "line": 878,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1027,
+          "line": 1036,
           "kind": "custom-event-listener"
         },
         {
@@ -7176,7 +7177,7 @@
         },
         {
           "file": "modules/ui-system/interactive-chat-app.js",
-          "line": 180,
+          "line": 207,
           "kind": "custom-event-listener"
         },
         {
@@ -7848,121 +7849,121 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 913,
+          "line": 912,
           "kind": "custom-event-listener",
           "match": "targetTag.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 930,
+          "line": 929,
           "kind": "custom-event-listener",
           "match": "refreshBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 943,
+          "line": 942,
           "kind": "custom-event-listener",
           "match": "openBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 966,
+          "line": 965,
           "kind": "custom-event-listener",
           "match": "summaryBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 982,
+          "line": 981,
           "kind": "custom-event-listener",
           "match": "orb.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1701,
+          "line": 1700,
           "kind": "custom-event-listener",
           "match": "btn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1793,
+          "line": 1792,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1850,
+          "line": 1849,
           "kind": "custom-event-listener",
           "match": "mask.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1865,
+          "line": 1864,
           "kind": "custom-event-listener",
           "match": "playBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1877,
+          "line": 1876,
           "kind": "custom-event-listener",
           "match": "tb.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1906,
+          "line": 1905,
           "kind": "custom-event-listener",
           "match": "mgrBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1913,
+          "line": 1912,
           "kind": "custom-event-listener",
           "match": "closeBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1946,
+          "line": 1945,
           "kind": "custom-event-listener",
           "match": "canvas.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2062,
+          "line": 2061,
           "kind": "custom-event-listener",
           "match": "tb.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2106,
+          "line": 2105,
           "kind": "custom-event-listener",
           "match": "canvas.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2124,
+          "line": 2123,
           "kind": "custom-event-listener",
           "match": "expandBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2154,
+          "line": 2153,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2196,
+          "line": 2195,
           "kind": "custom-event-listener",
           "match": "thrJump.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2247,
+          "line": 2246,
           "kind": "custom-event-listener",
           "match": "extBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2365,
+          "line": 2364,
           "kind": "custom-event-listener",
           "match": "chip.addEventListener('click'"
         },
@@ -8100,55 +8101,55 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 733,
+          "line": 732,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 775,
+          "line": 774,
           "kind": "custom-event-listener",
           "match": "btn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 805,
+          "line": 804,
           "kind": "custom-event-listener",
           "match": "idleBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 876,
+          "line": 875,
           "kind": "custom-event-listener",
           "match": "statusPill.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 888,
+          "line": 887,
           "kind": "custom-event-listener",
           "match": "maskBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 899,
+          "line": 898,
           "kind": "custom-event-listener",
           "match": "demoBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 912,
+          "line": 911,
           "kind": "custom-event-listener",
           "match": "refreshBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 926,
+          "line": 925,
           "kind": "custom-event-listener",
           "match": "openBtn.addEventListener('click'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 941,
+          "line": 940,
           "kind": "custom-event-listener",
           "match": "summaryBtn.addEventListener('click'"
         },
@@ -8682,19 +8683,19 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3885,
+          "line": 3886,
           "kind": "custom-event-listener",
           "match": "attachmentElement.addEventListener('click'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3986,
+          "line": 3987,
           "kind": "custom-event-listener",
           "match": "attachmentElement.addEventListener('click'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4127,
+          "line": 4128,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('click'"
         },
@@ -8730,7 +8731,7 @@
         },
         {
           "file": "modules/renderer/auxChatSession.js",
-          "line": 361,
+          "line": 407,
           "kind": "custom-event-listener",
           "match": "element.addEventListener('click'"
         },
@@ -8814,7 +8815,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 169,
+          "line": 174,
           "kind": "custom-event-listener",
           "match": "option.addEventListener('click'"
         },
@@ -9048,13 +9049,13 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 869,
+          "line": 878,
           "kind": "custom-event-listener",
           "match": "stopBtn.addEventListener('click'"
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 1027,
+          "line": 1036,
           "kind": "custom-event-listener",
           "match": "bridge.addEventListener('click'"
         },
@@ -10032,7 +10033,7 @@
         },
         {
           "file": "modules/ui-system/interactive-chat-app.js",
-          "line": 180,
+          "line": 207,
           "kind": "custom-event-listener",
           "match": "cancelButton.addEventListener('click'"
         },
@@ -12224,6 +12225,37 @@
       ]
     },
     {
+      "name": "composer-drafts:save",
+      "producers": [
+        {
+          "file": "preloads/api/chat.js",
+          "line": 77,
+          "kind": "preload-channel-definition"
+        }
+      ],
+      "consumers": [
+        {
+          "file": "modules/ipc/chatHandlers.js",
+          "line": 297,
+          "kind": "event-listener"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "modules/ipc/chatHandlers.js",
+          "line": 297,
+          "kind": "event-listener",
+          "match": "ipcMain.handle('composer-drafts:save'"
+        },
+        {
+          "file": "preloads/api/chat.js",
+          "line": 77,
+          "kind": "preload-channel-definition",
+          "match": "invoke('composer-drafts:save'"
+        }
+      ]
+    },
+    {
       "name": "composer-drafts:take",
       "producers": [
         {
@@ -12270,7 +12302,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 620,
+          "line": 622,
           "kind": "custom-event-listener"
         },
         {
@@ -12304,7 +12336,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 620,
+          "line": 622,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('compositionend'"
         },
@@ -12344,7 +12376,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 619,
+          "line": 621,
           "kind": "custom-event-listener"
         },
         {
@@ -12373,7 +12405,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 619,
+          "line": 621,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('compositionstart'"
         },
@@ -12502,12 +12534,12 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3886,
+          "line": 3887,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4128,
+          "line": 4129,
           "kind": "custom-event-listener"
         },
         {
@@ -12675,13 +12707,13 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 3886,
+          "line": 3887,
           "kind": "custom-event-listener",
           "match": "attachmentElement.addEventListener('contextmenu'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4128,
+          "line": 4129,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('contextmenu'"
         },
@@ -13072,14 +13104,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 590,
+          "line": 601,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 590,
+          "line": 601,
           "kind": "event-listener",
           "match": "ipcMain.handle('create-new-topic-for-agent'"
         },
@@ -13494,7 +13526,7 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 264,
+          "line": 272,
           "kind": "event-listener"
         },
         {
@@ -13918,7 +13950,7 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 264,
+          "line": 272,
           "kind": "event-listener",
           "match": "child.stderr.on('data'"
         },
@@ -13948,7 +13980,7 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2115,
+          "line": 2114,
           "kind": "custom-event-listener"
         },
         {
@@ -13985,7 +14017,7 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2115,
+          "line": 2114,
           "kind": "custom-event-listener",
           "match": "canvas.addEventListener('dblclick'"
         },
@@ -14194,14 +14226,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 632,
+          "line": 643,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 632,
+          "line": 643,
           "kind": "event-listener",
           "match": "ipcMain.handle('delete-topic'"
         },
@@ -20599,7 +20631,7 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 268,
+          "line": 276,
           "kind": "event-listener"
         },
         {
@@ -21178,7 +21210,7 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 268,
+          "line": 276,
           "kind": "event-listener",
           "match": "child.once('error'"
         },
@@ -21391,12 +21423,12 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 273,
+          "line": 281,
           "kind": "event-listener"
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 356,
+          "line": 364,
           "kind": "event-listener"
         },
         {
@@ -21540,13 +21572,13 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 273,
+          "line": 281,
           "kind": "event-listener",
           "match": "child.once('exit'"
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 356,
+          "line": 364,
           "kind": "event-listener",
           "match": "child.once('exit'"
         },
@@ -21838,7 +21870,7 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1291,
+          "line": 1279,
           "kind": "custom-event-listener"
         },
         {
@@ -21915,7 +21947,7 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1291,
+          "line": 1279,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('focus'"
         },
@@ -22373,14 +22405,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 551,
+          "line": 562,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 551,
+          "line": 562,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-agent-topics'"
         },
@@ -22632,14 +22664,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 512,
+          "line": 523,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 512,
+          "line": 523,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-chat-history'"
         },
@@ -23068,14 +23100,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1051,
+          "line": 1062,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1051,
+          "line": 1062,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-original-message-content'"
         },
@@ -23265,14 +23297,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 353,
+          "line": 364,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 353,
+          "line": 364,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-topic-activity-times'"
         },
@@ -23296,14 +23328,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1290,
+          "line": 1301,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1290,
+          "line": 1301,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-topic-marker-settings'"
         },
@@ -23327,14 +23359,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 506,
+          "line": 517,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 506,
+          "line": 517,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-topic-outline'"
         },
@@ -23358,14 +23390,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1134,
+          "line": 1145,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1134,
+          "line": 1145,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-unread-topic-counts'"
         },
@@ -23979,12 +24011,12 @@
         },
         {
           "file": "renderer.js",
-          "line": 598,
+          "line": 599,
           "kind": "custom-event-listener"
         },
         {
           "file": "renderer.js",
-          "line": 1220,
+          "line": 1222,
           "kind": "custom-event-listener"
         }
       ],
@@ -24087,13 +24119,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 598,
+          "line": 599,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('global-settings-updated'"
         },
         {
           "file": "renderer.js",
-          "line": 1220,
+          "line": 1222,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('global-settings-updated'"
         }
@@ -24111,14 +24143,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 909,
+          "line": 920,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 909,
+          "line": 920,
           "kind": "event-listener",
           "match": "ipcMain.handle('handle-file-drop'"
         },
@@ -24142,14 +24174,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 727,
+          "line": 738,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 727,
+          "line": 738,
           "kind": "event-listener",
           "match": "ipcMain.handle('handle-file-paste'"
         },
@@ -24173,14 +24205,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 893,
+          "line": 904,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 893,
+          "line": 904,
           "kind": "event-listener",
           "match": "ipcMain.handle('handle-text-paste-as-file'"
         },
@@ -24459,7 +24491,7 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1895,
+          "line": 1894,
           "kind": "custom-event-listener"
         },
         {
@@ -24544,7 +24576,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 971,
+          "line": 926,
           "kind": "custom-event-listener"
         },
         {
@@ -24564,7 +24596,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 622,
+          "line": 624,
           "kind": "custom-event-listener"
         },
         {
@@ -24706,7 +24738,7 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1895,
+          "line": 1894,
           "kind": "custom-event-listener",
           "match": "slider.addEventListener('input'"
         },
@@ -24808,7 +24840,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 971,
+          "line": 926,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('input'"
         },
@@ -24832,7 +24864,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 622,
+          "line": 624,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('input'"
         },
@@ -25048,14 +25080,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1089,
+          "line": 1100,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1089,
+          "line": 1100,
           "kind": "event-listener",
           "match": "ipcMain.handle('interrupt-vcp-request'"
         },
@@ -25171,17 +25203,17 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 967,
+          "line": 966,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 986,
+          "line": 985,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2017,
+          "line": 2016,
           "kind": "custom-event-listener"
         },
         {
@@ -25306,7 +25338,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 972,
+          "line": 927,
           "kind": "custom-event-listener"
         },
         {
@@ -25361,7 +25393,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 628,
+          "line": 630,
           "kind": "custom-event-listener"
         },
         {
@@ -25724,19 +25756,19 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 967,
+          "line": 966,
           "kind": "custom-event-listener",
           "match": "summaryBtn.addEventListener('keydown'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 986,
+          "line": 985,
           "kind": "custom-event-listener",
           "match": "orb.addEventListener('keydown'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2017,
+          "line": 2016,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('keydown'"
         },
@@ -25886,7 +25918,7 @@
         },
         {
           "file": "modules/renderer/messageContextMenu.js",
-          "line": 972,
+          "line": 927,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('keydown'"
         },
@@ -25952,7 +25984,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 628,
+          "line": 630,
           "kind": "custom-event-listener",
           "match": "textarea.addEventListener('keydown'"
         },
@@ -26485,7 +26517,7 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 210,
+          "line": 218,
           "kind": "event-listener"
         },
         {
@@ -26521,7 +26553,7 @@
         },
         {
           "file": "modules/services/chatDataService/lifecycle.js",
-          "line": 210,
+          "line": 218,
           "kind": "event-listener",
           "match": "stdout.on('line'"
         },
@@ -29098,7 +29130,7 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1209,
+          "line": 1197,
           "kind": "custom-event-listener"
         },
         {
@@ -29192,7 +29224,7 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1209,
+          "line": 1197,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('message'"
         },
@@ -30584,7 +30616,7 @@
         },
         {
           "file": "modules/renderer/middleClickHandler.js",
-          "line": 938,
+          "line": 889,
           "kind": "custom-event-listener"
         },
         {
@@ -30633,7 +30665,7 @@
         },
         {
           "file": "modules/renderer/middleClickHandler.js",
-          "line": 938,
+          "line": 889,
           "kind": "custom-event-listener",
           "match": "cell.addEventListener('mouseenter'"
         },
@@ -30726,7 +30758,7 @@
         },
         {
           "file": "modules/renderer/middleClickHandler.js",
-          "line": 944,
+          "line": 895,
           "kind": "custom-event-listener"
         },
         {
@@ -30827,7 +30859,7 @@
         },
         {
           "file": "modules/renderer/middleClickHandler.js",
-          "line": 944,
+          "line": 895,
           "kind": "custom-event-listener",
           "match": "cell.addEventListener('mouseleave'"
         },
@@ -33690,7 +33722,7 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1214,
+          "line": 1202,
           "kind": "custom-event-listener"
         },
         {
@@ -33702,7 +33734,7 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1214,
+          "line": 1202,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('next-ui-apps-ready'"
         },
@@ -33977,14 +34009,14 @@
       "consumers": [
         {
           "file": "modules/chatManager.js",
-          "line": 492,
+          "line": 493,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "modules/chatManager.js",
-          "line": 492,
+          "line": 493,
           "kind": "preload-subscription",
           "match": "electronAPI.onCanvasContentUpdate("
         }
@@ -33996,14 +34028,14 @@
       "consumers": [
         {
           "file": "modules/chatManager.js",
-          "line": 493,
+          "line": 494,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "modules/chatManager.js",
-          "line": 493,
+          "line": 494,
           "kind": "preload-subscription",
           "match": "electronAPI.onCanvasWindowClosed("
         }
@@ -34034,12 +34066,12 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2440,
+          "line": 2434,
           "kind": "preload-subscription"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1028,
+          "line": 1022,
           "kind": "preload-subscription"
         },
         {
@@ -34051,13 +34083,13 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2440,
+          "line": 2434,
           "kind": "preload-subscription",
           "match": "window.chatAPI?.onChatCoreFinished("
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1028,
+          "line": 1022,
           "kind": "preload-subscription",
           "match": "chatAPI?.onChatCoreFinished("
         },
@@ -34075,14 +34107,14 @@
       "consumers": [
         {
           "file": "renderer.js",
-          "line": 1667,
+          "line": 1670,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 1667,
+          "line": 1670,
           "kind": "preload-subscription",
           "match": "chatAPI.onChatCorePrepare("
         }
@@ -34094,14 +34126,14 @@
       "consumers": [
         {
           "file": "modules/renderer/chatCoreStatus.js",
-          "line": 27,
+          "line": 49,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "modules/renderer/chatCoreStatus.js",
-          "line": 27,
+          "line": 49,
           "kind": "preload-subscription",
           "match": "api.onChatCoreState("
         }
@@ -34151,7 +34183,7 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1275,
+          "line": 1263,
           "kind": "preload-subscription"
         },
         {
@@ -34163,7 +34195,7 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1275,
+          "line": 1263,
           "kind": "preload-subscription",
           "match": "chatAPI.onEmbeddedVchatAppState("
         },
@@ -34393,14 +34425,14 @@
       "consumers": [
         {
           "file": "renderer.js",
-          "line": 229,
+          "line": 230,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 229,
+          "line": 230,
           "kind": "preload-subscription",
           "match": "chatAPI.onPlayTtsAudio("
         }
@@ -34461,14 +34493,14 @@
       "consumers": [
         {
           "file": "renderer.js",
-          "line": 230,
+          "line": 231,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 230,
+          "line": 231,
           "kind": "preload-subscription",
           "match": "chatAPI.onStopTtsAudio("
         }
@@ -36161,7 +36193,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4126,
+          "line": 4127,
           "kind": "custom-event-listener"
         },
         {
@@ -36235,7 +36267,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4126,
+          "line": 4127,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointercancel'"
         },
@@ -36343,7 +36375,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4123,
+          "line": 4124,
           "kind": "custom-event-listener"
         },
         {
@@ -36501,7 +36533,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4123,
+          "line": 4124,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointerdown'"
         },
@@ -36651,17 +36683,17 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1799,
+          "line": 1798,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2160,
+          "line": 2159,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1292,
+          "line": 1280,
           "kind": "custom-event-listener"
         },
         {
@@ -36698,19 +36730,19 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1799,
+          "line": 1798,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('pointerenter'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2160,
+          "line": 2159,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('pointerenter'"
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1292,
+          "line": 1280,
           "kind": "custom-event-listener",
           "match": "document.documentElement?.addEventListener('pointerenter'"
         },
@@ -36758,27 +36790,27 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1804,
+          "line": 1803,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1939,
+          "line": 1938,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2099,
+          "line": 2098,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2165,
+          "line": 2164,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4125,
+          "line": 4126,
           "kind": "custom-event-listener"
         },
         {
@@ -36810,31 +36842,31 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1804,
+          "line": 1803,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('pointerleave'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1939,
+          "line": 1938,
           "kind": "custom-event-listener",
           "match": "canvas.addEventListener('pointerleave'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2099,
+          "line": 2098,
           "kind": "custom-event-listener",
           "match": "canvas.addEventListener('pointerleave'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2165,
+          "line": 2164,
           "kind": "custom-event-listener",
           "match": "row.addEventListener('pointerleave'"
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4125,
+          "line": 4126,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointerleave'"
         },
@@ -36876,12 +36908,12 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1930,
+          "line": 1929,
           "kind": "custom-event-listener"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2090,
+          "line": 2089,
           "kind": "custom-event-listener"
         },
         {
@@ -36958,13 +36990,13 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 1930,
+          "line": 1929,
           "kind": "custom-event-listener",
           "match": "canvas.addEventListener('pointermove'"
         },
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2090,
+          "line": 2089,
           "kind": "custom-event-listener",
           "match": "canvas.addEventListener('pointermove'"
         },
@@ -37094,7 +37126,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4124,
+          "line": 4125,
           "kind": "custom-event-listener"
         },
         {
@@ -37174,7 +37206,7 @@
         },
         {
           "file": "modules/messageRenderer.js",
-          "line": 4124,
+          "line": 4125,
           "kind": "custom-event-listener",
           "match": "eyeBtn.addEventListener('pointerup'"
         },
@@ -39160,14 +39192,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 406,
+          "line": 417,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 406,
+          "line": 417,
           "kind": "event-listener",
           "match": "ipcMain.handle('regenerate-agent-topic-title'"
         },
@@ -39947,14 +39979,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 845,
+          "line": 856,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 845,
+          "line": 856,
           "kind": "event-listener",
           "match": "ipcMain.handle('resolve-source-links'"
         },
@@ -40251,14 +40283,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1313,
+          "line": 1324,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1313,
+          "line": 1324,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-agent-topic-marker'"
         },
@@ -40282,14 +40314,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 402,
+          "line": 413,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 402,
+          "line": 413,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-agent-topic-title'"
         },
@@ -40406,14 +40438,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 525,
+          "line": 536,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 525,
+          "line": 536,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-chat-history'"
         },
@@ -40592,14 +40624,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 329,
+          "line": 340,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 329,
+          "line": 340,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-group-topic-order'"
         },
@@ -40747,14 +40779,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1031,
+          "line": 1042,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1031,
+          "line": 1042,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-pasted-image-to-file'"
         },
@@ -40840,14 +40872,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1300,
+          "line": 1311,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1300,
+          "line": 1311,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-topic-marker-settings'"
         },
@@ -40871,14 +40903,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 296,
+          "line": 307,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 296,
+          "line": 307,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-topic-order'"
         },
@@ -42105,14 +42137,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 356,
+          "line": 367,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 356,
+          "line": 367,
           "kind": "event-listener",
           "match": "ipcMain.handle('search-topics-by-content'"
         },
@@ -42236,14 +42268,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 765,
+          "line": 776,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 765,
+          "line": 776,
           "kind": "event-listener",
           "match": "ipcMain.handle('select-files-to-send'"
         },
@@ -42441,14 +42473,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1236,
+          "line": 1247,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1236,
+          "line": 1247,
           "kind": "event-listener",
           "match": "ipcMain.handle('set-topic-unread'"
         },
@@ -43844,7 +43876,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 868,
+          "line": 877,
           "kind": "custom-event-listener"
         },
         {
@@ -43879,7 +43911,7 @@
         },
         {
           "file": "modules/ui-system/interactive-chat-app.js",
-          "line": 179,
+          "line": 206,
           "kind": "custom-event-listener"
         },
         {
@@ -43909,7 +43941,7 @@
         },
         {
           "file": "modules/renderer/sideChatSurfaceOwner.js",
-          "line": 868,
+          "line": 877,
           "kind": "custom-event-listener",
           "match": "form.addEventListener('submit'"
         },
@@ -43951,7 +43983,7 @@
         },
         {
           "file": "modules/ui-system/interactive-chat-app.js",
-          "line": 179,
+          "line": 206,
           "kind": "custom-event-listener",
           "match": "form.addEventListener('submit'"
         },
@@ -46184,7 +46216,7 @@
       "producers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1304,
+          "line": 1315,
           "kind": "event-send"
         }
       ],
@@ -46198,7 +46230,7 @@
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1304,
+          "line": 1315,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('topic-marker-settings-updated'"
         },
@@ -46955,7 +46987,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 547,
+          "line": 548,
           "kind": "custom-event-create"
         }
       ],
@@ -46975,7 +47007,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 547,
+          "line": 548,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-appearance-studio-configure'"
         }
@@ -46986,7 +47018,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 537,
+          "line": 538,
           "kind": "custom-event-create"
         }
       ],
@@ -47006,7 +47038,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 537,
+          "line": 538,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-appearance-studio-dispose'"
         }
@@ -47828,7 +47860,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 1470,
+          "line": 1472,
           "kind": "custom-event-create"
         }
       ],
@@ -47848,7 +47880,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1470,
+          "line": 1472,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-main-chat-commands-configure'"
         }
@@ -47859,7 +47891,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 1826,
+          "line": 1829,
           "kind": "custom-event-create"
         }
       ],
@@ -47867,7 +47899,7 @@
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 1826,
+          "line": 1829,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-renderer-ready'"
         }
@@ -48177,12 +48209,12 @@
         },
         {
           "file": "renderer.js",
-          "line": 599,
+          "line": 600,
           "kind": "custom-event-listener"
         },
         {
           "file": "renderer.js",
-          "line": 1230,
+          "line": 1232,
           "kind": "custom-event-listener"
         }
       ],
@@ -48207,13 +48239,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 599,
+          "line": 600,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('vcp-typed-settings-committed'"
         },
         {
           "file": "renderer.js",
-          "line": 1230,
+          "line": 1232,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('vcp-typed-settings-committed'"
         }
@@ -48477,7 +48509,7 @@
       "consumers": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2523,
+          "line": 2511,
           "kind": "custom-event-listener"
         },
         {
@@ -48487,7 +48519,7 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1010,
+          "line": 1009,
           "kind": "custom-event-listener"
         },
         {
@@ -48524,7 +48556,7 @@
       "evidence": [
         {
           "file": "VCPDistributedServer/Plugin/AgentSoulSideCard/plugin.js",
-          "line": 2523,
+          "line": 2511,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('visibilitychange'"
         },
@@ -48536,7 +48568,7 @@
         },
         {
           "file": "VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js",
-          "line": 1010,
+          "line": 1009,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('visibilitychange'"
         },
@@ -51524,7 +51556,7 @@
     },
     {
       "file": "modules/messageRenderer.js",
-      "line": 3670,
+      "line": 3671,
       "reason": "dynamic listener name: type"
     },
     {
@@ -51534,7 +51566,7 @@
     },
     {
       "file": "modules/renderer/mainChatSendOwner.js",
-      "line": 288,
+      "line": 293,
       "reason": "dynamic listener name: type"
     },
     {
@@ -51549,7 +51581,7 @@
     },
     {
       "file": "modules/services/chatCoreHost.js",
-      "line": 49,
+      "line": 57,
       "reason": "dynamic event name: channel"
     },
     {
