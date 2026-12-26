@@ -1480,6 +1480,27 @@ html, body, body.light-theme {
     border-style: dashed;
 }
 
+.ht-dag-node.ht-node-standby {
+    border-style: dashed;
+    opacity: 0.78;
+}
+
+.ht-dag-node.ht-node-retrying {
+    border-color: #f59e0b;
+    box-shadow: 0 0 12px rgb(245 158 11 / 24%);
+}
+
+.ht-dag-node.ht-node-rescued {
+    border-color: var(--ht-ok);
+    border-style: dashed;
+    background: var(--ht-ok-soft);
+}
+
+.ht-dag-node.ht-node-cancelled {
+    opacity: 0.52;
+    border-style: dotted;
+}
+
 .ht-dag-node.ht-node-failed {
     border-color: var(--ht-err);
     background: var(--ht-err-soft);

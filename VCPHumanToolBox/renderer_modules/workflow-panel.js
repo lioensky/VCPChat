@@ -4,7 +4,7 @@
 
 import { buildSchemaForm } from './schema-form-builder.js';
 import { createToolboxResultSurface, openRecordInspectorModal } from './result-surface.js';
-import { createWorkflowLens } from './workflow-lens.js';
+import { createWorkflowLens, STATUS_LABELS } from './workflow-lens.js';
 import { showNotification } from './ui/canvas-handler.js';
 import { formatDurationLabel } from '../../modules/renderer/toolPayloadViewerCore.js';
 
@@ -50,16 +50,38 @@ const STARTER_WORKFLOW_TEMPLATE = {
     }
 };
 
+function detectFallbackOnlyStepSet(definition = {}, compiled = null) {
+    if (Array.isArray(compiled?.fallbackOnlySteps)) {
+        return new Set(compiled.fallbackOnlySteps);
+    }
+    const stepsMap = isPlainObject(definition?.steps) ? definition.steps : {};
+    const fallbackTargets = new Set();
+    const referencedTargets = new Set();
+    for (const spec of Object.values(stepsMap)) {
+        if (!isPlainObject(spec)) continue;
+        if (typeof spec.fallbackStepId === 'string' && spec.fallbackStepId.trim()) {
+            fallbackTargets.add(spec.fallbackStepId.trim());
+        }
+        const serialized = JSON.stringify(spec);
+        for (const m of serialized.matchAll(/\$steps\.([A-Za-z_][A-Za-z0-9_-]*)/g)) {
+            referencedTargets.add(m[1]);
+        }
+    }
+    for (const ref of referencedTargets) fallbackTargets.delete(ref);
+    return fallbackTargets;
+}
+
 /**
  * 纯函数：创建初始只读运行投影视图状态
  */
-export function createEmptyRunViewState(definition = {}) {
+export function createEmptyRunViewState(definition = {}, compiled = null) {
     const steps = {};
+    const fallbackSet = detectFallbackOnlyStepSet(definition, compiled);
     if (isPlainObject(definition?.steps)) {
         for (const stepId of Object.keys(definition.steps)) {
             steps[stepId] = {
                 stepId,
-                status: 'idle',
+                status: fallbackSet.has(stepId) ? 'standby' : 'idle',
                 durationMs: null,
                 tcrId: null,
                 preview: '',
@@ -74,6 +96,7 @@ export function createEmptyRunViewState(definition = {}) {
         status: 'idle',
         durationMs: null,
         layers: [],
+        fallbackOnlySteps: [...fallbackSet],
         steps,
         outputs: null,
         error: null
@@ -97,8 +120,19 @@ export function applyWorkflowSsePacket(viewState, packet) {
         next.status = 'running';
         next.error = null;
         if (Array.isArray(packet.layers)) next.layers = packet.layers;
+        const fallbackSet = new Set(
+            Array.isArray(packet.fallbackOnlySteps)
+                ? packet.fallbackOnlySteps
+                : (Array.isArray(next.fallbackOnlySteps) ? next.fallbackOnlySteps : [])
+        );
+        if (fallbackSet.size > 0) next.fallbackOnlySteps = [...fallbackSet];
         for (const stepId of Object.keys(next.steps)) {
-            next.steps[stepId] = { ...next.steps[stepId], status: 'queued', error: null };
+            const keepStandby = fallbackSet.has(stepId) || next.steps[stepId]?.status === 'standby';
+            next.steps[stepId] = {
+                ...next.steps[stepId],
+                status: keepStandby ? 'standby' : 'queued',
+                error: null
+            };
         }
     } else if (packet.event === 'step.state' && packet.stepId) {
         const prev = next.steps[packet.stepId] || { stepId: packet.stepId };
@@ -107,6 +141,9 @@ export function applyWorkflowSsePacket(viewState, packet) {
             status: packet.status || prev.status,
             durationMs: packet.durationMs ?? prev.durationMs ?? null,
             tcrId: packet.tcrId ?? prev.tcrId ?? null,
+            rescuedBy: packet.rescuedBy ?? prev.rescuedBy ?? null,
+            effectiveTcrId: packet.effectiveTcrId ?? prev.effectiveTcrId ?? null,
+            originalError: packet.originalError ?? prev.originalError ?? null,
             preview: packet.preview ?? prev.preview ?? '',
             media: Array.isArray(packet.media) ? packet.media : (prev.media || []),
             error: packet.error ?? prev.error ?? null
@@ -146,6 +183,9 @@ export function restoreRunViewFromSnapshot(definition, runSnapshot) {
                 status: rec.status || 'idle',
                 durationMs: rec.durationMs ?? null,
                 tcrId: rec.tcrId || null,
+                rescuedBy: rec.rescuedBy || null,
+                effectiveTcrId: rec.effectiveTcrId || null,
+                originalError: rec.originalError || null,
                 preview: rec.preview || '',
                 media: Array.isArray(rec.media) ? rec.media : [],
                 error: rec.error || null
@@ -483,7 +523,7 @@ export function mountWorkflowWorkspace(container, {
         isRunning = true;
         activeFormCtrl?.setBusy(true, '⏳ 工作流并发执行中…');
         activeResultSurface?.showLoading(`正在按 DAG 拓扑执行 ${def.name || def.id}…`);
-        runView = createEmptyRunViewState(def);
+        runView = createEmptyRunViewState(def, activeWorkflow.compiled);
         runView.status = 'running';
         flushProjectionToDom();
 
@@ -530,7 +570,8 @@ export function mountWorkflowWorkspace(container, {
 
         const title = doc.createElement('h4');
         title.className = 'ht-inspector-title';
-        title.textContent = `${stepSpec.name || selectedStepId} (${selectedStepId})`;
+        const stepTitle = stepSpec.label || stepSpec.name || selectedStepId;
+        title.textContent = stepTitle === selectedStepId ? selectedStepId : `${stepTitle} (${selectedStepId})`;
         header.appendChild(title);
 
         const metaRow = doc.createElement('div');
@@ -540,35 +581,53 @@ export function mountWorkflowWorkspace(container, {
         opChip.textContent = `op: ${stepSpec.op}`;
         const statusChip = doc.createElement('span');
         statusChip.className = 'ht-cat-chip';
-        statusChip.textContent = `状态: ${st.status}`;
+        statusChip.textContent = `状态: ${STATUS_LABELS[st.status] || st.status}`;
         metaRow.append(opChip, statusChip);
 
         inspectorHost.append(header, metaRow);
 
+        if (st.rescuedBy) {
+            const rescueNote = doc.createElement('div');
+            rescueNote.className = 'ht-field-desc';
+            rescueNote.style.padding = '8px 10px';
+            rescueNote.style.marginBottom = '8px';
+            rescueNote.style.borderRadius = '6px';
+            rescueNote.style.background = 'var(--ht-accent-soft)';
+            rescueNote.textContent = `🛟 主节点执行失败${st.originalError ? `（${st.originalError}）` : ''}，已由备用节点 "${st.rescuedBy}" 无缝救场代偿。`;
+            inspectorHost.appendChild(rescueNote);
+        }
+
         // Pin-Data 与 tcr-* 溯源操作区
-        if (st.tcrId || pinnedSteps[selectedStepId]) {
-            const activeTcr = pinnedSteps[selectedStepId] || st.tcrId;
+        const pinnableTcr = st.status === 'rescued' && st.effectiveTcrId
+            ? st.effectiveTcrId
+            : st.tcrId;
+        if (st.tcrId || pinnableTcr || pinnedSteps[selectedStepId]) {
+            const inspectTcr = st.tcrId || pinnedSteps[selectedStepId] || pinnableTcr;
+            const targetPinTcr = pinnedSteps[selectedStepId] || pinnableTcr || st.tcrId;
             const pinCard = doc.createElement('div');
             pinCard.className = 'ht-inspector-pincard';
 
             const tcrOpenBtn = doc.createElement('button');
             tcrOpenBtn.type = 'button';
             tcrOpenBtn.className = 'ht-tcr-pill-btn';
-            tcrOpenBtn.textContent = `📜 查阅账本 ${activeTcr}`;
-            tcrOpenBtn.addEventListener('click', () => openRecordInspectorModal(activeTcr, { api }));
+            tcrOpenBtn.textContent = `📜 查阅账本 ${inspectTcr}`;
+            tcrOpenBtn.addEventListener('click', () => openRecordInspectorModal(inspectTcr, { api }));
 
             const isCurrentlyPinned = Boolean(pinnedSteps[selectedStepId]);
+            const canPin = isCurrentlyPinned || (st.status !== 'failed' && Boolean(targetPinTcr));
             const togglePinBtn = doc.createElement('button');
             togglePinBtn.type = 'button';
             togglePinBtn.className = isCurrentlyPinned ? 'ht-btn ht-btn-secondary ht-btn-sm' : 'ht-btn ht-btn-primary ht-btn-sm';
+            togglePinBtn.disabled = !canPin;
             togglePinBtn.textContent = isCurrentlyPinned
                 ? '📍 取消钉住此节点'
-                : '📌 钉住此步结果 (Pin)';
+                : (st.status === 'failed' ? '⚠️ 失败节点不可作缓存源' : '📌 钉住此步结果 (Pin)');
             togglePinBtn.addEventListener('click', () => {
+                if (!canPin) return;
                 if (pinnedSteps[selectedStepId]) {
                     delete pinnedSteps[selectedStepId];
                 } else {
-                    pinnedSteps[selectedStepId] = activeTcr;
+                    pinnedSteps[selectedStepId] = targetPinTcr;
                 }
                 updatePinBanner();
                 flushProjectionToDom();
@@ -576,6 +635,12 @@ export function mountWorkflowWorkspace(container, {
 
             pinCard.append(tcrOpenBtn, togglePinBtn);
             inspectorHost.appendChild(pinCard);
+        } else if (stepSpec.op === 'tool') {
+            const pinHint = doc.createElement('div');
+            pinHint.className = 'ht-field-desc';
+            pinHint.style.padding = '6px 2px 10px';
+            pinHint.textContent = '💡 运行一次工作流（或点击左侧历史运行单）产出 tcr-* 账本后，即可在此一键钉住断点 0ms 跳过耗时上游。';
+            inspectorHost.appendChild(pinHint);
         }
 
         if (st.preview || st.error) {
@@ -741,7 +806,32 @@ export function mountWorkflowWorkspace(container, {
             }
         });
 
-        headerActions.append(stopRunBtn, editJsonBtn, deleteBtn);
+        const quickPinSuccessBtn = doc.createElement('button');
+        quickPinSuccessBtn.type = 'button';
+        quickPinSuccessBtn.className = 'ht-btn ht-btn-ghost ht-btn-sm';
+        quickPinSuccessBtn.textContent = '📌 钉住已成功节点';
+        quickPinSuccessBtn.title = '一键钉住当前运行单中所有已成功的工具节点（0ms 跳过上游，仅重跑失败或修改过的节点）';
+        quickPinSuccessBtn.addEventListener('click', () => {
+            let pinnedCount = 0;
+            const fallbackSet = detectFallbackOnlyStepSet(def, compiled);
+            for (const [sId, st] of Object.entries(runView.steps || {})) {
+                if (fallbackSet.has(sId)) continue;
+                const tcr = st.status === 'rescued' && st.effectiveTcrId ? st.effectiveTcrId : st.tcrId;
+                if (tcr && (st.status === 'succeeded' || st.status === 'cached' || st.status === 'rescued')) {
+                    pinnedSteps[sId] = tcr;
+                    pinnedCount++;
+                }
+            }
+            if (pinnedCount === 0) {
+                showNotification('当前还没有可钉住的已成功工具节点（请先运行一次或点击左侧历史运行单）', 'warning');
+                return;
+            }
+            updatePinBanner();
+            flushProjectionToDom();
+            showNotification(`已一键钉住 ${pinnedCount} 个成功节点，点击「⚡ 增量重跑下游」即可秒级重放`, 'success');
+        });
+
+        headerActions.append(stopRunBtn, quickPinSuccessBtn, editJsonBtn, deleteBtn);
         header.append(titleBlock, modeSwitch, headerActions);
         mainStage.appendChild(header);
 
@@ -977,10 +1067,17 @@ export function mountWorkflowWorkspace(container, {
         }
         const wfRuns = Array.isArray(resp.data.recentRuns) ? resp.data.recentRuns : [];
         if (wfRuns.length > 0) {
+            let latestSnap = wfRuns[0];
+            if (!isPlainObject(latestSnap?.steps) && latestSnap?.runId && typeof api.htGetWorkflowRun === 'function') {
+                const fullRunResp = await api.htGetWorkflowRun(latestSnap.runId).catch(() => null);
+                if (fullRunResp?.success && isPlainObject(fullRunResp.data)) {
+                    latestSnap = fullRunResp.data;
+                }
+            }
             // 自动复原最近一次运行快照（关窗重开瞬间恢复全部节点绿/琥珀/剪枝态与 tcr-*！）
-            runView = restoreRunViewFromSnapshot(activeWorkflow.definition, wfRuns[0]);
+            runView = restoreRunViewFromSnapshot(activeWorkflow.definition, latestSnap);
         } else {
-            runView = createEmptyRunViewState(activeWorkflow.definition);
+            runView = createEmptyRunViewState(activeWorkflow.definition, activeWorkflow.compiled);
         }
         renderSidebar();
         renderMainStage();

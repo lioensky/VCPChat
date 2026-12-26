@@ -585,6 +585,7 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                     stream: true,
                     inputs: isPlainObject(payload.inputs) ? payload.inputs : {},
                     pinnedSteps: isPlainObject(payload.pinnedSteps) ? payload.pinnedSteps : {},
+                    ...(isPlainObject(payload.definition) ? { definition: payload.definition } : {}),
                     maid: payload.maid || settings.userName || 'Human'
                 },
                 signal: sseAbort.signal

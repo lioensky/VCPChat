@@ -11,6 +11,31 @@ import {
 } from '../../modules/renderer/toolPayloadViewerCore.js';
 import { showNotification } from './ui/canvas-handler.js';
 
+function classifyPureJsonText(textContent, data) {
+    if (typeof textContent !== 'string') return { isPureJson: false, parsed: null, sameAsData: false };
+    const trimmed = textContent.trim();
+    if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) {
+        return { isPureJson: false, parsed: null, sameAsData: false };
+    }
+    try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed === null || typeof parsed !== 'object') {
+            return { isPureJson: false, parsed: null, sameAsData: false };
+        }
+        let sameAsData = false;
+        if (data !== null && data !== undefined && typeof data === 'object') {
+            try {
+                sameAsData = JSON.stringify(parsed) === JSON.stringify(data);
+            } catch {
+                sameAsData = false;
+            }
+        }
+        return { isPureJson: true, parsed, sameAsData };
+    } catch {
+        return { isPureJson: false, parsed: null, sameAsData: false };
+    }
+}
+
 function isNonEmptyStructuredData(data, renderedText) {
     if (data === null || data === undefined) return false;
     if (typeof data !== 'object') return false;
@@ -502,10 +527,21 @@ export function createToolboxResultSurface(container, { api = null, onOpenRecord
         // 2. 多模态媒体画廊
         renderMediaItems(envelope.media);
 
-        // 3. V6 超级正文渲染
-        if (textContent.trim()) {
+        // 3. V6 超级正文渲染 vs 结构化纯 JSON 分块直出（根治裸 JSON 被 CommonMark 4 空格代码块规则撕裂）
+        const jsonCheck = classifyPureJsonText(textContent, envelope.data);
+        const renderPureJsonAsPayloadDrawer = Boolean(
+            jsonCheck.isPureJson && (jsonCheck.sameAsData || textContent.trim().length >= 16_384)
+        );
+
+        if (renderPureJsonAsPayloadDrawer) {
+            if (docSurface) docSurface.clear();
+            docRoot.replaceChildren();
+        } else if (textContent.trim()) {
+            const markdownSource = jsonCheck.isPureJson
+                ? `\`\`\`json\n${JSON.stringify(jsonCheck.parsed, null, 2)}\n\`\`\``
+                : textContent;
             if (docSurface) {
-                const isCurrent = docSurface.mount(textContent, { role: 'assistant' });
+                const isCurrent = docSurface.mount(markdownSource, { role: 'assistant' });
                 docSurface.renderDiagrams(isCurrent);
                 docRoot.querySelectorAll('pre code').forEach(codeEl => docSurface.highlightCode(codeEl));
                 docSurface.renderMath(isCurrent);
@@ -522,7 +558,15 @@ export function createToolboxResultSurface(container, { api = null, onOpenRecord
 
         // 4. 结构化 JSON 载荷折叠抽屉
         structuredHost.replaceChildren();
-        if (isNonEmptyStructuredData(envelope.data, textContent)) {
+        if (renderPureJsonAsPayloadDrawer) {
+            const targetPayload = (envelope.data !== null && envelope.data !== undefined && typeof envelope.data === 'object')
+                ? envelope.data
+                : jsonCheck.parsed;
+            structuredHost.appendChild(renderChunkedPayloadBox(doc, targetPayload, {
+                title: '📦 结构化 JSON 回执',
+                openByDefault: true
+            }));
+        } else if (isNonEmptyStructuredData(envelope.data, textContent)) {
             structuredHost.appendChild(renderChunkedPayloadBox(doc, envelope.data, {
                 title: '📦 查看结构化 JSON 载荷',
                 openByDefault: !textContent.trim() && (!envelope.media || envelope.media.length === 0)

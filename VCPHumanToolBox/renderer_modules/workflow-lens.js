@@ -21,13 +21,17 @@ const OP_BADGE_META = {
     llm: { icon: '🧠', label: 'LLM' }
 };
 
-const STATUS_LABELS = {
+export const STATUS_LABELS = {
     idle: '待命',
+    standby: '候命备用',
     queued: '排队中',
     running: '运行中',
+    retrying: '重试中',
     cached: '命中断点',
+    rescued: '已降级救场',
     succeeded: '已完成',
     pruned: '已剪枝',
+    cancelled: '已取消',
     failed: '失败'
 };
 
@@ -309,8 +313,9 @@ export function createWorkflowLens(container, { onSelectStep = null, onOpenRecor
 
             const title = doc.createElement('div');
             title.className = 'ht-dag-node-title';
-            title.textContent = node.stepSpec.name || node.stepId;
-            title.title = `${node.stepId}: ${node.stepSpec.name || ''}`;
+            const displayTitle = node.stepSpec.label || node.stepSpec.name || node.stepId;
+            title.textContent = displayTitle;
+            title.title = `${node.stepId}: ${displayTitle}`;
 
             const subtitle = doc.createElement('div');
             subtitle.className = 'ht-dag-node-sub';
@@ -377,7 +382,8 @@ export function createWorkflowLens(container, { onSelectStep = null, onOpenRecor
             ].filter(Boolean).join(' ');
 
             entry.pinFlag.classList.toggle('ht-hidden', !isPinned);
-            entry.statusSpan.textContent = STATUS_LABELS[status] || status;
+            const effectiveStatus = (status === 'idle' && entry.node.isFallback) ? 'standby' : status;
+            entry.statusSpan.textContent = STATUS_LABELS[effectiveStatus] || effectiveStatus;
             entry.durSpan.textContent = status === 'cached'
                 ? '0ms (Pin)'
                 : (formatDurationLabel(st.durationMs) || '');
@@ -398,10 +404,10 @@ export function createWorkflowLens(container, { onSelectStep = null, onOpenRecor
             if (edge.kind === 'fallback') classes.push('ht-edge-fallback');
             let marker = 'url(#ht-arrow-idle)';
 
-            if (targetStatus === 'running') {
+            if (targetStatus === 'running' || targetStatus === 'retrying') {
                 classes.push('ht-edge-running');
                 marker = 'url(#ht-arrow-run)';
-            } else if (targetStatus === 'succeeded') {
+            } else if (targetStatus === 'succeeded' || targetStatus === 'rescued') {
                 classes.push('ht-edge-done');
                 marker = 'url(#ht-arrow-done)';
             } else if (targetStatus === 'cached') {

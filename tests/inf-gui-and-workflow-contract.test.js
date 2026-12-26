@@ -291,3 +291,80 @@ test('HumanToolBox V2 workflow-panel projects SSE events, Pin-Data payloads, sna
     }
     walkDir(toolboxRoot);
 });
+
+test('Phase 4: target-agent distributed plugin manifests declare explicit properties.maid and workflow-panel preserves standby/rescued states', async () => {
+    const pluginRoot = path.join(__dirname, '..', 'VCPDistributedServer', 'Plugin');
+    const readManifest = (name) => JSON.parse(fs.readFileSync(path.join(pluginRoot, name, 'plugin-manifest.json'), 'utf8'));
+
+    const topicMemo = readManifest('TopicMemo');
+    for (const cmd of topicMemo.capabilities.invocationCommands) {
+        assert.ok(cmd.parameters?.properties?.maid, `TopicMemo#${cmd.commandIdentifier} must declare explicit properties.maid`);
+        if (cmd.commandIdentifier === 'ListTopics') {
+            assert.ok(cmd.parameters.required.includes('maid'), 'TopicMemo#ListTopics maid must be required');
+        } else {
+            assert.ok(!(cmd.parameters.required || []).includes('maid'), `TopicMemo#${cmd.commandIdentifier} maid must remain optional for global topicId lookup`);
+        }
+    }
+
+    const topicSponsor = readManifest('TopicSponsor');
+    const findCmd = (m, id) => m.capabilities.invocationCommands.find(c => (c.commandIdentifier || c.command) === id);
+    assert.ok(findCmd(topicSponsor, 'CreateTopic').parameters.required.includes('maid'));
+    assert.ok(findCmd(topicSponsor, 'CreateFlowlockTopic').parameters.required.includes('maid'));
+    assert.ok(findCmd(topicSponsor, 'CheckNewTopics').parameters.properties.maid);
+    assert.ok(findCmd(topicSponsor, 'CheckUnreadMessages').parameters.properties.maid);
+    assert.ok(findCmd(topicSponsor, 'CheckTopicOwnership').parameters.properties.maid);
+    assert.equal(findCmd(topicSponsor, 'ReplyToTopic').parameters.properties.maid, undefined, 'ReplyToTopic uses maid only as caller attribution');
+
+    const deepMemo = readManifest('DeepMemo');
+    assert.ok(findCmd(deepMemo, 'DeepMemo').parameters.required.includes('maid'));
+
+    const bladeGame = readManifest('BladeGame');
+    assert.ok(findCmd(bladeGame, 'StartGame').parameters.required.includes('maid'));
+
+    // Standby & rescued state machine projection
+    const { STATUS_LABELS } = await loadWorkflowLens();
+    assert.equal(STATUS_LABELS.standby, '候命备用');
+    assert.equal(STATUS_LABELS.retrying, '重试中');
+    assert.equal(STATUS_LABELS.rescued, '已降级救场');
+    assert.equal(STATUS_LABELS.cancelled, '已取消');
+
+    const { createEmptyRunViewState, applyWorkflowSsePacket } = await loadWorkflowPanel();
+    const fbDef = {
+        id: 'fb_standby_test',
+        steps: {
+            primary: { op: 'tool', tool: 'GoogleSearch', fallbackStepId: 'backup_used' },
+            backup_used: { op: 'tool', tool: 'TavilySearch' },
+            ok_node: { op: 'tool', tool: 'UrlFetch', fallbackStepId: 'backup_unused' },
+            backup_unused: { op: 'transform', transformOp: 'template' }
+        }
+    };
+    let view = createEmptyRunViewState(fbDef, { fallbackOnlySteps: ['backup_used', 'backup_unused'] });
+    assert.equal(view.steps.backup_unused.status, 'standby');
+    view = applyWorkflowSsePacket(view, {
+        event: 'run.started',
+        runId: 'wfr-fb-1',
+        layers: [['primary', 'ok_node']],
+        fallbackOnlySteps: ['backup_used', 'backup_unused']
+    });
+    assert.equal(view.steps.primary.status, 'queued');
+    assert.equal(view.steps.backup_unused.status, 'standby', 'run.started must keep fallbackOnlySteps in standby instead of queued');
+
+    view = applyWorkflowSsePacket(view, {
+        event: 'step.state',
+        stepId: 'backup_used',
+        status: 'succeeded',
+        tcrId: 'tcr-bak-2'
+    });
+    view = applyWorkflowSsePacket(view, {
+        event: 'step.state',
+        stepId: 'primary',
+        status: 'rescued',
+        tcrId: 'tcr-pri-fail-1',
+        rescuedBy: 'backup_used',
+        effectiveTcrId: 'tcr-bak-2'
+    });
+    assert.equal(view.steps.primary.status, 'rescued');
+    assert.equal(view.steps.primary.tcrId, 'tcr-pri-fail-1');
+    assert.equal(view.steps.primary.effectiveTcrId, 'tcr-bak-2');
+    assert.equal(view.steps.backup_unused.status, 'standby');
+});
