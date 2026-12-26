@@ -25,7 +25,7 @@ async function ledgerFile(t) {
 }
 
 /** 一次“程序运行”：同一个账本文件上新起一套主进程对象。window 为 null 表示没有窗口。 */
-function boot(file, { window = null, histories = {} } = {}) {
+function boot(file, { window = null, histories = {}, effects = {}, ledger = null } = {}) {
     const calls = { notify: [], title: [], flowlock: [], sent: [] };
     const finishListeners = new Set();
     const frameListeners = new Set();
@@ -35,10 +35,10 @@ function boot(file, { window = null, histories = {} } = {}) {
     };
     const finish = createChatReplyFinish({
         core,
-        ledger: createReplyEffectsLedger({ file, logger: quiet }),
-        flowlock: { settle: async outcome => { calls.flowlock.push(outcome); } },
-        autoTitle: { attempt: async target => { calls.title.push(target); return { titled: true }; } },
-        notify: async payload => { calls.notify.push(payload); return { sent: true }; },
+        ledger: ledger || createReplyEffectsLedger({ file, logger: quiet }),
+        flowlock: { settle: async outcome => { calls.flowlock.push(outcome); await effects.flowlock?.(); } },
+        autoTitle: { attempt: async target => { calls.title.push(target); await effects.title?.(); return { titled: true }; } },
+        notify: async payload => { calls.notify.push(payload); await effects.notify?.(); return { sent: true }; },
         readHistory: async topic => histories[`${topic.ownerId}/${topic.topicId}`] || [],
         send: (channel, payload) => { if (window) window.push([channel, payload]); calls.sent.push(channel); },
         logger: quiet,
@@ -118,6 +118,74 @@ test('没看到结局的回复（核心重启、视图已清除）：历史里�
         content: '', error: '聊天核心已重启', isActiveTopic: false,
     });
     assert.equal(app.calls.title.length, 1, 'a failed reply is not named');
+});
+
+// 结局一步一记：程序在任何一步被强行结束，重启后接着做。通知不能重做（先记后做），命名与心流锁可以重做（先做后记）。
+const never = () => new Promise(() => {});
+const until = async (check, label) => {
+    for (let i = 0; i < 400; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 5)); }
+    assert.fail(`等不到：${label}`);
+};
+const stepsOnDisk = async (file, id) => JSON.parse(await fs.readFile(file, 'utf8').catch(() => '{}')).open?.[id]?.steps || [];
+
+test('通知已弹出、命名与心流锁做到一半时程序被强行结束：重启后不再通知，命名与心流锁各补做一次', async t => {
+    const file = await ledgerFile(t);
+    const first = boot(file, { effects: { title: never, flowlock: never } });
+    void first.finish.finish({ id: 'reply_1', topic: TOPIC, phase: 'completed', message: saved('reply_1') });
+    await until(async () => first.calls.notify.length === 1 && (await stepsOnDisk(file, 'reply_1')).includes('notify'), '通知记账');
+    assert.deepEqual(await stepsOnDisk(file, 'reply_1'), ['notify'], '命名与心流锁没做完，不能记成做过');
+
+    // 重启：历史里有这条回复
+    const histories = { 'a1/t1': [saved('reply_1')] };
+    const second = boot(file, { histories });
+    await second.frame({ reset: true, turns: [] });
+    assert.deepEqual(second.calls.notify, [], '通知不重做');
+    assert.deepEqual(second.calls.title, [{ agentId: 'a1', topicId: 't1' }]);
+    assert.equal(second.calls.flowlock.length, 1);
+
+    const third = boot(file, { histories });
+    await third.frame({ reset: true, turns: [] });
+    assert.deepEqual([third.calls.notify.length, third.calls.title.length, third.calls.flowlock.length], [0, 0, 0]);
+});
+
+test('命名已做完并记账、心流锁没做完就被强行结束：重启后只补心流锁；没存进历史的结局（撤回）按账上记的接着做', async t => {
+    const file = await ledgerFile(t);
+    const first = boot(file, { effects: { flowlock: never } });
+    void first.finish.finish({ id: 'reply_1', topic: TOPIC, phase: 'completed', message: saved('reply_1') });
+    void first.finish.finish({ id: 'reply_2', topic: TOPIC, phase: 'retracted', message: null });
+    await until(async () => (await stepsOnDisk(file, 'reply_1')).includes('title')
+        && JSON.parse(await fs.readFile(file, 'utf8')).open?.reply_2?.phase === 'retracted', '命名记账');
+
+    const second = boot(file, { histories: { 'a1/t1': [saved('reply_1')] } });
+    await second.frame({ reset: true, turns: [] });
+    assert.deepEqual([second.calls.notify.length, second.calls.title.length], [0, 0]);
+    assert.deepEqual(second.calls.flowlock.map(outcome => [outcome.id, outcome.phase]), [['reply_1', 'completed'], ['reply_2', 'retracted']]);
+});
+
+test('账写不成：记日志并重试，不吞掉；附带功能照做一次，本次运行内不重复；之后写成了就补上', async t => {
+    const file = await ledgerFile(t);
+    const realFs = require('fs-extra');
+    let broken = true;
+    let writes = 0;
+    const errors = [];
+    const ledger = createReplyEffectsLedger({
+        file, retryDelaysMs: [1, 1],
+        logger: { ...quiet, error: (...args) => errors.push(args.join(' ')) },
+        files: { ...realFs, writeFile: async (...args) => { writes++; if (broken) throw new Error('磁盘已满'); return realFs.writeFile(...args); } },
+    });
+    await assert.rejects(ledger.open('reply_0', TOPIC), /磁盘已满/);
+    assert.equal(writes, 3, '一次写入加两次重试');
+    assert.equal(errors.filter(line => /账本写入失败/.test(line)).length, 3);
+
+    const app = boot(file, { ledger });
+    await app.finished({ id: 'reply_1', topic: TOPIC, phase: 'completed', message: saved('reply_1') });
+    await app.finished({ id: 'reply_1', topic: TOPIC, phase: 'completed', message: saved('reply_1') });
+    assert.deepEqual([app.calls.notify.length, app.calls.title.length, app.calls.flowlock.length], [1, 1, 1]);
+
+    broken = false;
+    await ledger.flush();
+    const onDisk = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.ok(onDisk.done.includes('reply_1'), '没写成的那几笔随下一次写入补上');
 });
 
 test('停止与撤回不通知、不命名；群聊与辅助对话只交给心流锁判断；一项出错不影响其余', async t => {

@@ -17,8 +17,8 @@ function normalizeHeartbeatPrompt(prompt) {
 
 /**
  * @param {object} deps
- * @param {(topic: object, prompt: string) => Promise<object>} deps.submit 向聊天核心提交一轮心跳（immediate）
- * @param {object} deps.claims flowlockClaims：{ claim, restore, listPending }
+ * @param {(topic: object, prompt: string, receipt?: object) => Promise<object>} deps.submit 向聊天核心提交一轮心跳（immediate）；带回执时重发不多发一轮
+ * @param {object} deps.claims flowlockClaims：{ claim, confirm, restore, listPending }
  * @param {() => Promise<object>} deps.readSettings
  * @param {(agentId: string) => Promise<object>} deps.readAgentConfig
  * @param {(agentId: string, topicId: string) => Promise<Array>} deps.readHistory
@@ -100,6 +100,7 @@ function createFlowlockService({
             completionReason: null,
             contextCompactionLease: null,
             claimRequestId: null,
+            claimConfirmed: false,
         });
         toast(`Agent "${agentName}" 心流锁已启动`, 'success');
         if (startImmediately) scheduleNextRound(agentId, 500);
@@ -118,6 +119,8 @@ function createFlowlockService({
         session.status = 'stopped';
         session.completionReason = session.completionReason || 'manual_stop';
         sessions.delete(agentId);
+        // 认领的请求还没发出第一轮心跳就停了：算办完，免得下次启动又接着做。
+        confirmClaim(session);
         for (const [token, lease] of leases) if (lease.session === session) leases.delete(token);
         changed();
 
@@ -128,6 +131,15 @@ function createFlowlockService({
 
     async function stopAll() {
         for (const agentId of [...sessions.keys()]) await stop(agentId);
+    }
+
+    /** 认领的请求办完了（第一轮心跳已交给核心，或会话被停掉）：落盘确认。写不成只记日志，下次启动会再接着做一次，心跳的回执保证不重复。 */
+    function confirmClaim(session) {
+        if (!session.claimRequestId || session.claimConfirmed) return Promise.resolve();
+        session.claimConfirmed = true;
+        const requestId = session.claimRequestId;
+        return Promise.resolve().then(() => claims.confirm(session.agentId, requestId))
+            .catch(error => logger.error(`[Flowlock] Failed to confirm claimed request ${requestId}:`, error));
     }
 
     /** 目标 Agent 的心跳还在进行，或正为压缩挂起：派工的认领先让一让，等它这一轮结束。 */
@@ -182,6 +194,7 @@ function createFlowlockService({
             if (!started?.success) throw new Error(started?.message || 'Session 创建失败');
             const created = sessions.get(agentId);
             created.claimRequestId = requestId;
+            created.claimConfirmed = false;
             created.nextPrompt = prompt || null;
             created.nextDelaySeconds = heartbeatSeconds;
             scheduleNextRound(agentId, heartbeatSeconds * 1000);
@@ -194,9 +207,10 @@ function createFlowlockService({
         clearTimer(existing);
         existing.generation++;
         for (const [token, lease] of leases) if (lease.session === existing) leases.delete(token);
+        confirmClaim(existing); // 上一个认领还没发出心跳就被新的取代：算办完
         Object.assign(existing, {
             contextCompactionLease: null, topicId, status: 'active', activeMessageId: null, awaitingReply: false,
-            round: 0, retryCount: 0, lastError: null, completionReason: null, claimRequestId: requestId,
+            round: 0, retryCount: 0, lastError: null, completionReason: null, claimRequestId: requestId, claimConfirmed: false,
             defaultDelaySeconds: heartbeatSeconds, nextDelaySeconds: heartbeatSeconds,
             defaultPrompt: prompt || null, nextPrompt: prompt || null, nextHeartbeatAt: null,
         });
@@ -250,17 +264,20 @@ function createFlowlockService({
         return claimAndHandoffPendingTopic(agentId, { topicId });
     }
 
-    /** 启动后恢复上次留下的请求：一位 Agent 只有一条时按它认领，多条时认领最新的并归档其余。 */
+    /**
+     * 启动后恢复上次留下的请求：一位 Agent 只有一条时按它认领，多条时认领最新的并归档其余。
+     * 上次认领了、第一轮心跳却没发出的（程序中途退出）也在其中，接着做。
+     */
     async function recoverPendingRequests() {
-        const result = await claims.listPending();
+        const result = await claims.listPending({ includeClaimed: true });
         if (!result?.success || !Array.isArray(result.requests)) return;
         const byAgent = new Map();
         for (const request of result.requests) {
             byAgent.set(request.agentId, [...(byAgent.get(request.agentId) || []), request]);
         }
         for (const [agentId, requests] of byAgent) {
-            if (requests.length === 1) await claimAndHandoffPendingTopic(agentId, { requestId: requests[0].requestId });
-            else if (requests.length > 1) await claimAndHandoffPendingTopic(agentId);
+            if (requests.length === 1) await claimAndHandoffPendingTopic(agentId, { requestId: requests[0].requestId, resume: true });
+            else if (requests.length > 1) await claimAndHandoffPendingTopic(agentId, { resume: true });
         }
     }
 
@@ -458,13 +475,20 @@ function createFlowlockService({
 
         // 回复结束的事件可能先于命令的答复到达，提交前就开始等。
         session.awaitingReply = true;
-        const result = await submit({ ownerType: 'agent', ownerId: session.agentId, topicId: session.topicId }, text);
+        // 认领来的请求的第一轮：带回执提交。上次运行若已经交出去、只是没来得及确认，核心认出重发，不多发一轮。
+        const first = session.claimRequestId && !session.claimConfirmed ? session.claimRequestId : null;
+        const result = await submit(
+            { ownerType: 'agent', ownerId: session.agentId, topicId: session.topicId }, text,
+            first ? { key: `flowlock:${first}`, fingerprint: first } : undefined,
+        );
+        if (result?.success && first) await confirmClaim(session);
         if (!result?.success) {
             // 话题忙（核心以 CONFLICT 拒绝 immediate）：改期，不算失败。
             throw Object.assign(new Error(`话题暂不可续写：${result?.error || result?.code || '占用中'}`), {
                 code: result?.code === 'CONFLICT' ? 'TOPIC_BUSY' : result?.code,
             });
         }
+        return result;
     }
 
     async function triggerRound(agentId) {
@@ -487,8 +511,15 @@ function createFlowlockService({
         changed();
 
         try {
-            await submitHeartbeat(session, prompt || '', () => sessions.get(agentId) === session
+            const result = await submitHeartbeat(session, prompt || '', () => sessions.get(agentId) === session
                 && isActive(session) && session.activeMessageId === messageId && !session.contextCompactionLease);
+            // 这一轮上次运行已经交出去了：不会再有新的回复来收尾，按已完成排下一轮；它若还在进行，下一轮遇忙改期。
+            if (result?.replayed && sessions.get(agentId) === session && session.activeMessageId === messageId) {
+                session.awaitingReply = false;
+                session.activeMessageId = null;
+                scheduleNextRound(agentId, session.defaultDelaySeconds * 1000);
+                changed();
+            }
         } catch (error) {
             session.awaitingReply = false; // 没有提交成功，不会有回复
             if (sessions.get(agentId) !== session || !isActive(session)) return;

@@ -20,13 +20,19 @@ function setup(overrides = {}) {
         pending: [],
         claim: async () => ({ success: false, code: 'NOT_FOUND' }),
         restored: [],
+        confirmed: [],
+        listed: [],
     };
     const service = createFlowlockService({
-        submit: async (topic, prompt) => { submitted.push({ topic, prompt }); return state.submit(topic, prompt); },
+        submit: async (topic, prompt, receipt) => {
+            submitted.push({ topic, prompt, ...(receipt ? { receipt } : {}) });
+            return state.submit(topic, prompt, receipt);
+        },
         claims: {
             claim: (agentId, constraints) => state.claim(agentId, constraints),
             restore: async (...args) => { state.restored.push(args); return { success: true }; },
-            listPending: async () => ({ success: true, requests: state.pending }),
+            confirm: async (...args) => { state.confirmed.push(args); return { success: true }; },
+            listPending: async options => { state.listed.push(options); return { success: true, requests: state.pending }; },
         },
         readSettings: async () => state.settings,
         readAgentConfig: async agentId => ({ name: `名字-${agentId}` }),
@@ -362,10 +368,66 @@ test('启动后恢复上次留下的请求：一位 Agent 只有一条时按它�
         return { success: true, claim: { agentId, topicId: 'task', requestId: 'r1', heartbeatSeconds: 7, prompt: 'p' } };
     };
     await h.service.recoverPendingRequests();
-    assert.deepEqual(asked, [{ requestId: 'r1' }]);
+    assert.deepEqual(asked, [{ requestId: 'r1', resume: true }]);
+    assert.deepEqual(h.state.listed, [{ includeClaimed: true }], '上次认领了却没发出心跳的也要列出来');
     assert.equal(h.service.isTopicLocked('a1', 'task'), true);
     // 同一条请求不会被认领两次
     await h.service.stop('a1', { silent: true });
     await h.service.recoverPendingRequests();
     assert.equal(h.service.isAgentLocked('a1'), false);
+});
+
+// 认领 → 发出第一轮心跳 → 确认，一步一记。会话只在内存里：确认之前程序被强行结束，重启后接着做，不漏也不多发。
+test('认领来的请求：第一轮心跳带回执提交，核心收下后才确认；之后的心跳不带回执、不再确认', async () => {
+    const h = setup();
+    h.state.pending = [{ agentId: 'a1', topicId: 'task', requestId: 'r1' }];
+    h.state.claim = async agentId => ({ success: true, claim: { agentId, topicId: 'task', requestId: 'r1', heartbeatSeconds: 7, prompt: 'p' } });
+    await h.service.recoverPendingRequests();
+    assert.deepEqual(h.state.confirmed, [], '心跳还没发出：请求停在已认领，程序此刻退出的话重启后接着做');
+
+    await h.fire();
+    assert.deepEqual(h.submitted[0].receipt, { key: 'flowlock:r1', fingerprint: 'r1' });
+    assert.deepEqual(h.state.confirmed, [['a1', 'r1']]);
+
+    await h.finished('a1', 'task', 'reply_1');
+    await h.fire();
+    assert.equal(h.submitted[1].receipt, undefined);
+    assert.equal(h.state.confirmed.length, 1);
+});
+
+test('第一轮心跳没交出去（话题忙、出错）不确认；用户停掉这次心流算办完，重启后不再接着做', async () => {
+    const h = setup();
+    h.state.pending = [{ agentId: 'a1', topicId: 'task', requestId: 'r1' }];
+    h.state.claim = async agentId => ({ success: true, claim: { agentId, topicId: 'task', requestId: 'r1', heartbeatSeconds: 7, prompt: 'p' } });
+    h.state.submit = async () => ({ success: false, code: 'CONFLICT', error: '话题忙' });
+    await h.service.recoverPendingRequests();
+    await h.fire();
+    assert.deepEqual(h.state.confirmed, []);
+    // 改期后的那一次仍是“第一轮”，仍带同一份回执
+    h.state.submit = async () => ({ success: true, id: 'q1' });
+    await h.fire();
+    assert.deepEqual(h.submitted.map(item => item.receipt?.key), ['flowlock:r1', 'flowlock:r1']);
+    assert.deepEqual(h.state.confirmed, [['a1', 'r1']]);
+
+    const other = setup();
+    other.state.pending = [{ agentId: 'a1', topicId: 'task', requestId: 'r2' }];
+    other.state.claim = async agentId => ({ success: true, claim: { agentId, topicId: 'task', requestId: 'r2', heartbeatSeconds: 7, prompt: 'p' } });
+    await other.service.recoverPendingRequests();
+    await other.service.stop('a1', { silent: true });
+    await tick();
+    assert.deepEqual(other.state.confirmed, [['a1', 'r2']]);
+    assert.equal(other.submitted.length, 0);
+});
+
+test('上次运行已经把第一轮心跳交出去、只是没来得及确认：核心认出重发（replayed），不多发一轮，按已完成排下一轮', async () => {
+    const h = setup();
+    h.state.pending = [{ agentId: 'a1', topicId: 'task', requestId: 'r1' }];
+    h.state.claim = async agentId => ({ success: true, claim: { agentId, topicId: 'task', requestId: 'r1', heartbeatSeconds: 7, prompt: 'p' } });
+    h.state.submit = async () => ({ success: true, id: 'q1', replayed: true });
+    await h.service.recoverPendingRequests();
+    await h.fire();
+    assert.deepEqual(h.state.confirmed, [['a1', 'r1']]);
+    const session = h.service.getSession('a1');
+    assert.equal(session.activeMessageId, null, '不会有新的回复来收尾，不能一直等');
+    assert.equal(h.live().at(-1).delay, 7000);
 });

@@ -1,7 +1,10 @@
 'use strict';
 
-// 心流锁的待认领请求（TopicSponsor 写在话题配置里的 flowlockRequest）：认领、归还、列出。
+// 心流锁的待认领请求（TopicSponsor 写在话题配置里的 flowlockRequest）：认领、确认、归还、列出。
 // 认领方是主进程的心流锁（flowlockService），不经窗口。
+// 状态一步一记：pending →（认领）claimed →（第一轮心跳已交给聊天核心）consumed。
+// 会话只在内存里，所以认领之后、第一轮心跳发出之前程序若被强行结束，请求停在 claimed：
+// 重启时把它当作还没做的接着做（resume）。第一轮心跳带回执提交，重做不会多发一轮。
 const fs = require('fs-extra');
 const path = require('path');
 
@@ -81,11 +84,13 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
                     : null;
                 const strictConflict = constraints.strictConflict === true;
                 const createdAfter = Number.isFinite(constraints.createdAfter) ? constraints.createdAfter : null;
+                // 启动后的恢复：上次认领了却没来得及发出第一轮心跳的，也算待处理。
+                const open = status => status === 'pending' || (constraints.resume === true && status === 'claimed');
                 const candidates = [];
 
                 for (const topic of topics) {
                     const request = sanitizeFlowlockRequest(topic.flowlockRequest);
-                    if (!request || request.status !== 'pending') continue;
+                    if (!request || !open(request.status)) continue;
                     if (request.requestedByAgentId !== agentId) continue;
                     if (request.idleOnly && constraints.skipIdleOnly === true) continue;
                     if (requestId && request.requestId !== requestId) continue;
@@ -157,7 +162,7 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
                     topics: (existing.topics || []).map(item => {
                         if (item.id === topic.id) {
                             const current = item.flowlockRequest;
-                            if (!current || current.requestId !== request.requestId || current.status !== 'pending') {
+                            if (!current || current.requestId !== request.requestId || !open(current.status)) {
                                 return item;
                             }
                             claimed = true;
@@ -165,13 +170,13 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
                                 ...item,
                                 flowlockRequest: {
                                     ...current,
-                                    status: 'consumed',
-                                    consumedAt: now
+                                    status: 'claimed',
+                                    claimedAt: now
                                 }
                             };
                         }
                         if (!requestId && !topicId
-                            && item.flowlockRequest?.status === 'pending'
+                            && open(item.flowlockRequest?.status)
                             && staleRequestIds.has(item.flowlockRequest.requestId)) {
                             return {
                                 ...item,
@@ -211,6 +216,26 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
         });
     }
 
+    /** 第一轮心跳已经交给聊天核心（或用户自己停掉了这次心流）：请求办完，重启后不再接着做。 */
+    async function confirm(agentId, requestId) {
+        if (!agentId || !requestId || !agentConfigManager) {
+            return { success: false, error: '缺少确认认领所需参数。' };
+        }
+        return withFlowlockClaimLock(agentId, async () => {
+            let confirmed = false;
+            await agentConfigManager.updateAgentConfig(agentId, existing => ({
+                ...existing,
+                topics: (existing.topics || []).map(topic => {
+                    const request = topic.flowlockRequest;
+                    if (!request || request.requestId !== requestId || request.status !== 'claimed') return topic;
+                    confirmed = true;
+                    return { ...topic, flowlockRequest: { ...request, status: 'consumed', consumedAt: Date.now() } };
+                })
+            }));
+            return confirmed ? { success: true } : { success: false, error: '未找到已认领、待确认的请求。' };
+        });
+    }
+
     async function restore(agentId, requestId, reason = 'session_creation_failed') {
         if (!agentId || !requestId || !agentConfigManager) {
             return { success: false, error: '缺少恢复认领所需参数。' };
@@ -222,7 +247,7 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
                 ...existing,
                 topics: (existing.topics || []).map(topic => {
                     const request = topic.flowlockRequest;
-                    if (!request || request.requestId !== requestId || request.status !== 'consumed') {
+                    if (!request || request.requestId !== requestId || !['claimed', 'consumed'].includes(request.status)) {
                         return topic;
                     }
                     restored = true;
@@ -231,6 +256,7 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
                         flowlockRequest: {
                             ...request,
                             status: 'pending',
+                            claimedAt: undefined,
                             consumedAt: undefined,
                             lastRestoreAt: Date.now(),
                             lastRestoreReason: reason
@@ -240,11 +266,12 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
             }));
             return restored
                 ? { success: true }
-                : { success: false, error: '未找到可恢复的 consumed 请求。' };
+                : { success: false, error: '未找到可恢复的已认领请求。' };
         });
     }
 
-    async function listPending() {
+    /** includeClaimed：连同认领了却没确认的一起列出（只在启动后的恢复里用；运行中它们由活着的会话持有）。 */
+    async function listPending({ includeClaimed = false } = {}) {
         const result = [];
         try {
             const entries = await fs.readdir(AGENT_DIR, { withFileTypes: true });
@@ -257,7 +284,8 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
                         : await fs.readJson(path.join(AGENT_DIR, agentId, 'config.json'));
                     for (const topic of (config.topics || [])) {
                         const request = sanitizeFlowlockRequest(topic.flowlockRequest);
-                        if (request?.status === 'pending' && request.requestedByAgentId === agentId) {
+                        if ((request?.status === 'pending' || (includeClaimed && request?.status === 'claimed'))
+                            && request.requestedByAgentId === agentId) {
                             result.push({
                                 agentId,
                                 topicId: topic.id,
@@ -278,7 +306,7 @@ function createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_D
         }
     }
 
-    return { claim, restore, listPending };
+    return { claim, confirm, restore, listPending };
 }
 
 module.exports = { createFlowlockClaims, sanitizeFlowlockRequest };
