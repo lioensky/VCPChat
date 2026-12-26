@@ -59,7 +59,7 @@ async function harness(t) {
         },
         history: {
             sync: async () => {}, confirm: () => false, shows: () => false,
-            reconcile() {}, remove() {}, settled() {},
+            reconcile() {}, remove() {},
             ready: () => gate.promise,
         },
         queue: { set() {} },

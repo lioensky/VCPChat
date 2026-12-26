@@ -101,7 +101,7 @@ pub fn transport(settings: &Value) -> Result<Transport, Failure> {
 // ---- 正文上的几道处理 ----
 
 /// 对字符串正文和分段里的文本段做同一种变换。
-fn map_text(content: &mut Value, transform: &mut dyn FnMut(&[u16]) -> JsStr) {
+pub(super) fn map_text(content: &mut Value, transform: &mut dyn FnMut(&[u16]) -> JsStr) {
     match content {
         Value::Str(body) => *body = transform(body),
         Value::Arr(parts) => {
@@ -122,7 +122,7 @@ fn contains_html(body: &[u16]) -> bool {
 }
 
 /// HTML → Markdown 留在主进程（jsdom + turndown）；这里只判断要不要转，结果按原文取材。
-fn sanitize(body: &[u16], keep: bool, materials: &Materials, needs: &mut Needs) -> JsStr {
+pub(super) fn sanitize(body: &[u16], keep: bool, materials: &Materials, needs: &mut Needs) -> JsStr {
     let raw_blocks = has(body, "<<<[VCP_TOOL_BATCH_START:")
         || (has(body, "<<<[TOOL_REQUEST]>>>") && has(body, "<<<[END_TOOL_REQUEST]>>>"))
         || (has(body, "<<<DailyNoteStart>>>") && has(body, "<<<DailyNoteEnd>>>"));
@@ -192,7 +192,7 @@ fn hash(content: &Value) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(String::from_utf16_lossy(&body).as_bytes())))
 }
 
-fn bindings(messages: &[Message]) -> Result<Vec<Value>, Failure> {
+pub(super) fn bindings(messages: &[Message]) -> Result<Vec<Value>, Failure> {
     let mut out = Vec::new();
     for (index, message) in messages.iter().enumerate() {
         let Some(meta) = &message.meta else { continue };
@@ -217,7 +217,7 @@ fn bindings(messages: &[Message]) -> Result<Vec<Value>, Failure> {
     Ok(out)
 }
 
-fn message_value(message: Message) -> Value {
+pub(super) fn message_value(message: Message) -> Value {
     let mut out = Vec::new();
     out.extend(message.role.map(|role| ("role", role)));
     out.push(("content", message.content));

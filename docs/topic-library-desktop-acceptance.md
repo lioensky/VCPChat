@@ -3,7 +3,7 @@
 ## 环境隔离
 
 - 不在日用实例或真 AppData 上试搬、试删、试迁移。停止复制源的写入后，用另一个绝对路径准备完整 AppData 副本；保持运行目录和源数据不变。
-- `VCPCHAT_APP_DATA_DIR` 指向副本；**不要**传 `--allow-multiple-instances`。保持 `ChatDataServiceEnabled` 默认，副本可设 `enableDistributedServer: false`，用假 JEV 或禁用 JEV，不用真密钥。
+- `VCPCHAT_APP_DATA_DIR` 指向副本；**不要**传 `--allow-multiple-instances`。副本可设 `enableDistributedServer: false`，用假 JEV 或禁用 JEV，不用真密钥。
 - 主程序和对应平台的新版 CDS 二进制必须一起更新。归档、恢复、永久删除要求单实例与经握手验证的托管 CDS；CDS 关闭、未就绪、旧版、缺失或独占失败时保持只读归档浏览。不要接入同根的旧版独立程序，也不要靠关闭 CDS 绕门禁。手机断线生命周期仍由手机部门处理。
 
 ## 验收清单

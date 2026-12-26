@@ -8,6 +8,7 @@
 mod body;
 mod content;
 pub mod estimate;
+pub mod group;
 pub mod inputs;
 mod jsx;
 mod regex_rules;
@@ -22,7 +23,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use crate::core::reply::js::{eq, u, JsStr, Value};
+use crate::core::reply::js::{eq, trim, u, JsStr, Value};
 use crate::core::upstream::Transport;
 use body::{Message, Meta};
 use jsx::{blank, has, is, is_true, obj, replace_literal_all, str_of, string_of, text, text_of, truthy};
@@ -53,7 +54,7 @@ pub struct Request {
 pub struct Options {
     /// 换掉 Agent 配置里的模型。
     pub model: Option<JsStr>,
-    /// 追加到系统提示词后的文字（语音、划词窗口）；给了就不再用运行态里的追加段落。
+    /// 接在 Agent 提示词后的一段文字（语音窗口）：在后缀规则与工作区展开之前；运行态里的追加段落照常再加。
     pub system_append: Option<JsStr>,
     /// 不论 Agent 设置都流式。
     pub stream: bool,
@@ -343,6 +344,13 @@ pub fn assemble(
     }
 
     let mut prompt = system::base_prompt(config, &request.owner_id, &request.topic_id, runtime);
+    // 提交方给的追加文字是提示词的最后一段：去掉两端空白接上，后面的后缀规则与工作区展开对它同样生效。
+    if let Some(append) = request.options.system_append.as_deref().map(trim).filter(|append| !append.is_empty()) {
+        if !prompt.is_empty() {
+            prompt.extend([10, 10]);
+        }
+        prompt.extend_from_slice(append);
+    }
     if !rules.is_empty() {
         prompt = rules::system_suffix(&prompt, &rules);
     }

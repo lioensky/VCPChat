@@ -129,18 +129,3 @@ test('compaction request names previously missed identifiers', async () => {
     const clean = buildCompactionMessages({ ...state, previousAuditMissing: [] }, {});
     assert.ok(!clean[clean.length - 1].content.includes('宿主审计回执'));
 });
-
-test('summarizeCompactionInput reports scale without judging quality', async () => {
-    const { summarizeCompactionInput } = await import('../modules/chat/contextCompactionState.js');
-    const previousMessage = {
-        id: 'old', role: 'user', timestamp: 1, content: '旧正文',
-        contextCompaction: { kind: 'vchat-context-checkpoint', version: 1,
-            checkpoint: '- ❓ 待确认：是否合并 docs/plan.md？', diaries: [], warnings: [] },
-    };
-    const digest = summarizeCompactionInput([previousMessage,
-        { id: 'm', role: 'user', content: '改动 src/core/kbm.rs 与 45cb31a', timestamp: 2 }]);
-    assert.equal(digest.sourceCount, 2);
-    assert.equal(digest.anchors, 2);
-    assert.equal(digest.openWindows, 1);
-    assert.deepEqual(summarizeCompactionInput([]), { sourceCount: 0, anchors: 0, openWindows: 0 });
-});

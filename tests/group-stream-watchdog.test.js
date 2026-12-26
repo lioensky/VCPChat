@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-    noteToolApprovalMessage, isWaitingForToolApproval, clearToolApprovals, MAX_HOLD_MS
+    noteToolApprovalMessage, isWaitingForToolApproval, MAX_HOLD_MS
 } = require('../Groupmodules/streamWatchdog');
 
 // 真实 VCPLog 消息形状
@@ -12,7 +12,6 @@ const request = (requestId, maid) => ({ type: 'tool_approval_request', data: { r
 const response = (requestId) => ({ type: 'tool_approval_response', data: { requestId, approved: true } });
 
 test('an agent waiting for a tool approval holds the watchdog until the approval is answered', () => {
-    clearToolApprovals();
     assert.equal(isWaitingForToolApproval('Nova'), false);
     noteToolApprovalMessage(request('r1', 'Nova'));
     assert.equal(isWaitingForToolApproval('Nova'), true);
@@ -23,7 +22,6 @@ test('an agent waiting for a tool approval holds the watchdog until the approval
 });
 
 test('approvals without a maid hold everyone, stale ones expire, junk is ignored', () => {
-    clearToolApprovals();
     noteToolApprovalMessage(request('r2', ''));
     assert.equal(isWaitingForToolApproval('Ulka'), true);
     const now = Date.now();

@@ -33,9 +33,22 @@ function beginTrackedCall({ id, context, body }) {
     }), observeAgentMood({ context, messages, messageId: id }));
 }
 
+/** 群成员的一次请求只进调用记录（旧行为）：不观察心情，参数只记这三项。 */
+function beginGroupCall({ id, context, body }) {
+    return beginTrajectoryCall({
+        sessionKey: sessionKeyFromContext(context),
+        requestId: id,
+        source: sourceFromContext(context),
+        model: body.model,
+        params: { temperature: body.temperature, max_tokens: body.max_tokens, stream: body.stream },
+        messages: body.messages,
+    });
+}
+
 function createChatCoreEffects({
     hooks, onFinished = () => {}, logger = console,
     beginCall = beginTrackedCall,
+    beginGroup = beginGroupCall,
     recordModelUsage = model => require('../modelUsageTracker').recordModelUsage(model),
 }) {
     const replies = new Map(); // 回复标识 -> { topic, message, context, call, seen, started }
@@ -105,7 +118,13 @@ function createChatCoreEffects({
         if (reply.started || !reply.topic) return;
         reply.started = true;
         const body = sent.body && typeof sent.body === 'object' ? sent.body : {};
-        const context = {
+        // 群聊：这一条是哪位成员说的，随 sent 给出。
+        const group = reply.topic.ownerType === 'group';
+        const context = group ? {
+            groupId: reply.topic.ownerId, topicId: reply.topic.topicId, agentId: sent.author?.agentId ?? null,
+            agentName: sent.name ?? null, avatarUrl: sent.author?.avatarUrl ?? null, avatarColor: sent.author?.avatarColor ?? null,
+            isGroupMessage: true,
+        } : {
             agentId: reply.topic.ownerId, topicId: reply.topic.topicId, itemType: 'agent',
             agentName: sent.name ?? null, coreReply: id,
         };
@@ -113,29 +132,15 @@ function createChatCoreEffects({
         const guarded = (label, run) => {
             try { return run(); } catch (error) { logger.error(`[ChatCore] ${label}`, error); return null; }
         };
+        if (group) {
+            // 群聊回复只进调用记录：挂钩功能与模型使用次数一向只算单聊的。
+            reply.call = guarded('call record not started', () => beginGroup({ id, context, body }));
+            return;
+        }
         guarded('request-start hook failed', () => hooks.emit('chat:request-start', id, context));
         guarded('model usage not recorded', () => Promise.resolve(recordModelUsage(body.model))
             .catch(error => logger.error('[ChatCore] model usage not recorded', error)));
         reply.call = guarded('call record not started', () => beginCall({ id, context, body }));
-    }
-
-    /** 群聊的请求仍在主进程组装（chatCoreGroup）：组装时登记，此后这条回复的内容转给调用记录。 */
-    function track(id, context, call) {
-        // 组装还没做完回复就结束了（例如随即停止）：不会再有结束帧，当场收尾。
-        if (reported.has(id)) {
-            call?.finish({ aborted: true });
-            emit(id, { context }, { type: 'end', aborted: true });
-            return;
-        }
-        const reply = replyOf(id);
-        reply.call?.finish({ aborted: true }); // 重连后同一请求会再组装一次
-        Object.assign(reply, { context, call, started: true });
-    }
-
-    /** 请求没能交给核心：收掉已经开始的附带功能。 */
-    function abandon(id, error) {
-        const reply = replies.get(id);
-        if (reply) finishEffects(id, reply, 'failed', error);
     }
 
     // pressure：窗口的上下文读数用，核心在回复结束时的那一份（最后一次请求的用量、它的输入来源明细、
@@ -194,7 +199,7 @@ function createChatCoreEffects({
         }
     }
 
-    return { accept, track, abandon };
+    return { accept };
 }
 
 module.exports = { createChatCoreEffects };

@@ -80,7 +80,7 @@ test("批量上传在父 Owner 未进入提交视图时返回实体缺失", asyn
   }
 });
 
-test("不可重试的 CDS 启动失败会熔断且不再排重启", () => {
+test("不可重试的 CDS 启动失败会停下、写明原因且不再排重启", () => {
   const errors = [];
   const logger = {
     error: (...args) => errors.push(args.map(String).join(" ")),
@@ -93,49 +93,49 @@ test("不可重试的 CDS 启动失败会熔断且不再排重启", () => {
     binaryPath: "/nonexistent/vcp-cds",
     logger,
   });
-  let circuitEvent = null;
-  lifecycle.on("circuit-open", (payload) => {
-    circuitEvent = payload;
-  });
+  const states = [];
+  lifecycle.on("state", (state) => states.push(state));
 
-  const blocked = lifecycle._blockNonRetryableRestart(
+  lifecycle._failed(
     Object.assign(new Error("wire protocol mismatch"), {
       code: "PROTOCOL_MISMATCH",
       retryable: false,
     }),
   );
 
-  assert.equal(blocked, true);
-  assert.equal(lifecycle.circuitOpen, true);
-  assert.equal(circuitEvent && circuitEvent.reason, "PROTOCOL_MISMATCH");
+  assert.equal(lifecycle.blocked, "PROTOCOL_MISMATCH");
+  assert.equal(states.at(-1).status, "blocked");
+  assert.equal(states.at(-1).code, "PROTOCOL_MISMATCH");
+  assert.match(states.at(-1).message, /版本不一致/);
   assert.ok(
-    errors.some((line) => line.includes("PROTOCOL_MISMATCH") && line.includes("重建")),
-    "熔断日志必须包含错误码与可操作的重建指引",
+    errors.some((line) => line.includes("PROTOCOL_MISMATCH") && line.includes("重新构建")),
+    "日志必须包含错误码与可操作的重建指引",
   );
 
-  // 熔断后 _scheduleRestart 必须是 no-op：不排定时器、不计尝试次数。
+  // 停下之后 _scheduleRestart 必须是 no-op：不排定时器、不计尝试次数。
   lifecycle._scheduleRestart();
   assert.equal(lifecycle.restartTimer, null);
   assert.equal(lifecycle.restartAttempts, 0);
 });
 
-test("可重试或未分类的 CDS 启动失败不会熔断", () => {
+test("可重试或未分类的 CDS 启动失败不会停下，而是排下一次重启", (t) => {
   const logger = { error() {}, log() {}, info() {}, warn() {} };
-  const lifecycle = new ChatDataServiceLifecycle({
-    appDataPath: "/tmp/vcp-f6",
-    binaryPath: "/nonexistent/vcp-cds",
-    logger,
-  });
-
-  assert.equal(lifecycle._blockNonRetryableRestart(null), false);
-  assert.equal(lifecycle._blockNonRetryableRestart(new Error("boom")), false);
-  assert.equal(
-    lifecycle._blockNonRetryableRestart(
-      Object.assign(new Error("busy"), { code: "SERVICE_BUSY", retryable: true }),
-    ),
-    false,
-  );
-  assert.equal(lifecycle.circuitOpen, false);
+  for (const error of [
+    null,
+    new Error("boom"),
+    Object.assign(new Error("busy"), { code: "SERVICE_BUSY", retryable: true }),
+  ]) {
+    const lifecycle = new ChatDataServiceLifecycle({
+      appDataPath: "/tmp/vcp-f6",
+      binaryPath: "/nonexistent/vcp-cds",
+      logger,
+    });
+    t.after(() => clearTimeout(lifecycle.restartTimer));
+    lifecycle._failed(error);
+    assert.equal(lifecycle.blocked, null);
+    assert.notEqual(lifecycle.restartTimer, null);
+    assert.equal(lifecycle.state.status, "restarting");
+  }
 });
 
 test("Facade 保留 spawn 前的 CDS 启动根因", async () => {
@@ -144,7 +144,7 @@ test("Facade 保留 spawn 前的 CDS 启动根因", async () => {
     binaryPath: "/nonexistent/vcp-cds",
     logger: { error() {}, log() {}, info() {}, warn() {} },
   });
-  assert.equal(await facade.startShadowMode(), null);
+  assert.equal(await facade.start(), null);
   assert.equal(facade.lastStartError?.code, "BINARY_NOT_FOUND");
 });
 

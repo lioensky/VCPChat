@@ -8,7 +8,7 @@ export function createSideChatMessageEditor({
     doc,
     getHistory,
     setHistory,
-    saveHistory,
+    mutateHistory,
     rerender,
     isBusy,
     onSavingChange,
@@ -49,14 +49,22 @@ export function createSideChatMessageEditor({
             return;
         }
         const newText = input.value;
-        const old = history[index];
-        if (newText === textOf(old)) {
+        if (newText === textOf(history[index])) {
             close();
             return;
         }
-        const content = old.content && typeof old.content === 'object'
-            ? { ...old.content, text: newText }
-            : newText;
+        // 只改这一条的正文：在哪一份历史上做都一样（画面上的、刚从磁盘读到的），其余字段与别的消息不动。
+        const applyEdit = list => {
+            const at = list.findIndex(m => m?.id === messageId);
+            if (at === -1) return null;
+            const base = list[at];
+            const next = list.slice();
+            next[at] = {
+                ...base,
+                content: base.content && typeof base.content === 'object' ? { ...base.content, text: newText } : newText,
+            };
+            return next;
+        };
 
         const editing = active;
         editing.saving = true;
@@ -66,19 +74,19 @@ export function createSideChatMessageEditor({
         editing.editor.setAttribute('aria-busy', 'true');
         onSavingChange?.(true);
         try {
-            const latestBeforeSave = getHistory() || history;
-            const liveIndex = latestBeforeSave.findIndex(m => m?.id === messageId);
-            const targetIndex = liveIndex >= 0 ? liveIndex : index;
-            const baseMsg = latestBeforeSave[targetIndex] || old;
-            const next = latestBeforeSave.slice();
-            next[targetIndex] = { ...baseMsg, content };
-            const result = await saveHistory(next);
+            // 交的不是窗口手里的整份历史：在最新历史上改这一条，核心其间存下的回复不受影响。
+            const result = await mutateHistory(latest => {
+                const next = applyEdit(latest);
+                if (!next) throw new Error('这条消息已不在历史中');
+                return next;
+            });
             if (active !== editing) return;
             if (result && (result.success === false || result.error)) {
                 throw new Error(result.error || '未知错误');
             }
             // Publish the acknowledged history before admitting another send.
-            setHistory(next);
+            const shown = getHistory() || history;
+            setHistory(applyEdit(shown) || shown);
             editing.saving = false;
             close();
             rerender(messageId, newText);

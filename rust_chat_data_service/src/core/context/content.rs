@@ -394,7 +394,7 @@ fn live_reference(attachment: &Value, data: &Value) -> bool {
     is_true(attachment.get("isLiveReference")) || is_true(data.get("isLiveReference"))
 }
 
-fn origin(data: &Value) -> JsStr {
+pub(super) fn origin(data: &Value) -> JsStr {
     let reference = data.get("workspaceRef");
     if is(data.get("liveSource"), "workspace") || truthy(reference) {
         let (alias, path) = (reference.and_then(|r| r.get("alias")), reference.and_then(|r| r.get("relPath")));
@@ -411,7 +411,7 @@ fn origin(data: &Value) -> JsStr {
 }
 
 /// `describeLiveReference`
-fn live_label(data: &Value) -> JsStr {
+pub(super) fn live_label(data: &Value) -> JsStr {
     let mut out = origin(data);
     if is(data.get("liveSource"), "workspace") || truthy(data.get("workspaceRef")) {
         out.extend(u("，实时文件，可直接修改"));

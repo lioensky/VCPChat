@@ -30,7 +30,6 @@ module.exports = {
         sendCanvasEditDecision: send('canvas-edit-decision', 'decision'),
 
         // 聊天窗口读取画布当前内容，作为上下文发送给 AI
-        getLatestCanvasContent: invoke('get-latest-canvas-content').roles('chat', 'utility'),
         onCanvasContentUpdate: on('canvas-content-update').roles('chat', 'utility'),
         onCanvasWindowClosed: onSignal('canvas-window-closed').roles('chat', 'utility'),
     },

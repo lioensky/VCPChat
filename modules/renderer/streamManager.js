@@ -2391,10 +2391,6 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
                     ? renderHostedAssistantSegments(assistantSegments, renderText, contentDiv.ownerDocument)
                     : renderText(finalFullText);
 
-                if ((message?.role || 'assistant') === 'assistant') {
-                    messageItem.dataset.vcpTerminalPersisting = 'true';
-                }
-
                 if (typeof refs.renderPostProcessedHtml === 'function') {
                     await refs.renderPostProcessedHtml(contentDiv, rawHtml, {
                         messageId,

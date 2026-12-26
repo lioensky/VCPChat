@@ -31,7 +31,7 @@ async function harness(t, shown) {
             sync: async target => { log.push(['sync', target]); },
             confirm: () => false,
             shows: (target, change) => { log.push(['shows', target, change]); return shown(change); },
-            reconcile() {}, remove() {}, settled() {},
+            reconcile() {}, remove() {},
         },
         queue: { set() {} },
         returned: { restore() {}, flush() {} },

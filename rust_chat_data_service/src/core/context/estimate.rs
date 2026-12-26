@@ -265,6 +265,11 @@ mod tests {
             if !dir.join("fixture.json").is_file() {
                 continue;
             }
+            // 在旧链路（record-base.mjs）上录的夹具只有请求体，没有随请求交给核心的估算。
+            let meta = json(&dir.join("expected.meta.json"));
+            if meta.get("prefixEstimate").is_none() {
+                continue;
+            }
             let fixture = json(&dir.join("fixture.json"));
             let topic = fixture.get("request").and_then(|request| request.get("topic")).unwrap();
             let id = |key: &str| String::from_utf16_lossy(topic.get(key).and_then(Value::as_str).unwrap());
@@ -280,7 +285,7 @@ mod tests {
                 options: Default::default(),
             };
             let actual = estimate(&inputs::load(&dir.join("app-data"), request).unwrap());
-            let expected = expected(&json(&dir.join("expected.meta.json")));
+            let expected = expected(&meta);
             checked += 1;
             budgets += usize::from(expected.budget.is_some());
             if actual != expected {

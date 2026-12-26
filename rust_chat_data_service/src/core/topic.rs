@@ -52,7 +52,7 @@ const RELAY_SETTLE: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_secs(500);
 /// 等待工具执行的上限，与可休眠工具的最长时间一致。
 const TOOL_IDLE: Duration = Duration::from_secs(12 * 3600);
-/// 主进程组装请求的时限；需要先压缩时放宽。
+/// 等主进程答复（材料、JEV 裁决）的时限；需要先压缩时放宽。
 const PREPARE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const COMPRESS_WAIT: Duration = Duration::from_secs(25 * 60);
 /// 排队列表里每条消息显示的字数。消息可能内嵌整份文件，不能原样放进每一帧。
@@ -183,7 +183,7 @@ pub struct Plan {
 }
 
 /// 群聊回复的作者，随终稿写进历史。
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Author {
     pub agent_id: String,
@@ -263,7 +263,6 @@ enum Command {
     Crash,
     Withdraw(String, Answer<()>),
     Resume(Answer<()>),
-    Preparing(String, Answer<()>),
     ConfirmReturned(Vec<String>, Answer<()>),
     Prepared(Prepared, Answer<()>),
     Materials(MaterialsAnswer, Answer<()>),
@@ -499,11 +498,6 @@ impl Topics {
 
     pub async fn resume(&self, topic: &TopicKey) -> ServiceResult<()> {
         self.ask(topic, Command::Resume).await
-    }
-
-    /// 主进程说明这次组装要先压缩上下文，需要更长的时限。
-    pub async fn preparing(&self, topic: &TopicKey, id: String) -> ServiceResult<()> {
-        self.ask(topic, |answer| Command::Preparing(id, answer)).await
     }
 
     pub async fn confirm_returned(&self, topic: &TopicKey, ids: Vec<String>) -> ServiceResult<()> {
@@ -964,13 +958,6 @@ impl Owner {
                 self.project();
                 let _ = answer.send(result);
             }
-            Command::Preparing(id, answer) => {
-                let deciding = self.record.round.as_ref().and_then(|round| round.deciding.as_ref());
-                if self.prepare_until.is_some() && (self.reply_id() == id || deciding == Some(&id)) {
-                    self.prepare_until = Some(Instant::now() + COMPRESS_WAIT);
-                }
-                let _ = answer.send(Ok(()));
-            }
             Command::Resume(answer) => {
                 self.paused = None;
                 self.rounds = 0;
@@ -983,13 +970,8 @@ impl Owner {
                 self.project();
                 let _ = answer.send(result);
             }
-            // 单聊话题：答复引出组装的下一步，那一步有了结果才回（见 `assembly`）。
-            Command::Prepared(prepared, answer) if self.assembles() => self.compacted(prepared, answer).await,
-            Command::Prepared(prepared, answer) => {
-                let result = self.prepared(prepared).await;
-                self.project();
-                let _ = answer.send(result);
-            }
+            // 答复引出组装的下一步，那一步有了结果才回（见 `assembly`）。
+            Command::Prepared(prepared, answer) => self.compacted(prepared, answer).await,
             Command::Materials(materials, answer) => self.materials(materials, answer).await,
         }
     }
@@ -1594,11 +1576,7 @@ impl Owner {
             // 没记下也照常进行：重启后重复入场会被消息标识挡住，尚未发出的请求只会暂停等待。
             let _ = self.persist().await;
             if self.record.reply.is_some() {
-                if self.assembles() {
-                    self.begin_assembly(automatic);
-                } else {
-                    self.ask_prepare(automatic);
-                }
+                self.begin_assembly(automatic);
                 return;
             }
         }
@@ -1745,7 +1723,7 @@ impl Owner {
         });
         let _ = self.persist().await;
         self.project();
-        self.ask_prepare(automatic);
+        self.begin_assembly(automatic);
     }
 
     /// JEV 群的计划空了：请主进程裁决下一批发言者，或收场。
@@ -1829,34 +1807,6 @@ impl Owner {
         Ok((last, stamp))
     }
 
-    fn ask_prepare(&mut self, automatic: bool) {
-        let reply = self.record.reply.as_ref().expect("a reply was just opened");
-        self.shared.views.open(&reply.id, &self.record.topic, reply.speaker.as_deref());
-        self.shared.views.set_replaces(&reply.id, &reply.replaced);
-        let mut json = serde_json::json!({
-            "topic": self.record.topic,
-            "id": reply.id,
-            "answers": reply.entry.answers,
-            "automatic": automatic,
-            "continuation": reply.entry.continuation,
-            "compress": reply.entry.compress,
-            "prompt": reply.entry.prompt,
-            "options": reply.entry.options,
-            // 这些消息还在历史里，请求发出时才移除：组装时当它们不存在。
-            "replaces": reply.replaced,
-        });
-        if let Some(speaker) = &reply.speaker {
-            // 群聊：这一次请谁说。单聊的请求不带 `kind`，视为 `reply`。
-            json["kind"] = "reply".into();
-            json["speaker"] = speaker.as_str().into();
-            json["round"] = self.record.round.as_ref().map(|round| round.id.as_str()).into();
-            json["invited"] = reply.invite.is_some().into();
-        }
-        self.shared.views.ask_prepare(&reply.id, json.to_string());
-        let wait = if reply.entry.compress { COMPRESS_WAIT } else { PREPARE_WAIT };
-        self.prepare_until = Some(Instant::now() + wait);
-    }
-
     /// 请求没有发出：意图回到队首，用户继续时重来。
     /// 群聊：成员回到计划最前；等着的裁决作废，计划原样保留。都暂停，用户继续时重来。
     fn requeue(&mut self, reason: String) {
@@ -1878,7 +1828,7 @@ impl Owner {
     }
 
     /// 主进程对裁决的答复：下一批发言者，或收场。
-    async fn planned(&mut self, prepared: Prepared) -> ServiceResult<()> {
+    pub(super) async fn planned(&mut self, prepared: Prepared) -> ServiceResult<()> {
         self.abandon_plan();
         let round = self.record.round.as_mut().expect("checked by the caller");
         match (prepared.plan, prepared.error) {
@@ -1893,35 +1843,6 @@ impl Owner {
             (_, error) => self.paused = Some(error.unwrap_or_else(|| "裁决失败".into())),
         }
         self.persist().await
-    }
-
-    async fn prepared(&mut self, prepared: Prepared) -> ServiceResult<()> {
-        let stale = || ServiceError::Conflict("这条回复不再需要请求".into());
-        if self.record.round.as_ref().is_some_and(|round| round.deciding.as_deref() == Some(prepared.id.as_str())) {
-            return self.planned(prepared).await;
-        }
-        if self.live.is_some() || self.unsaved.is_some() || self.reply_id() != prepared.id || prepared.id.is_empty() {
-            return Err(stale());
-        }
-        let checked = match (prepared.request, prepared.error) {
-            (Some(request), None) => {
-                let valid = request.transport.validate().and_then(|()| check_body(&request.body, &prepared.id));
-                // 群聊：答复里的作者须是这次请的那一位。
-                let speaker = self.record.reply.as_ref().and_then(|reply| reply.speaker.as_ref());
-                let ours = request.author.as_ref().is_none_or(|author| speaker == Some(&author.agent_id));
-                let valid = valid.and_then(|stream| if ours { Ok(stream) } else { Err(ServiceError::InvalidRequest("author 须是这条回复的发言者".into())) });
-                valid.map(|stream| (request, stream)).map_err(|error| error.to_string())
-            }
-            (_, error) => Err(error.unwrap_or_else(|| "请求组装失败".into())),
-        };
-        let (request, stream) = match checked {
-            Ok(checked) => checked,
-            Err(error) => {
-                self.requeue(error);
-                return self.persist().await;
-            }
-        };
-        self.send(&prepared.id, request, stream).await
     }
 
     /// 请求确定要发：记下“已发出”、移除被替换的消息、连上后端。

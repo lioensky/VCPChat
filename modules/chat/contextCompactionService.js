@@ -97,22 +97,6 @@ export function estimateHistoryPrefixTokens(history, index) {
 }
 
 /**
- * The usage anchor stored on an assistant reply that arrived whole (streaming off):
- * provider input tokens plus the local estimate of the messages they covered.
- */
-export function providerUsageAnchor(usage, history, index) {
-    if (!usage || typeof usage !== 'object' || usage.estimated === true) return undefined;
-    const inputTokens = Number(usage.inputTokens ?? usage.prompt_tokens);
-    if (!Number.isFinite(inputTokens) || inputTokens <= 0) return undefined;
-    const outputTokens = Number(usage.outputTokens ?? usage.completion_tokens);
-    return {
-        inputTokens: Math.round(inputTokens),
-        ...(Number.isFinite(outputTokens) && outputTokens >= 0 ? { outputTokens: Math.round(outputTokens) } : {}),
-        prefixEstimate: estimateHistoryPrefixTokens(history, index),
-    };
-}
-
-/**
  * Context size in provider tokens. With a provider-reported anchor `total` is
  * the anchor's input tokens plus a local estimate of the anchor reply and every
  * later message; without one the system prompt and all messages are estimated.

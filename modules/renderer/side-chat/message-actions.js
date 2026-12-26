@@ -17,7 +17,7 @@ export function createSideChatMessageActions({
     root,
     textarea,
     getHistory,
-    saveHistory,
+    mutateHistory,
     removeMessage,
     isBusy,
     onDeletingChange,
@@ -303,7 +303,7 @@ export function createSideChatMessageActions({
             add('trajectory', 'fa-route', '查看调用轨迹', () => commands.execute('sidepane.open-trajectory', { requestId: message.id, conversation }));
         }
 
-        if (message.id && typeof removeMessage === 'function' && typeof saveHistory === 'function' && !unfinished && !busy) {
+        if (message.id && typeof removeMessage === 'function' && typeof mutateHistory === 'function' && !unfinished && !busy) {
             add('delete', 'fa-trash-alt', '删除消息', async () => {
                 const preview = (rawText(message) || renderedText() || '[消息内容无法预览]');
                 const confirmed = typeof uiHelper?.showConfirmDialog === 'function'
@@ -315,7 +315,8 @@ export function createSideChatMessageActions({
                 onDeletingChange?.(true);
                 try {
                     // Keep the visible message and live history until the child topic accepts the write.
-                    const saved = await saveHistory(history.filter(item => item?.id !== message.id));
+                    // 按标识在最新历史上删这一条，不交窗口手里的整份历史
+                    const saved = await mutateHistory(latest => latest.filter(item => item?.id !== message.id));
                     if (saved?.success === false || saved?.error) {
                         throw new Error(saved.error || '保存历史出错');
                     }

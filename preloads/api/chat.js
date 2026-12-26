@@ -55,6 +55,10 @@ module.exports = {
         onChatCorePrepare: on('chat-core:prepare'),
         onChatCoreFinished: on('chat-core:finished'),
         chatCoreViewing: send('chat-core:viewing', 'topic'),
+        // 核心进程的现状：{ status: starting|ready|restarting|blocked|stopped, code, message, attempt, retryAt }
+        getChatCoreState: invoke('chat-core:state'),
+        retryChatCore: invoke('chat-core:retry'),
+        onChatCoreState: on('chat-core:state'),
 
         // 中止窗口自己直接发给 VCP 的请求（上下文压缩）；聊天回复的停止走 chatCoreCommand('stop')
         interruptVcpRequest: invoke('interrupt-vcp-request', 'data'),

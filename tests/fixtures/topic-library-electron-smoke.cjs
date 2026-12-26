@@ -33,7 +33,7 @@ async function main() {
         if (process.env.VCPCHAT_ARCHIVE_TEST_CDS) {
             cds = new ChatDataServiceFacade({ appDataPath: root, binaryPath: path.resolve(process.env.VCPCHAT_ARCHIVE_TEST_CDS),
                 requireTopicArchive: true, tantivyEnabled: false });
-            assert.ok(await cds.startShadowMode());
+            assert.ok(await cds.start());
             assert.equal(cds.lifecycle.handshake.topicArchiveV1, true);
             await cds.client.reconcile();
             assert.equal((await cds.client.status()).messages, 1);

@@ -118,18 +118,15 @@ test('stream events reach only the open pet, as plain text', async t => {
 
 test('the tag prompt is added only while the pet is open and not already present', async t => {
     const { handlers, fake } = await loadHandlers(t);
-    const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi' }];
-    assert.equal(handlers.appendProtocolToMessages(messages, 'Nova'), messages);
+    assert.equal(handlers.getSystemPromptAppend('Nova', 'sys'), '');
     await fake.handlers.get('deskpet:toggle')({ sender: fake.windows[0].webContents }, 'Nova');
-    const withPrompt = handlers.appendProtocolToMessages(messages, 'Nova');
-    assert.match(withPrompt[0].content, /<!--emo:/);
-    assert.match(withPrompt[0].content, /【桌宠动作】/);
+    const append = handlers.getSystemPromptAppend('Nova', 'sys');
+    assert.match(append, /<!--emo:/);
+    assert.match(append, /【桌宠动作】/);
     // 角色自己会写情绪标记：不再重复标记说明，只补动作说明
-    const tagsOnly = handlers.appendProtocolToMessages([{ role: 'system', content: '我会写 <!--emo:happy--> 标记' }], 'Nova');
-    assert.match(tagsOnly[0].content, /【桌宠动作】/);
-    assert.equal(tagsOnly[0].content.split('【桌宠动作】')[0].trim(), '我会写 <!--emo:happy--> 标记');
-    const already = [{ role: 'system', content: '我会写 <!--emo:happy/nod--> 标记' }];
-    assert.equal(handlers.appendProtocolToMessages(already, 'Nova'), already);
+    const tagsOnly = handlers.getSystemPromptAppend('Nova', '我会写 <!--emo:happy--> 标记');
+    assert.match(tagsOnly, /^【桌宠动作】/);
+    assert.equal(handlers.getSystemPromptAppend('Nova', '我会写 <!--emo:happy/nod--> 标记'), '');
 });
 
 test('text typed on the pet is handed to the main window and the result comes back', async t => {

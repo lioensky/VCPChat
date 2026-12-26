@@ -29,11 +29,11 @@ async function fixture(t) {
     const doc = dom.window.document;
     const repository = {
         getHistory: () => queue.read(child),
-        async saveHistory(itemId, itemType, topicId, next) {
-            writes.push({ itemId, itemType, topicId, next });
+        async saveHistory(itemId, itemType, topicId, next, options) {
+            writes.push({ itemId, itemType, topicId, next, options });
             if (gate) await gate;
             if (saveResult) return saveResult;
-            return queue.replace({ itemId, itemType, topicId }, next);
+            return queue.replace({ itemId, itemType, topicId }, next, { expectedHistory: options?.expectedHistory });
         },
     };
     const handle = await mountSideChatSurface(doc.getElementById('mount'), {
@@ -95,6 +95,8 @@ async function fixture(t) {
     return { doc, handle, initial, toasts, writes, removals, menu, remove, repair, confirms,
         answerConfirm: answer => { confirmAnswer = answer; },
         history: () => history, read: () => queue.read(child), sends: () => sends,
+        // 聊天核心在窗口不知情时把一条回复存进了子话题
+        coreSaves: message => queue.mutate(child, stored => [...stored, message]),
         failWithResult(result) { saveResult = result; },
         holdSave(promise) { gate = promise; },
         async blockDiskWrite() {
@@ -119,7 +121,9 @@ test('side delete retains the message on a real disk-write failure, shows the er
     f.remove('answer');
     await waitFor(() => !f.doc.querySelector('[data-message-id="answer"]'));
     assert.deepEqual((await f.read()).map(item => item.id), ['question']);
-    assert.equal(f.writes.length, 2, 'one save for the failed attempt and one for the retry, no hidden renderer write');
+    // 第一次在读最新历史时就失败了（没有可作基线的内容，不写）；重试读到后写一次
+    assert.equal(f.writes.length, 1, 'the failed attempt never writes without a baseline; the retry writes once');
+    assert.ok(Array.isArray(f.writes[0].options?.expectedHistory));
     assert.ok(f.writes.every(write => write.itemId === 'agent' && write.topicId === 'child' && write.itemType === 'agent'));
 });
 
@@ -220,4 +224,15 @@ test('editing a message marks the mounted branch context busy', async t => {
 
     assert.equal(f.handle.isBusy(), true);
     assert.deepEqual(await f.handle.collectBranchContext(), { busy: true });
+});
+
+test('删除时窗口手里的历史已经过期：只删这一条，核心其间存下的回复还在', async t => {
+    const f = await fixture(t);
+    const reply = { id: 'late-reply', role: 'assistant', content: '核心刚存下的回复' };
+    await f.coreSaves(reply);
+    assert.equal(f.history().some(message => message.id === 'late-reply'), false, '窗口还没同步到这条回复');
+    f.remove('answer');
+    await waitFor(() => !f.doc.querySelector('[data-message-id="answer"]'));
+    assert.deepEqual(await f.read(), [f.initial[0], reply]);
+    assert.ok(f.writes.every(write => Array.isArray(write.options?.expectedHistory)));
 });

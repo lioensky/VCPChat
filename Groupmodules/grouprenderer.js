@@ -1479,7 +1479,7 @@ window.GroupRenderer = (() => {
             }
         }
 
-        // 附件只带元数据；成员请求里的附件文字由主进程按历史重拼（groupRequest.js）
+        // 附件只带元数据；成员请求里的附件文字由聊天核心按历史重拼（core/context/group.rs）
         const uiAttachments = effectiveAttachedFiles.map(af => {
             const isLiveRef = af.isLiveReference === true || af._fileManagerData?.isLiveReference === true;
             return {

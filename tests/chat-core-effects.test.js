@@ -15,7 +15,7 @@ const saved = { id: 'r1', role: 'assistant', content: '你好', finishReason: 'c
 
 function setup() {
     const hooks = createHostHooks();
-    const payloads = [], sent = [], chunks = [], finishes = [], starts = [], begun = [], models = [];
+    const payloads = [], sent = [], chunks = [], finishes = [], starts = [], begun = [], models = [], groupCalls = [];
     hooks.on('chat:stream-payload', payload => payloads.push(payload));
     hooks.on('chat:request-start', (...args) => starts.push(args));
     const effects = createChatCoreEffects({
@@ -25,9 +25,13 @@ function setup() {
             begun.push(args);
             return { chunk: chunk => chunks.push(chunk), finish: result => finishes.push(result) };
         },
+        beginGroup: args => {
+            groupCalls.push(args);
+            return { chunk: chunk => chunks.push(chunk), finish: result => finishes.push(result) };
+        },
         recordModelUsage: async model => { models.push(model); },
     });
-    return { effects, payloads, sent, chunks, finishes, starts, begun, models };
+    return { effects, payloads, sent, chunks, finishes, starts, begun, models, groupCalls };
 }
 const delta = chunk => chunk.choices[0].delta;
 
@@ -79,6 +83,46 @@ test('请求发出时：通知挂钩、记一次模型使用、开始调用记�
     effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'completed', sent: sentFact }] });
     assert.equal(starts.length, 1);
     assert.equal(begun.length, 1);
+});
+
+test('群成员的请求发出时只开始调用记录，带着这位成员的身份；挂钩功能与模型使用次数不动', () => {
+    const { effects, payloads, sent, chunks, finishes, starts, begun, models, groupCalls } = setup();
+    const group = { ownerType: 'group', ownerId: 'g1', topicId: 't1' };
+    const author = { agentId: 'a2', avatarUrl: 'file:///a2.png?v=1', avatarColor: 'rgb(1,2,3)', model: 'm-1', modelSource: 'agent' };
+    const context = {
+        groupId: 'g1', topicId: 't1', agentId: 'a2', agentName: '乙',
+        avatarUrl: 'file:///a2.png?v=1', avatarColor: 'rgb(1,2,3)', isGroupMessage: true,
+    };
+    effects.accept({ turns: [{ id: 'r1', topic: group, speaker: 'a2', phase: 'waiting' }] });
+    assert.equal(groupCalls.length, 0, '请求还没发出');
+    effects.accept({ turns: [{ id: 'r1', phase: 'streaming', sent: { name: '乙', author, body }, append: [{ part: 0, text: '你好' }] }] });
+    assert.deepEqual(groupCalls, [{ id: 'r1', context, body }]);
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed', settled: { finishReason: 'stop' } }] });
+    assert.deepEqual(delta(chunks[0]), { content: '你好' });
+    assert.deepEqual(finishes, [undefined]);
+    assert.deepEqual([payloads, starts, begun, models], [[], [], [], []]);
+    assert.deepEqual(sent.map(([channel, payload]) => [channel, payload.id, payload.topic, payload.phase]), [['chat-core:finished', 'r1', group, 'completed']]);
+});
+
+test('群成员的调用记录默认接到真实的记录：参数只记温度、输出上限与是否流式', async t => {
+    const trajectory = require('../modules/modelTrajectory');
+    const started = [];
+    t.mock.method(trajectory, 'beginTrajectoryCall', args => { started.push(args); return { chunk() {}, finish() {} }; });
+    // 重新加载，让它拿到替身。
+    delete require.cache[require.resolve('../modules/services/chatCoreEffects')];
+    const fresh = require('../modules/services/chatCoreEffects');
+    t.after(() => { delete require.cache[require.resolve('../modules/services/chatCoreEffects')]; });
+    const effects = fresh.createChatCoreEffects({ hooks: createHostHooks(), send() {} });
+    const group = { ownerType: 'group', ownerId: 'g1', topicId: 't1' };
+    const sentBody = { ...body, max_tokens: 100, vcpchatExtensions: { schemaVersion: 1 } };
+    effects.accept({ turns: [{ id: 'r1', topic: group, phase: 'waiting' }] });
+    effects.accept({ turns: [{ id: 'r1', sent: { name: '乙', author: { agentId: 'a2' }, body: sentBody } }] });
+    assert.deepEqual(started, [{
+        sessionKey: 'g1__t1', requestId: 'r1',
+        source: { kind: 'group', agentId: 'a2', agentName: '乙', groupId: 'g1', topicId: 't1' },
+        model: 'm-1', params: { temperature: 0.7, max_tokens: 100, stream: true },
+        messages: body.messages,
+    }]);
 });
 
 test('默认接到真实的调用记录：请求体去掉 messages 作为参数，回复内容记进同一条', async t => {

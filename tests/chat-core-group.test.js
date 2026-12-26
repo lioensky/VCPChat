@@ -16,8 +16,6 @@ async function until(ready, what = '条件') {
 const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
 
 const G = { ownerType: 'group', ownerId: 'g1', topicId: 't1' };
-const TRANSPORT = { url: 'http://vcp/v1/chat/completions', interruptUrl: 'http://vcp/v1/interrupt', apiKey: 'key' };
-const AUTHOR = { agentId: 'a2', avatarUrl: 'file:///a2.png', avatarColor: 'rgb(1,2,3)', model: 'm', modelSource: 'agent' };
 
 /** 假的核心：一条可推帧的事件流，命令全部记下。 */
 function fakeClient() {
@@ -50,7 +48,6 @@ async function harness(t, deps = {}) {
     const client = fakeClient();
     const sent = [];
     const hooked = [];
-    const calls = [];
     const summarized = [];
     const warnings = [];
     const host = createChatCoreHost({
@@ -65,15 +62,6 @@ async function harness(t, deps = {}) {
         loadAgent: async id => (id === 'gone' ? { error: 'missing' } : { id, name: id.toUpperCase() }),
         groupChat: { getAgentGroupConfig: async id => ({ id, members: ['a1', 'gone', 'a2'], mode: 'jev', agentDataPath: 'unused' }) },
         readHistory: async () => [{ id: 'msg_1', role: 'user', content: '大家好' }, { id: 'msg_2', role: 'assistant', agentId: 'a1', content: '好' }],
-        buildRequest: async request => ({
-            transport: TRANSPORT, name: 'Nova', author: AUTHOR,
-            body: { messages: [{ role: 'user', content: 'hi' }], model: 'm', temperature: 0.7, stream: true, max_tokens: 100, requestId: request.replyId },
-        }),
-        beginCall: args => {
-            const call = { args, chunks: [], finished: null, chunk(chunk) { this.chunks.push(chunk); }, finish(result = {}) { this.finished = result; } };
-            calls.push(call);
-            return call;
-        },
         summarize: async (groupId, topicId) => { summarized.push(`${groupId}/${topicId}`); },
         logger: { warn: (...args) => warnings.push(args), error: (...args) => warnings.push(args), log() {} },
         ...deps,
@@ -81,114 +69,30 @@ async function harness(t, deps = {}) {
     t.after(() => { group.stop(); host.stop(); });
     await until(() => client.stream, '事件流建立');
     const prepared = () => client.commands.filter(([name]) => name === 'prepared').map(([, body]) => body);
-    return { client, host, group, sent, hooked, calls, summarized, warnings, prepared, send: frame => client.stream.send(frame) };
+    return { client, host, group, sent, hooked, summarized, warnings, prepared, send: frame => client.stream.send(frame) };
 }
 
-const replyPrepare = (extra = {}) => ({
-    kind: 'reply', topic: G, id: 'reply_ab12', speaker: 'a2', round: 'round_x', answers: 'msg_1',
-    invited: false, automatic: false, continuation: false, compress: false, prompt: null, ...extra,
-});
 const planPrepare = (extra = {}) => ({
     kind: 'plan', topic: G, id: 'plan_cd34', round: 'round_x', answers: 'msg_1', autonomous: 2,
     forceContinue: false, spoken: { a1: 1, a2: 1 }, invited: [], ...extra,
 });
 const round = (extra = {}) => ({ id: 'round_x', mode: 'sequential', speaking: 'a2', plan: [], deciding: false, closing: false, ...extra });
 
-test('群话题的发言请求在主进程组装并答复，不转给窗口', async t => {
-    const built = [];
-    const h = await harness(t, {
-        buildRequest: async request => {
-            built.push(request);
-            return { transport: TRANSPORT, name: 'Nova', author: AUTHOR, body: { messages: [], model: 'm', stream: true, requestId: request.replyId } };
-        },
-    });
-    h.send({ prepare: [replyPrepare(), { id: 'r_agent', topic: { ownerType: 'agent', ownerId: 'Nova', topicId: 't' } }] });
+test('成员的请求体由核心自己组装：这里只答裁决，别的 prepare 不理会', async t => {
+    const h = await harness(t, { decide: async () => ({ shouldStop: true, stopReason: 'conversation_ended', selectedAgentIds: [] }) });
+    h.send({ prepare: [
+        // 旧核心才会发的成员请求、不认识的类型、单聊的压缩：都不是给这里的。
+        { kind: 'reply', topic: G, id: 'reply_ab12', speaker: 'a2' },
+        { kind: 'other', topic: G, id: 'x1' },
+        { kind: 'compact', id: 'r_agent', topic: { ownerType: 'agent', ownerId: 'Nova', topicId: 't' } },
+        planPrepare(),
+    ] });
     await until(() => h.prepared().length === 1, '答复发出');
-    assert.deepEqual(built, [{ groupId: 'g1', topicId: 't1', agentId: 'a2', replyId: 'reply_ab12', answers: 'msg_1' }]);
-    assert.deepEqual(h.prepared()[0], {
-        topic: G, id: 'reply_ab12',
-        request: { transport: TRANSPORT, body: { messages: [], model: 'm', stream: true, requestId: 'reply_ab12' }, name: 'Nova', author: AUTHOR },
-    });
-    // 单聊的仍转给窗口，群聊的不转。
+    await settle();
+    assert.deepEqual(h.prepared().map(answer => answer.id), ['plan_cd34']);
+    // 单聊的压缩照常转给窗口，群聊的不转。
     assert.deepEqual(h.sent.filter(([channel]) => channel === 'chat-core:prepare').map(([, request]) => request.id), ['r_agent']);
     assert.deepEqual(h.group.building(), []);
-});
-
-test('投递方给的邀请指令随请求带给组装；没有触发消息时不带 answers', async t => {
-    const built = [];
-    const h = await harness(t, {
-        buildRequest: async request => { built.push(request); return { transport: TRANSPORT, name: 'Nova', author: AUTHOR, body: { messages: [] } }; },
-    });
-    h.send({ prepare: [replyPrepare({ answers: null, prompt: '请 {{VCPChatAgentName}} 出牌', invited: true })] });
-    await until(() => h.prepared().length === 1);
-    assert.deepEqual(built, [{ groupId: 'g1', topicId: 't1', agentId: 'a2', replyId: 'reply_ab12', invitePrompt: '请 {{VCPChatAgentName}} 出牌' }]);
-});
-
-test('组装失败答复 error，话题因此暂停并写明原因', async t => {
-    const h = await harness(t, { buildRequest: async () => { throw new Error('Agent Nova (a2) 无法响应：当前成员未配置模型。'); } });
-    h.send({ prepare: [replyPrepare(), replyPrepare({ id: 'reply_none', speaker: null }), { topic: G, id: 'x1', kind: 'other' }] });
-    await until(() => h.prepared().length === 3);
-    assert.deepEqual(h.prepared().map(answer => [answer.id, answer.error, 'request' in answer]).sort((a, b) => a[0].localeCompare(b[0])), [
-        ['reply_ab12', 'Agent Nova (a2) 无法响应：当前成员未配置模型。', false],
-        ['reply_none', '群聊发言请求没有指明成员', false],
-        ['x1', '未知的请求类型：other', false],
-    ]);
-    assert.equal(h.calls.length, 0, '没发出的请求不记调用');
-});
-
-test('调用轨迹照事件流记录；挂钩功能不收群聊的流', async t => {
-    const h = await harness(t);
-    const finished = [];
-    h.host.onFinished(payload => finished.push(payload));
-    h.send({ turns: [{ id: 'reply_ab12', topic: G, speaker: 'a2', phase: 'waiting' }], prepare: [replyPrepare()] });
-    await until(() => h.prepared().length === 1);
-    assert.equal(h.calls.length, 1);
-    assert.deepEqual(h.calls[0].args, {
-        sessionKey: 'g1__t1', requestId: 'reply_ab12',
-        source: { kind: 'group', agentId: 'a2', agentName: 'Nova', groupId: 'g1', topicId: 't1' },
-        model: 'm', params: { temperature: 0.7, max_tokens: 100, stream: true },
-        messages: [{ role: 'user', content: 'hi' }],
-    });
-    h.send({ turns: [{ id: 'reply_ab12', phase: 'streaming', append: [{ part: 0, text: '你好' }] }] });
-    h.send({ turns: [{ id: 'reply_ab12', phase: 'completed', settled: { message: { id: 'reply_ab12', role: 'assistant', content: '你好' }, finishReason: 'stop' } }] });
-    await until(() => h.calls[0].finished);
-    assert.deepEqual(h.calls[0].chunks[0], { choices: [{ delta: { content: '你好' } }] });
-    assert.deepEqual(h.calls[0].finished, {});
-    assert.equal(h.hooked.length, 0);
-    // 群聊回复的结局同样报给结束的订阅方（由它转给窗口，J3 用）。
-    assert.deepEqual(finished.map(payload => [payload.id, payload.topic, payload.phase]), [['reply_ab12', G, 'completed']]);
-});
-
-test('核心不接受答复时收掉已开始的调用记录', async t => {
-    const h = await harness(t);
-    h.client.reply = async name => { if (name === 'prepared') throw Object.assign(new Error('答复已过期'), { code: 'CONFLICT' }); return { ok: true }; };
-    h.send({ prepare: [replyPrepare()] });
-    await until(() => h.calls[0]?.finished);
-    assert.equal(h.calls[0].finished.error.message, '答复已过期');
-});
-
-test('重连后再次给出的请求不重复组装；回复先结束的不再答复', async t => {
-    let release;
-    let builds = 0;
-    const h = await harness(t, {
-        buildRequest: () => new Promise(resolve => {
-            builds += 1;
-            release = () => resolve({ transport: TRANSPORT, name: 'Nova', author: AUTHOR, body: { messages: [] } });
-        }),
-    });
-    h.send({ turns: [{ id: 'reply_ab12', topic: G, speaker: 'a2', phase: 'waiting' }], prepare: [replyPrepare()] });
-    await until(() => builds === 1);
-    h.send({ reset: true, turns: [{ id: 'reply_ab12', topic: G, speaker: 'a2', phase: 'waiting' }], prepare: [replyPrepare()] });
-    await settle();
-    assert.equal(builds, 1);
-    assert.deepEqual(h.group.building(), ['reply_ab12']);
-    // 用户在组装期间停止了这条回复。
-    h.send({ turns: [{ id: 'reply_ab12', phase: 'cancelled' }] });
-    await until(() => h.group.building().length === 0);
-    release();
-    await settle();
-    assert.equal(h.prepared().length, 0);
-    assert.deepEqual(h.calls.map(call => call.finished), [{ aborted: true }], '已结束的回复不留下悬着的调用记录');
 });
 
 test('JEV 裁决：给出下一批发言者，或收场', async t => {
@@ -214,7 +118,6 @@ test('JEV 裁决：给出下一批发言者，或收场', async t => {
     assert.deepEqual(h.prepared()[1], { topic: G, id: 'plan_2', plan: { speakers: [], stop: 'end_option_selected' } });
     assert.deepEqual([asked[1][3].trigger, asked[1][3].autonomousRound, asked[1][3].forceContinue, asked[1][3].manuallyQueuedAgentIds],
         ['continue', 1, true, ['a1']]);
-    assert.equal(h.calls.length, 0);
 });
 
 test('JEV 裁决失败答复 error；裁决作废时不再等裁判也不答复', async t => {

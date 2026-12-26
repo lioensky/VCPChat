@@ -15,10 +15,11 @@ use serde_json::value::RawValue;
 use super::estimate::{assembled_tokens, estimate, measure_history, message_tokens};
 use super::jsx::{is, is_true, number_of, number_text, obj, str_of, text, write_value};
 use super::{
-    assemble, build, inputs, select, temporary_prompt, validate, AppendRule, Assembly, Failure, Inputs, Materials, Need, Needs,
+    assemble, build, group, inputs, select, temporary_prompt, validate, AppendRule, Assembly, Failure, Inputs, Materials, Need, Needs,
     Request, Runtime,
 };
 use crate::core::reply::js::{parse, u, write_str, JsStr, Value};
+use crate::core::topic::Author;
 use crate::core::upstream::Transport;
 
 /// 所有者交来的一次回复。
@@ -27,6 +28,8 @@ pub struct Plan {
     pub request: Request,
     /// 接续之前先压缩上下文（在工具返回处因预算中止的任务）。
     pub compress: bool,
+    /// 群聊：这一次请哪位成员说。给了就按群聊的规则组装（`context::group`），不核对预算、不压缩。
+    pub speaker: Option<String>,
 }
 
 /// 可以发出的请求。
@@ -34,9 +37,12 @@ pub struct Ready {
     pub body: Box<RawValue>,
     pub transport: Transport,
     pub name: Option<String>,
-    pub prefix_estimate: u64,
+    /// 群聊不估算。
+    pub prefix_estimate: Option<u64>,
     /// `(base, limit)`
     pub budget: Option<(f64, f64)>,
+    /// 群聊：这条回复是谁说的。
+    pub author: Option<Author>,
 }
 
 pub enum Step {
@@ -221,8 +227,8 @@ impl Wire {
             user_data_root: str_of(state.and_then(|state| state.get("userDataRoot")))
                 .map_or_else(|| u(&plain_path(&self.user_data)), <[u16]>::to_vec),
             song: state.and_then(|state| state.get("music")).and_then(|music| music.get("song")).filter(|song| song.truthy()).cloned(),
-            // 提交方自己给了追加文字（语音、划词窗口）：用它，运行态里的段落不再加。
-            system_append: request.options.system_append.clone(),
+            // 追加段落按下面的规则在组装时定；提交方给的追加文字是提示词的一段，不在这里。
+            system_append: None,
             append_rules: append.as_ref().and_then(Value::as_arr).unwrap_or_default().iter().filter_map(rule).collect(),
             project_home: keyed("projectHome", &request.topic_id),
             utc_offset_minutes: Arc::new(move |time| offset_at(&offsets, time)),
@@ -232,6 +238,9 @@ impl Wire {
     /// 走一步。读文件与组装都是同步的，调用方放在阻塞线程上。
     pub fn step(&self, pending: &Pending) -> Step {
         let plan = &pending.plan;
+        if let Some(speaker) = &plan.speaker {
+            return self.group_step(pending, speaker);
+        }
         let inputs = match inputs::load(&self.app_data, plan.request.clone()) {
             Ok(inputs) => inputs,
             Err(failure) => return fail(failure),
@@ -255,9 +264,48 @@ impl Wire {
                     body,
                     transport: built.transport,
                     name: built.name,
-                    prefix_estimate: estimate.prefix_estimate,
+                    prefix_estimate: Some(estimate.prefix_estimate),
                     budget: estimate.budget.map(|budget| (budget.base, budget.limit)),
+                    author: None,
                 })
+            }
+            Err(Failure::Missing(needs)) => self.ask(pending, needs),
+            Err(failure) => fail(failure),
+        }
+    }
+
+    /// 群成员的一步：读群配置、成员配置、历史与设置，组装这位成员的请求。
+    fn group_step(&self, pending: &Pending, speaker: &str) -> Step {
+        let request = &pending.plan.request;
+        let turn = group::Turn {
+            group_id: request.owner_id.clone(),
+            topic_id: request.topic_id.clone(),
+            speaker: speaker.to_owned(),
+            id: request.id.clone(),
+            answers: request.answers.clone(),
+            prompt: request.prompt.clone(),
+        };
+        let loaded = match group::load(&self.app_data, turn) {
+            Ok(loaded) => loaded,
+            Err(failure) => return fail(failure),
+        };
+        // 主进程还没推过时用核心自己的目录：两边是同一个位置。
+        let pushed_root = |key: &str, own: &Path| {
+            let pushed = self.pushed.lock();
+            str_of(pushed.state.as_ref().and_then(|state| state.get(key))).map_or_else(|| u(&plain_path(own)), <[u16]>::to_vec)
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_millis() as f64);
+        let scene = group::Scene {
+            user_data_root: pushed_root("userDataRoot", &self.user_data),
+            agents_root: pushed_root("agentsRoot", &self.app_data.join("Agents")),
+            now,
+            media: &group::read_media,
+        };
+        match group::build(&loaded, &scene, &pending.materials) {
+            Ok(built) => {
+                let body = String::from_utf8(built.body).ok().and_then(|body| RawValue::from_string(body).ok());
+                let Some(body) = body else { return Step::Fail("请求体序列化失败".into()) };
+                Step::Send(Ready { body, transport: built.transport, name: built.name, prefix_estimate: None, budget: None, author: Some(built.author) })
             }
             Err(Failure::Missing(needs)) => self.ask(pending, needs),
             Err(failure) => fail(failure),
@@ -452,6 +500,7 @@ mod tests {
                 options: Default::default(),
             },
             compress: false,
+            speaker: None,
         };
         let mut pending = Pending::new(plan);
         pending.asked = vec![Need::AttachmentFrames { source: u("s") }, Need::Workspace { text: u("w") }, Need::Canvas];

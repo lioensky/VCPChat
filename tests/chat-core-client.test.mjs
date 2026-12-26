@@ -79,7 +79,6 @@ function harness(t, { scope = scopeA, gates = {}, confirm = () => false, command
             confirm: (target, item) => { record('confirm', target, item); return confirm(item); },
             reconcile: entries => record('reconcile', entries),
             remove: id => record('remove', id),
-            settled: id => record('settled', id),
         },
         queue: { set: (target, entries) => record('queue', target, entries) },
         returned: { restore: (items, target) => record('restore', items, target), flush: () => record('flush') },
@@ -180,7 +179,8 @@ for (const [label, frames] of [
         const connection = await h.open();
         connection.send({ turns: [reply({ append: [{ part: 0, text: '全' }] })] });
         for (const frame of frames) connection.send(frame);
-        await until(() => h.of('settled').length === 1);
+        await until(() => h.of('terminal').length === 1);
+        await settle();
         const [id, reason, ctx, payload] = h.of('terminal')[0];
         assert.deepEqual([id, reason, ctx], ['reply-1', 'completed', context]);
         assert.equal(payload.fullResponse, '全文');
@@ -486,4 +486,23 @@ test('回复途中的用量、输入来源明细与存档通知交给订阅者�
     assert.deepEqual(events[3], { type: 'usage', messageId: 'reply-1', context, usage: { inputTokens: 3100, outputTokens: 20, at: 3 }, inputAudit });
     assert.equal(events[4].inputAudit, null);
     assert.deepEqual(h.of('append').map(args => args[1]), ['查一下']);
+});
+
+test('视图断开（核心退出）：进行中的气泡与“正在回复”立即放掉，不等重连', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = harness(t);
+    const connection = await h.open();
+    connection.send({
+        reset: true, turns: [reply({ append: [{ part: 0, text: '甲' }] })],
+        activity: [{ id: 'reply-1', topic: topicA }],
+    });
+    await until(() => h.client.isReplying(scopeA), '回复登记');
+    // 之后每次订阅都失败：核心一直没起来
+    h.server.failures.push(new Error('refused'), new Error('refused'));
+    connection.close();
+    await until(() => !h.client.isReplying(scopeA), '放掉正在回复');
+    assert.equal(h.client.topicOf('reply-1'), null);
+    assert.deepEqual(h.of('discard'), [['reply-1']]);
+    assert.deepEqual(h.of('activity').map(([event]) => event.type), ['start', 'end']);
+    assert.equal(h.log.at(-1)[0], 'change', '发送键要跟着刷新');
 });

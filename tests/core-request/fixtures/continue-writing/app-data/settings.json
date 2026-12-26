@@ -1,0 +1,6 @@
+{
+  "userName": "阿澈",
+  "vcpServerUrl": "http://127.0.0.1:6005",
+  "vcpApiKey": "fixture-key",
+  "continueWritingPrompt": "[系统提示:] 接着往下说，不必复述。"
+}

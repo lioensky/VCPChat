@@ -1,7 +1,8 @@
 // 生成 fixtures/ 下的全部合成夹具（输入部分）。内容都是编的，不含任何真实数据。
 // 用法：node tests/core-request/make-fixtures.mjs
-// 期望文件（expected.*、recorded.*）是当初用 JS 组装链路录下的；那条链路已随请求体移入核心而删除，
-// 现在由 Rust 的 request_bodies_match_the_recorded_fixtures_byte_for_byte 对着它们验收。改了输入，期望要对着核心的输出重新核定。
+// 期望文件（expected.*、recorded.*）是用旧 JS 组装链路录下的；那条链路已随请求体移入核心而删除，
+// 现在由 Rust 的 request_bodies_match_the_recorded_fixtures_byte_for_byte 对着它们验收。
+// 改了输入或加了夹具：能在旧链路上表达的用 record-base.mjs 在旧检出上重录，其余对着核心的输出人工核定。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -447,14 +448,78 @@ add('context-window', 'Agent 限制了带入的消息条数：只带最近几条
     request: request({ answers: 'msg_u6' }),
 });
 
+// ---- 主窗口发送以外的入口：期望由 record-base.mjs 在旧 JS 链路（17d54fc1）上按该入口自己的写法录下 ----
+
+const VOICE_APPEND = '当前处于语音模式中，你的回复应当口语化，内容简短直白。由于用户输入同样是语音识别模型构成，注意自主判断、理解其中的同音错别字或者错误语义识别。';
+const bookWorkspace = { id: 'ws_books', alias: 'Books', path: 'D:\\Books', enabled: true, tree: { text: '书单.md\n目录/\n  A 区.txt', fileCount: 2, truncated: false, depth: 2, requestedDepth: 3, collapsedDirs: 0, omittedLines: 0 } };
+
+add('voice-append', '语音窗口：提交方给的追加文字是提示词的最后一段，两端去空白，排在系统后缀规则之前，其中的工作区占位符一并展开；不论 Agent 设置都流式。', ['voice system prompt append'], {
+    surface: 'voice',
+    config: baseConfig({ streamOutput: false, conversationOverrides: { workspaceId: 'ws_books' } }),
+    settings: baseSettings({ workspacePromptSettings: { enabled: true, maxChars: 5000, maxDepth: 3 } }),
+    tavern: { version: 3, rules: [
+        { id: 'u_sys', name: '系统后缀', type: 'system_suffix', content: '回答里不要出现书号。', enabled: true, scope: 'agent', wrap: false },
+        { id: 'u_user', name: '用户后缀', type: 'user_suffix', content: '请用一句话回答。', enabled: true, scope: 'agent', wrap: false },
+    ], officialOverrides: {} },
+    history: chat,
+    request: request({ answers: 'msg_u2', options: { systemPromptAppend: `\n  ${VOICE_APPEND}\n可查的目录：{{VCPChatWorkSpace}}  \n`, stream: true } }),
+    runtime: { workspaces: [bookWorkspace] },
+});
+add('voice-append-desk-pet', '语音窗口而这个 Agent 的桌宠开着：追加文字之后，主进程的挂钩照常再加桌宠的几段说明。', ['voice system prompt append with desk pet'], {
+    surface: 'voice',
+    config: baseConfig(),
+    history: chat,
+    request: request({ answers: 'msg_u2', options: { systemPromptAppend: VOICE_APPEND, stream: true } }),
+    runtime: { deskPet: { [AGENT]: pet() } },
+});
+add('voice-append-empty', '提交方给了空的追加文字、Agent 也没有系统提示词：桌宠的说明照常加，自成一条系统消息。', ['empty system prompt append'], {
+    surface: 'voice',
+    config: baseConfig({ systemPrompt: '' }),
+    history: chat,
+    request: request({ answers: 'msg_u2', options: { systemPromptAppend: '', stream: true } }),
+    runtime: { deskPet: { [AGENT]: pet({ backendKind: 'sprite' }) } },
+});
+add('voice-append-only', 'Agent 没有系统提示词时，追加文字自己成为系统提示词（没有话题前缀）。', ['system prompt append without a system prompt'], {
+    surface: 'voice',
+    config: baseConfig({ systemPrompt: '' }),
+    history: chat,
+    request: request({ answers: 'msg_u2', options: { systemPromptAppend: VOICE_APPEND, stream: true } }),
+});
+
+add('continue-writing', '续写与心流锁心跳：窗口按设置里的 continueWritingPrompt 定好提示词交给核心，追加为最后一条用户消息，用户后缀规则落在它上面。', ['continue writing prompt from settings'], {
+    surface: 'continue',
+    config: baseConfig(),
+    settings: baseSettings({ continueWritingPrompt: '[系统提示:] 接着往下说，不必复述。' }),
+    tavern: { version: 3, rules: [{ id: 'u_user', name: '用户后缀', type: 'user_suffix', content: '请用一句话回答。', enabled: true, scope: 'agent', wrap: false }], officialOverrides: {} },
+    history: [...chat, assistant(3, '可以，留到周五闭馆前。')],
+    request: request({ prompt: '[系统提示:] 接着往下说，不必复述。' }),
+});
+
+// 话题创建时间的各种写法：`new Date(字符串)` 认得的都要写出“当前话题创建于”一行。
+for (const [name, createdAt, note] of [
+    ['created-at-slash', '2026/09/21 22:15:00', '斜杠分隔的本机时间'],
+    ['created-at-space', '2026-09-21 22:15:00', '日期与时间之间是空格的本机时间'],
+    ['created-at-rfc2822', 'Mon, 21 Sep 2026 14:15:00 GMT', 'RFC 2822'],
+    ['created-at-to-string', 'Mon Sep 21 2026 22:15:00 GMT+0800 (中国标准时间)', 'Date.prototype.toString() 的输出'],
+    ['created-at-locale', '9/21/2026, 10:15:00 PM', '美式写法带上下午'],
+    ['created-at-digits', '1790000000000', '纯数字的毫秒串在 JS 里是无效日期，这一行不写'],
+]) {
+    add(name, `话题创建时间写成 ${createdAt}（${note}）。`, [`topic createdAt: ${note}`], {
+        config: baseConfig({ topics: [{ id: TOPIC, name: '借书', createdAt }] }),
+        history: chat,
+        request: request({ answers: 'msg_u2' }),
+    });
+}
+
 const json = value => JSON.stringify(value, null, 2);
-fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 // 期望文件按字节比对，夹具里的文本不能被 git 改换行。
 fs.writeFileSync(path.join(OUT, '.gitattributes'), '* -text\n');
 for (const [name, fixture] of Object.entries(fixtures)) {
     const dir = path.join(OUT, name);
     const appData = path.join(dir, 'app-data');
+    // 只重写输入部分；录下的期望文件留着。
+    fs.rmSync(appData, { recursive: true, force: true });
     const write = (file, value) => {
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, json(value));
@@ -463,6 +528,8 @@ for (const [name, fixture] of Object.entries(fixtures)) {
         description: fixture.description,
         covers: fixture.covers,
         tz: fixture.tz || 'Asia/Shanghai',
+        // 期望是在旧链路的哪个入口上录的（record-base.mjs）；没写的是主窗口发送。
+        ...(fixture.surface ? { surface: fixture.surface } : {}),
         request: fixture.request,
         runtime: { userDataRoot: ROOT, ...fixture.runtime },
     });

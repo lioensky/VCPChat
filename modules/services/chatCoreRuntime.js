@@ -1,6 +1,6 @@
 'use strict';
 
-// 聊天核心组装请求体时要用、而只有主进程知道的运行态：数据目录、当前曲目、要追加的系统提示、
+// 聊天核心组装请求体时要用、而只有主进程知道的运行态：数据目录、Agent 目录、当前曲目、要追加的系统提示、
 // 话题首页、本机时区。小而变化少，所以整份推给核心（POST /v1/chat/runtime），核心只放在内存里。
 // 任何一项变了就整份重发；核心重启或事件流重连后再发一次。约定见 docs/VChat-Core-Context.md §4。
 
@@ -33,6 +33,7 @@ function utcOffsets(until = Date.now() + 2 * 366 * DAY) {
  * @param {() => Promise<{ chatRuntime(state: object): Promise<unknown> }>} options.client 核心的客户端；核心没启动时抛错
  * @param {object} options.sources
  * @param {string} options.sources.userDataRoot 写进系统提示词的数据目录
+ * @param {string} [options.sources.agentsRoot] Agent 目录：群成员的头像地址按它写
  * @param {() => object | null} [options.sources.song] 当前曲目
  * @param {() => Array<{ agentId: string, text: string, unless?: { source: string, flags: string } | null }>} [options.sources.systemAppend]
  * @param {(topicId: string) => Promise<object | null>} [options.sources.projectHome] 话题首页
@@ -58,6 +59,7 @@ function createChatCoreRuntime({ client, sources, logger = console }) {
         }
         return {
             userDataRoot: sources.userDataRoot,
+            ...(sources.agentsRoot ? { agentsRoot: sources.agentsRoot } : {}),
             // 只给提示词里用到的三项，曲目的本机路径不出主进程。
             music: { song: song ? { title: song.title, artist: song.artist, album: song.album } : null },
             systemAppend,

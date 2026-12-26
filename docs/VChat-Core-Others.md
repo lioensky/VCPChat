@@ -17,7 +17,7 @@
 - 第一次发送时用 `createNewTopicForAgent` 建真实话题（“语音通话 时间”“划词助手 时间”），之后发送、停止、重新回复都是 `chatCoreCommand`。发送带 `immediate`，话题忙时核心直接拒绝，窗口不排队。
 - 回复由本窗口的 `chatCoreClient` 订阅视图画出，语音窗口在流上边收边读。
 - 历史全部由核心写入。关窗时 `stop` 并按内容起名；直接关系统窗口也会 `stop`。划词窗口复用时先停旧话题，下一次发送另建话题。
-- 请求由核心组装。窗口特有的两项随 `submit.options` 带去：`systemPromptAppend`（替换默认的追加段落）与 `stream: true`。
+- 请求由核心组装。窗口特有的两项随 `submit.options` 带去：`systemPromptAppend`（接在 Agent 提示词后的一段，桌宠等追加段落照常再加）与 `stream: true`。
 - 请求没能发出时，窗口在消息列表下显示原因与“继续”“撤回”。
 - 准入：`chatCoreHost` 按窗口对象认（`getAuxWindows`），且须为顶层框架。可用 `submit`、`stop`、`withdraw`、`resume`、`confirm-returned` 和取视图地址；不能 `history`、`waiting`，也收不到 `prepare`。
 - 桌宠按语音窗口报来的话题（`voice-chat:session-topic`）识别语音会话。

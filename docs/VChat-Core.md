@@ -66,20 +66,20 @@
 - 回执（`submit` 的 `receipt: { key, fingerprint }`，各 1 到 256 个字符）：同一个 `key` 再来时，不看消息、不再排队，原样给出第一次的答复 `{ id, message_id, queued }` 并带 `replayed: true`，哪怕那项意图早已处理完、程序重启过；`fingerprint` 不同则以 `CONFLICT` 拒绝。回执记在话题的记录文件里，每个话题只留最近 32 条、最多 30 天，随话题的 `discard` 一起清除；超出的旧回执被忘掉后，重发仍按消息标识去重。只剩回执的话题没有所有者。
 - 占住（`hold`）期间到达的 `submit`、`import`、`history` 不拒绝也不丢：在核心里等着，`release` 之后按到达的先后照常处理；话题若在这期间被删除或搬走，它们以 `NOT_FOUND` 结束，原文留在调用方。这三种命令会写历史或引出回复，不能与归档、搬移同时进行。持有方 30 秒内没有放开的，核心自动放开。其他命令不受影响。
 - `import`：按消息标识，已在排队、待退回、正在回复或历史里的不再接收，所以可以重复提交；用户消息一律请求回复，其余按 `trigger`。给了 `paused` 且确有新接收的排队时，排队先暂停并显示这个原因，等用户继续。话题不存在时以 `NOT_FOUND` 拒绝。
-- `options` 是提交方给组装的参数（JSON 对象，至多 64 KiB），随排队项保存（重启后仍在）；接续沿用原任务的，合在一轮回应的来信以最后一封的为准、没有则沿用前一封的。它会写进记录文件，不放地址与密钥。单聊话题里核心认四项，类型不对的当作没给，别的键不认：`model`（非空字符串，换掉 Agent 配置里的模型）、`systemPromptAppend`（字符串，追加在系统提示词后；给了就不再加运行态里的追加段落）、`stream: true`（不论 Agent 设置都流式）、`sideChat: { parentTopicId, contextMode }`（`contextMode` 为 `parent-snapshot` 时，子话题目录里固化的父话题快照排在它自己的历史之前进请求）。群话题里仍在 `prepare` 中原样带回。
-- **单聊话题（主聊天、辅助对话、语音、划词）的请求由核心自己组装并发出**（`core/context/`，约定见 `docs/VChat-Core-Context.md`）：读设置、Agent 配置与历史，核对上下文预算，组装，发给后端。普通请求不需要任何窗口，也不需要主进程连着。只有两件事要问别人，都在主进程事件流上，时限、超时与重连后的补问规则相同（60 秒；压缩 25 分钟；重连后还在等的再给一次；等不到或答复为失败，排队暂停并说明原因）：
+- `options` 是提交方给组装的参数（JSON 对象，至多 64 KiB），随排队项保存（重启后仍在）；接续沿用原任务的，合在一轮回应的来信以最后一封的为准、没有则沿用前一封的。它会写进记录文件，不放地址与密钥。单聊话题里核心认四项，类型不对的当作没给，别的键不认：`model`（非空字符串，换掉 Agent 配置里的模型）、`systemPromptAppend`（字符串，追加在系统提示词后；给了就不再加运行态里的追加段落）、`stream: true`（不论 Agent 设置都流式）、`sideChat: { parentTopicId, contextMode }`（`contextMode` 为 `parent-snapshot` 时，子话题目录里固化的父话题快照排在它自己的历史之前进请求）。群话题不认这几项。
+- **单聊与群聊话题的请求都由核心自己组装并发出**（`core/context/`，单聊的约定见 `docs/VChat-Core-Context.md`，群成员的见 `docs/VChat-Core-Group.md` §4）：读设置、Agent 与群的配置、历史，核对上下文预算（群聊不做），组装，发给后端。普通请求不需要任何窗口，也不需要主进程连着。只有两件事要问别人，都在主进程事件流上，时限、超时与重连后的补问规则相同（60 秒；压缩 25 分钟；重连后还在等的再给一次；等不到或答复为失败，排队暂停并说明原因）：
   - `materials: [{ topic, id, ask, needs }]`：这次请求要用而只有主进程拿得到的材料（附件帧、实时引用、工作区占位符、Canvas、HTML 净化）。主进程答 `POST /v1/chat/materials`，带回 `ask`：同一条回复可能先后问几次，每次的 `ask` 不同，核心只收正在等的那一次的答复。
-  - `prepare: [{ topic, id, kind: "compact", through, replaces }]`：上下文放不下（估算达到上限的 85%），或接续的任务此前因预算中止（`compress`），请主窗口先把历史压缩到 `through` 为止（`null` 为全部）。窗口经核心的写入口改完历史后答 `prepared { topic, id, compacted: true }`，核心重读文件再组装；压缩后仍放不下、这一轮自己就放不下、或没有可用的窗口，排队暂停并说明原因。一条回复只请求压缩一次。单聊话题的 `prepared` 不接受请求体。
-- 请求发出的那一刻，主进程事件流上该回复的 `turns` 项带一次 `sent: { name, body }`（署名与完整请求体；窗口的视图没有这一项）。请求体可能内嵌整份附件，而等工具可以等上半天，所以核心不一直留着它：交给主进程之后再留 30 秒，这期间重连的还能再拿到一次；之后重连、或回复已经结束的，不再给。`chat:request-start` 挂钩、模型使用次数、调用轨迹、心情都从它开始（`modules/services/chatCoreEffects.js`）。
-- 群话题的 `prepare` 仍由主进程组装请求体，内容：`{ topic, id, kind, speaker, answers, automatic, continuation, compress, prompt, options, replaces }`；60 秒内没有答复（`compress` 为真或收到 `preparing` 后是 25 分钟）或答复无效，排队暂停并说明原因。
-- 群话题 `prepared` 的 `request`：`transport`（地址与密钥，只在内存里）、`body`、`name`、`prefixEstimate`、`budget`、`author`。回复完成且上游报告了用量时，存入历史的消息带 `contextUsage: { inputTokens, outputTokens?, prefixEstimate? }`；停止或失败的回复不带。`budget: { base, limit }` 只用来决定何时在工具返回处中止并压缩，不进消息。单聊话题的这几项由核心自己算（`context/estimate.rs`）。
+  - `prepare: [{ topic, id, kind: "compact", through, replaces }]`：上下文放不下（估算达到上限的 85%），或接续的任务此前因预算中止（`compress`），请主窗口先把历史压缩到 `through` 为止（`null` 为全部）。窗口经核心的写入口改完历史后答 `prepared { topic, id, compacted: true }`，核心重读文件再组装；压缩后仍放不下、这一轮自己就放不下、或没有可用的窗口，排队暂停并说明原因。一条回复只请求压缩一次。群话题不压缩。`prepared` 不接受请求体。
+- 请求发出的那一刻，主进程事件流上该回复的 `turns` 项带一次 `sent: { name, body }`（署名与完整请求体；窗口的视图没有这一项）；群聊另带 `author: { agentId, avatarUrl, avatarColor, model, modelSource }`。请求体可能内嵌整份附件，而等工具可以等上半天，所以核心不一直留着它：交给主进程之后再留 30 秒，这期间重连的还能再拿到一次；之后重连、或回复已经结束的，不再给。`chat:request-start` 挂钩、模型使用次数、调用轨迹、心情都从它开始（`modules/services/chatCoreEffects.js`）；群聊的回复只进调用轨迹。
+- 群话题的 `prepare` 只剩 JEV 裁决（`kind: "plan"`，见 `docs/VChat-Core-Group.md` §4）；60 秒内没有答复或答复无效，排队暂停并说明原因。
+- 回复完成且上游报告了用量时，存入历史的消息带 `contextUsage: { inputTokens, outputTokens?, prefixEstimate? }`；停止或失败的回复不带。`prefixEstimate` 与 `budget: { base, limit }` 由核心自己算（`context/estimate.rs`），后者只用来决定何时在工具返回处中止并压缩，不进消息；群聊两项都没有。
 - 后端支持在工具返回处让出时（响应头 `x-vcp-tool-loop-handoff: 1`），预约与撤销逐个发送，前一个有了答复才发下一个：后端按 `revision` 与 `handoffId` 判断新旧，撤销若抢在它对应的预约之前到会被拒绝，预约随后生效，后端就在下一个工具返回处空等。中止不排在它们后面，立刻发出。
 - 桌宠、心情、通知、自动命名、调用记录等附带功能订阅主进程事件流，不再挂在请求代码上。
 
 ## 主进程里的投递
 
 - 插件回信与派工、桌宠闲聊统一走 `modules/services/topicSubmission.js`，单聊与群聊话题都交给 `submit`（群话题的 `ownerType` 为 `group`，不带 `prompt`）。窗口里的发送、重新回复、续写、心跳、停止，以及群聊的邀请、JEV 开场与继续、重做，都是 `chatCoreCommand`。
-- 群话题的 `prepare` 由主进程的 `modules/services/chatCoreGroup.js` 答复，不转给窗口：`kind:"reply"` 组装成员的请求体，`kind:"plan"` 请 JEV 裁决；它同时照事件流做调用轨迹与一轮结束后的自动命名。
+- 群话题的 `prepare`（`kind:"plan"`，JEV 裁决）由主进程的 `modules/services/chatCoreGroup.js` 答复，不转给窗口；它同时照事件流做一轮结束后的自动命名。成员的请求体由核心组装，调用轨迹由 `chatCoreEffects.js` 照 `sent` 记录。
 - 派工的幂等凭据是话题配置里的 `taskDispatch` 与固定的首条消息标识；核心按标识去重，重发不重复写入、不重复回复。
 - 派工另带回执（`receipt`），首条留言由核心认出重发。归档、搬移前向核心 `hold`，做完 `release`。旧版 `TopicMessageQueue/pending.json` 里的单聊与群聊排队在启动时经 `import` 交给核心（`modules/services/legacyQueueImport.js`），交成的才从日志去掉。
 - 排队中、待退回消息的附件读取与改写经 `coreHistoryWriter.js` 的 `createQueuedMessageSource`（`waiting` 加 `upsert`）。

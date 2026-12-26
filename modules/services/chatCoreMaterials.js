@@ -64,7 +64,9 @@ async function gather(need, { sources, conversation, logger }) {
 /** 一次 materials 请求的全部答复，顺序与 needs 相同。 */
 async function gatherAll(request, { sources = mainSources(), logger = console } = {}) {
     let resolved = null;
-    const conversation = () => (resolved ??= Promise.resolve(sources.conversation({ type: 'agent', id: request.topic?.ownerId })));
+    // 群话题的工作区与规则按群来取。
+    const type = request.topic?.ownerType === 'group' ? 'group' : 'agent';
+    const conversation = () => (resolved ??= Promise.resolve(sources.conversation({ type, id: request.topic?.ownerId })));
     const materials = [];
     // 逐项来：图片重编码很占内存，不并行。
     for (const need of Array.isArray(request.needs) ? request.needs : []) {

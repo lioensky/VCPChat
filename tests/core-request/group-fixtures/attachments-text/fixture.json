@@ -1,0 +1,31 @@
+{
+  "description": "附件写成文字说明：文本、扫描版 PDF、音频、视频、图片、无法预览、没有类型、隐藏的、元数据在顶层的。",
+  "covers": [
+    "attachment text",
+    "hidden attachment",
+    "pdf frames"
+  ],
+  "request": {
+    "topic": {
+      "ownerType": "group",
+      "ownerId": "group_reading",
+      "topicId": "group_topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "kind": "reply",
+    "speaker": "agent_lin",
+    "answers": "msg_u2",
+    "prompt": null,
+    "invited": false
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "agentsRoot": "H:\\VCPChat\\AppData\\Agents",
+    "now": 1790003723456,
+    "historyStat": {
+      "mtimeMs": 1790000700000,
+      "size": 5016
+    },
+    "media": {}
+  }
+}

@@ -162,7 +162,6 @@ export function createAuxChatSession({
                 for (const entry of entries) retract(entry.message?.id);
             },
             remove: id => view.remove(id),
-            settled: id => view.settled?.(id),
         },
         queue: {
             set(target, entries) {

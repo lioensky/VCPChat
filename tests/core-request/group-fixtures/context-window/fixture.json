@@ -1,0 +1,29 @@
+{
+  "description": "群的上下文窗口只留最近几条；失败且没有正文的回复不进上下文。",
+  "covers": [
+    "context window",
+    "failed reply skipped"
+  ],
+  "request": {
+    "topic": {
+      "ownerType": "group",
+      "ownerId": "group_reading",
+      "topicId": "group_topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "kind": "reply",
+    "speaker": "agent_qiao",
+    "answers": "msg_u7",
+    "prompt": null,
+    "invited": false
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "agentsRoot": "H:\\VCPChat\\AppData\\Agents",
+    "now": 1790003723456,
+    "historyStat": {
+      "mtimeMs": 1790000700000,
+      "size": 1992
+    }
+  }
+}

@@ -329,10 +329,8 @@ module.exports = {
     systemAppend: isolated('systemAppend', ctx.stream.systemAppend, []),
     setPromptChanged: (fn) => { ctx.promptChanged = typeof fn === 'function' ? isolated('promptChanged', fn) : () => {}; },
     getSystemPromptAppend: isolated('getSystemPromptAppend', ctx.stream.getSystemPromptAppend, ''),
-    appendProtocolToMessages: isolated('appendProtocolToMessages', ctx.stream.appendProtocolToMessages, (messages) => messages),
     onRequestStart: isolated('onRequestStart', ctx.stream.onRequestStart),
     onStreamPayload: isolated('onStreamPayload', ctx.stream.onStreamPayload),
-    onFullResponse: isolated('onFullResponse', ctx.stream.onFullResponse),
     onDistributedToolResult: isolated('onDistributedToolResult', ctx.proactive.onDistributedToolResult),
     forgetAgent: (agentId) => Promise.all([ctx.windows.forgetAgent(agentId), ctx.wake?.forget(agentId)]).catch((error) => console.warn('[DeskPet] forget agent failed:', error.message)),
     // 测试用

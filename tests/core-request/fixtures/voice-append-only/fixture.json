@@ -1,0 +1,28 @@
+{
+  "description": "Agent 没有系统提示词时，追加文字自己成为系统提示词（没有话题前缀）。",
+  "covers": [
+    "system prompt append without a system prompt"
+  ],
+  "tz": "Asia/Shanghai",
+  "surface": "voice",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null,
+    "options": {
+      "systemPromptAppend": "当前处于语音模式中，你的回复应当口语化，内容简短直白。由于用户输入同样是语音识别模型构成，注意自主判断、理解其中的同音错别字或者错误语义识别。",
+      "stream": true
+    }
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}
