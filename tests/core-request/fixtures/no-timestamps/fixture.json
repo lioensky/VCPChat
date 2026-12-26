@@ -1,0 +1,26 @@
+{
+  "description": "消息没有 id 或时间戳、没有系统提示词、可选模型参数留空、非流式配置。",
+  "covers": [
+    "timestamps off",
+    "unset model params",
+    "no system prompt",
+    "thinking placeholder"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_no_time",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

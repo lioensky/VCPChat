@@ -3,129 +3,69 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function fixture(mode) {
+function fixture({ result = { success: true, id: 'entry' }, history, item, settings = {}, chatManager = {} } = {}) {
     const source = fs.readFileSync('modules/event-listeners.js', 'utf8');
     const start = source.indexOf("    async function handleContinueWriting(additionalPrompt = '')");
     const end = source.indexOf('    // 导出到window对象供Flowlock使用', start);
     assert.ok(start > 0 && end > start);
-    const calls = [];
-    const history = [{ id: 'original', role: 'user', content: 'question' }];
-    let selected = { id: 'agent-1', type: 'agent', name: 'Kerr', config: { streamOutput: mode === 'stream-failed' || mode === 'stream-aborted' } };
-    let topic = 'topic-1';
-    const api = {
-        topicAdmissionAcquire: async () => { calls.push('acquire'); return { success: true }; },
-        topicAdmissionRelease: async (scope, token) => {
-            calls.push('release');
-            assert.equal(scope.topicId, 'topic-1');
-            assert.match(token, /^manual_/);
-            return { success: true };
-        },
-        topicAdmissionUncertain: async (scope, token) => {
-            calls.push('uncertain');
-            assert.equal(scope.itemId, 'agent-1');
-            assert.match(token, /^manual_/);
-            return { success: true };
-        },
-        sendToVCP: async () => {
-            calls.push('send');
-            history.push({ id: 'plugin', role: 'assistant', content: 'concurrent letter' });
-            if (mode === 'switch') {
-                selected = { id: 'other', type: 'agent' };
-                topic = 'other-topic';
-            }
-            if (mode === 'send-failed') throw new Error('send failed');
-            if (mode === 'stream-failed') return { streamError: true, error: 'stream failed' };
-            if (mode === 'stream-aborted') return { streamError: true, aborted: true, error: 'request aborted' };
-            if (mode === 'response-error') return { response: { error: 'remote failed' } };
-            return {
-                response: { choices: [{ message: { content: 'terminal' } }] },
-                context: { agentId: 'malicious-other', topicId: 'wrong-topic' },
-            };
-        },
-        topicAdmissionPersistAssistant: async (scope, message) => {
-            calls.push('persist');
-            assert.equal(scope.itemId, 'agent-1');
-            assert.equal(scope.topicId, 'topic-1');
-            assert.equal(message.admissionTerminal, true);
-            assert.match(message.admissionToken, /^manual_/);
-            assert.match(message.id, /^regen_/);
-            assert.equal(message.content, 'terminal');
-            if (mode === 'save-threw') throw new Error('disk failed');
-            if (mode === 'save-rejected') return { success: false, error: 'disk failed' };
-            const latest = history.filter(value => !value.isThinking);
-            latest.push(message);
-            return { success: true, history: latest };
-        },
-        getChatHistory: async () => assert.fail('atomic path must not read/replace an old snapshot'),
-    };
+    const submitted = [];
+    const toasts = [];
     const sandbox = {
-        console: { log() {}, error() {} },
-        chatAPI: api,
-        refs: {
-            currentSelectedItem: { get: () => selected },
-            currentTopicId: { get: () => topic },
-            globalSettings: { get: () => ({ vcpServerUrl: 'https://fixture.invalid', vcpApiKey: 'fixture' }) },
-            currentChatHistory: { get: () => history },
-        },
-        chatManager: {
-            isContextCompacting: () => false,
-            attemptTopicSummarizationIfNeeded: async (target) => {
-                calls.push('summary');
-                assert.equal(target?.agentId, 'agent-1');
-                assert.equal(target?.topicId, 'topic-1');
-                assert.ok(Array.isArray(target?.history));
-                if (mode === 'ui-failed') throw new Error('UI failed');
+        chatAPI: {
+            chatCoreCommand: async (name, body) => {
+                submitted.push([name, JSON.parse(JSON.stringify(body))]);
+                return result;
             },
         },
-        uiHelperFunctions: { showToastNotification() {}, openModal() {} },
-        messageRenderer: { renderMessage() {}, removeMessageById() {} },
-        notifySendStateChanged() {},
-        assembleRequestMessages: async () => {
-            if (mode === 'prepare-failed') throw new Error('prepare failed');
-            return { messagesForVCP: [] };
+        refs: {
+            currentSelectedItem: { get: () => item || { id: 'agent-1', type: 'agent' } },
+            currentTopicId: { get: () => 'topic-1' },
+            globalSettings: { get: () => ({ vcpServerUrl: 'https://fixture.invalid', continueWritingPrompt: '接着写', ...settings }) },
+            currentChatHistory: { get: () => history || [{ id: 'a', role: 'assistant', content: 'answer' }] },
         },
-        historyMutationAuthority: { replace: async () => assert.fail('no snapshot cleanup or terminal writes') },
+        chatManager: { isContextCompacting: () => false, ...chatManager },
+        uiHelperFunctions: { showToastNotification: message => toasts.push(message), openModal() {} },
+        shouldCompactContext: () => false,
+        assertContextWithinLimit() {},
     };
     vm.createContext(sandbox);
     vm.runInContext(source.slice(start, end) + '\nthis.run = handleContinueWriting;', sandbox);
-    return { run: sandbox.run, calls, history };
+    return { run: sandbox.run, submitted, toasts };
 }
 
-for (const mode of ['saved', 'switch', 'ui-failed']) {
-    test(`manual continuation atomic terminal: ${mode}`, async () => {
-        const { run, calls, history } = fixture(mode);
-        await run();
-        await new Promise(resolve => setImmediate(resolve));
-        assert.deepEqual(calls, ['acquire', 'send', 'persist', 'summary', 'release']);
-        assert.ok(history.some(value => value.id === 'plugin'));
-        if (mode !== 'switch') {
-            assert.equal(history.some(value => value.isThinking), false);
-            assert.ok(history.some(value => value.content === 'terminal'));
-        }
-    });
-}
+const request = prompt => ['submit', {
+    topic: { ownerType: 'agent', ownerId: 'agent-1', topicId: 'topic-1' },
+    trigger: 'reply', prompt, immediate: true,
+}];
 
-for (const mode of ['save-threw', 'save-rejected', 'send-failed', 'response-error', 'stream-failed']) {
-    test(`manual continuation retains dispatched lease: ${mode}`, async () => {
-        const { run, calls, history } = fixture(mode);
-        await assert.rejects(run(), /failed/);
-        assert.equal(calls.at(-1), 'uncertain');
-        assert.equal(calls.includes('release'), false);
-        assert.ok(history.some(value => value.id === 'plugin'));
-        assert.equal(history.some(value => value.isThinking), false);
-    });
-}
-
-test('manual continuation releases preparation failure without uncertain or history cleanup', async () => {
-    const { run, calls, history } = fixture('prepare-failed');
-    await assert.rejects(run(), /prepare failed/);
-    assert.deepEqual(calls, ['acquire', 'release']);
-    assert.deepEqual(history.map(value => value.id), ['original']);
+test('continue writing submits one immediate reply request and touches no history', async () => {
+    const history = [{ id: 'a', role: 'assistant', content: 'answer' }];
+    const before = JSON.stringify(history);
+    const f = fixture({ history });
+    await f.run();
+    await f.run('换个角度');
+    assert.deepEqual(f.submitted, [request('接着写'), request('换个角度')]);
+    assert.equal(JSON.stringify(history), before);
+    assert.deepEqual(f.toasts, []);
 });
 
-test('manual continuation releases lease when streaming request aborts locally before first chunk', async () => {
-    const { run, calls, history } = fixture('stream-aborted');
-    await run();
-    assert.deepEqual(calls, ['acquire', 'send', 'release']);
-    assert.equal(history.some(value => value.isThinking), false);
+test('continue writing without an assistant message carries only the composer text', async () => {
+    const f = fixture({ history: [{ id: 'u', role: 'user', content: 'question' }] });
+    await f.run();
+    assert.deepEqual(f.submitted, [request('')]);
+});
+
+test('continue writing shows a toast when the topic is busy', async () => {
+    const f = fixture({ result: { success: false, code: 'CONFLICT', error: '话题正在回复或有待处理的消息' } });
+    await f.run();
+    assert.match(f.toasts[0], /话题暂不可续写：话题正在回复/);
+});
+
+test('continue writing is not offered to groups or while compacting', async () => {
+    const group = fixture({ item: { id: 'g', type: 'group' } });
+    await group.run();
+    const compacting = fixture({ chatManager: { isContextCompacting: () => true } });
+    await compacting.run();
+    assert.equal(group.submitted.length + compacting.submitted.length, 0);
+    assert.equal(group.toasts.length + compacting.toasts.length, 2);
 });

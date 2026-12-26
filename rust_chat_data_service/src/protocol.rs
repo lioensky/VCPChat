@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 use crate::{
     config::{PROTOCOL_VERSION, SCHEMA_VERSION},
+    core::{self, ChatCore},
     domain::{
         AvatarKey, AvatarOwnerType, AvatarRecord, MemoryWindow, OwnerKey, OwnerType, SearchHit,
         TopicKey,
@@ -48,6 +49,7 @@ use crate::{
 
 #[derive(Clone)]
 pub struct AppState {
+    pub chat: ChatCore,
     pub instance_id: Uuid,
     pub auth_token: Arc<str>,
     pub started_at: i64,
@@ -70,7 +72,10 @@ pub struct ReadyHandshake {
     pub port: u16,
     pub instance_id: Uuid,
     pub auth_token: String,
+    pub view_token: String,
     pub topic_archive_v1: bool,
+    /// 聊天核心会做的事，见 `core::CAPABILITIES`。
+    pub capabilities: &'static [&'static str],
 }
 
 #[derive(Debug, Serialize)]
@@ -313,8 +318,15 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .layer(DefaultBodyLimit::disable());
 
+    let chat_routes = core::command_routes()
+        .with_state(state.chat.clone())
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+    let view_routes = core::view_routes(state.chat.clone()).with_state(state.chat.clone());
+
     Router::new()
         .route("/v1/health", get(health))
+        .merge(chat_routes)
+        .merge(view_routes)
         .merge(protected)
         .merge(sync_routes)
         .merge(sync_push_batch_route)

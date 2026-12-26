@@ -364,10 +364,11 @@ let vcpLogReconnectInterval;
 let openChildWindows = [];
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
-let chatDataService = null; // Optional VCP-CDS shadow service.
+let chatDataService = null; // 聊天核心（VCP-CDS），必需
 let topicArchiveStartup = Promise.resolve();
 let historyMutationQueue = null;
-let topicAdmissionHost = null;
+let topicSubmission = null;
+let chatCoreHost = null;
 let topicConversationResolver = null;
 let pluginAgentOperationService = null;
 let chartService = null;
@@ -861,8 +862,7 @@ async function performQuitCleanup() {
         }
 
         workspaceHandlers.dispose();
-        await topicAdmissionHost?.dispose?.();
-        topicAdmissionHost = null;
+        chatCoreHost?.stop();
         topicConversationResolver = null;
         await historyMutationQueue?.dispose?.();
         historyMutationQueue = null;
@@ -1380,6 +1380,10 @@ if (!gotTheLock) {
         });
         const attachmentReferenceIndex = require('./modules/services/attachmentReferenceIndex');
         const GROUP_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
+        const { createCoreHistoryWriter, createQueuedMessageSource } = require('./modules/services/coreHistoryWriter');
+        const coreHistoryWriter = createCoreHistoryWriter({
+            command: (name, body) => chatCoreHost.command(name, body),
+        });
         historyMutationQueue = new HistoryMutationQueue({
             userDataDir: USER_DATA_DIR,
             onActivity: activity => {
@@ -1395,26 +1399,61 @@ if (!gotTheLock) {
                 });
             },
             fileWatcher,
+            // 单聊话题的历史只由聊天核心写：队列把改动化成它的 history 命令
+            core: coreHistoryWriter,
             logger: console
         });
         const { createTopicConversationResolver } = require('./modules/services/topicConversationResolver');
-        const { createTopicMessageAdmissionHost } = require('./modules/services/topicMessageAdmissionHost');
         topicConversationResolver = createTopicConversationResolver({
             agentDir: AGENT_DIR,
             groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             userDataDir: USER_DATA_DIR,
         });
-        topicAdmissionHost = await createTopicMessageAdmissionHost({
-            appDataRoot: APP_DATA_ROOT_IN_PROJECT,
-            historyQueue: historyMutationQueue,
-            validate: scope => topicConversationResolver.validate(scope),
-            getMainWindow: () => mainWindow,
-            advanceGroup: request => groupChatHandlers.advanceTopicAdmission(request),
-            ipcMain,
+        chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
+            ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
+            // 核心组装请求体要用的运行态，变化时整份推给它
+            runtimeSources: {
+                userDataRoot: USER_DATA_DIR,
+                agentsRoot: AGENT_DIR,
+                song: () => musicHandlers.getMusicState().currentSongInfo,
+                systemAppend: () => hostHooks.collect('chat:system-append'),
+                projectHome: topicId => require('./modules/chat/chatRequestBody').readTopicProjectHome({ topicId }),
+                watchProjects: listener => require('./modules/chat/chatRequestBody').watchProjectForge(listener),
+            },
+            // 语音聊天与划词助手窗口：可以提交意图、订阅视图
+            getAuxWindows: () => [
+                ...voiceHandlers.getOpenVoiceChatWindows(),
+                assistantHandlers.getAssistantWindows().assistantWindow,
+            ],
         });
+        musicHandlers.onSongChange(() => { void chatCoreHost.runtime.refresh(); });
+        hostHooks.on('chat:runtime-changed', () => { void chatCoreHost.runtime.refresh(); });
+        // 群话题的 JEV 裁决在主进程答复核心，不经窗口；成员的请求体由核心自己组装。
+        const chatCoreGroup = require('./modules/services/chatCoreGroup').createChatCoreGroup({
+            core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
+        });
+        // 回复结束之后的事（通知、自动命名、心流锁）与心流锁的心跳都在主进程，窗口在不在都照做。
+        const chatReplyFinish = require('./modules/services/chatReplyFinish').installChatReplyFinish({
+            ipcMain, core: chatCoreHost, getWindow: () => mainWindow, dataRoot: APP_DATA_ROOT_IN_PROJECT,
+            USER_DATA_DIR, AGENT_DIR, projectRoot: PROJECT_ROOT, agentConfigManager, historyMutationQueue,
+            settingsManager: appSettingsManager,
+        });
+        desktopRemoteHandlers.useFlowlock(chatReplyFinish.flowlock, chatReplyFinish.finish.viewing);
+        // 删辅助对话的子话题（单独删、随父话题删、随归档清除）之前，先让核心丢掉它的事务。
+        require('./modules/ipc/sideChatHandlers').useChatCore(() => chatCoreHost);
+        // 单聊与群聊的投递（窗口、来信、派工、桌宠）一律交给聊天核心。
+        const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
+        topicSubmission = createTopicSubmission({ getChatCore: () => chatCoreHost });
+        // 旧版本留在 TopicMessageQueue/pending.json 里的排队（单聊与群聊）交给聊天核心，接收成功的才从日志去掉；
+        // 核心按消息标识认，重复交不会多出一份。没交成的留在日志里，下次启动再交。
+        void require('./modules/services/legacyQueueImport').importLegacyQueue({
+            store: require('./modules/services/topicMessageAdmissionStore')
+                .createTopicMessageAdmissionStore(path.join(APP_DATA_ROOT_IN_PROJECT, 'TopicMessageQueue', 'pending.json')),
+            command: (name, body) => chatCoreHost.command(name, body),
+        }).catch(error => console.warn('[Admission] 旧版排队未能交给聊天核心，暂留在日志中:', error?.message || error));
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
-            admission: topicAdmissionHost.service,
+            submission: topicSubmission,
             resolver: topicConversationResolver,
             findAgent: (query, options) => pluginAgentOperationService.findAgent(query, options),
             prepareDispatchTopic: request => pluginAgentOperationService.prepareDispatchTopic(request),
@@ -1452,7 +1491,8 @@ if (!gotTheLock) {
         const archiveMayMove = () => archiveSingleInstance && chatDataService?.isAvailable
             && chatDataService.lifecycle.handshake?.topicArchiveV1 === true;
         const archiveHost = createTopicArchiveHost({ agentDir: AGENT_DIR, groupDir: archiveGroupDir,
-            historyQueue: historyMutationQueue, agentConfigManager, admission: topicAdmissionHost.service,
+            historyQueue: historyMutationQueue, agentConfigManager,
+            admission: createTopicIdleGate({ getChatCore: () => chatCoreHost }),
             runGroupConfigOperation: require('./Groupmodules/groupchat').runGroupConfigOperation,
             withExclusiveSync: (scope, operation) => {
                 if (!archiveMayMove() || isFinalizingQuit || app.isQuitting) throw Object.assign(new Error('归档搬移需要独占桌面实例及兼容的 CDS 协调器'), { code: 'TOPIC_ARCHIVE_COORDINATOR_UNVERIFIED' });
@@ -1460,11 +1500,13 @@ if (!gotTheLock) {
             },
         });
 
-        // Phase 1: VCP-CDS runs only as an optional shadow mirror. Start it in
-        // the background so database reconciliation can never delay the window
-        // or the existing history.json chat path.
-        try {
-            const cdsSettings = await appSettingsManager.readSettings();
+        // 聊天核心（VCP-CDS）是必需的：发送、收流与历史保存都在它里面，没有关掉它的开关。
+        // 启动放在后台，数据库恢复不拖住窗口；停着、重启、起不来的现状经 chatCoreHost 告诉窗口。
+        {
+            const cdsSettings = await appSettingsManager.readSettings().catch(error => {
+                console.error('[Main] 读取设置失败，聊天核心按默认选项启动:', error);
+                return {};
+            });
             const recoverArchives = async () => {
                 if (!archiveMayMove()) return;
                 try {
@@ -1472,28 +1514,19 @@ if (!gotTheLock) {
                     if (failures.length) console.warn('[TopicArchive] Unresolved archive intents:', failures);
                 } catch (error) { console.error('[TopicArchive] Could not scan pending operations:', error); }
             };
-            if (cdsSettings.ChatDataServiceEnabled !== false) {
-                chatDataService = new ChatDataServiceFacade({
-                    appDataPath: APP_DATA_ROOT_IN_PROJECT,
-                    enabled: true,
-                    requireTopicArchive: true,
-                    notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
-                    tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
-                    mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
-                    logger: console
-                });
-                // CDS health must never delay the normal Chat window. The
-                // MobileSync plugin awaits this same idempotent start promise
-                // only when a new central-sync session is opened.
-                chatDataService.lifecycle.on('ready', () => {
-                    topicArchiveStartup = topicArchiveStartup.then(recoverArchives);
-                });
-                const starting = chatDataService.startShadowMode();
-                topicArchiveStartup = starting.then(() => undefined);
-            }
-        } catch (error) {
-            chatDataService = null;
-            console.error('[Main] VCP-CDS shadow initialization failed; continuing without it:', error);
+            chatDataService = new ChatDataServiceFacade({
+                appDataPath: APP_DATA_ROOT_IN_PROJECT,
+                requireTopicArchive: true,
+                notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
+                tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
+                mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
+                logger: console
+            });
+            chatDataService.lifecycle.on('ready', () => {
+                topicArchiveStartup = topicArchiveStartup.then(recoverArchives);
+            });
+            chatDataService.lifecycle.on('state', state => chatCoreHost?.serviceState(state));
+            topicArchiveStartup = chatDataService.start().then(() => undefined);
         }
 
         appSettingsManager.startCleanupTimer();
@@ -1861,8 +1894,8 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
-                topicAdmissionHost?.service?.hasActiveWork?.()
-                || groupChat.hasActiveGroupWork?.()
+                chatCoreHost?.hasActiveWork?.()
+                || chatCoreGroup.hasActiveRound()
                 || require('./modules/ipc/gameHandlers').hasActiveGameWork?.()
             ),
         });
@@ -1892,7 +1925,8 @@ if (!gotTheLock) {
             AGENT_DIR,
             GROUP_DIR: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost?.service || null,
+            // 附件编辑要找的在途消息：单聊与群聊的都在聊天核心里
+            topicAdmission: createQueuedMessageSource({ core: coreHistoryWriter }),
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
@@ -1912,8 +1946,7 @@ if (!gotTheLock) {
             startSelectionListener: assistantHandlers.startSelectionListener,
             fileWatcher, // Inject fileWatcher here as well
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost.service,
-            jevService: globalJevService,
+            chatCore: chatCoreHost,
             gameService
         });
         regexHandlers.initialize({ AGENT_DIR });
@@ -1925,19 +1958,19 @@ if (!gotTheLock) {
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
-            getMusicState: musicHandlers.getMusicState,
             fileWatcher, // 注入文件监控器
             agentConfigManager,
             settingsManager: appSettingsManager,
             composerDraftStore,
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost.service
+            chatCore: chatCoreHost
         });
         scholarAgent = require('./modules/ipc/scholarHandlers').initializeScholar({
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
             readAgent: id => agentConfigManager.readAgentConfig(id),
             appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow: () => mainWindow, openChildWindows,
-            readSettings: () => appSettingsManager.readSettings()
+            readSettings: () => appSettingsManager.readSettings(),
+            getMusicState: musicHandlers.getMusicState
         });
         require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
             getMainWindow: () => mainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
@@ -2000,7 +2033,7 @@ if (!gotTheLock) {
         });
         ipcMain.handle('chat-data-service-status', async () => {
             if (!chatDataService) {
-                return { status: 'disabled', searchAvailable: false, degraded: true };
+                return { status: 'unavailable', searchAvailable: false, degraded: true };
             }
             return chatDataService.status();
         });
@@ -2124,7 +2157,8 @@ if (!gotTheLock) {
                 embeddedSessions: embedded.sessions,
                 activeEmbeddedAction: embedded.activeAction,
                 tasks: embeddedAppTasks.snapshot(),
-                chatTasks: chatHandlers.getVcpStreamTaskSnapshot(),
+                // 进行中的回复：聊天核心事件流里的现状
+                chatTasks: chatCoreHost?.activity() || [],
                 domains: domainActivator.snapshot(),
                 subscriptions: stateSubscriptions.snapshot(),
                 gitWatchers: gitHandlers.watchSnapshot(),
@@ -2222,6 +2256,7 @@ if (!gotTheLock) {
             // 读服务器设置；写话题时与其他写入串行、用插件建话题的同一套助手操作
             readSettings: () => appSettingsManager.readSettings(),
             historyQueue: () => historyMutationQueue,
+            submitTopicMessage: () => (topicSubmission ? request => topicSubmission.submit(request) : null),
             agentOps: () => pluginAgentOperationService,
         });
 
@@ -2486,7 +2521,7 @@ if (!gotTheLock) {
             console.log('VCPLog 收到消息:', event.data);
             try {
                 const data = JSON.parse(event.data.toString());
-                groupChat.noteToolApprovalMessage?.(data); // 群聊看门狗在审批挂着时不熔断
+                require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data); // 游戏请求在审批挂着时不熔断
                 if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-message', data);
             } catch (e) {
                 console.error('VCPLog 解析消息失败:', e);
@@ -2543,7 +2578,7 @@ if (!gotTheLock) {
         if (vcpLogWebSocket && vcpLogWebSocket.readyState === 1) { // 1 is WebSocket.OPEN
             console.log('VCPLog 发送消息:', data);
             vcpLogWebSocket.send(JSON.stringify(data));
-            groupChat.noteToolApprovalMessage?.(data);
+            require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data);
         } else {
             console.warn('VCPLog WebSocket 未连接或未就绪，无法发送消息:', data);
         }
@@ -2581,17 +2616,6 @@ ipcMain.handle('export-topic-as-markdown', async (event, exportData) => {
     } catch (e) {
         console.error(`[Export] 写入Markdown文件失败:`, e);
         return { success: false, error: `写入文件失败: ${e.message}` };
-    }
-});
-
-// --- Group Chat Interrupt Handler ---
-ipcMain.handle('interrupt-group-request', (event, messageId) => {
-    console.log(`[Main] Received interrupt-group-request for messageId: ${messageId}`);
-    if (groupChat && typeof groupChat.interruptGroupRequest === 'function') {
-        return groupChat.interruptGroupRequest(messageId);
-    } else {
-        console.error('[Main] groupChat module or interruptGroupRequest function is not available.');
-        return { success: false, error: 'Group chat module not initialized correctly.' };
     }
 });
 

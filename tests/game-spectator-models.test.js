@@ -447,23 +447,33 @@ test('斗地主请求独立覆盖模型和输出预算，VTrade 及其他角色�
         '../game/vtrade/orchestrator': {
             VTradeOrchestrator: class { constructor(options) { vtradeOptions = options; } },
         },
+        // 请求由 groupRequest 组装：这里记下它读到的成员配置，再交回一份最小的请求。
+        '../../Groupmodules/groupRequest': {
+            buildGroupSpeakerRequest: async ({ agentId }, { loadAgent }) => {
+                requests.push({ current: await loadAgent(agentId), other: await loadAgent('beta') });
+                return { transport: { url: 'http://127.0.0.1:9/v1/chat/completions', apiKey: '' }, body: { stream: false }, name: agentId };
+            },
+        },
+        '../chat/sleepStreamIdle': { CHAT_STREAM_TIMEOUT_MS: 1000, getChatStreamDispatcher: () => undefined },
+        '../chatRequestError': require('../modules/chatRequestError'),
+        '../../Groupmodules/streamWatchdog': require('../Groupmodules/streamWatchdog'),
     };
+    const sent = [];
     const sandbox = {
         module: { exports: {} },
         __dirname: path.join(__dirname, '../modules/ipc'),
         require: id => Object.hasOwn(dependencies, id) ? dependencies[id] : require(id),
         setTimeout: () => ({ unref() {} }),
+        clearTimeout: () => {},
+        AbortController,
+        fetch: async url => { sent.push(url); return new Response('{}'); },
     };
     vm.runInNewContext(source, sandbox);
     sandbox.module.exports.configureRuntime({
         gameService: {},
         listAgents: async () => [],
         loadAgent: async id => profiles[id],
-        groupChat: {
-            handleInviteAgentToSpeak: async (_groupId, _topicId, agentId, _send, loader) => {
-                requests.push({ current: await loader(agentId), other: await loader('beta') });
-            },
-        },
+        groupChat: {},
     });
 
     await doudizhuOptions.runAgent({
@@ -483,6 +493,7 @@ test('斗地主请求独立覆盖模型和输出预算，VTrade 及其他角色�
     assert.equal(requests[1].current, profiles.alpha);
     assert.equal(requests[1].current.maxOutputTokens, 600000);
     assert.equal(requests[1].other, profiles.beta);
+    assert.equal(sent.length, 2, '两次决策各发出一次请求');
 });
 
 test('斗地主前端UI：自动读取全局 settings.userName 预填玩家名，支持手动覆盖与空白回退', async () => {

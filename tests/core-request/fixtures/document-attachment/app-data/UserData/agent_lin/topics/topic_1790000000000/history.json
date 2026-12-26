@@ -1,0 +1,163 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "请按这份规则办理。",
+    "timestamp": 1790000100000,
+    "id": "msg_u0",
+    "attachments": [
+      {
+        "type": "text/plain",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+        "name": "借阅规则.txt",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_aaaaaaaa",
+          "name": "借阅规则.txt",
+          "internalFileName": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt",
+          "type": "text/plain",
+          "size": 2048,
+          "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "createdAt": 1790000100000,
+          "extractedText": "第一条 每人每次限借三册。\n第二条 逾期每日罚款一角。"
+        }
+      },
+      {
+        "type": "application/zip",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.zip",
+        "name": "馆藏.zip",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_bbbbbbbb",
+          "name": "馆藏.zip",
+          "internalFileName": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.zip",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.zip",
+          "type": "application/zip",
+          "size": 2048,
+          "hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "createdAt": 1790000100000
+        }
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "好的，按规则来。",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "",
+    "timestamp": 1790000220000,
+    "id": "msg_u2",
+    "attachments": [
+      {
+        "type": "text/markdown",
+        "name": "书单.md",
+        "src": "D:\\Books\\书单.md",
+        "isLiveReference": true,
+        "_fileManagerData": {
+          "name": "书单.md",
+          "type": "text/markdown",
+          "isLiveReference": true,
+          "liveSource": "workspace",
+          "sourcePath": "D:\\Books\\书单.md",
+          "workspaceRef": {
+            "alias": "Books",
+            "relPath": "书单.md"
+          },
+          "extractedText": "（附加时的旧内容）"
+        }
+      },
+      {
+        "type": "text/plain",
+        "name": "便签.txt",
+        "src": "D:\\Notes\\便签.txt",
+        "isLiveReference": true,
+        "_fileManagerData": {
+          "name": "便签.txt",
+          "type": "text/plain",
+          "isLiveReference": true,
+          "liveSource": "external",
+          "sourcePath": "D:\\Notes\\便签.txt",
+          "extractedText": "周五前还书"
+        }
+      },
+      {
+        "type": "application/octet-stream",
+        "name": "索引.db",
+        "src": "D:\\Books\\索引.db",
+        "isLiveReference": true,
+        "_fileManagerData": {
+          "name": "索引.db",
+          "isLiveReference": true,
+          "liveSource": "workspace",
+          "workspaceRef": {
+            "alias": "Books",
+            "relPath": "索引.db"
+          },
+          "binarySkipped": true
+        }
+      },
+      {
+        "type": "text/plain",
+        "name": "全集.txt",
+        "src": "D:\\Books\\全集.txt",
+        "isLiveReference": true,
+        "_fileManagerData": {
+          "name": "全集.txt",
+          "isLiveReference": true,
+          "oversizePathOnly": true
+        }
+      }
+    ]
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "书单收到了。",
+    "timestamp": 1790000280000,
+    "id": "msg_a3",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "",
+    "timestamp": 1790000340000,
+    "id": "msg_u4",
+    "attachments": [
+      {
+        "type": "text/plain",
+        "src": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.txt",
+        "name": "废稿.txt",
+        "size": 2048,
+        "_fileManagerData": {
+          "id": "att_ffffffff",
+          "name": "废稿.txt",
+          "internalFileName": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.txt",
+          "internalPath": "file://H:\\VCPChat\\AppData\\UserData\\attachments\\ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff.txt",
+          "type": "text/plain",
+          "size": 2048,
+          "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "createdAt": 1790000100000,
+          "extractedText": "不要看"
+        },
+        "hiddenInContext": true
+      }
+    ]
+  }
+]

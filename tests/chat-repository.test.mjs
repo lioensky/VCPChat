@@ -29,12 +29,10 @@ for (const itemType of ['agent', 'group']) {
             const repository = createChatRepository({
                 getChatHistory: fail, getGroupChatHistory: fail,
                 saveChatHistory: fail, saveGroupChatHistory: fail,
-                topicAdmissionPersistAssistant: fail,
             });
             for (const operation of [
                 () => repository.getHistory('a', itemType, 't'),
                 () => repository.saveHistory('a', itemType, 't', []),
-                () => repository.persistAssistant({ itemId: 'a', itemType, topicId: 't' }, {}),
             ]) {
                 await assert.rejects(operation(), { message: '保存冲突', code: 'HISTORY_CONFLICT' });
             }

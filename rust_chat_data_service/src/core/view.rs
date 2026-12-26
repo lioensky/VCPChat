@@ -1,0 +1,838 @@
+//! 视图投影：话题的排队、历史改动与回复内容；每个订阅者一个游标。
+//!
+//! 不排队、不广播分片。订阅者来取时，把游标之后的内容合成一帧；取得慢就自然合并，
+//! 没有人看的话题不产生任何帧。新订阅者的游标为零，第一帧就是完整快照。
+
+use std::{collections::HashMap, time::Duration};
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
+use tokio::{sync::watch, time::Instant};
+
+use super::{
+    reply::{
+        js::{write_str, JsStr},
+        usage_json, Event,
+    },
+    store::topic_key,
+};
+use crate::domain::{OwnerType, TopicKey};
+
+/// 已结束的回复与历史改动再保留这么久，让暂时落后的订阅者取到；之后以历史为准。
+const RETAIN: Duration = Duration::from_secs(30);
+/// “这个话题有改动已清除”的记号再留这么久：落后更多的订阅者早已断开，重连后第一帧本来就重读。
+const RETAIN_PURGED: Duration = Duration::from_secs(3600);
+/// 没有人来取帧时，隔这么久清理一次。
+pub const SWEEP_EVERY: Duration = RETAIN;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    /// 正在准备请求或等待响应。
+    Waiting,
+    Streaming,
+    Completed,
+    Cancelled,
+    Failed,
+    /// 停止时连同提问一起撤回：回复不写入历史。
+    Retracted,
+    /// 回复已结束但还没能写入历史；核心会继续重试。
+    Unsaved,
+}
+
+impl Phase {
+    pub fn settled(self) -> bool {
+        matches!(self, Self::Completed | Self::Cancelled | Self::Failed | Self::Retracted)
+    }
+}
+
+/// 上下文读数用的三样，每样只留最新的一份；下标同这里的次序，也是一帧里给出的次序。
+const NOTES: [&str; 3] = ["checkpoint", "usage", "inputAudit"];
+const CHECKPOINT: usize = 0;
+const USAGE: usize = 1;
+const INPUT_AUDIT: usize = 2;
+
+/// 一样读数：改过几次与当前的内容（JSON）。订阅者记着看到第几次，落后的只拿最新的。
+#[derive(Default)]
+struct Note {
+    revision: u64,
+    json: Option<String>,
+}
+
+impl Note {
+    fn set(&mut self, json: Option<String>) {
+        self.revision += 1;
+        self.json = json;
+    }
+}
+
+enum Part {
+    Text(JsStr),
+    Reasoning(JsStr),
+    Calls(String),
+}
+
+/// 与回复一起发布，窗口首帧就可以按标识接管气泡。
+#[derive(Default)]
+pub struct Origin {
+    pub entry: String,
+    pub question: Option<(String, Instant)>,
+    pub replaces: Vec<String>,
+}
+
+struct Turn {
+    entry: String,
+    question: Option<(String, Instant)>,
+    topic: TopicKey,
+    key: String,
+    phase: Phase,
+    parts: Vec<Part>,
+    draft: Option<String>,
+    draft_revision: u64,
+    notes: [Note; 3],
+    error: Option<String>,
+    /// 结束后的事实（JSON 对象），只给主进程。
+    facts: Option<String>,
+    /// 请求发出后将被这条回复换掉的消息标识（JSON 数组）。
+    replaces: Option<String>,
+    /// 请求发出时的事实（JSON 对象：署名与请求体），只给主进程。请求体可能内嵌整份附件，而等工具可以等上半天：
+    /// 交给主进程之后只再留 `RETAIN`（这期间重连的还能再拿到），回复结束时也不再保留。
+    sent: Option<String>,
+    sent_given: Option<Instant>,
+    /// 群聊：发言的成员。
+    speaker: Option<String>,
+    settled_at: Option<Instant>,
+}
+
+struct Change {
+    serial: u64,
+    key: String,
+    topic: String,
+    json: String,
+    at: Instant,
+}
+
+struct Queue {
+    topic: TopicKey,
+    revision: u64,
+    json: String,
+    /// 所有者空闲退出的时刻：这份（空的）排队再留 `RETAIN` 给落后的订阅者，然后清除。
+    retired: Option<Instant>,
+}
+
+struct Prepare {
+    serial: u64,
+    id: String,
+    json: String,
+    /// 要的是组装材料（`materials` 帧），不是 `prepare`。
+    materials: bool,
+}
+
+#[derive(Default)]
+struct Board {
+    serial: u64,
+    turns: Vec<(String, Turn)>,
+    changes: Vec<Change>,
+    queues: HashMap<String, Queue>,
+    prepares: Vec<Prepare>,
+    /// 每个话题已清除的最后一项改动；落后于它的订阅者要重读历史。
+    purged: HashMap<String, (u64, String, Instant)>,
+}
+
+struct SeenQueue {
+    revision: u64,
+    topic: TopicKey,
+    /// 看到的是空的那一份。
+    idle: bool,
+}
+
+#[derive(Default)]
+struct Seen {
+    phase: Option<Phase>,
+    part: usize,
+    offset: usize,
+    draft: u64,
+    notes: [u64; 3],
+    sent: bool,
+}
+
+pub enum Scope {
+    Topics(Vec<TopicKey>),
+    /// 主进程：所有话题，另加待组装的请求。
+    Host,
+}
+
+pub struct Cursor {
+    started: bool,
+    host: bool,
+    topics: Vec<(String, TopicKey)>,
+    changes: u64,
+    prepares: u64,
+    queues: HashMap<String, SeenQueue>,
+    seen: HashMap<String, Seen>,
+    activity: Option<String>,
+}
+
+impl Cursor {
+    pub fn new(scope: Scope) -> Self {
+        let (host, topics) = match scope {
+            Scope::Topics(topics) => (false, topics.into_iter().map(|topic| (topic_key(&topic), topic)).collect()),
+            Scope::Host => (true, vec![]),
+        };
+        Self {
+            started: false,
+            host,
+            topics,
+            changes: 0,
+            prepares: 0,
+            queues: HashMap::new(),
+            seen: HashMap::new(),
+            activity: None,
+        }
+    }
+
+    fn watches(&self, key: &str) -> bool {
+        self.host || self.topics.iter().any(|(topic, _)| topic == key)
+    }
+}
+
+pub struct Views {
+    board: Mutex<Board>,
+    changed: watch::Sender<u64>,
+}
+
+impl Default for Views {
+    fn default() -> Self {
+        Self { board: Mutex::default(), changed: watch::Sender::new(0) }
+    }
+}
+
+impl Views {
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
+
+    fn update<T>(&self, change: impl FnOnce(&mut Board) -> T) -> T {
+        let value = change(&mut self.board.lock());
+        self.changed.send_modify(|version| *version += 1);
+        value
+    }
+
+    pub fn open(&self, id: &str, topic: &TopicKey, speaker: Option<&str>, origin: Origin) {
+        self.update(|board| {
+            // 所有者意外重启后会再次打开同一条回复，已有的内容留着。
+            if board.turns.iter().any(|(open, _)| open == id) {
+                return;
+            }
+            board.turns.push((
+                id.to_owned(),
+                Turn {
+                    topic: topic.clone(),
+                    key: topic_key(topic),
+                    phase: Phase::Waiting,
+                    parts: vec![],
+                    draft: None,
+                    draft_revision: 0,
+                    notes: Default::default(),
+                    error: None,
+                    facts: None,
+                    entry: origin.entry,
+                    question: origin.question,
+                    replaces: (!origin.replaces.is_empty()).then(|| serde_json::to_string(&origin.replaces).unwrap_or_default()),
+                    sent: None,
+                    sent_given: None,
+                    speaker: speaker.map(str::to_owned),
+                    settled_at: None,
+                },
+            ));
+        });
+    }
+
+    #[cfg(test)]
+    pub fn phase(&self, id: &str) -> Option<Phase> {
+        self.board.lock().turns.iter().find(|(open, _)| open == id).map(|(_, turn)| turn.phase)
+    }
+
+    pub fn set_phase(&self, id: &str, phase: Phase, error: Option<String>) {
+        self.turn(id, |turn| turn.settle(phase, error));
+    }
+
+    fn turn(&self, id: &str, change: impl FnOnce(&mut Turn)) {
+        self.update(|board| {
+            if let Some((_, turn)) = board.turns.iter_mut().find(|(open, _)| open == id) {
+                change(turn);
+            }
+        });
+    }
+
+    /// 历史新增或替换了一条消息。
+    pub fn upserted(&self, topic: &TopicKey, message: &RawValue, after: Option<&str>) {
+        self.changed(topic, vec![upsert(message, after)]);
+    }
+
+    /// 一条回复的结局，连同它引起的历史改动，一步给出：订阅者要么都还没看到，要么在同一帧里一起看到。
+    /// 分两步的话，恰在其间订阅的窗口会把改动当作“已在历史里”跳过，随后只收到结局。
+    pub fn finish(&self, id: &str, topic: &TopicKey, changes: Vec<String>, facts: Option<String>, phase: Phase, error: Option<String>) {
+        self.update(|board| {
+            board.push(topic, changes);
+            if let Some((_, turn)) = board.turns.iter_mut().find(|(open, _)| open == id) {
+                turn.facts = facts.or(turn.facts.take());
+                turn.settle(phase, error);
+            }
+        });
+    }
+
+    /// 没有人来取帧时的定时清理。不通知订阅者：清掉的内容他们下次来取时自会得知（`gone`、`reread`）。
+    pub fn sweep(&self) {
+        self.board.lock().purge();
+    }
+
+    /// 还留着的回复与历史改动各有多少。
+    #[cfg(test)]
+    pub fn held(&self) -> (usize, usize) {
+        let board = self.board.lock();
+        (board.turns.len(), board.changes.len())
+    }
+
+    /// 请求已发出：署名与请求体交给主进程，供调用记录等附带功能使用。
+    pub fn set_sent(&self, id: &str, sent: String) {
+        self.turn(id, |turn| turn.sent = Some(sent));
+    }
+
+    /// 这条回复发出请求时会换掉这些消息；此前历史不动，窗口可以先按换掉后的样子显示。
+    pub fn set_replaces(&self, id: &str, ids: &[String]) {
+        let json = (!ids.is_empty()).then(|| serde_json::to_string(ids).unwrap_or_default());
+        self.turn(id, |turn| turn.replaces = json);
+    }
+
+    /// 历史里的这些消息被删除。
+    pub fn removed(&self, topic: &TopicKey, ids: &[String]) {
+        self.changed(topic, vec![removal(ids)]);
+    }
+
+    /// 历史被整体替换：订阅者重读。
+    pub fn replaced(&self, topic: &TopicKey) {
+        self.changed(topic, vec!["{\"reread\":true}".to_owned()]);
+    }
+
+    /// 历史的几项改动（见 [`upsert`]、[`removal`]），一步给出。
+    pub fn changed(&self, topic: &TopicKey, changes: Vec<String>) {
+        if !changes.is_empty() {
+            self.update(|board| board.push(topic, changes));
+        }
+    }
+
+    pub fn set_queue(&self, topic: &TopicKey, json: String) {
+        self.update(|board| {
+            let queue = board.queues.entry(topic_key(topic)).or_insert_with(|| Queue {
+                topic: topic.clone(),
+                revision: 0,
+                json: String::new(),
+                retired: None,
+            });
+            queue.retired = None;
+            if queue.json != json {
+                // 用全局的序号：清除后重建的排队不会与订阅者记得的版本撞上。
+                board.serial += 1;
+                queue.revision = board.serial;
+                queue.json = json;
+            }
+        });
+    }
+
+    /// 话题的所有者空闲退出：它的排队（此时是空的）不必一直留着。
+    /// `forget`：话题已被丢弃（删除），它的改动记录与记号当场清掉。
+    pub fn retire(&self, topic: &TopicKey, forget: bool) {
+        let key = topic_key(topic);
+        self.update(|board| {
+            if forget {
+                board.queues.remove(&key);
+                board.purged.remove(&key);
+                board.changes.retain(|change| change.key != key);
+            } else if let Some(queue) = board.queues.get_mut(&key) {
+                queue.retired = Some(Instant::now());
+            }
+        });
+    }
+
+    /// 在主进程事件流上问一件事：先压缩上下文，或 JEV 裁决。
+    pub fn ask_prepare(&self, id: &str, json: String) {
+        self.update(|board| {
+            board.serial += 1;
+            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json, materials: false });
+        });
+    }
+
+    /// 向主进程要这条回复的组装材料。同一条回复再问时取代上一次。
+    pub fn ask_materials(&self, id: &str, json: String) {
+        self.update(|board| {
+            board.serial += 1;
+            board.prepares.retain(|prepare| !(prepare.materials && prepare.id == id));
+            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json, materials: true });
+        });
+    }
+
+    pub fn close_prepare(&self, id: &str) {
+        self.update(|board| board.prepares.retain(|prepare| prepare.id != id));
+    }
+
+    pub fn apply(&self, id: &str, events: Vec<Event>) {
+        if events.is_empty() {
+            return;
+        }
+        self.turn(id, |turn| {
+            // 只有读数（例如正文之前的存档通知）不算开始生成。
+            if events.iter().any(|event| !matches!(event, Event::Usage { .. } | Event::InputAudit(_) | Event::Checkpoint(_))) {
+                turn.phase = Phase::Streaming;
+            }
+            for event in events {
+                match event {
+                    Event::Text(text) => match turn.parts.last_mut() {
+                        Some(Part::Text(last)) => last.extend_from_slice(&text),
+                        _ => turn.parts.push(Part::Text(text)),
+                    },
+                    Event::Reasoning(text) => match turn.parts.last_mut() {
+                        Some(Part::Reasoning(last)) => last.extend_from_slice(&text),
+                        _ => turn.parts.push(Part::Reasoning(text)),
+                    },
+                    Event::Calls(calls) => turn.parts.push(Part::Calls(calls)),
+                    Event::Draft(draft) => {
+                        turn.draft = draft;
+                        turn.draft_revision += 1;
+                    }
+                    Event::Usage { input, output, at } => turn.notes[USAGE].set(Some(usage_json(input, output, Some(at)))),
+                    Event::InputAudit(audit) => turn.notes[INPUT_AUDIT].set(audit),
+                    Event::Checkpoint(notice) => {
+                        // 存档之前那次请求的用量不再作数：之后才订阅的窗口不该再拿到它。
+                        turn.notes[USAGE].set(None);
+                        turn.notes[INPUT_AUDIT].set(None);
+                        turn.notes[CHECKPOINT].set(Some(notice));
+                    }
+                }
+            }
+        });
+    }
+
+    /// 游标之后的内容；没有新内容时返回 None。
+    pub fn frame(&self, cursor: &mut Cursor) -> Option<String> {
+        let mut board = self.board.lock();
+        board.purge();
+        let first = !std::mem::replace(&mut cursor.started, true);
+        if first && !cursor.host {
+            // 此刻之前的改动都已在历史里。窗口先订阅、再读历史，就不会漏。
+            cursor.changes = board.serial;
+        }
+        let mut fields = vec![];
+        if first {
+            fields.push("\"reset\":true".to_owned());
+        }
+
+        let changes: Vec<_> = board
+            .changes
+            .iter()
+            .filter(|change| change.serial > cursor.changes && cursor.watches(&change.key))
+            .map(|change| change.json.as_str())
+            .collect();
+        if !changes.is_empty() {
+            fields.push(format!("\"changes\":[{}]", changes.join(",")));
+        }
+        let mut reread = vec![];
+        for (key, (serial, topic, _)) in &board.purged {
+            if !first && *serial > cursor.changes && cursor.watches(key) {
+                reread.push(topic.as_str());
+            }
+        }
+        if !reread.is_empty() {
+            fields.push(format!("\"reread\":[{}]", reread.join(",")));
+        }
+        cursor.changes = board.serial;
+
+        let mut queues = vec![];
+        let item = |topic: &TopicKey, json: &str| format!("{{\"topic\":{},{}", serde_json::to_string(topic).unwrap_or_default(), &json[1..]);
+        // 空闲已久的话题不留排队。还没看到它空了的订阅者（刚订阅的窗口、落后的连接）补一份空的。
+        if first {
+            let unlisted = cursor.topics.iter().filter(|(key, _)| !board.queues.contains_key(key));
+            queues.extend(unlisted.map(|(_, topic)| item(topic, idle_queue(topic))));
+        }
+        cursor.queues.retain(|key, seen| {
+            let listed = board.queues.contains_key(key);
+            if !listed && !seen.idle {
+                queues.push(item(&seen.topic, idle_queue(&seen.topic)));
+            }
+            listed
+        });
+        for (key, queue) in &board.queues {
+            if cursor.watches(key) && cursor.queues.get(key).map(|seen| seen.revision) != Some(queue.revision) {
+                let idle = queue.json == idle_queue(&queue.topic);
+                cursor.queues.insert(key.clone(), SeenQueue { revision: queue.revision, topic: queue.topic.clone(), idle });
+                queues.push(item(&queue.topic, &queue.json));
+            }
+        }
+        if !queues.is_empty() {
+            fields.push(format!("\"queues\":[{}]", queues.join(",")));
+        }
+
+        let mut turns = vec![];
+        for (id, turn) in &mut board.turns {
+            if !cursor.watches(&turn.key) {
+                continue;
+            }
+            if first && !cursor.host && turn.phase.settled() {
+                // 结果已在历史里，窗口不必再看一遍。
+                let notes = [CHECKPOINT, USAGE, INPUT_AUDIT].map(|note| turn.notes[note].revision);
+                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.draft_revision, notes, sent: true };
+                cursor.seen.insert(id.clone(), seen);
+                continue;
+            }
+            if let Some(frame) = turn.frame(id, cursor.seen.entry(id.clone()).or_default(), cursor.host) {
+                turns.push(frame);
+            }
+        }
+        // 视图已经清除而订阅者还没看到结局：让窗口改读历史。
+        cursor.seen.retain(|id, seen| {
+            let alive = board.turns.iter().any(|(open, _)| open == id);
+            if !alive && !seen.phase.is_some_and(Phase::settled) {
+                turns.push(format!("{{\"id\":{},\"gone\":true}}", quote(id)));
+            }
+            alive
+        });
+        if !turns.is_empty() {
+            fields.push(format!("\"turns\":[{}]", turns.join(",")));
+        }
+
+        if cursor.host {
+            let fresh = board.prepares.iter().filter(|prepare| prepare.serial > cursor.prepares);
+            let (materials, prepares): (Vec<_>, Vec<_>) = fresh.partition(|prepare| prepare.materials);
+            for (name, asks) in [("prepare", prepares), ("materials", materials)] {
+                if !asks.is_empty() {
+                    let asks: Vec<_> = asks.iter().map(|ask| ask.json.as_str()).collect();
+                    fields.push(format!("\"{name}\":[{}]", asks.join(",")));
+                }
+            }
+            cursor.prepares = board.serial;
+        }
+
+        let activity = board.activity();
+        if cursor.activity.as_ref() != Some(&activity) {
+            fields.push(format!("\"activity\":{activity}"));
+            cursor.activity = Some(activity);
+        }
+        (!fields.is_empty()).then(|| format!("{{{}}}", fields.join(",")))
+    }
+}
+
+impl Board {
+    fn push(&mut self, topic: &TopicKey, changes: Vec<String>) {
+        let topic_json = serde_json::to_string(topic).unwrap_or_default();
+        for change in changes {
+            self.serial += 1;
+            self.changes.push(Change {
+                serial: self.serial,
+                key: topic_key(topic),
+                json: format!("{{\"topic\":{topic_json},{}", &change[1..]),
+                topic: topic_json.clone(),
+                at: Instant::now(),
+            });
+        }
+    }
+
+    fn purge(&mut self) {
+        self.turns.retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
+        for (_, turn) in &mut self.turns {
+            if turn.sent_given.is_some_and(|at| at.elapsed() >= RETAIN) {
+                turn.sent = None;
+            }
+        }
+        self.queues.retain(|_, queue| queue.retired.is_none_or(|at| at.elapsed() < RETAIN) || queue.json != idle_queue(&queue.topic));
+        self.purged.retain(|_, (_, _, at)| at.elapsed() < RETAIN_PURGED);
+        let expired = self.changes.iter().take_while(|change| change.at.elapsed() >= RETAIN).count();
+        for change in self.changes.drain(..expired) {
+            self.purged.insert(change.key, (change.serial, change.topic, Instant::now()));
+        }
+    }
+
+    /// 所有进行中的回复，供侧栏等只关心状态的界面使用。
+    fn activity(&self) -> String {
+        #[derive(Serialize)]
+        struct Item<'a> {
+            id: &'a str,
+            topic: &'a TopicKey,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            speaker: Option<&'a str>,
+            phase: Phase,
+        }
+        let items: Vec<_> = self
+            .turns
+            .iter()
+            .filter(|(_, turn)| !turn.phase.settled())
+            .map(|(id, turn)| Item { id, topic: &turn.topic, speaker: turn.speaker.as_deref(), phase: turn.phase })
+            .collect();
+        serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
+    }
+}
+
+impl Turn {
+    fn settle(&mut self, phase: Phase, error: Option<String>) {
+        self.phase = phase;
+        self.error = error;
+        self.settled_at = phase.settled().then(Instant::now);
+        if phase.settled() {
+            self.sent = None;
+        }
+    }
+
+    fn frame(&mut self, id: &str, seen: &mut Seen, host: bool) -> Option<String> {
+        let mut out = format!("{{\"id\":{}", quote(id));
+        let empty = out.len();
+        if seen.phase.is_none() {
+            out.push_str(",\"topic\":");
+            out.push_str(&serde_json::to_string(&self.topic).unwrap_or_default());
+            if !self.entry.is_empty() {
+                out.push_str(",\"entryId\":");
+                out.push_str(&quote(&self.entry));
+            }
+            if let Some((id, at)) = &self.question {
+                out.push_str(&format!(",\"questionId\":{},\"questionAgeMs\":{}", quote(id), at.elapsed().as_millis()));
+            }
+            if let Some(speaker) = &self.speaker {
+                out.push_str(",\"speaker\":");
+                out.push_str(&quote(speaker));
+            }
+            // 只在还没发出时有意义：发出后它们已从历史里移除，另有 `changes` 说明。
+            if let (Phase::Waiting, Some(replaces)) = (self.phase, &self.replaces) {
+                out.push_str(",\"replaces\":");
+                out.push_str(replaces);
+            }
+        }
+        if let (true, false, Some(sent)) = (host, seen.sent, &self.sent) {
+            seen.sent = true;
+            out.push_str(",\"sent\":");
+            out.push_str(sent);
+            self.sent_given.get_or_insert_with(Instant::now);
+        }
+        self.append(&mut out, seen);
+        for (index, note) in self.notes.iter().enumerate() {
+            if std::mem::replace(&mut seen.notes[index], note.revision) != note.revision {
+                if let Some(json) = &note.json {
+                    out.push_str(&format!(",\"{}\":{json}", NOTES[index]));
+                }
+            }
+        }
+        if seen.draft != self.draft_revision {
+            seen.draft = self.draft_revision;
+            out.push_str(",\"draft\":");
+            out.push_str(self.draft.as_deref().unwrap_or("null"));
+        }
+        if seen.phase != Some(self.phase) {
+            seen.phase = Some(self.phase);
+            out.push_str(",\"phase\":");
+            out.push_str(&serde_json::to_string(&self.phase).unwrap_or_default());
+            if let Some(error) = &self.error {
+                out.push_str(",\"error\":");
+                out.push_str(&quote(error));
+            }
+            if let (true, true, Some(facts)) = (host, self.phase.settled(), &self.facts) {
+                out.push_str(",\"settled\":");
+                out.push_str(facts);
+            }
+        }
+        (out.len() > empty).then(|| out + "}")
+    }
+
+    fn append(&self, out: &mut String, seen: &mut Seen) {
+        let mut items = Vec::new();
+        while let Some(part) = self.parts.get(seen.part) {
+            let last = seen.part + 1 == self.parts.len();
+            let (kind, text) = match part {
+                Part::Text(text) => ("text", text),
+                Part::Reasoning(text) => ("reasoning", text),
+                Part::Calls(calls) => {
+                    // offset 1 表示这一批已送出。
+                    if seen.offset == 0 {
+                        items.push(format!("{{\"part\":{},\"calls\":{calls}}}", seen.part));
+                        seen.offset = 1;
+                    }
+                    if last {
+                        break;
+                    }
+                    seen.part += 1;
+                    seen.offset = 0;
+                    continue;
+                }
+            };
+            let mut end = text.len();
+            // 代理对的另一半可能还没到，先不送出前一半。
+            if last && text.last().is_some_and(|c| (0xd800..0xdc00).contains(c)) {
+                end -= 1;
+            }
+            if end > seen.offset {
+                let mut item = format!("{{\"part\":{},\"{kind}\":", seen.part);
+                write_str(&mut item, &text[seen.offset..end]);
+                item.push('}');
+                items.push(item);
+                seen.offset = end;
+            }
+            if last {
+                break;
+            }
+            seen.part += 1;
+            seen.offset = 0;
+        }
+        if !items.is_empty() {
+            out.push_str(",\"append\":[");
+            out.push_str(&items.join(","));
+            out.push(']');
+        }
+    }
+}
+
+/// 没有排队、没有待退回、没有暂停（群话题另加：没有进行中的一轮）时的排队状态，写法同所有者给出的。
+fn idle_queue(topic: &TopicKey) -> &'static str {
+    match topic.owner_type {
+        OwnerType::Group => "{\"queue\":[],\"returned\":[],\"paused\":null,\"round\":null}",
+        _ => "{\"queue\":[],\"returned\":[],\"paused\":null}",
+    }
+}
+
+fn quote(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_default()
+}
+
+/// 一项历史改动：新增或替换了一条消息。
+pub fn upsert(message: &RawValue, after: Option<&str>) -> String {
+    let after = serde_json::to_string(&after).unwrap_or_default();
+    format!("{{\"upsert\":{},\"after\":{after}}}", message.get())
+}
+
+/// 一项历史改动：这些消息被删除。
+pub fn removal(ids: &[String]) -> String {
+    format!("{{\"remove\":{}}}", serde_json::to_string(ids).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn topic(id: &str) -> TopicKey {
+        TopicKey { owner_type: OwnerType::Agent, owner_id: "a1".into(), topic_id: id.into() }
+    }
+
+    fn frame(views: &Views, cursor: &mut Cursor) -> serde_json::Value {
+        views.frame(cursor).map_or(serde_json::Value::Null, |frame| serde_json::from_str(&frame).unwrap())
+    }
+
+    const BUSY: &str = r#"{"queue":[{"id":"e1","continuation":false}],"returned":[],"paused":null}"#;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_topics_queue_is_dropped_and_nobody_is_left_showing_it() {
+        let views = Views::default();
+        let (mut host, mut window) = (Cursor::new(Scope::Host), Cursor::new(Scope::Topics(vec![topic("t")])));
+        views.set_queue(&topic("t"), BUSY.into());
+        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"][0]["id"], "e1");
+        assert_eq!(frame(&views, &mut window)["queues"][0]["queue"][0]["id"], "e1");
+        // 排队空了、所有者退出；主进程看到了，窗口那条连接一直没来取。
+        views.set_queue(&topic("t"), idle_queue(&topic("t")).into());
+        views.retire(&topic("t"), false);
+        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"], serde_json::json!([]));
+        tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
+        assert!(frame(&views, &mut host).get("queues").is_none(), "看到过空排队的不必再说一遍");
+        assert_eq!(views.board.lock().queues.len(), 0);
+        let empty = serde_json::json!([{ "topic": topic("t"), "queue": [], "returned": [], "paused": null }]);
+        assert_eq!(frame(&views, &mut window)["queues"], empty);
+        assert!(frame(&views, &mut window).get("queues").is_none());
+        // 刚订阅的窗口也得知是空的；主进程的第一帧不为没记着的话题多说什么。
+        assert_eq!(frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["queues"], empty);
+        assert!(frame(&views, &mut Cursor::new(Scope::Host)).get("queues").is_none());
+        // 话题又有了排队：版本不与订阅者记得的撞上。
+        views.set_queue(&topic("t"), BUSY.into());
+        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"][0]["id"], "e1");
+        assert_eq!(frame(&views, &mut window)["queues"][0]["queue"][0]["id"], "e1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_discarded_topic_leaves_nothing_and_old_marks_expire() {
+        let views = Views::default();
+        views.set_queue(&topic("t"), idle_queue(&topic("t")).into());
+        views.set_queue(&topic("kept"), BUSY.into());
+        views.removed(&topic("t"), &["m1".into()]);
+        views.removed(&topic("old"), &["m2".into()]);
+        tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
+        views.removed(&topic("t"), &["m3".into()]);
+        frame(&views, &mut Cursor::new(Scope::Host));
+        assert_eq!(views.board.lock().purged.len(), 2);
+        views.retire(&topic("t"), true);
+        {
+            let board = views.board.lock();
+            assert_eq!((board.queues.len(), board.purged.len(), board.changes.len()), (1, 1, 0));
+        }
+        // 还有排队（暂停着）的话题不因所有者退出而清掉。
+        views.retire(&topic("kept"), false);
+        tokio::time::advance(RETAIN_PURGED + Duration::from_secs(1)).await;
+        frame(&views, &mut Cursor::new(Scope::Host));
+        let board = views.board.lock();
+        assert_eq!((board.queues.len(), board.purged.len()), (1, 0));
+    }
+
+    /// 回复存好的那一刻订阅的窗口：要么看到进行中的回复、随后在同一帧里拿到消息与结局，要么回复已结束、直接读历史。
+    /// 不会只拿到结局而拿不到消息。
+    #[tokio::test(start_paused = true)]
+    async fn the_saved_message_and_the_ending_reach_subscribers_in_one_step() {
+        let views = Views::default();
+        let message = RawValue::from_string(r#"{"id":"r1","role":"assistant","content":"好"}"#.into()).unwrap();
+        views.open("r1", &topic("t"), None, Default::default());
+        views.apply("r1", vec![Event::Text("好".encode_utf16().collect())]);
+        let mut early = Cursor::new(Scope::Topics(vec![topic("t")]));
+        assert_eq!(frame(&views, &mut early)["turns"][0]["append"][0]["text"], "好");
+        let version = *views.subscribe().borrow();
+        views.finish("r1", &topic("t"), vec![upsert(&message, Some("u1"))], Some("{}".into()), Phase::Completed, None);
+        assert_eq!(*views.subscribe().borrow(), version + 1, "一步，中间没有别人能看到的状态");
+        let last = frame(&views, &mut early);
+        assert_eq!((&last["changes"][0]["upsert"]["id"], &last["turns"][0]["phase"]), (&serde_json::json!("r1"), &serde_json::json!("completed")));
+        // 此后才订阅的：回复已结束，改动也算在历史里，什么都不必给。
+        let late = frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])));
+        assert!(late.get("turns").is_none() && late.get("changes").is_none());
+        // 撤回同理：删掉提问与“已撤回”一起到。
+        views.open("r2", &topic("t"), None, Default::default());
+        frame(&views, &mut early);
+        views.finish("r2", &topic("t"), vec![removal(&["u2".into()])], None, Phase::Retracted, None);
+        let last = frame(&views, &mut early);
+        assert_eq!((&last["changes"][0]["remove"][0], &last["turns"][0]["phase"]), (&serde_json::json!("u2"), &serde_json::json!("retracted")));
+    }
+
+    /// 没有任何订阅者来取帧，结束的回复与历史改动也会过期清掉。
+    #[tokio::test(start_paused = true)]
+    async fn nothing_piles_up_when_nobody_is_watching() {
+        let views = Views::default();
+        for n in 0..50 {
+            let id = format!("r{n}");
+            views.open(&id, &topic("t"), None, Default::default());
+            views.apply(&id, vec![Event::Text("很长的正文".encode_utf16().collect())]);
+            views.finish(&id, &topic("t"), vec![removal(&[id.clone()])], None, Phase::Completed, None);
+        }
+        views.open("live", &topic("t"), None, Default::default());
+        assert_eq!(views.held(), (51, 50));
+        tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
+        views.sweep();
+        assert_eq!(views.held(), (1, 0), "进行中的留着");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_sent_request_body_is_not_kept_for_the_whole_reply() {
+        let views = Views::default();
+        views.open("r1", &topic("t"), None, Default::default());
+        views.set_sent("r1", r#"{"name":"砚","body":{"messages":[]}}"#.into());
+        // 没有主进程来取之前一直留着。
+        tokio::time::advance(RETAIN * 4).await;
+        let mut host = Cursor::new(Scope::Host);
+        assert_eq!(frame(&views, &mut host)["turns"][0]["sent"]["name"], "砚");
+        // 取走之后短时间内重连的还能再拿到，窗口始终没有。
+        tokio::time::advance(RETAIN / 2).await;
+        assert_eq!(frame(&views, &mut Cursor::new(Scope::Host))["turns"][0]["sent"]["name"], "砚");
+        assert!(frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["turns"][0].get("sent").is_none());
+        tokio::time::advance(RETAIN).await;
+        let late = frame(&views, &mut Cursor::new(Scope::Host));
+        assert!(late["turns"][0]["id"] == "r1" && late["turns"][0].get("sent").is_none());
+        assert!(views.board.lock().turns[0].1.sent.is_none());
+    }
+}

@@ -15,7 +15,7 @@ const legacy = '[VCP_TOPIC_RIVER_V1]\n{"role":"user","content":"old quote"}\n[/V
 test('TopicSponsor delivers a text quote before the return address without image bytes', async () => {
     const submitted = [];
     const deliver = createTopicSponsorDelivery({
-        admission: { submit: async entry => (submitted.push(entry), { success: true }) },
+        submission: { submit: async entry => (submitted.push(entry), { success: true }) },
         resolver: { resolve: async ({ topicId }) => ({ scope: { itemType: 'agent', itemId: 'nova', topicId } }) },
         findAgent: async name => ({ id: 'kerr', name }),
     });

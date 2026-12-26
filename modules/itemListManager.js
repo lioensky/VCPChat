@@ -67,9 +67,8 @@ window.itemListManager = (() => {
     // 流状态独立于列表 DOM 保存，确保列表刷新或切换会话后仍能恢复后台说话标识。
     const activeStreamOwners = new Map();
     const activeStreamsByItem = new Map();
-    // Like vcpStreamBridge, bound late-IPC protection independently of reply length.
+    // Bound late-event protection independently of reply length.
     const retiredStreamIds = new Set();
-    const stoppedBeforeFirstFrame = new Set();
     function rememberStopped(set, id) {
         set.add(id);
         if (set.size > 2048) set.delete(set.values().next().value);
@@ -1015,36 +1014,17 @@ window.itemListManager = (() => {
         syncSpeakingIndicator(owner.itemId, owner.itemType);
     }
 
-    function stopStreamActivity(messageId, agentId, topicId) {
-        if (!messageId || !agentId) return;
-        let found = false;
-        for (const owner of activeStreamOwners.values()) {
-            if (owner.itemType !== 'agent' || owner.itemId !== agentId || owner.messageId !== messageId) continue;
-            if (topicId && owner.topicId && owner.topicId !== topicId) continue;
-            found = true;
-            rememberStopped(retiredStreamIds, owner.operationId);
-            setStreamOwnerActive(owner, false);
-        }
-        // Thinking placeholder can be cancelled before the first IPC provides an operation ID.
-        if (!found) rememberStopped(stoppedBeforeFirstFrame, messageId);
-    }
-
     function consumeStreamActivityEvent(event) {
         const owner = resolveStreamOwner(event);
         if (!owner) return false;
         if (retiredStreamIds.has(owner.operationId)) return true;
         if (event.type === 'agent_thinking' || event.type === 'start' || event.type === 'data') {
-            if (owner.itemType === 'agent' && stoppedBeforeFirstFrame.delete(owner.messageId)) {
-                rememberStopped(retiredStreamIds, owner.operationId);
-                return true;
-            }
             // Chunks do not change membership. Avoid DOM writes for every token.
             if (activeStreamOwners.get(owner.operationId)?.itemKey === owner.itemKey) return true;
             setStreamOwnerActive(owner, true);
             return true;
         }
         if (event.type === 'end' || event.type === 'error' || event.type === 'full_response') {
-            stoppedBeforeFirstFrame.delete(owner.messageId);
             rememberStopped(retiredStreamIds, owner.operationId);
             setStreamOwnerActive(owner, false);
             return true;
@@ -1718,7 +1698,6 @@ window.itemListManager = (() => {
         updateLoadedItemConfig,
         updateUnreadBadges, // Part C: 暴露更新徽章函数供外部调用
         refreshUnreadCounts,
-        stopStreamActivity,
         consumeStreamActivityEvent
     };
 })();

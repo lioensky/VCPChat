@@ -19,7 +19,8 @@ const voice = require('./petVoice');
  * @param {string} host.appDataRoot
  * @param {string} host.agentDir
  * @param {() => Promise<object>} [host.readSettings] 闲时搭话读服务器设置
- * @param {() => object} [host.historyQueue] 写「桌宠闲聊」话题时与其他写入串行
+ * @param {() => object} [host.historyQueue] 给新建的「桌宠闲聊」话题建空历史
+ * @param {() => Function} [host.submitTopicMessage] 把闲聊的话交给聊天核心写入
  * @param {() => object} [host.agentOps] 建话题用的助手操作服务
  * @returns {{ dispose(): Promise<void> }} 退出时 await dispose()：摘掉挂钩、关掉桌宠、写完设置
  */
@@ -28,10 +29,9 @@ function register(host) {
     handlers.initialize(options);
 
     const offs = [
-        hooks.on('chat:request-messages', (messages, context) => handlers.appendProtocolToMessages(messages, context?.agentId)),
+        hooks.on('chat:system-append', handlers.systemAppend),
         hooks.on('chat:request-start', handlers.onRequestStart),
         hooks.on('chat:stream-payload', handlers.onStreamPayload),
-        hooks.on('chat:full-response', handlers.onFullResponse),
         hooks.on('tools:result', handlers.onDistributedToolResult),
         hooks.on('agent:removed', handlers.forgetAgent),
         hooks.on('tts:speak', voice.allowSpeech),
@@ -39,6 +39,7 @@ function register(host) {
         hooks.on('tray:update-menu', handlers.applyTrayState),
     ];
     handlers.setTrayRefresher((structureChanged) => hooks.emit('tray:refresh', structureChanged));
+    handlers.setPromptChanged(() => hooks.emit('chat:runtime-changed'));
 
     let disposed = null;
     return {
@@ -46,6 +47,7 @@ function register(host) {
             disposed ??= (async () => {
                 for (const off of offs) off();
                 handlers.setTrayRefresher(null);
+                handlers.setPromptChanged(null);
                 await handlers.closeAll();
             })();
             return disposed;

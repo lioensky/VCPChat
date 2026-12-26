@@ -18,7 +18,7 @@ function promptText(config) {
 /**
  * deps：
  *   settings()               桌宠设置（idleChat、idleChatMinutes、doNotDisturb）
- *   services                 { readSettings, historyQueue, agentOps }，都是取值函数
+ *   services                 { readSettings, historyQueue, submitTopicMessage, agentOps }，都是取值函数
  *   candidates()             露着的桌宠，先说的排前面
  *   isShowing(agentId)       这个桌宠现在还露着
  *   systemAway()             { idleSec, locked }
@@ -154,6 +154,7 @@ function createIdleRunner(deps) {
                 text: `${tag}${line.text}`,
                 updateConfig: (id, updater) => agentOps.updateAgent(id, updater),
                 historyQueue: queue,
+                submit: deps.services.submitTopicMessage?.(),
             });
         } catch (error) {
             console.warn('[DeskPet] idle chat record failed:', error?.message || error);

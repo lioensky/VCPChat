@@ -1,0 +1,24 @@
+{
+  "description": "默认不带思维链：独占行的思维链块与 think 块被剥掉；隐藏的工具结果块被剥掉并收拢空行。",
+  "covers": [
+    "thought chain off",
+    "hidden tool results"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u4",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

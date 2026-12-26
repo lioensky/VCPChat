@@ -1,14 +1,11 @@
 // Voicechatmodules/voicechat.js
-import { createMemoryChatRepository } from '../modules/chat/memoryChatRepository.js';
-import { createTransientChatHistoryPersistence } from '../modules/chat/chatHistoryPersistence.js';
 import { createChatHistoryMutationAuthority } from '../modules/chat/chatHistoryMutationAuthority.js';
 import { createChatRepository } from '../modules/chat/chatRepository.js';
-import { createWindowStreamRuntime } from '../modules/renderer/windowStreamRuntime.js';
+import { createAuxChatSession, mountAuxChatNotice } from '../modules/renderer/auxChatSession.js';
 import { createMessageRenderer } from '../modules/messageRenderer.js';
 import { createStreamProjection } from '../modules/renderer/streamManager.js';
 import { createStreamTransientHistory } from '../modules/chat/streamTransientHistory.js';
 import { createTtsSurfaceOwner } from '../modules/renderer/ttsSurfaceOwner.js';
-import { createSingleChatRequestOrchestrator } from '../modules/chat/singleChatRequestOrchestrator.js';
 import { createStreamSpeechOwner } from '../modules/renderer/streamSpeechOwner.js';
 
 const streamManager = createStreamProjection();
@@ -47,12 +44,15 @@ document.addEventListener('DOMContentLoaded', () => {
     let agentId = null;
     let globalSettings = {};
     let currentChatHistory = [];
-    let activeStreamingMessageId = null;
-    let streamRuntime = null;
+    // 会话：发送、停止、重新回复都交给聊天核心，这里只显示。话题在第一次发送时才建。
+    let session = null;
+    let sessionBusy = false;
     let inputMode = 'text'; // 'text' or 'voice'
     const markedInstance = new window.marked.Marked({ gfm: true, breaks: true });
-    const singleChatRequestOrchestrator = createSingleChatRequestOrchestrator({
-        electronAPI: window.electronAPI,
+    // 语音模式的系统提示追加与强制流式：随每次提交交给请求组装方。
+    const VOICE_SUBMIT_OPTIONS = Object.freeze({
+        systemPromptAppend: '当前处于语音模式中，你的回复应当口语化，内容简短直白。由于用户输入同样是语音识别模型构成，注意自主判断、理解其中的同音错别字或者错误语义识别。',
+        stream: true,
     });
 
     // Local UI Helper for this window
@@ -65,7 +65,15 @@ document.addEventListener('DOMContentLoaded', () => {
             const scrollHeight = textarea.scrollHeight;
             const maxHeight = parseInt(getComputedStyle(textarea).maxHeight, 10) || Infinity;
             textarea.style.height = `${Math.min(scrollHeight, maxHeight)}px`;
-        }
+        },
+        // 右键菜单（重新回复、删除）要用的提示与确认；这个窗口没有通用的提示层，借用状态栏与系统确认框。
+        showToastNotification: (message) => {
+            if (!voiceInputShortcutStatus) return;
+            voiceInputShortcutStatus.classList.remove('is-ready', 'is-active');
+            voiceInputShortcutStatus.classList.add('is-error');
+            voiceInputShortcutStatus.textContent = String(message);
+        },
+        showConfirmDialog: async (message) => window.confirm(String(message)),
     };
 
     // --- Event Listeners ---
@@ -74,16 +82,13 @@ document.addEventListener('DOMContentLoaded', () => {
         closing = true;
         window.electronAPI.voiceChatSessionReady?.(false);
         try {
-            if (activeStreamingMessageId) {
-                await window.electronAPI.interruptVcpRequest?.({ messageId: activeStreamingMessageId });
-                await streamRuntime?.cancel(activeStreamingMessageId, 'voice-window-close');
-            }
-            await saveVoiceChatToHistory();
+            // 历史已由聊天核心存好：这里只停下回复，并按内容给话题起名。
+            await session?.close();
         } finally {
             disposeLocalHold();
+            speech?.dispose();
             await ttsSurfaceOwner?.dispose();
             ttsSurfaceOwner = null;
-            await streamRuntime?.dispose();
             await streamManager.dispose();
             await messageRenderer.disposeRootResources(chatMessagesDiv);
             messageRenderer.disposeRendererResources();
@@ -92,62 +97,20 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // 语音会话用的是普通话题；还没发过消息时没有话题。
     function getVoiceTopicId() {
-        return agentId ? `voicechat_${agentId}` : null;
+        return session?.topicId() || null;
     }
 
-    function isEventForCurrentVoiceSession(eventData) {
-        if (!eventData || !activeStreamingMessageId || eventData.messageId !== activeStreamingMessageId) {
-            return false;
-        }
-
-        const expectedTopicId = getVoiceTopicId();
-        const eventTopicId = eventData.context?.topicId;
-        const eventAgentId = eventData.context?.agentId;
-
-        return !!expectedTopicId && eventTopicId === expectedTopicId && eventAgentId === agentId;
-    }
-
-    function restoreComposerAfterStream() {
-        activeStreamingMessageId = null;
-        messageInput.disabled = false;
-        sendMessageBtn.disabled = false;
-        messageInput.focus();
-    }
-
-    async function saveVoiceChatToHistory() {
-        if (!agentId) return;
-
-        const persistedHistory = currentChatHistory.filter(msg => !msg.isThinking && msg.role !== 'system');
-        if (persistedHistory.length === 0) return;
-
-        console.log('[VoiceChat] Saving chat history before exit...');
-        try {
-            const timestamp = new Date().toLocaleString();
-            const defaultTitle = `语音通话 ${timestamp}`;
-            const result = await window.electronAPI.createNewTopicForAgent(agentId, defaultTitle);
-
-            if (result && result.success && result.topicId) {
-                const newTopicId = result.topicId;
-
-                if (!historyMutationAuthority) throw new Error('Voice history mutation authority is not ready');
-                await historyMutationAuthority.replace({ itemId: agentId, itemType: 'agent', topicId: newTopicId, category: 'voice-session-close' }, persistedHistory);
-                console.log(`[VoiceChat] History saved to new topic: ${newTopicId}`);
-
-                if (window.summarizeTopicFromMessages) {
-                    const agentName = agentConfig?.name || 'AI';
-                    const summarizedTitle = await window.summarizeTopicFromMessages(persistedHistory, agentName);
-                    if (summarizedTitle) {
-                        await window.electronAPI.saveAgentTopicTitle(agentId, newTopicId, summarizedTitle);
-                        console.log(`[VoiceChat] Topic summarized: ${summarizedTitle}`);
-                    }
-                }
-            } else {
-                console.error('[VoiceChat] Failed to create topic for saving history:', result?.error);
-            }
-        } catch (error) {
-            console.error('[VoiceChat] Error saving voice chat history:', error);
-        }
+    let speech = null;
+    let renderAuxNotice = null;
+    function applySessionState(state) {
+        const wasBusy = sessionBusy;
+        sessionBusy = state.busy;
+        messageInput.disabled = state.busy;
+        sendMessageBtn.disabled = state.busy;
+        renderAuxNotice?.(state);
+        if (wasBusy && !state.busy && !closing) messageInput.focus();
     }
     // --- Click Handler for Images and Links ---
     chatMessagesDiv.addEventListener('click', (event) => {
@@ -179,9 +142,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const sendComposer = () => {
         if (!messageInput.value.trim()) return;
-        sendMessage(messageInput.value).catch(error => console.warn('[VoiceChat]', error.message));
+        sendMessage(messageInput.value).catch(error => {
+            console.warn('[VoiceChat]', error.message);
+            uiHelperFunctions.showToastNotification(`消息未能发出：${error.message}`);
+        });
     };
     sendMessageBtn.addEventListener('click', sendComposer);
+    messageInput.addEventListener('input', () => session?.composerChanged());
     messageInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -308,32 +275,10 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     });
 
-    async function interruptActiveVoiceRequest(messageId) {
-        if (!messageId || activeStreamingMessageId !== messageId) {
-            return { success: false, error: '消息当前没有正在进行的请求。' };
-        }
-        if (typeof window.electronAPI.interruptVcpRequest !== 'function') {
-            return { success: false, error: '中止请求接口不可用。' };
-        }
-
-        try {
-            const result = await window.electronAPI.interruptVcpRequest({ messageId });
-            if (!result?.success) {
-                return {
-                    success: false,
-                    error: result?.error || '主进程未能中止请求。',
-                };
-            }
-
-            // The backend has accepted the interrupt. Finalize this auxiliary
-            // window immediately instead of depending on a later socket-close
-            // event, which may be absent or filtered after server-side abort.
-            await streamRuntime?.cancel(messageId, 'user-interrupt');
-            return result;
-        } catch (error) {
-            console.error(`[VoiceChat] Failed to interrupt request ${messageId}:`, error);
-            return { success: false, error: error.message || String(error) };
-        }
+    // 停止交给聊天核心：已收到的部分照常保存，气泡由核心的视图收尾。
+    async function interruptActiveVoiceRequest() {
+        if (!session) return { success: false, error: '语音会话尚未就绪。' };
+        return session.stop();
     }
 
     function initializeRenderer() {
@@ -360,16 +305,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 get: () => getVoiceTopicId(),
                 set: () => {}
             };
-            const chatRepository = createMemoryChatRepository({
-                read: () => currentChatHistory,
-                write: history => { currentChatHistory = history; },
-            });
-            const historyPersistence = createTransientChatHistoryPersistence(chatRepository);
+            const chatRepository = createChatRepository(window.electronAPI);
             const transientStreamHistory = createStreamTransientHistory({
                 repository: chatRepository,
                 currentHistory: { get: () => chatHistoryRef.get(), replace: history => chatHistoryRef.set(history) },
             });
-            historyMutationAuthority = createChatHistoryMutationAuthority({ repository: createChatRepository(window.electronAPI) });
+            historyMutationAuthority = createChatHistoryMutationAuthority({ repository: chatRepository });
             messageRenderer.initializeMessageRenderer({
                 chatRepository,
                 historyMutationAuthority,
@@ -377,7 +318,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 currentSelectedItemRef: selectedItemRef,
                 currentTopicIdRef: topicIdRef,
                 transientStreamHistory,
-                viewAuthority: { isCurrent: context => context?.agentId === agentId && context?.topicId === getVoiceTopicId() },
+                viewAuthority: { isCurrent: context => session?.isCurrent(context) === true },
                 globalSettingsRef: globalSettingsRef,
                 chatMessagesDiv: chatMessagesDiv,
                 electronAPI: window.electronAPI,
@@ -418,7 +359,7 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             ttsSurfaceOwner.mount();
 
-            const speech = createStreamSpeechOwner({
+            speech = createStreamSpeechOwner({
                 document,
                 render: source => markedInstance.parse(source),
                 speak: (text, messageId, options) => playTTS(text, messageId, options),
@@ -426,21 +367,44 @@ document.addEventListener('DOMContentLoaded', () => {
                 resetPlayback: () => ttsSurfaceOwner?.stopPlayback(),
                 subscribeStop: callback => window.electronAPI.onStopTtsAudio(callback),
             });
-            streamRuntime = createWindowStreamRuntime({
+            renderAuxNotice = mountAuxChatNotice({ root: chatMessagesDiv, getSession: () => session, api: window.electronAPI });
+            session = createAuxChatSession({
+                api: window.electronAPI,
+                getAgent: () => (agentConfig ? {
+                    id: agentId, name: agentConfig.name, avatarUrl: agentConfig.avatarUrl,
+                    avatarColor: agentConfig.avatarCalculatedColor,
+                } : null),
+                topicTitle: () => `语音通话 ${new Date().toLocaleString()}`,
+                submitOptions: () => VOICE_SUBMIT_OPTIONS,
+                stream: streamManager,
                 speech,
-                root: chatMessagesDiv,
-                streamProjection: streamManager,
-                historyPersistence,
-                getSelection: () => ({ id: agentId, type: 'agent' }),
-                getTopicId: getVoiceTopicId,
-                getMessageContext: () => ({
-                    agentId, topicId: getVoiceTopicId(), agentName: agentConfig?.name,
-                    avatarUrl: agentConfig?.avatarUrl, avatarColor: agentConfig?.avatarCalculatedColor,
-                }),
-                contextFilter: context => !!context && context.topicId === getVoiceTopicId() && context.agentId === agentId,
-                dispatchTerminal: detail => window.dispatchEvent(new CustomEvent('vcp-chat-stream-terminal', { detail })),
-                onSettled: restoreComposerAfterStream,
+                view: {
+                    getHistory: () => currentChatHistory,
+                    setHistory: history => { currentChatHistory = history; },
+                    render: message => messageRenderer.renderMessage(message),
+                    remove: id => messageRenderer.removeMessageById(id, false),
+                    async redraw(history) {
+                        messageRenderer.clearChat();
+                        currentChatHistory = history;
+                        for (const message of history) await messageRenderer.renderMessage(message, true);
+                        uiHelperFunctions.scrollToBottom();
+                    },
+                },
+                composer: {
+                    // 没能发出、被撤回的提问放回输入框，接在已有文字之前。
+                    restore: message => {
+                        const text = typeof message?.content === 'string' ? message.content : '';
+                        if (text) messageInput.value = messageInput.value ? `${text} ${messageInput.value}` : text;
+                    },
+                    // 放回的字只在这个输入框里：用户发出去或清掉之后，会话才向核心签收。
+                    isEmpty: () => !messageInput.value.trim(),
+                },
+                onState: applySessionState,
+                // 桌宠据此认出哪个话题属于语音窗口
+                onTopic: topicId => { if (topicId) window.electronAPI.voiceChatSessionTopic?.(topicId); },
+                summarize: window.summarizeTopicFromMessages || null,
             });
+            messageRenderer.setContextMenuDependencies({ coreSubmitOptions: session.submitOptions });
             console.log('[VoiceChat] Shared messageRenderer initialized.');
         } else {
             console.error('[VoiceChat] shared message renderer provider is not available.');
@@ -524,16 +488,14 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function submitVoiceText(text) {
-        // 上一轮回复仍在流式输出：不并发发送，把识别结果留在输入框里
-        if (activeStreamingMessageId) {
+        // 上一轮回复仍在进行：不并发发送，把识别结果留在输入框里
+        if (sessionBusy) {
             messageInput.value = messageInput.value ? `${messageInput.value} ${text}` : text;
             return;
         }
         messageInput.value = text;
         sendMessage(text).catch(error => {
             console.error('[VoiceChat] Failed to send captured voice text:', error);
-            messageInput.disabled = false;
-            sendMessageBtn.disabled = false;
             messageInput.value = text;
         });
     }
@@ -662,74 +624,29 @@ document.addEventListener('DOMContentLoaded', () => {
         submitVoiceText(text);
     });
 
-    const sendMessage = async (messageContent, options = {}) => {
-        if (closing || !streamRuntime || !agentConfig) throw new Error('语音会话尚未就绪或正在关闭');
-        if (sendStarting || activeStreamingMessageId) throw new Error('语音会话上一条还在回复中');
+    // 提问交给聊天核心；核心收下即算送达（桌宠据此回执），回复气泡由核心的视图画出。
+    // 没收下时气泡已撤掉，文字留在输入框，由调用方决定怎么提示。
+    const sendMessage = async (messageContent, { deadline, preserveDraft = false } = {}) => {
+        if (closing || !session || !agentConfig) throw new Error('语音会话尚未就绪或正在关闭');
+        if (sendStarting || sessionBusy) throw new Error('语音会话上一条还在回复中');
         if (!messageContent.trim()) throw new Error('没有内容');
         sendStarting = true;
         try {
-            return await performSendMessage(messageContent, options);
-        } catch (error) {
-            restoreComposerAfterStream();
-            throw error;
+            const sentAt = Date.now();
+            const userMessage = {
+                role: 'user', content: messageContent, timestamp: sentAt,
+                id: `user_msg_${sentAt}_${Math.random().toString(36).slice(2, 8)}`,
+            };
+            const draft = messageInput.value;
+            if (!preserveDraft) messageInput.value = '';
+            try {
+                return await session.send(userMessage, { deadline });
+            } catch (error) {
+                if (!preserveDraft && !messageInput.value) messageInput.value = draft;
+                throw error;
+            }
         } finally {
             sendStarting = false;
-        }
-    };
-
-    const performSendMessage = async (messageContent, { onAccepted = () => {}, deadline, preserveDraft = false } = {}) => {
-        const userMessage = { role: 'user', content: messageContent, timestamp: Date.now(), id: `user_msg_${Date.now()}` };
-        await messageRenderer.renderMessage(userMessage);
-        if (closing || (Number.isFinite(deadline) && Date.now() > deadline)) {
-            throw new Error('语音会话已关闭或消息投递已过期');
-        }
-        currentChatHistory.push(userMessage);
-        // 历史接收后立即回执，不等模型首 token；后续失败也不能让桌宠重复投递。
-        onAccepted();
-
-        if (!preserveDraft) messageInput.value = '';
-        messageInput.disabled = true;
-        sendMessageBtn.disabled = true;
-
-        const thinkingMessageId = `assistant_msg_${Date.now()}`;
-        activeStreamingMessageId = thinkingMessageId;
-
-        const assistantMessagePlaceholder = {
-            id: thinkingMessageId,
-            role: 'assistant',
-            content: '思考中',
-            timestamp: Date.now(),
-            isThinking: true,
-            name: agentConfig.name,
-            avatarUrl: agentConfig.avatarUrl
-        };
-        await messageRenderer.renderMessage(assistantMessagePlaceholder);
-
-        const context = {
-            agentId: agentId,
-            topicId: getVoiceTopicId()
-        };
-
-        try {
-            const voiceModePromptInjection = '当前处于语音模式中，你的回复应当口语化，内容简短直白。由于用户输入同样是语音识别模型构成，注意自主判断、理解其中的同音错别字或者错误语义识别。';
-            await singleChatRequestOrchestrator.send({
-                settings: globalSettings,
-                agentConfig,
-                history: currentChatHistory,
-                messageId: thinkingMessageId,
-                context,
-                currentUserMessageId: userMessage.id,
-                systemPromptAppend: voiceModePromptInjection,
-                modelConfigOverrides: { stream: true },
-            });
-
-        } catch (error) {
-            console.error('Error sending message to VCP:', error);
-            const accepted = streamRuntime?.accept({
-                    type: 'error', messageId: thinkingMessageId, error: error.message,
-                    context: { agentId, topicId: getVoiceTopicId() },
-                });
-            if (!accepted) restoreComposerAfterStream();
         }
     };
 
@@ -741,28 +658,25 @@ document.addEventListener('DOMContentLoaded', () => {
             reply({ success: false, error: '消息投递已过期，请重新发送' });
             return;
         }
-        let accepted = false;
         try {
-            await sendMessage(text, { deadline, preserveDraft: true, onAccepted: () => { accepted = true; reply({ success: true }); } });
+            await sendMessage(text, { deadline, preserveDraft: true });
+            reply({ success: true });
         } catch (error) {
-            if (!accepted) reply({ success: false, error: error.message });
+            reply({ success: false, error: error.message });
             console.error('[VoiceChat] 桌宠消息发送失败：', error);
         }
     });
-    const disposePetInterrupt = window.electronAPI.onVoiceChatDeskPetInterrupt?.(payload => {
-        interruptActiveVoiceRequest(payload?.messageId).catch(error => console.warn('[VoiceChat]', error));
+    const disposePetInterrupt = window.electronAPI.onVoiceChatDeskPetInterrupt?.(() => {
+        interruptActiveVoiceRequest().catch(error => console.warn('[VoiceChat]', error));
     });
     window.addEventListener('pagehide', () => {
+        // 直接关系统窗口：没人听了，停下回复；已收到的部分由核心保存。
+        if (!closing) session?.stop().catch(() => {});
         closing = true;
         window.electronAPI.voiceChatSessionReady?.(false);
         disposePetSend?.();
         disposePetInterrupt?.();
     }, { once: true });
-
-    window.electronAPI.onVCPStreamEvent((eventData) => {
-        if (!streamRuntime || !isEventForCurrentVoiceSession(eventData)) return;
-        streamRuntime.accept(eventData);
-    });
 
     function playTTS(text, msgId, streamOptions = {}) {
         if (!text) return;

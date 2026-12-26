@@ -8,6 +8,7 @@ import { stripEmotionTags, createEmotionTagScanner } from '../modules/emotion/em
 import { createEmotionDirector } from '../modules/emotion/emotionDirector.js';
 import { EMOTION_TAG_PROMPT, resolveEmotionTagPrompt } from '../modules/emotion/emotionPrompt.js';
 import { createAgentEmotionFeed } from '../modules/renderer/agentEmotionFeed.js';
+import { CORE_REPLY_EVENT } from '../modules/renderer/chatCoreFinishEffects.js';
 
 function scanAll(text, { chunk = text.length } = {}) {
     const scanner = createEmotionTagScanner();
@@ -116,7 +117,8 @@ test('two replies of the same agent streaming at once: the newer one leads and t
 });
 
 test('the feed ignores group chat turns of the agent being viewed', () => {
-    let listener = null;
+    const coreEvents = new EventTarget();
+    const emit = detail => coreEvents.dispatchEvent(Object.assign(new Event(CORE_REPLY_EVENT), { detail }));
     const calls = [];
     const director = {
         begin: id => calls.push(`begin:${id}`),
@@ -126,17 +128,18 @@ test('the feed ignores group chat turns of the agent being viewed', () => {
         activeMessageId: null,
     };
     const feed = createAgentEmotionFeed({
-        chatAPI: { onVCPStreamEvent: (callback) => { listener = callback; return () => { listener = null; }; } },
         director,
         getAgentId: () => 'Nova',
+        coreEvents,
     });
-    listener({ type: 'start', messageId: 'g1', context: { agentId: 'Nova', groupId: 'G', isGroupMessage: true } });
-    listener({ type: 'data', messageId: 'g1', chunk: '大家好', context: { agentId: 'Nova', groupId: 'G', isGroupMessage: true } });
-    listener({ type: 'start', messageId: 'm1', context: { agentId: 'Nova', topicId: 't' } });
-    listener({ type: 'end', messageId: 'm1', context: { agentId: 'Nova', topicId: 't' } });
+    emit({ type: 'start', messageId: 'g1', context: { agentId: 'Nova', groupId: 'G', isGroupMessage: true } });
+    emit({ type: 'data', messageId: 'g1', chunk: '大家好', context: { agentId: 'Nova', groupId: 'G', isGroupMessage: true } });
+    emit({ type: 'start', messageId: 'm1', context: { agentId: 'Nova', topicId: 't' } });
+    emit({ type: 'end', messageId: 'm1', context: { agentId: 'Nova', topicId: 't' } });
     assert.deepEqual(calls, ['begin:m1', 'end:m1']);
     feed.dispose();
-    assert.equal(listener, null);
+    emit({ type: 'start', messageId: 'm2', context: { agentId: 'Nova', topicId: 't' } });
+    assert.deepEqual(calls, ['begin:m1', 'end:m1'], '停用后不再接收');
 });
 
 test('the emotion tag prompt is decided in one place and regenerate uses it too', async () => {
@@ -150,7 +153,8 @@ test('the emotion tag prompt is decided in one place and regenerate uses it too'
 
     const source = fs.readFileSync(new URL('../modules/renderer/messageContextMenu.js', import.meta.url), 'utf8');
     const pipeline = fs.readFileSync(new URL('../modules/chat/chatContextPipeline.js', import.meta.url), 'utf8');
-    assert.match(source, /await assembleRequestMessages\(/);
+    // 重新回复交给聊天核心，请求由核心自己组装
+    assert.doesNotMatch(source, /assembleRequestMessages|sendToVCP/);
     assert.match(pipeline, /resolveEmotionTagPrompt\(api, agentId, agentConfig\)/);
     assert.doesNotMatch(source, /systemPromptContent/);
 });

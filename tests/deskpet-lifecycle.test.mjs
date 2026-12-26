@@ -275,9 +275,7 @@ test('stream hooks never throw into the main chat path', async () => {
     pet.sendThrows = true;
     assert.doesNotThrow(() => handlers.onRequestStart('m1', { agentId: 'Nova' }));
     assert.doesNotThrow(() => handlers.onStreamPayload({ type: 'data', messageId: 'm1', context: { agentId: 'Nova' }, chunk: 'hi' }));
-    assert.doesNotThrow(() => handlers.onFullResponse('m1', { agentId: 'Nova' }, { choices: [{ message: { content: 'hi' } }] }));
-    const messages = [{ role: 'user', content: 'hi' }];
-    assert.ok(Array.isArray(handlers.appendProtocolToMessages(messages, 'Nova')));
+    assert.equal(typeof handlers.getSystemPromptAppend('Nova', ''), 'string');
     handlers.closeAll();
 });
 

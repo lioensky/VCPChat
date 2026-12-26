@@ -1,0 +1,21 @@
+{
+  "systemAppend": null,
+  "sanitized": [
+    {
+      "text": "<div class=\"card\" style=\"padding:8px\"><h3>预约结果</h3><p>已为你保留 <strong>《海边的图书馆》</strong>。</p><ul><li>取书地点：三楼</li><li>期限：<em>周五</em></li></ul><img src=\"https://example.invalid/stamp.png\" alt=\"印章\"></div>",
+      "keepThoughtChains": false,
+      "markdown": "### 预约结果\n\n已为你保留 **《海边的图书馆》**。\n\n-   取书地点：三楼\n-   期限：*周五*\n\n<img src=\"https://example.invalid/stamp.png\" alt=\"印章\">"
+    },
+    {
+      "text": "字面量 <think> 与 </think> 只是标签说明。\n<p>它们<code>不会</code>被删掉。</p>\n\n\n\n<table><tr><th>项</th><th>值</th></tr><tr><td>楼层</td><td>3</td></tr></table>",
+      "keepThoughtChains": false,
+      "markdown": "字面量 <think> 与 </think> 只是标签说明。\n\n它们`不会`被删掉。\n\n项\n\n值\n\n楼层\n\n3"
+    },
+    {
+      "text": "<p>库存 <strong>2</strong> 册。</p>",
+      "keepThoughtChains": false,
+      "markdown": "库存 **2** 册。"
+    }
+  ],
+  "workspace": []
+}

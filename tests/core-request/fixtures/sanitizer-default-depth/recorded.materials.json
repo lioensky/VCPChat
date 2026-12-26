@@ -1,0 +1,16 @@
+{
+  "systemAppend": null,
+  "sanitized": [
+    {
+      "text": "[--- VCP元思考链: \"借阅判断\" ---]\n先确认馆藏，再看预约规则。\n[--- 元思考链结束 ---]\n<p>有三本 <em>新书</em>。</p>\n\n[附加图片: file://H:\\VCPChat\\AppData\\UserData\\attachments\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png]",
+      "keepThoughtChains": true,
+      "markdown": "\\[--- VCP元思考链: \"借阅判断\" ---\\] 先确认馆藏，再看预约规则。 \\[--- 元思考链结束 ---\\]\n\n有三本 *新书*。\n\n\\[附加图片: file://H:\\\\VCPChat\\\\AppData\\\\UserData\\\\attachments\\\\aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png\\]"
+    },
+    {
+      "text": "<h2>雾中灯塔</h2><blockquote>一位守塔人的故事。</blockquote><pre><code class=\"language-js\">const page = 1;\n</code></pre>",
+      "keepThoughtChains": true,
+      "markdown": "## 雾中灯塔\n\n> 一位守塔人的故事。\n\n```js\nconst page = 1;\n```"
+    }
+  ],
+  "workspace": []
+}

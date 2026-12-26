@@ -1,17 +1,21 @@
 /* Feed one agent's streamed replies into an emotion director.
- * A passive listener on the VCP stream channel: it only reads events (never consumes or changes
- * them), keeps only the agent isActive() names, and maps start / data / end / error onto the
+ * A passive listener on the chat core's window events (chatCoreFinishEffects, fed by chatCoreClient.onTurn):
+ * it only reads events (never consumes or changes them), keeps only the agent isActive() names, and maps start / data / end / error onto the
  * director's begin / append / end / fail. Group chat replies are skipped: they belong to the group's
  * conversation, not to the agent being viewed, and a background group turn must not take over the
  * portrait from the reply on screen. */
 import { normalizeStreamChunk } from '../chat/contentRuntime.js';
+import { CORE_REPLY_EVENT } from './chatCoreFinishEffects.js';
 
-export function createAgentEmotionFeed({ chatAPI, director, getAgentId, isActive = () => true }) {
-    if (typeof chatAPI?.onVCPStreamEvent !== 'function' || !director) {
+export function createAgentEmotionFeed({
+    director, getAgentId, isActive = () => true,
+    coreEvents = typeof window !== 'undefined' ? window : null,
+}) {
+    if (!coreEvents || !director) {
         return Object.freeze({ dispose() {} });
     }
     let disposed = false;
-    const unsubscribe = chatAPI.onVCPStreamEvent((event) => {
+    const accept = (event) => {
         if (disposed || !event || !isActive()) return;
         const agentId = event.context?.agentId;
         const messageId = event.messageId ? String(event.messageId) : '';
@@ -40,12 +44,13 @@ export function createAgentEmotionFeed({ chatAPI, director, getAgentId, isActive
         } catch (error) {
             console.warn('[AgentEmotionFeed] Failed to read stream event:', error);
         }
-    });
+    };
+    const onCoreEvent = event => accept(event.detail);
+    coreEvents.addEventListener(CORE_REPLY_EVENT, onCoreEvent);
     return Object.freeze({
         dispose() {
             disposed = true;
-            if (typeof unsubscribe === 'function') unsubscribe();
-            else unsubscribe?.dispose?.();
+            coreEvents.removeEventListener(CORE_REPLY_EVENT, onCoreEvent);
         },
     });
 }

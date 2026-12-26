@@ -1,0 +1,98 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "u_sys",
+      "name": "系统后缀",
+      "type": "system_suffix",
+      "content": "回答时不要使用表情符号。",
+      "enabled": true,
+      "scope": "global",
+      "wrap": true,
+      "order": 3
+    },
+    {
+      "id": "u_sys_plain",
+      "name": "不包裹的系统后缀",
+      "type": "system_suffix",
+      "content": "馆内禁止饮食。",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": false,
+      "order": 1
+    },
+    {
+      "id": "u_group",
+      "name": "只对群聊",
+      "type": "system_suffix",
+      "content": "（群聊规则，单聊里即使被会话打开也不生效）",
+      "enabled": false,
+      "scope": "group",
+      "wrap": false
+    },
+    {
+      "id": "u_user",
+      "name": "用户后缀",
+      "type": "user_suffix",
+      "content": "请用一句话回答。",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": true
+    },
+    {
+      "id": "u_ctx_deep",
+      "name": "深处注入",
+      "type": "context_inject",
+      "content": "提醒：读者证号 L-2041。",
+      "enabled": true,
+      "scope": "global",
+      "wrap": false,
+      "role": "assistant",
+      "depth": 2
+    },
+    {
+      "id": "u_ctx_tail",
+      "name": "末尾注入",
+      "type": "context_inject",
+      "content": "今天是闭馆整理日。",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": true,
+      "role": "user",
+      "depth": 0
+    },
+    {
+      "id": "u_ctx_user",
+      "name": "被会话关掉",
+      "type": "context_inject",
+      "content": "（会话里关掉了）",
+      "enabled": true,
+      "scope": "global",
+      "wrap": false,
+      "role": "user",
+      "depth": 1
+    },
+    {
+      "id": "u_off",
+      "name": "已停用",
+      "type": "user_suffix",
+      "content": "（停用）",
+      "enabled": false,
+      "scope": "global"
+    },
+    {
+      "id": "u_blank",
+      "name": "空内容",
+      "type": "system_suffix",
+      "content": "   ",
+      "enabled": true,
+      "scope": "global"
+    }
+  ],
+  "officialOverrides": {
+    "o_brief": {
+      "enabled": true,
+      "order": 0
+    }
+  }
+}

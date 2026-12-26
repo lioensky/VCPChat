@@ -36,7 +36,7 @@ function mount() {
         root,
         textarea: doc.querySelector('textarea'),
         getHistory: () => history,
-        saveHistory: async () => ({ success: true }),
+        mutateHistory: async () => ({ success: true }),
         removeMessage: async () => {},
         isBusy: () => false,
         editMessage: (_item, message) => edits.push(message.id),

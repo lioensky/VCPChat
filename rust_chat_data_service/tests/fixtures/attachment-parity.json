@@ -1,0 +1,161 @@
+{
+  "note": "同样的字节经 modules/fileManager.js 的 storeFile 与核心的 POST /v1/chat/attachments 存入，结果须一致。期望值由 hashlib 独立算出。desktopExtractedText 是只有桌面端才取的正文。",
+  "keys": [
+    "id",
+    "name",
+    "internalFileName",
+    "internalPath",
+    "type",
+    "size",
+    "hash",
+    "createdAt",
+    "extractedText",
+    "imageFrames",
+    "pdfMeta"
+  ],
+  "cases": [
+    {
+      "name": "图 1.PNG",
+      "typeHint": "image/png",
+      "bytesBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "expect": {
+        "id": "attachment_c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77",
+        "internalFileName": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77.PNG",
+        "type": "image/png",
+        "size": 70,
+        "hash": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": "copy.png",
+      "typeHint": "",
+      "bytesBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "expect": {
+        "id": "attachment_c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77",
+        "internalFileName": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77.png",
+        "type": "image/png",
+        "size": 70,
+        "hash": "c414cd0e204de974f73753c7e28d7638e7b3691bb8b1a2bab6b25bb7fed7ce77"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": "photo.jpg",
+      "typeHint": "application/octet-stream",
+      "bytesBase64": "/9j/4AAQSkZJRgAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYn",
+      "expect": {
+        "id": "attachment_254319bd08905377756f2ac1674f7eaa600910e2bc82ab72210818a51d958f04",
+        "internalFileName": "254319bd08905377756f2ac1674f7eaa600910e2bc82ab72210818a51d958f04.jpg",
+        "type": "image/jpeg",
+        "size": 51,
+        "hash": "254319bd08905377756f2ac1674f7eaa600910e2bc82ab72210818a51d958f04"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": "anim.webp",
+      "typeHint": "image/webp",
+      "bytesBase64": "UklGRhQAAABXRUJQVlA4IAAAAAAAAAAAAAAAAA==",
+      "expect": {
+        "id": "attachment_d49ee6d1cec3d0aa7e06666b39e91a50ed5f6c62644db6f140bea1135d8fc805",
+        "internalFileName": "d49ee6d1cec3d0aa7e06666b39e91a50ed5f6c62644db6f140bea1135d8fc805.webp",
+        "type": "image/webp",
+        "size": 28,
+        "hash": "d49ee6d1cec3d0aa7e06666b39e91a50ed5f6c62644db6f140bea1135d8fc805"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": "clip.mp3",
+      "typeHint": "audio/mp3",
+      "bytesBase64": "SUQzAwAAAAAACgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "expect": {
+        "id": "attachment_661ad71a7a003afbdb5ef5d4e45f2db2d5cdb52158e6e3822ffe756d4b682a53",
+        "internalFileName": "661ad71a7a003afbdb5ef5d4e45f2db2d5cdb52158e6e3822ffe756d4b682a53.mp3",
+        "type": "audio/mpeg",
+        "size": 42,
+        "hash": "661ad71a7a003afbdb5ef5d4e45f2db2d5cdb52158e6e3822ffe756d4b682a53"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": "笔记.txt",
+      "typeHint": "",
+      "bytesBase64": "56ys5LiA6KGMCmFiYw==",
+      "expect": {
+        "id": "attachment_1c351606d534643204f925c83ff683aca9c06bd6bcb35112ee35b2602a847d84",
+        "internalFileName": "1c351606d534643204f925c83ff683aca9c06bd6bcb35112ee35b2602a847d84.txt",
+        "type": "text/plain",
+        "size": 13,
+        "hash": "1c351606d534643204f925c83ff683aca9c06bd6bcb35112ee35b2602a847d84"
+      },
+      "desktopExtractedText": "第一行\nabc"
+    },
+    {
+      "name": "main.rs",
+      "typeHint": "",
+      "bytesBase64": "Zm4gbWFpbigpIHt9Cg==",
+      "expect": {
+        "id": "attachment_536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4",
+        "internalFileName": "536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4.rs",
+        "type": "text/plain",
+        "size": 13,
+        "hash": "536e506bb90914c243a12b397b9a998f85ae2cbd9ba02dfd03a9e155ca5ca0f4"
+      },
+      "desktopExtractedText": "fn main() {}\n"
+    },
+    {
+      "name": "data.bin",
+      "typeHint": "",
+      "bytesBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/",
+      "expect": {
+        "id": "attachment_f3a25aa93aa2fbba28d79260535bbd6a5eb0fc1c24a8b0f04e12b484c1dfe363",
+        "internalFileName": "f3a25aa93aa2fbba28d79260535bbd6a5eb0fc1c24a8b0f04e12b484c1dfe363.bin",
+        "type": "application/octet-stream",
+        "size": 768,
+        "hash": "f3a25aa93aa2fbba28d79260535bbd6a5eb0fc1c24a8b0f04e12b484c1dfe363"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": "README",
+      "typeHint": "application/octet-stream",
+      "bytesBase64": "AQID+vs=",
+      "expect": {
+        "id": "attachment_56634bd02a7e06be7d0c6527d6a1bae09fe7ca04ef3f4cfef8be2c29e50838df",
+        "internalFileName": "56634bd02a7e06be7d0c6527d6a1bae09fe7ca04ef3f4cfef8be2c29e50838df",
+        "type": "application/octet-stream",
+        "size": 5,
+        "hash": "56634bd02a7e06be7d0c6527d6a1bae09fe7ca04ef3f4cfef8be2c29e50838df"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": ".hidden",
+      "typeHint": "",
+      "bytesBase64": "CQgHAMg=",
+      "expect": {
+        "id": "attachment_5c9a9aec190f79094de2b969af2e234fc123c4a65079fa7b896e5226bb89ed1b",
+        "internalFileName": "5c9a9aec190f79094de2b969af2e234fc123c4a65079fa7b896e5226bb89ed1b",
+        "type": "application/octet-stream",
+        "size": 5,
+        "hash": "5c9a9aec190f79094de2b969af2e234fc123c4a65079fa7b896e5226bb89ed1b"
+      },
+      "desktopExtractedText": null
+    },
+    {
+      "name": "archive.tar.gz",
+      "typeHint": "application/gzip",
+      "bytesBase64": "H4sIAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "expect": {
+        "id": "attachment_2f0f1d70e63aeef82cdd159e9a7c3cff2cc2ef4154dc1dad7e920f8c6c5b4d7c",
+        "internalFileName": "2f0f1d70e63aeef82cdd159e9a7c3cff2cc2ef4154dc1dad7e920f8c6c5b4d7c.gz",
+        "type": "application/gzip",
+        "size": 23,
+        "hash": "2f0f1d70e63aeef82cdd159e9a7c3cff2cc2ef4154dc1dad7e920f8c6c5b4d7c"
+      },
+      "desktopExtractedText": null
+    }
+  ]
+}

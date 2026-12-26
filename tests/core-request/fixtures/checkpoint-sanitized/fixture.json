@@ -1,0 +1,24 @@
+{
+  "description": "同一份带快照的历史，开着上下文净化（深度 0）：快照同样不被净化。",
+  "covers": [
+    "checkpoint exempt from sanitizer",
+    "sanitizer depth 0"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u8",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

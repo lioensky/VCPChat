@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "rules": [],
+  "officialOverrides": {},
+  "hostedNativeFcEnabled": true,
+  "hostedNativeFcScope": "agent",
+  "hostedNativeFcDescription": "  需要查询馆藏或预约时调用。一次调用一个工具。  "
+}

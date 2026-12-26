@@ -49,9 +49,7 @@ function createRules() {
 }
 
 function createApi(overrides = {}) {
-    const sent = [];
     return {
-        sent,
         api: {
             tavernGetRules: async () => ({
                 success: true,
@@ -61,10 +59,6 @@ function createApi(overrides = {}) {
                 success: true,
                 base64Frames: ['jpeg-frame'],
             }),
-            sendToVCP: async (...args) => {
-                sent.push(args);
-                return { streamingStarted: true };
-            },
             ...overrides,
         },
     };
@@ -237,42 +231,6 @@ test('unset optional model parameters are omitted instead of receiving client de
     assert.equal(explicit.modelConfig.top_p, 0.8);
 });
 
-test('send delegates the prepared request to the single low-level POST gateway', async () => {
-    const { createSingleChatRequestOrchestrator } = await loadOrchestratorModule();
-    const { api, sent } = createApi();
-    const orchestrator = createSingleChatRequestOrchestrator({
-        electronAPI: api,
-        tavernEngine: engine,
-    });
-
-    const result = await orchestrator.send({
-        settings: {
-            vcpServerUrl: 'http://fixture.local/v1/chat',
-            vcpApiKey: 'secret',
-        },
-        agentConfig: { name: 'Nova', model: 'fixture-model' },
-        history: [{
-            id: 'user-send',
-            role: 'user',
-            content: 'send me',
-            timestamp: 400,
-        }],
-        messageId: 'request-send',
-        currentUserMessageId: 'user-send',
-        context: { agentId: 'agent-1', topicId: 'topic-send' },
-        modelConfigOverrides: { stream: true },
-    });
-
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0][0], 'http://fixture.local/v1/chat');
-    assert.equal(sent[0][1], 'secret');
-    assert.equal(sent[0][4], 'request-send');
-    assert.equal(sent[0][5], false);
-    assert.equal(sent[0][6].agentId, 'agent-1');
-    assert.equal(sent[0][6].topicId, 'topic-send');
-    assert.equal(result.request.messageId, 'request-send');
-});
-
 test('latest checkpoint replaces earlier outbound context and bypasses message text processors', async () => {
     const { createSingleChatRequestOrchestrator } = await loadOrchestratorModule();
     const { api } = createApi({ tavernGetRules: async () => ({ success: true, store: { version: 3, rules: [] } }) });
@@ -325,11 +283,11 @@ test('parallel window requests resolve their own agent and carry the same worksp
     assert.equal(requests[1].messages[0].content, 'TREE_b\n\nRULE_b');
 });
 
-test('agent FC snapshot reaches transport without changing messages or leaking to next request', async () => {
+test('agent FC snapshot reaches the built request without changing messages or leaking to next request', async () => {
     const { HOSTED_NATIVE_FC_RULE } = require('../modules/chat/hostedNativeFc');
     const { createSingleChatRequestOrchestrator } = await loadOrchestratorModule();
     let enabled = true;
-    const { api, sent } = createApi({ resolveConversationContext: async () => ({
+    const { api } = createApi({ resolveConversationContext: async () => ({
         success: true,
         rules: [{ ...HOSTED_NATIVE_FC_RULE, enabled }],
     }) });
@@ -339,10 +297,10 @@ test('agent FC snapshot reaches transport without changing messages or leaking t
         context: { agentId: 'agent-1', topicId: 'topic-1' }, messageId: 'request-1',
         history: [{ role: 'user', content: 'hello' }],
     };
-    await orchestrator.send(options);
+    const first = await orchestrator.buildRequest(options);
     enabled = false;
-    await orchestrator.send(options);
-    assert.equal(sent[0][6].hostedNativeFc, true);
-    assert.equal(Object.hasOwn(sent[1][6], 'hostedNativeFc'), false);
-    assert.deepEqual(sent[0][2], sent[1][2]);
+    const second = await orchestrator.buildRequest(options);
+    assert.equal(first.context.hostedNativeFc, true);
+    assert.equal(Object.hasOwn(second.context, 'hostedNativeFc'), false);
+    assert.deepEqual(first.messages, second.messages);
 });

@@ -1,30 +1,21 @@
-const { vcpChatUrl, vcpServerEndpoint } = require('../utils/vcpServerRoutes');
+const { vcpServerEndpoint } = require('../utils/vcpServerRoutes');
 // modules/ipc/chatHandlers.js
 const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('fs-extra');
 const path = require('path');
-const crypto = require('crypto');
-const contextSanitizer = require('../contextSanitizer');
-const { SenderTaskRegistry } = require('../services/senderTaskRegistry');
-const { createToolLoopHandoff } = require('../services/toolLoopHandoff');
 const {
     resolveRememberedAttachmentDirectory,
     rememberAttachmentDirectory
 } = require('../services/attachmentDialogState');
 const topicTitleManager = require('../../Groupmodules/topicTitleManager');
-const { accumulateFirstRoundUsage, beginTrajectoryCall, clearTrajectoryOf, normalizeUsage, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
-const { observeAgentMood, teeCall } = require('../agentMood');
+const { clearTrajectoryOf } = require('../modelTrajectory');
 const { HistoryMutationQueue, conversationKey } = require('../services/historyMutationQueue');
 const workspaceHandlers = require('./workspaceHandlers');
 const { removeSideChatChildrenOfParent } = require('./sideChatHandlers');
-const { hostHooks } = require('../hostHooks');
 const { describeChatRequestError, readChatHttpError, chatResponseError } = require('../chatRequestError');
-const { createSleepStreamIdle, getChatStreamDispatcher } = require('../chat/sleepStreamIdle');
-const { createSleepStreamRequests } = require('../chat/sleepStreamRequests');
-const { applyHostedNativeFc } = require('../chat/hostedNativeFc');
 const { createTopicMarkerStore, normalizeTopicMarker } = require('../services/topicMarkerStore');
 const { calculateTopicUnreadCount, isAuthoritativeUnreadSource } = require('../shared/topicUnread');
-const { isUntitled: isUntitledTopicTitle } = require('../shared/topicTitleInput');
+const { createAgentTopicTitleSaver } = require('../services/agentTopicTitle');
 
 /**
  * 若 filePath 属于已登记工作区且是文本/代码文件，创建真实路径实时引用；否则返回 null，
@@ -254,141 +245,6 @@ async function processLocalPathAttachment({
     return { kind: 'attachment', attachment: stored };
 }
 
-function stableStringify(value) {
-    if (value === null || typeof value !== 'object') {
-        return JSON.stringify(value);
-    }
-    if (Array.isArray(value)) {
-        return `[${value.map(item => stableStringify(item)).join(',')}]`;
-    }
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`).join(',')}}`;
-}
-
-function extractTextForHash(content) {
-    if (typeof content === 'string') {
-        return content;
-    }
-    if (Array.isArray(content)) {
-        return content
-            .filter(part => part && part.type === 'text' && typeof part.text === 'string')
-            .map(part => part.text)
-            .join('\n');
-    }
-    if (content && typeof content.text === 'string') {
-        return content.text;
-    }
-    return '';
-}
-
-function hashSentMessage(message) {
-    return `sha256:${crypto.createHash('sha256').update(extractTextForHash(message.content), 'utf8').digest('hex')}`;
-}
-
-function buildVcpChatExtensionsFromMessages(messages, context = null, requestId = null, options = {}) {
-    const allowPluginIntent = options.allowPluginIntent !== false && context?.isGroupMessage !== true;
-    const messageTimestampBindings = [];
-    messages.forEach((message, index) => {
-        const meta = message && message.__vcpchatTimestampMeta;
-        if (!meta || !meta.messageId || typeof meta.timestamp !== 'number') {
-            return;
-        }
-        const role = message.role || meta.role;
-        const isPluginIntent = allowPluginIntent && meta.isPluginIntent === true && role === 'assistant';
-        const speakerName = typeof meta.speakerName === 'string' && meta.speakerName.trim()
-            ? meta.speakerName
-            : null;
-        messageTimestampBindings.push({
-            messageId: meta.messageId,
-            role,
-            timestamp: meta.timestamp,
-            timestampIso: new Date(meta.timestamp).toISOString(),
-            source: 'client_history',
-            sentMessageHash: hashSentMessage(message),
-            sentMessageIndex: index,
-            // 仅对单聊且经派工/心流创建标记的 assistant 消息透传可选意图字段；非 VChat 客户端缺省时后端安全退回原行为。
-            ...(isPluginIntent ? { isPluginIntent: true, ...(speakerName ? { speakerName } : {}) } : {})
-        });
-    });
-
-    const requestContext = buildRequestContext(context, requestId);
-    if (messageTimestampBindings.length === 0 && !requestContext) {
-        return null;
-    }
-
-    return {
-        schemaVersion: 1,
-        messageMetadataMode: 'hash_only',
-        ...(messageTimestampBindings.length > 0 ? { messageTimestampBindings } : {}),
-        ...(requestContext ? { requestContext } : {})
-    };
-}
-
-const PROJECT_FORGE_SERVICE = path.join(__dirname, '..', '..', 'VCPDistributedServer', 'Plugin', 'ProjectForge', 'ProjectForgeService.js');
-
-/**
- * 话题主工作的首页（ProjectForge UpdateHome 写的），随请求带给后端做方向卡和压缩存档附页。
- * 只在 ProjectForge 已加载时读，读不到就不带，不影响请求。
- */
-async function readTopicProjectHome(context) {
-    const topicId = typeof context?.topicId === 'string' ? context.topicId.trim() : '';
-    if (!topicId || !require.cache[PROJECT_FORGE_SERVICE]) return null;
-    try {
-        return await require(PROJECT_FORGE_SERVICE).topicHome(topicId);
-    } catch {
-        return null;
-    }
-}
-
-function buildRequestContext(context, requestId) {
-    if (!context || typeof context !== 'object') return null;
-    const agentId = typeof context.agentId === 'string' ? context.agentId.trim() : '';
-    const agentName = typeof context.agentName === 'string' ? context.agentName.trim() : '';
-    const topicId = typeof context.topicId === 'string' ? context.topicId.trim() : '';
-    if (!agentId && !topicId) return null;
-
-    return {
-        requestId: typeof requestId === 'string' ? requestId : undefined,
-        agentId: agentId || undefined,
-        agentName: agentName || undefined,
-        topicId: topicId || undefined,
-        ownerType: context.isGroupMessage === true ? 'group' : 'agent',
-        isGroupMessage: context.isGroupMessage === true
-    };
-}
-
-function stripInternalMessageMetadata(messages) {
-    return messages.map(message => {
-        if (!message || typeof message !== 'object') return message;
-        const { __vcpchatTimestampMeta, __vcpContextCheckpoint, ...cleanMessage } = message;
-        return cleanMessage;
-    });
-}
-
-function omitUnsetOptionalModelParams(modelConfig = {}) {
-    const normalizedConfig = { ...modelConfig };
-    const optionalParamKeys = [
-        'temperature',
-        'contextTokenLimit',
-        'max_tokens',
-        'top_p',
-        'top_k'
-    ];
-
-    optionalParamKeys.forEach(key => {
-        const value = normalizedConfig[key];
-        if (
-            value === null ||
-            value === undefined ||
-            value === '' ||
-            (typeof value === 'number' && !Number.isFinite(value))
-        ) {
-            delete normalizedConfig[key];
-        }
-    });
-
-    return normalizedConfig;
-}
-
 /**
  * Initializes chat and topic related IPC handlers.
  * @param {BrowserWindow} mainWindow The main window instance.
@@ -402,50 +258,7 @@ function omitUnsetOptionalModelParams(modelConfig = {}) {
  * @param {function} context.startSelectionListener - Function to start the selection listener.
  */
 let ipcHandlersRegistered = false;
-let backgroundTransport;
-function getBackgroundChatTransport() {
-    if (!backgroundTransport) throw new Error('中央聊天管线未初始化');
-    return backgroundTransport;
-}
-const flowlockClaimLocks = new Map();
-const vcpStreamTasks = new SenderTaskRegistry({ label: 'vcp-stream-tasks' });
-let requestLanes;
 const INTERRUPT_TIMEOUT_MS = 5000;
-
-function getVcpStreamTaskSnapshot() {
-    return [...vcpStreamTasks.snapshot(), ...(requestLanes?.snapshot() || [])];
-}
-
-async function withFlowlockClaimLock(agentId, task) {
-    const previous = flowlockClaimLocks.get(agentId) || Promise.resolve();
-    let release;
-    const current = new Promise(resolve => { release = resolve; });
-    flowlockClaimLocks.set(agentId, previous.then(() => current));
-
-    await previous;
-    try {
-        return await task();
-    } finally {
-        release();
-        if (flowlockClaimLocks.get(agentId) === current) {
-            flowlockClaimLocks.delete(agentId);
-        }
-    }
-}
-
-function sanitizeFlowlockRequest(request) {
-    if (!request || typeof request !== 'object') return null;
-    return {
-        requestId: request.requestId,
-        requestedByAgentId: request.requestedByAgentId,
-        createdAt: request.createdAt,
-        heartbeatSeconds: Math.max(1, Math.min(86400, Number.parseInt(request.heartbeatSeconds, 10) || 5)),
-        prompt: typeof request.prompt === 'string' ? request.prompt : '',
-        status: request.status,
-        idleOnly: request.idleOnly === true,
-        initialMessageId: request.initialMessageId,
-    };
-}
 
 function initialize(mainWindow, context) {
     const {
@@ -453,7 +266,6 @@ function initialize(mainWindow, context) {
         USER_DATA_DIR,
         APP_DATA_ROOT_IN_PROJECT,
         NOTES_AGENT_ID,
-        getMusicState,
         fileWatcher,
         agentConfigManager,
         settingsManager,
@@ -461,22 +273,7 @@ function initialize(mainWindow, context) {
         historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR, fileWatcher })
     } = context;
 
-    const contextService = context.topicAdmission;
-    const activeHandoffs = new Map();
-    const handoffs = createToolLoopHandoff({
-        async sendControl(payload, transport) {
-            const response = await fetch(vcpServerEndpoint(transport.url, 'interrupt'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${transport.apiKey}` },
-                body: JSON.stringify(payload),
-                signal: AbortSignal.timeout(5000),
-            });
-            const receipt = await response.json();
-            return response.ok && receipt.success === true
-                ? receipt : { success: false, error: receipt.error || receipt.message || `HTTP ${response.status}` };
-        },
-    });
-    context.topicAdmission?.subscribe?.(entries => handoffs.updateEntries(entries));
+    const chatCore = context.chatCore;
 
     // Ensure the watcher is in a clean state on initialization
     if (fileWatcher) {
@@ -496,237 +293,14 @@ function initialize(mainWindow, context) {
         composerDraftStore?.applyPatch(patch);
     });
 
-    ipcMain.handle('claim-pending-flowlock-topic', async (event, agentId, constraints = {}) => {
-        if (!agentId) {
-            return { success: false, code: 'INVALID_AGENT', error: '缺少 agentId。' };
-        }
-
-        return withFlowlockClaimLock(agentId, async () => {
-            try {
-                if (!agentConfigManager) {
-                    return { success: false, code: 'MANAGER_UNAVAILABLE', error: 'AgentConfigManager 未初始化。' };
-                }
-
-                const completingMessageId = typeof constraints.completingMessageId === 'string' && constraints.completingMessageId.trim()
-                    ? constraints.completingMessageId.trim()
-                    : null;
-                const activeSnapshot = { tasks: getVcpStreamTaskSnapshot() };
-                const hasOtherActiveStreamForAgent = Array.isArray(activeSnapshot?.tasks)
-                    && activeSnapshot.tasks.some(task =>
-                        task?.agentId === agentId
-                        && !task?.isGroupMessage
-                        && (!completingMessageId || task.messageId !== completingMessageId)
-                    );
-                if (hasOtherActiveStreamForAgent) {
-                    return {
-                        success: false,
-                        code: 'AGENT_STREAM_ACTIVE',
-                        error: '目标 Agent 当前仍有正在执行的单聊流或工具循环，延后认领。'
-                    };
-                }
-
-                const config = await agentConfigManager.readAgentConfig(agentId);
-                const topics = Array.isArray(config.topics) ? config.topics : [];
-                const requestId = typeof constraints.requestId === 'string' && constraints.requestId.trim()
-                    ? constraints.requestId.trim()
-                    : null;
-                const topicId = typeof constraints.topicId === 'string' && constraints.topicId.trim()
-                    ? constraints.topicId.trim()
-                    : null;
-                const strictConflict = constraints.strictConflict === true;
-                const createdAfter = Number.isFinite(constraints.createdAfter) ? constraints.createdAfter : null;
-                const candidates = [];
-
-                for (const topic of topics) {
-                    const request = sanitizeFlowlockRequest(topic.flowlockRequest);
-                    if (!request || request.status !== 'pending') continue;
-                    if (request.requestedByAgentId !== agentId) continue;
-                    if (request.idleOnly && constraints.skipIdleOnly === true) continue;
-                    if (requestId && request.requestId !== requestId) continue;
-                    if (topicId && topic.id !== topicId) continue;
-                    if (createdAfter !== null && request.createdAt < createdAfter) continue;
-
-                    const historyPath = path.join(USER_DATA_DIR, agentId, 'topics', topic.id, 'history.json');
-                    if (!await fs.pathExists(historyPath)) {
-                        await agentConfigManager.updateAgentConfig(agentId, existing => ({
-                            ...existing,
-                            topics: (existing.topics || []).map(item => item.id === topic.id
-                                ? {
-                                    ...item,
-                                    flowlockRequest: {
-                                        ...item.flowlockRequest,
-                                        status: 'rejected',
-                                        rejectedAt: Date.now(),
-                                        rejectionReason: 'topic_history_missing'
-                                    }
-                                }
-                                : item)
-                        }));
-                        continue;
-                    }
-                    if (request.idleOnly) {
-                        const history = await historyMutationQueue.read({ itemId: agentId, itemType: 'agent', topicId: topic.id });
-                        const initialIndex = history.findIndex(message => message.id === request.initialMessageId);
-                        if (initialIndex < 0 || !history.slice(initialIndex + 1).some(message =>
-                            message.role === 'assistant' && message.admissionTerminal === true
-                            && message.agentId === agentId && !message.isThinking && !message.isPendingStream
-                            && message.finishReason !== 'error'
-                            && !/^\s*\[ERROR\]/i.test(typeof message.content === 'string' ? message.content : '')
-                        )) continue;
-                    }
-                    candidates.push({ topic, request });
-                }
-
-                if (candidates.length === 0) {
-                    return { success: false, code: 'NOT_FOUND', error: '没有符合约束的 pending Flowlock 请求。' };
-                }
-                if (candidates.length > 1 && strictConflict && !requestId && !topicId) {
-                    return {
-                        success: false,
-                        code: 'CONFLICT',
-                        error: '存在多个 pending Flowlock 请求，拒绝隐式选择。',
-                        conflicts: candidates.map(({ topic, request }) => ({
-                            topicId: topic.id,
-                            requestId: request.requestId,
-                            createdAt: request.createdAt
-                        }))
-                    };
-                }
-
-                candidates.sort((left, right) => {
-                    const leftTime = Number(left.request.createdAt || left.topic.createdAt || 0);
-                    const rightTime = Number(right.request.createdAt || right.topic.createdAt || 0);
-                    return rightTime - leftTime;
-                });
-
-                const [{ topic, request }, ...staleCandidates] = candidates;
-                const staleRequestIds = new Set(request.idleOnly ? [] : staleCandidates
-                    .filter(entry => !entry.request.idleOnly).map(entry => entry.request.requestId));
-                const now = Date.now();
-                let claimed = false;
-                await agentConfigManager.updateAgentConfig(agentId, existing => ({
-                    ...existing,
-                    topics: (existing.topics || []).map(item => {
-                        if (item.id === topic.id) {
-                            const current = item.flowlockRequest;
-                            if (!current || current.requestId !== request.requestId || current.status !== 'pending') {
-                                return item;
-                            }
-                            claimed = true;
-                            return {
-                                ...item,
-                                flowlockRequest: {
-                                    ...current,
-                                    status: 'consumed',
-                                    consumedAt: now
-                                }
-                            };
-                        }
-                        if (!requestId && !topicId
-                            && item.flowlockRequest?.status === 'pending'
-                            && staleRequestIds.has(item.flowlockRequest.requestId)) {
-                            return {
-                                ...item,
-                                flowlockRequest: {
-                                    ...item.flowlockRequest,
-                                    status: 'superseded',
-                                    supersededByRequestId: request.requestId,
-                                    supersededAt: now
-                                }
-                            };
-                        }
-                        return item;
-                    })
-                }));
-
-                if (!claimed) {
-                    return { success: false, code: 'ALREADY_CLAIMED', error: '请求已被消费或状态已变化。' };
-                }
-
-                return {
-                    success: true,
-                    claim: {
-                        agentId,
-                        topicId: topic.id,
-                        topicName: topic.name,
-                        requestId: request.requestId,
-                        heartbeatSeconds: request.heartbeatSeconds,
-                        prompt: request.prompt,
-                        createdAt: request.createdAt,
-                        ...(request.idleOnly ? { idleOnly: true } : {}),
-                    }
-                };
-            } catch (error) {
-                console.error(`[Flowlock Claim] Failed for agent ${agentId}:`, error);
-                return { success: false, code: 'CLAIM_FAILED', error: error.message };
-            }
-        });
-    });
-
-    ipcMain.handle('restore-flowlock-claim', async (event, agentId, requestId, reason = 'session_creation_failed') => {
-        if (!agentId || !requestId || !agentConfigManager) {
-            return { success: false, error: '缺少恢复认领所需参数。' };
-        }
-
-        return withFlowlockClaimLock(agentId, async () => {
-            let restored = false;
-            await agentConfigManager.updateAgentConfig(agentId, existing => ({
-                ...existing,
-                topics: (existing.topics || []).map(topic => {
-                    const request = topic.flowlockRequest;
-                    if (!request || request.requestId !== requestId || request.status !== 'consumed') {
-                        return topic;
-                    }
-                    restored = true;
-                    return {
-                        ...topic,
-                        flowlockRequest: {
-                            ...request,
-                            status: 'pending',
-                            consumedAt: undefined,
-                            lastRestoreAt: Date.now(),
-                            lastRestoreReason: reason
-                        }
-                    };
-                })
-            }));
-            return restored
-                ? { success: true }
-                : { success: false, error: '未找到可恢复的 consumed 请求。' };
-        });
-    });
-
-    ipcMain.handle('list-pending-flowlock-topics', async () => {
-        const result = [];
+    // 改动落盘之后才答复：聊天核心退回的提问要等这一步才签收。
+    ipcMain.handle('composer-drafts:save', async (_event, patch) => {
+        if (!composerDraftStore) return { success: false, error: '草稿存储不可用' };
         try {
-            const entries = await fs.readdir(AGENT_DIR, { withFileTypes: true });
-            for (const entry of entries) {
-                if (!entry.isDirectory()) continue;
-                const agentId = entry.name;
-                try {
-                    const config = agentConfigManager
-                        ? await agentConfigManager.readAgentConfig(agentId)
-                        : await fs.readJson(path.join(AGENT_DIR, agentId, 'config.json'));
-                    for (const topic of (config.topics || [])) {
-                        const request = sanitizeFlowlockRequest(topic.flowlockRequest);
-                        if (request?.status === 'pending' && request.requestedByAgentId === agentId) {
-                            result.push({
-                                agentId,
-                                topicId: topic.id,
-                                topicName: topic.name,
-                                requestId: request.requestId,
-                                createdAt: request.createdAt,
-                                ...(request.idleOnly ? { idleOnly: true } : {}),
-                            });
-                        }
-                    }
-                } catch (error) {
-                    console.warn(`[Flowlock Recovery] Skipping invalid agent ${agentId}:`, error.message);
-                }
-            }
-            return { success: true, requests: result };
+            return await composerDraftStore.save(patch);
         } catch (error) {
-            return { success: false, error: error.message, requests: [] };
+            console.error('[ComposerDrafts] 草稿写入失败:', error);
+            return { success: false, error: error?.message || String(error) };
         }
     });
 
@@ -835,57 +409,10 @@ function initialize(mainWindow, context) {
         }
     });
 
-    ipcMain.handle('save-agent-topic-title', async (event, agentId, topicId, newTitle, options = {}) => {
-        const isSafeSegment = value => typeof value === 'string'
-            && value.trim().length > 0
-            && value !== '.'
-            && value !== '..'
-            && !/[\\/\0]/.test(value);
-        const trimmedTitle = typeof newTitle === 'string'
-            ? Array.from(
-                newTitle
-                    .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g, ' ')
-                    .replace(/\s+/g, ' ')
-                    .trim()
-            ).slice(0, 200).join('')
-            : '';
-        if (!isSafeSegment(agentId) || !isSafeSegment(topicId) || !trimmedTitle) {
-            return { success: false, error: "保存话题标题失败: agentId、topicId 或 newTitle 未提供或包含非法字符。" };
-        }
-        const onlyIfDefault = Boolean(options?.onlyIfDefault);
-        try {
-            if (agentConfigManager) {
-                return await agentConfigManager.runAgentOperation(agentId, async () => {
-                    const { configPath } = agentConfigManager.getAgentPaths(agentId);
-                    if (!await fs.pathExists(configPath)) {
-                        throw new Error('AGENT_DELETED');
-                    }
-                    const existingConfig = await agentConfigManager.readAgentConfig(agentId);
-                    if (!existingConfig.topics || !Array.isArray(existingConfig.topics)) {
-                        return { success: false, skipped: true, error: '话题不存在或已被删除。', topics: [] };
-                    }
-                    const topicIndex = existingConfig.topics.findIndex(t => t.id === topicId);
-                    if (topicIndex === -1) {
-                        return { success: false, skipped: true, error: '话题不存在或已被删除。', topics: existingConfig.topics };
-                    }
-                    if (onlyIfDefault && !isUntitledTopicTitle(existingConfig.topics[topicIndex].name, 'agent')) {
-                        return { success: false, skipped: true, topics: existingConfig.topics };
-                    }
-                    const updatedConfig = { ...existingConfig, topics: [...existingConfig.topics] };
-                    updatedConfig.topics[topicIndex] = { ...updatedConfig.topics[topicIndex], name: trimmedTitle };
-                    await agentConfigManager.writeAgentConfig(agentId, updatedConfig, { requireExisting: true });
-                    return { success: true, topics: updatedConfig.topics };
-                });
-            } else {
-                console.error(`AgentConfigManager not available, cannot safely save topic title for agent ${agentId}`);
-                return { success: false, error: 'AgentConfigManager 未初始化，无法安全保存话题标题。' };
-            }
-        } catch (error) {
-            const errorMessage = error?.code === 'ENOENT' ? 'AGENT_DELETED' : error.message;
-            console.error(`保存Agent ${agentId} 话题 ${topicId} 标题为 "${trimmedTitle}" 失败:`, error);
-            return { success: false, error: errorMessage };
-        }
-    });
+    const saveAgentTopicTitle = createAgentTopicTitleSaver({ agentConfigManager });
+    ipcMain.handle('save-agent-topic-title', (event, agentId, topicId, newTitle, options = {}) => (
+        saveAgentTopicTitle(agentId, topicId, newTitle, options)
+    ));
 
     ipcMain.handle('regenerate-agent-topic-title', async (event, agentId, topicId) => {
         const isSafeSegment = value => typeof value === 'string'
@@ -1010,7 +537,18 @@ function initialize(mainWindow, context) {
         if (!agentId || !topicId || !Array.isArray(history)) {
             return { success: false, error: `保存Agent ${agentId} 聊天历史失败: 参数无效。` };
         }
+        // 单聊话题（辅助对话的子话题也是）的历史由聊天核心写，回复随时可能存进去。
+        // 整份目标必须带着调用方读到的那一份（expectedHistory）：没有它，这里只能拿窗口可能过期的整份历史
+        // 去和磁盘比，核心在窗口上次同步之后存下的回复会被当成“要删掉的”。所以不带基线的一律拒绝。
+        if (!Array.isArray(options?.expectedHistory)) {
+            return {
+                success: false, code: 'HISTORY_BASELINE_REQUIRED',
+                error: '保存整份聊天历史需要带上读到的基线（expectedHistory）；逐条改动请在最新历史上按消息标识进行。',
+            };
+        }
         try {
+            // 队列把这份目标化成核心的 history 命令：先核对基线，再带上此刻读到的版本；
+            // 基线对不上或核心报冲突时返回 HISTORY_CONFLICT。
             await historyMutationQueue.replace(
                 { itemId: agentId, itemType: 'agent', topicId }, history,
                 { requireExisting: true, expectedHistory: options?.expectedHistory });
@@ -1152,6 +690,11 @@ function initialize(mainWindow, context) {
                         if (!await fs.pathExists(historyPath)) await fs.writeJson(historyPath, [], { spaces: 2 });
                     }
                     const topicDataDir = path.join(USER_DATA_DIR, agentId, 'topics', topicIdToDelete);
+                    // 聊天核心里这个话题的回复、排队与待退回的消息随话题一起作废；核心没启动时没有可丢的。
+                    const discarded = await chatCore?.discard({ ownerType: 'agent', ownerId: agentId, topicId: topicIdToDelete });
+                    if (discarded && !discarded.success && discarded.code !== 'CORE_UNAVAILABLE') {
+                        console.warn('[delete-topic] 聊天核心未能丢弃该话题的事务:', discarded.error);
+                    }
                     await historyMutationQueue.run(
                         { itemId: agentId, itemType: 'agent', topicId: topicIdToDelete },
                         () => fs.remove(topicDataDir)
@@ -1553,627 +1096,18 @@ function initialize(mainWindow, context) {
         }
     });
 
-    const sendToVCP = async (event, vcpUrl, vcpApiKey, messages, modelConfig, messageId, isGroupCall = false, context = null, document = undefined) => {
-        console.log(`[Main - sendToVCP] ***** sendToVCP HANDLER EXECUTED for messageId: ${messageId}, isGroupCall: ${isGroupCall} *****`, context);
-        const streamChannel = 'vcp-stream-event'; // Use a single, unified channel for all stream events.
-        const streamOperationId = `${messageId}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 10)}`;
-
-        let handoff = null;
-        let claim = null; // 话题占用的派发凭据；请求结束时交还
-        let streamTask = null;
-        let streamTaskDetached = false;
-        let lane = null;
-        let relayTimer;
-        let sentTerminal = false;
-        const managed = modelConfig?.stream === true && !isGroupCall && mainWindow?.webContents === event.sender
-            && context?.agentId && context.topicId && !context.groupId && !context.isGroupMessage
-            && !/^(?:sidechat_|voicechat_|assistant_chat$)/.test(context.topicId)
-            && agentConfigManager?.readAgentConfig && historyMutationQueue?.readCached && contextService?.queuePreview;
-        const deliver = packet => {
-            if (streamTask?.controller.signal.aborted || event.sender.isDestroyed()) return;
-            try { event.sender.send(streamChannel, packet); }
-            catch (error) { console.warn('[ChatStream] delivery failed', error); }
-        };
-        let bodyIdle;
-        let observeSleep;
-        let trajectoryCall = null; // 侧栏「调用轨迹」的记录句柄；记录器自己吞掉一切异常
-        const finishStreamTask = () => {
-            clearTimeout(relayTimer);
-            bodyIdle?.close();
-            handoff?.finish();
-            if (activeHandoffs.get(messageId)?.handle === handoff) activeHandoffs.delete(messageId);
-            claim?.end();
-            if (!streamTask) return;
-            lane?.close();
-            if (streamTask.finish) streamTask.finish();
-            else vcpStreamTasks.finish(event.sender, messageId);
-            streamTask = null;
-        };
-        const sendStreamPayload = (payload, size = 0) => {
-            if (sentTerminal) return false;
-            const aborted = streamTask?.controller.signal.aborted === true;
-            // 挂钩的功能只看事件不看窗口；用户中止时把收尾当作正常结束。
-            if (!isGroupCall && !(aborted && payload.type === 'data')) {
-                hostHooks.emit('chat:stream-payload', aborted ? { ...payload, type: 'end', aborted: true } : payload);
-            }
-            if (aborted || event.sender.isDestroyed()) return false;
-            try {
-                if (lane && payload.type === 'data') lane.write(payload.chunk, size);
-                else if (lane && (payload.type === 'end' || payload.type === 'error')) {
-                    sentTerminal = true;
-                    clearTimeout(relayTimer);
-                    deliver(lane.finish(payload));
-                }
-                else event.sender.send(streamChannel, { ...payload, streamOperationId });
-                return true;
-            } catch (error) {
-                console.warn(`[Main - sendToVCP] Dropped stream event for ${messageId}:`, error.message);
-                return false;
-            }
-        };
-
-        // 🔧 数据验证和规范化
-        try {
-            if (context?.admissionToken && contextService?.claimDispatch) {
-                claim = contextService.claimDispatch(context.admissionToken, event.sender, document);
-                if (!claim) return { streamError: true, aborted: true, error: '话题占用已失效，请求未发出' };
-            }
-            if (modelConfig?.stream === true) {
-                if (managed) {
-                    requestLanes ??= require('../services/chatStreamLane').createRequestLanes();
-                    streamTask = requestLanes.begin(event.sender, messageId, streamOperationId, context);
-                    streamTask.transport = { vcpServerUrl: vcpUrl, vcpApiKey };
-                } else streamTask = vcpStreamTasks.begin(event.sender, messageId, 'chat:stream', {
-                    cancelOnNavigation: true,
-                });
-            }
-            // 确保messages数组中的content都是正确的格式
-            messages = messages.map(msg => {
-                if (!msg || typeof msg !== 'object') {
-                    console.error('[Main - sendToVCP] Invalid message object:', msg);
-                    return { role: 'system', content: '[Invalid message]' };
-                }
-
-                let processedContent = msg.content;
-
-                // 如果content是对象，尝试提取text字段或转为JSON字符串
-                if (msg.content && typeof msg.content === 'object') {
-                    if (msg.content.text) {
-                        processedContent = String(msg.content.text);
-                    } else if (Array.isArray(msg.content)) {
-                        // 如果是仅包含一个文本部分的多模态消息，则将其简化为纯字符串，保持兼容
-                        if (msg.content.length === 1 && msg.content[0].type === 'text' && typeof msg.content[0].text === 'string') {
-                            processedContent = msg.content[0].text;
-                        } else {
-                            // 保持多模态数组原样
-                            processedContent = msg.content;
-                        }
-                    } else {
-                        // 否则转为JSON字符串
-                        console.warn('[Main - sendToVCP] Message content is object without text field, stringifying:', msg.content);
-                        processedContent = JSON.stringify(msg.content);
-                    }
-                }
-
-                // 强制转换为字符串（除非是多模态数组）
-                if (processedContent && !Array.isArray(processedContent) && typeof processedContent !== 'string') {
-                    processedContent = String(processedContent);
-                }
-
-                // 🛡️ 严格脱敏：只返回由 OpenAI/Gemini/Anthropic 等 API 规范定义的合法字段
-                // 剔除 attachments, isThinking 等非标私有元数据，防止泄露给模型
-                const sanitizedMsg = {
-                    role: msg.role,
-                    content: processedContent
-                };
-                if (msg.name) sanitizedMsg.name = msg.name;
-                if (msg.tool_calls) sanitizedMsg.tool_calls = msg.tool_calls;
-                if (msg.tool_call_id) sanitizedMsg.tool_call_id = msg.tool_call_id;
-                // 内部元数据仅用于最终请求体生成 vcpchatExtensions，不会进入 messages[]。
-                if (msg.__vcpchatTimestampMeta) sanitizedMsg.__vcpchatTimestampMeta = msg.__vcpchatTimestampMeta;
-
-                if (msg.role === 'user' && msg.__vcpContextCheckpoint === true) sanitizedMsg.__vcpContextCheckpoint = true;
-
-                return sanitizedMsg;
-            });
-        } catch (validationError) {
-            finishStreamTask();
-            console.error('[Main - sendToVCP] Error validating messages:', validationError);
-            return { error: `消息格式验证失败: ${validationError.message}` };
-        }
-
-        // 单聊请求：挂钩的功能可以追加系统提示（例如情绪标记协议），并得知请求开始。
-        if (!isGroupCall && context?.agentId) {
-            messages = hostHooks.pipe('chat:request-messages', messages, context);
-            hostHooks.emit('chat:request-start', messageId, context);
-        }
-
-        let settings = {};
+    // 中止一条窗口自己直接发给 VCP 的请求（上下文压缩）。聊天回复的停止由聊天核心负责。
+    ipcMain.handle('interrupt-vcp-request', async (_event, { messageId } = {}) => {
         try {
             const settingsPath = path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json');
-            if (await fs.pathExists(settingsPath)) {
-                settings = await fs.readJson(settingsPath);
-            }
-
-        } catch (e) {
-            console.error(`[Main - sendToVCP] Error reading settings: ${e.message}. Using the standard chat route.`);
-        }
-
-        try {
-            const finalVcpUrl = vcpChatUrl(vcpUrl, settings.enableVcpToolInjection);
-            // --- Agent Music Control Injection ---
-            if (getMusicState) {
-                try {
-                    const { musicWindow, currentSongInfo } = getMusicState();
-                    const topParts = [];
-                    const bottomParts = [];
-
-                    // 1. 音乐标签右键可关闭当前曲目信息，不影响 Agent 点歌权限。
-                    if (settings.musicInfoInjectionEnabled !== false && currentSongInfo) {
-                        bottomParts.push(`[当前播放音乐：${currentSongInfo.title} - ${currentSongInfo.artist} (${currentSongInfo.album || '未知专辑'})]`);
-                    }
-
-                    // 2. 如果启用了音乐控制，则注入播放列表和控制器
-                    if (settings.agentMusicControl) {
-                        // 2a. 构建播放列表信息 (注入到顶部)
-                        // 曲库没变就用上次的结果；几千首时整份列表会占掉几万 token，超出部分截断并说明。
-                        const { playlistPrompt } = require('../musicPlaylistPrompt');
-                        const playlistText = await playlistPrompt(path.join(APP_DATA_ROOT_IN_PROJECT, 'songlist.json'));
-                        if (playlistText) topParts.push(playlistText);
-
-                        // 2b. 注入插件权限
-                        bottomParts.push(`点歌台{{VCPMusicController}}`);
-                    }
-
-                    // 3. 组合并注入到消息数组
-                    if (topParts.length > 0 || bottomParts.length > 0) {
-                        let systemMsgIndex = messages.findIndex(m => m.role === 'system');
-                        let originalContent = '';
-
-                        if (systemMsgIndex !== -1) {
-                            originalContent = messages[systemMsgIndex].content;
-                        } else {
-                            messages.unshift({ role: 'system', content: '' });
-                            systemMsgIndex = 0;
-                        }
-
-                        const finalParts = [];
-                        if (topParts.length > 0) finalParts.push(topParts.join('\n'));
-                        if (originalContent) finalParts.push(originalContent);
-                        if (bottomParts.length > 0) finalParts.push(bottomParts.join('\n'));
-
-                        messages[systemMsgIndex].content = finalParts.join('\n\n').trim();
-                    }
-                } catch (e) {
-                    console.error('[Agent Music Control] Failed to inject music info:', e);
-                }
-            }
-
-            // --- VCP Thought Chain Stripping ---
-            try {
-                // 默认不注入元思考链，除非明确开启
-                if (settings.enableThoughtChainInjection !== true) {
-                    messages = messages.map(msg => {
-                        if (msg.__vcpContextCheckpoint === true) return msg;
-                        if (typeof msg.content === 'string') {
-                            return { ...msg, content: contextSanitizer.stripThoughtChains(msg.content) };
-                        } else if (Array.isArray(msg.content)) {
-                            return {
-                                ...msg,
-                                content: msg.content.map(part => {
-                                    if (part.type === 'text' && typeof part.text === 'string') {
-                                        return { ...part, text: contextSanitizer.stripThoughtChains(part.text) };
-                                    }
-                                    return part;
-                                })
-                            };
-                        }
-                        return msg;
-                    });
-                    console.log(`[ThoughtChain] Thought chains stripped from context`);
-                }
-            } catch (e) {
-                console.error('[ThoughtChain] Failed to strip thought chains:', e);
-            }
-            // --- VCP Hidden Tool Results Stripping ---
-            try {
-                messages = messages.map(msg => {
-                    if (msg.__vcpContextCheckpoint === true) return msg;
-                    if (typeof msg.content === 'string') {
-                        return { ...msg, content: contextSanitizer.stripHiddenToolResults(msg.content) };
-                    } else if (Array.isArray(msg.content)) {
-                        return {
-                            ...msg,
-                            content: msg.content.map(part => {
-                                if (part.type === 'text' && typeof part.text === 'string') {
-                                    return { ...part, text: contextSanitizer.stripHiddenToolResults(part.text) };
-                                }
-                                return part;
-                            })
-                        };
-                    }
-                    return msg;
-                });
-            } catch (e) {
-                console.error('[HiddenToolResult] Failed to strip hidden tool results:', e);
-            }
-
-            // --- Context Sanitizer Integration ---
-            try {
-                if (settings.enableContextSanitizer === true) {
-                    const sanitizerDepth = settings.contextSanitizerDepth !== undefined ? settings.contextSanitizerDepth : 2;
-                    console.log(`[Context Sanitizer] Enabled with depth: ${sanitizerDepth}`);
-
-                    // 只处理非系统消息（排除 system role）
-                    const systemMessages = messages.filter(m => m.role === 'system');
-                    const nonSystemMessages = messages.filter(m => m.role !== 'system');
-
-                    // 对非系统消息应用净化
-                    const sanitizedNonSystemMessages = contextSanitizer.sanitizeMessages(
-                        nonSystemMessages,
-                        sanitizerDepth,
-                        settings.enableThoughtChainInjection === true
-                    );
-
-                    // 重新组合消息数组（保持系统消息在最前面）
-                    messages = [...systemMessages, ...sanitizedNonSystemMessages.map((message, index) => {
-                        const original = nonSystemMessages[index];
-                        if (original?.__vcpContextCheckpoint === true) {
-                            return original;
-                        }
-                        if (
-                            original?.__vcpchatTimestampMeta
-                            && message
-                            && typeof message === 'object'
-                            && !message.__vcpchatTimestampMeta
-                        ) {
-                            return { ...message, __vcpchatTimestampMeta: original.__vcpchatTimestampMeta };
-                        }
-                        return message;
-                    })];
-
-                    console.log(`[Context Sanitizer] Messages processed successfully`);
-                }
-            } catch (sanitizerError) {
-                console.error('[Context Sanitizer] Error during sanitization, proceeding with original messages:', sanitizerError);
-                // 出错时继续使用原始消息，不影响正常流程
-            }
-            // --- End of Context Sanitizer Integration ---
-
-            modelConfig = omitUnsetOptionalModelParams(modelConfig);
-
-            console.log(`发送到VCP服务器: ${finalVcpUrl} for messageId: ${messageId}`);
-            console.log('VCP API Key:', vcpApiKey ? '已设置' : '未设置');
-            console.log('模型配置:', modelConfig);
-            if (context) console.log('上下文:', context);
-
-            const vcpchatExtensions = buildVcpChatExtensionsFromMessages(messages, context, messageId, {
-                allowPluginIntent: !isGroupCall
-            });
-            messages = stripInternalMessageMetadata(messages);
-
-            // 🔧 在发送前验证请求体
-            const requestBody = {
-                messages: messages,
-                ...modelConfig,
-                stream: modelConfig.stream === true,
-                requestId: messageId
-            };
-            if (vcpchatExtensions) {
-                requestBody.vcpchatExtensions = vcpchatExtensions;
-            }
-            const projectHome = isGroupCall ? null : await readTopicProjectHome(context);
-            if (projectHome) {
-                requestBody.vcpchatExtensions = { schemaVersion: 1, ...requestBody.vcpchatExtensions, projectHome };
-            }
-            if (!isGroupCall && context?.agentId && (context.hostedNativeFc === true || typeof context.hostedNativeFc === 'string')) {
-                applyHostedNativeFc(requestBody, context.hostedNativeFc);
-            }
-            // 同一个句柄也喂给助手的长期心情（modules/agentMood.js）：用户这句话现在算，回复结束时再算一次
-            trajectoryCall = teeCall(beginTrajectoryCall({
-                sessionKey: sessionKeyFromContext(context),
-                requestId: messageId,
-                source: sourceFromContext(context),
-                model: modelConfig.model,
-                params: modelConfig,
-                messages
-            }), observeAgentMood({ context, messages, messageId }));
-
-            // 🔥 记录模型使用频率
-            try {
-                if (modelConfig && modelConfig.model) {
-                    const modelUsageTracker = require('../modelUsageTracker');
-                    await modelUsageTracker.recordModelUsage(modelConfig.model);
-                }
-            } catch (e) {
-                console.error('[ModelUsage] Failed to record model usage:', e);
-            }
-
-            // 验证JSON可序列化性
-            let serializedBody;
-            try {
-                serializedBody = JSON.stringify(requestBody);
-                // 调试：记录前100个字符
-                console.log('[Main - sendToVCP] Request body preview:', serializedBody.substring(0, 100) + '...');
-            } catch (serializeError) {
-                console.error('[Main - sendToVCP] Failed to serialize request body:', serializeError);
-                console.error('[Main - sendToVCP] Problematic request body:', requestBody);
-                trajectoryCall.finish({ error: serializeError });
-                return { error: `请求体序列化失败: ${serializeError.message}` };
-            }
-
-            if (modelConfig.stream === true && !isGroupCall && context?.admissionToken
-                && context.agentId && context.topicId
-                && !/^sidechat_[0-9]+_[0-9a-f]+$/.test(context.topicId)) {
-                handoff = handoffs.register({
-                    requestId: messageId,
-                    scope: { itemType: 'agent', itemId: context.agentId, topicId: context.topicId },
-                    transport: { url: finalVcpUrl, apiKey: vcpApiKey },
-                });
-                activeHandoffs.set(messageId, { handle: handoff, sender: event.sender, managed: !!managed });
-            }
-            if (modelConfig.stream === true && !isGroupCall) {
-                bodyIdle = createSleepStreamIdle();
-                observeSleep = await createSleepStreamRequests(bodyIdle);
-            }
-            if (managed) {
-                const [config, history] = await Promise.all([
-                    agentConfigManager.readAgentConfig(context.agentId),
-                    historyMutationQueue.readCached(streamTask.scope, { clone: false }),
-                ]);
-                streamTask.controller.signal.throwIfAborted();
-                lane = require('../services/chatStreamLane').createDataLane(streamTask, {
-                    config, history, context, handoff, admission: contextService, send: deliver,
-                    enabled: settings.enableContextCompaction === true,
-                    onDecision() {
-                        if (sentTerminal || !streamTask || streamTask.controller.signal.aborted) return;
-                        const task = streamTask;
-                        const settle = () => {
-                            if (sentTerminal || task !== streamTask || task.controller.signal.aborted) return;
-                            sendStreamPayload({ type: 'end', messageId, context });
-                            task.controller.abort('tool-return-relay');
-                        };
-                        relayTimer = setTimeout(settle, 3000);
-                        void Promise.resolve().then(() => {
-                            if (task !== streamTask || sentTerminal || task.controller.signal.aborted) return;
-                            return interruptVcpRequest(event, { messageId, streamOperationId }, true);
-                        })
-                            .then(result => { if (!result?.success) settle(); }, settle);
-                    },
-                });
-                streamTask.stopSnapshot = () => {
-                    clearTimeout(relayTimer);
-                    return lane.finish({ type: 'end', cancelled: true, messageId, context });
-                };
-            }
-            const userSignal = streamTask?.controller.signal ?? event.backgroundSignal;
-            const response = await fetch(finalVcpUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${vcpApiKey}`
-                },
-                body: serializedBody,
-                signal: bodyIdle && userSignal ? AbortSignal.any([userSignal, bodyIdle.signal]) : bodyIdle?.signal ?? userSignal,
-                ...(bodyIdle ? { dispatcher: getChatStreamDispatcher() } : {}),
-            });
-            bodyIdle?.touch();
-
-            if (!response.ok) {
-                const failure = await readChatHttpError(response);
-                console.error('[Main - sendToVCP]', failure.error);
-                trajectoryCall.finish({ error: { name: 'HTTPError', message: failure.error } });
-                if (modelConfig.stream === true) {
-                    sendStreamPayload({ type: 'error', ...failure, messageId, context });
-                    return { streamError: true, ...failure };
-                }
-                if (!isGroupCall) hostHooks.emit('chat:stream-payload', { type: 'error', ...failure, messageId, context });
-                return failure;
-            }
-
-            if (modelConfig.stream === true) {
-                handoff?.setSupported(response.headers?.get?.('x-vcp-tool-loop-handoff') === '1');
-                console.log(`VCP响应: 开始流式处理 for ${messageId} on channel ${streamChannel}`);
-                const reader = response.body.getReader();
-                const decoder = new TextDecoder();
-
-                async function processStream(reader, decoder) {
-                    let buffer = '';
-                    let bodyReachedEOF = false;
-                    // 上游在流里报告的用量（通常在该次调用的最后一个数据块）。服务端工具循环会把多次上游调用
-                    // 的用量都转发过来，只取第一次：它的输入正好是这条回复之前的上下文，后续调用的输入里
-                    // 已含本条回复的前半段和工具结果，再加上回复本身的估算会重复计数。
-                    let firstUsageState = { usage: null, sealed: false };
-                    let firstUsage = null;
-
-                    try {
-                        while (true) {
-                            const { done, value } = await reader.read();
-                            bodyReachedEOF = done;
-                            if (value) {
-                                bodyIdle?.touch();
-                                buffer += decoder.decode(value, { stream: true });
-                            }
-
-                            const lines = buffer.split('\n');
-
-                            // 如果流已结束，则处理所有行。否则，保留最后一行（可能不完整）。
-                            buffer = done ? '' : lines.pop();
-
-                            for (const line of lines) {
-                                if (line.trim() === '') continue;
-
-                                if (line.startsWith('data: ')) {
-                                    const jsonData = line.substring(5).trim();
-                                    if (jsonData === '[DONE]') {
-                                        console.log(`VCP流明确[DONE] for messageId: ${messageId}`);
-                                        trajectoryCall.finish();
-                                        const donePayload = { type: 'end', messageId: messageId, context, ...(firstUsage ? { usage: firstUsage } : {}) };
-                                        sendStreamPayload(donePayload);
-                                        return; // [DONE] 是明确的结束信号，退出函数
-                                    }
-                                    // 如果 jsonData 为空，则忽略该行，这可能是网络波动或心跳信号
-                                    if (jsonData === '') {
-                                        continue;
-                                    }
-                                    try {
-                                        const parsedChunk = JSON.parse(jsonData);
-                                        const responseError = chatResponseError(parsedChunk);
-                                        if (responseError) throw responseError;
-                                        const delta = parsedChunk.choices?.[0]?.delta;
-                                        const hasGen = Boolean(delta && (delta.content || delta.reasoning_content || delta.reasoning || (Array.isArray(delta.tool_calls) && delta.tool_calls.length)));
-                                        if (hasGen && firstUsageState.roundFinished && firstUsageState.usage) firstUsageState.sealed = true;
-                                        observeSleep?.(delta?.content);
-                                        trajectoryCall.chunk(parsedChunk);
-                                        firstUsageState = { ...firstUsageState, ...accumulateFirstRoundUsage(firstUsageState, parsedChunk?.usage) };
-                                        if (parsedChunk.choices?.[0]?.finish_reason) firstUsageState.roundFinished = true;
-                                        firstUsage = firstUsageState.usage;
-                                        const dataPayload = { type: 'data', chunk: parsedChunk, messageId: messageId, context };
-                                        sendStreamPayload(dataPayload, jsonData.length * 3);
-                                    } catch (e) {
-                                        if (e?.isChatResponseError) throw e;
-                                        console.error(`解析VCP流数据块JSON失败 for messageId: ${messageId}:`, e, '原始数据:', jsonData);
-                                        const errorChunkPayload = { type: 'data', chunk: { raw: jsonData, error: 'json_parse_error' }, messageId: messageId, context };
-                                        sendStreamPayload(errorChunkPayload, jsonData.length * 3);
-                                    }
-                                }
-                            }
-
-                            if (done) {
-                                // 流因连接关闭而结束，而不是[DONE]消息。
-                                // 缓冲区已被处理，现在发送最终的 'end' 信号。
-                                console.log(`VCP流结束 for messageId: ${messageId}`);
-                                trajectoryCall.finish();
-                                const endPayload = { type: 'end', messageId: messageId, context, ...(firstUsage ? { usage: firstUsage } : {}) };
-                                sendStreamPayload(endPayload);
-                                break; // 退出 while 循环
-                            }
-                        }
-                    } catch (readError) {
-                        const streamError = !userSignal?.aborted && bodyIdle?.signal.aborted ? bodyIdle.signal.reason : readError;
-                        console.error(`VCP流读取错误 for messageId: ${messageId}:`, streamError);
-                        trajectoryCall.finish({ error: streamError, aborted: streamError?.name === 'AbortError' || streamTask?.controller.signal.aborted === true });
-                        const failure = streamError?.isChatResponseError
-                            ? { error: streamError.message, status: streamError.status }
-                            : describeChatRequestError(streamError, undefined, 'VCP流读取错误');
-                        const streamErrPayload = { type: 'error', ...failure, messageId };
-                        if (context) streamErrPayload.context = context;
-                        sendStreamPayload(streamErrPayload);
-                    } finally {
-                        finishStreamTask();
-                        if (!bodyReachedEOF) {
-                            const reportCancelError = error => console.warn(
-                                `[Main - sendToVCP] Failed to cancel stream reader for ${messageId}:`, error?.message || String(error)
-                            );
-                            try {
-                                // Cancel closes the local body immediately. A pending
-                                // remote cleanup must not retain the reader or block
-                                // another task using this message ID.
-                                void Promise.resolve(reader.cancel()).catch(reportCancelError);
-                            } catch (cancelError) {
-                                reportCancelError(cancelError);
-                            }
-                        }
-                        try {
-                            reader.releaseLock();
-                            console.log(`ReadableStream's lock released for messageId: ${messageId}`);
-                        } catch (releaseError) {
-                            console.warn(`[Main - sendToVCP] Failed to release stream reader for ${messageId}:`, releaseError.message);
-                        }
-                    }
-                }
-
-                // IPC returns when streaming starts; the detached reader owns
-                // terminal delivery and response cleanup.
-                streamTaskDetached = true;
-                processStream(reader, decoder).then(() => {
-                    console.log(`[Main - sendToVCP] 流处理函数 processStream 已正常结束 for ${messageId}`);
-                }).catch(err => {
-                    console.error(`[Main - sendToVCP] processStream 内部抛出未捕获的错误 for ${messageId}:`, err);
-                });
-
-                return { streamingStarted: true };
-            } else { // Non-streaming
-                console.log('VCP响应: 非流式处理');
-                const vcpResponse = await response.json();
-                const responseError = chatResponseError(vcpResponse);
-                if (responseError) throw responseError;
-                trajectoryCall.finish({ response: vcpResponse });
-                if (!isGroupCall) hostHooks.emit('chat:full-response', messageId, context, vcpResponse);
-                // For non-streaming, wrap the response with the original context
-                // so the renderer knows where to save the history.
-                return { response: vcpResponse, context };
-            }
-
-        } catch (error) {
-            console.error('VCP请求错误 (catch block):', error);
-            const userAborted = streamTask?.controller.signal.aborted === true;
-            const aborted = error?.name === 'AbortError' || userAborted;
-            trajectoryCall?.finish({ error, aborted });
-            const failure = error?.isChatResponseError
-                ? { error: error.message, status: error.status }
-                : describeChatRequestError(error, undefined, 'VCP请求错误');
-            if (!isGroupCall && modelConfig.stream !== true) {
-                hostHooks.emit('chat:stream-payload', { type: aborted ? 'end' : 'error', ...failure, messageId, context, aborted });
-            }
-            if (modelConfig.stream === true) {
-                sendStreamPayload({ type: 'error', ...failure, messageId, context });
-                return { streamError: true, ...failure, aborted: userAborted };
-            }
-            return { ...failure, aborted: userAborted };
-        } finally {
-            if (!streamTaskDetached) finishStreamTask();
-        }
-    };
-    ipcMain.handle('send-to-vcp', sendToVCP);
-
-
-    ipcMain.handle('tool-loop:compression-ready', (event, messageId, needed) => {
-        const reservation = activeHandoffs.get(messageId);
-        if (!reservation || reservation.managed || reservation.sender !== event.sender) {
-            return { success: false, code: 'STALE_REQUEST' };
-        }
-        if (typeof needed !== 'boolean') return { success: false, code: 'INVALID_DEMAND' };
-        void reservation.handle.setCompression(needed);
-        return { success: true };
-    });
-
-    const interruptVcpRequest = async (event, { messageId, closeLocal = false, streamOperationId, stopSnapshot = false }, relay = false) => {
-        const task = requestLanes?.get(messageId);
-        if ((streamOperationId && task?.operationId !== streamOperationId)
-            || (task && (task.sender !== event.sender || task.controller.signal.aborted))
-            || (stopSnapshot && (!streamOperationId || !task?.stopSnapshot))) {
-            return { success: false, code: 'STALE_REQUEST' };
-        }
-        if (stopSnapshot) {
-            const snapshot = task.stopSnapshot();
-            void interruptVcpRequest(event, { messageId, streamOperationId, closeLocal: true });
-            return { success: true, snapshot };
-        }
-        const stopReader = reason => {
-            if (task) task.controller.abort(reason);
-            else if (!requestLanes?.get(messageId)) vcpStreamTasks.cancel(event.sender, messageId, reason);
-        };
-        const reservation = activeHandoffs.get(messageId);
-        if (reservation?.sender === event.sender) reservation.handle.seal();
-        // 主聊天按停止时界面已在本地收尾，这里先关掉本窗口的 HTTP 读取，再通知后台。
-        // 连接一断，后台按“客户端断开”同样中止模型（chatCompletionHandler 的 triggerClientDisconnectAbort），不用等这次通知。
-        if (closeLocal) stopReader('user-stop');
-        let upstreamAccepted = closeLocal;
-        try {
-            let settings = task?.transport;
-            if (!settings) {
-                const settingsPath = path.join(APP_DATA_ROOT_IN_PROJECT, 'settings.json');
-                if (!await fs.pathExists(settingsPath)) return { success: false, error: 'Settings file not found.' };
-                settings = await fs.readJson(settingsPath);
-            }
+            if (!await fs.pathExists(settingsPath)) return { success: false, error: 'Settings file not found.' };
+            const settings = await fs.readJson(settingsPath);
             const { vcpServerUrl: vcpUrl, vcpApiKey } = settings;
 
             if (!vcpUrl) {
                 return { success: false, error: 'VCP Server URL is not configured.' };
             }
 
-            if (requestLanes?.get(messageId) !== task) return { success: false, code: 'STALE_REQUEST' };
             const interruptUrl = vcpServerEndpoint(vcpUrl, 'interrupt');
 
             console.log(`[Main - interrupt] Sending interrupt for messageId: ${messageId} to ${interruptUrl}`);
@@ -2187,7 +1121,7 @@ function initialize(mainWindow, context) {
                 body: JSON.stringify({
                     requestId: messageId // Corrected to requestId to match user's edit
                 }),
-                // 服务卡住时中止请求本身也会挂住，停止按钮跟着卡几分钟；超时就走下面的本地收尾
+                // 服务卡住时中止请求本身也会挂住；超时就由调用方自己本地收尾
                 signal: AbortSignal.timeout(INTERRUPT_TIMEOUT_MS)
             });
 
@@ -2201,31 +1135,13 @@ function initialize(mainWindow, context) {
             const responseError = chatResponseError(result);
             if (responseError) return { success: false, error: responseError.message, status: responseError.status };
             console.log(`[Main - interrupt] Interrupt signal sent successfully for ${messageId}. Response:`, result.message);
-            upstreamAccepted = true;
             return { success: true, message: result.message };
 
         } catch (error) {
             console.error(`[Main - interrupt] Error sending interrupt request for messageId ${messageId}:`, error);
             return { success: false, ...describeChatRequestError(error, undefined, '中止请求失败') };
-        } finally {
-            // 上游拒绝中止时，侧栏走本地流收尾；同时关闭本 IPC 调用者自己的
-            // HTTP 读取。成功中止仍由上游发送终态，保留已接收内容的正常收尾路径。
-            if (!upstreamAccepted && !relay) stopReader('interrupt-local-fallback');
         }
-    };
-    ipcMain.handle('interrupt-vcp-request', (event, data) => {
-        if (!requestLanes?.get(data?.messageId)) contextService?.stopLaunch?.(data?.messageId); // 还没发出就停止
-        return interruptVcpRequest(event, data);
     });
-    backgroundTransport = {
-        send(signal, url, key, messages, config, id, group, context) {
-            if (config.stream !== false || group) throw new Error('后台任务仅支持非流式单聊');
-            signal.throwIfAborted();
-            return sendToVCP({ sender: mainWindow.webContents, backgroundSignal: signal }, url, key, messages, config, id, false, context);
-        },
-        interrupt: id => interruptVcpRequest({sender: mainWindow.webContents}, {messageId: id}),
-    };
-
     ipcMain.handle('get-unread-topic-counts', async () => {
         const counts = {};
         try {
@@ -2455,6 +1371,4 @@ function initialize(mainWindow, context) {
 
 module.exports = {
     initialize,
-    getVcpStreamTaskSnapshot,
-    getBackgroundChatTransport,
 };

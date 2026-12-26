@@ -3,184 +3,98 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 
-test('queue view scopes messages and withdraws by exact scope/id without HTML execution', async t => {
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const row = (entryId, scope, more = {}) => ({
+    entryId, core: true, scope, state: 'queued', committed: false, deferred: true,
+    topic: { ownerType: scope.itemType, ownerId: scope.itemId, topicId: scope.topicId },
+    message: { name: '用户', content: entryId }, ...more,
+});
+
+test('排队行只来自聊天核心：按话题显示，正文不当作 HTML，撤回发给核心', async t => {
     const { createTopicAdmissionQueueView } = await import('../modules/renderer/topicAdmissionQueueView.js');
     const dom = new JSDOM('<main><textarea></textarea></main>');
     t.after(() => dom.window.close());
     const doc = dom.window.document;
-    const a = { itemType: 'agent', itemId: 'a', topicId: 'topic_a' };
-    const b = { itemType: 'group', itemId: 'b', topicId: 'topic_b' };
+    const a = { itemType: 'agent', itemId: 'x', topicId: 'topic_1' };
+    const g = { itemType: 'group', itemId: 'x', topicId: 'topic_1' };
     let scope = a;
-    let listener;
-    let unsubscribed = false;
     const calls = [];
-    const entries = [
-        { entryId: 'one', scope: a, state: 'queued', message: { name: 'Kerr', content: '<script>bad()</script>' } },
-        { entryId: 'two', scope: b, state: 'queued', message: { name: 'Nova', content: 'group' } },
-        { entryId: 'three', scope: a, state: 'advancing', committed: true, message: { name: '用户', content: 'committed' } },
-    ];
     const view = createTopicAdmissionQueueView({
-        parent: doc.querySelector('main'),
-        before: doc.querySelector('textarea'),
-        getScope: () => scope,
-        api: {
-            topicAdmissionList: async () => ({ success: true, entries }),
-            topicAdmissionWithdraw: async (...args) => { calls.push(args); return { success: true }; },
-            onTopicAdmissionChanged: callback => {
-                listener = callback;
-                return () => { unsubscribed = true; };
-            },
-        },
+        parent: doc.querySelector('main'), before: doc.querySelector('textarea'), getScope: () => scope,
+        api: { chatCoreCommand: async (...args) => { calls.push(args); return { success: true }; } },
     });
-    await view.refresh();
     const root = doc.querySelector('.topic-admission-queue');
-    assert.equal(root.previousSibling, null);
+    assert.equal(root.hidden, true);
+    view.setCore(a, [row('one', a, { message: { name: 'Kerr', content: '<script>bad()</script>' } })]);
+    // 同名的单聊与群聊话题各有各的排队
+    view.setCore(g, [row('two', g, { message: { name: 'Nova', content: 'group' } })]);
     assert.equal(root.querySelectorAll('.topic-admission-row').length, 1);
-    assert.equal(root.textContent.includes('committed'), false);
     assert.equal(root.querySelector('script'), null);
     assert.ok(root.textContent.includes('<script>bad()</script>'));
-    assert.equal(root.querySelectorAll('button').length, 1);
-    root.querySelector('button').click();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(calls, [[a, 'one']]);
-    scope = b;
+    root.querySelector('[aria-label="撤回暂挂消息"]').click();
+    await tick();
+    assert.deepEqual(calls, [['withdraw', { topic: { ownerType: 'agent', ownerId: 'x', topicId: 'topic_1' }, id: 'one' }]]);
+    scope = g;
     view.selectionChanged();
     assert.equal(root.querySelectorAll('.topic-admission-row').length, 1);
     assert.ok(root.textContent.includes('Nova'));
-    listener([]);
+    root.querySelector('[aria-label="撤回暂挂消息"]').click();
+    await tick();
+    assert.deepEqual(calls[1], ['withdraw', { topic: { ownerType: 'group', ownerId: 'x', topicId: 'topic_1' }, id: 'two' }]);
+    view.setCore(g, []);
     assert.equal(root.hidden, true);
     view.dispose();
-    assert.equal(unsubscribed, true);
     assert.equal(doc.querySelector('.topic-admission-queue'), null);
 });
-test('withdraw race reports host rejection and does not hide the queued message', async t => {
+
+test('核心拒绝撤回时提示原因，排队行留着', async t => {
     const { createTopicAdmissionQueueView } = await import('../modules/renderer/topicAdmissionQueueView.js');
     const dom = new JSDOM('<main></main>');
     t.after(() => dom.window.close());
     const scope = { itemType: 'group', itemId: 'g', topicId: 't' };
-    const entries = [
-        { entryId: 'pending', scope, state: 'queued', message: { content: 'pending' } },
-        { entryId: 'uncertain', scope, state: 'failed', commitStarted: true, message: { content: 'uncertain' } },
-        { entryId: 'unsent', scope, state: 'failed', commitStarted: true, committed: true, message: { content: 'unsent' } },
-    ];
     const warnings = [];
     let finish;
     const view = createTopicAdmissionQueueView({
-        parent: dom.window.document.querySelector('main'),
-        getScope: () => scope,
+        parent: dom.window.document.querySelector('main'), getScope: () => scope,
         notify: (...args) => warnings.push(args),
-        api: {
-            topicAdmissionList: async () => ({ success: true, entries }),
-            onTopicAdmissionChanged: () => () => {},
-            topicAdmissionWithdraw: () => new Promise(resolve => { finish = resolve; }),
-        },
+        api: { chatCoreCommand: () => new Promise(resolve => { finish = resolve; }) },
     });
     t.after(() => view.dispose());
-    await view.refresh();
+    view.setCore(scope, [row('pending', scope)]);
     const root = dom.window.document.querySelector('.topic-admission-queue');
-    assert.equal(root.querySelectorAll('[aria-label="撤回暂挂消息"]').length, 1);
     root.querySelector('[aria-label="撤回暂挂消息"]').click();
-    assert.equal(root.querySelector('[aria-label="撤回暂挂消息"]').disabled, true);
-    finish({ success: false, code: 'ALREADY_COMMITTED' });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(root.querySelectorAll('.topic-admission-row').length, 3);
-    assert.equal(root.querySelectorAll('[aria-label^="不再推进"]').length, 1, '没发出去的一轮可以放弃');
-    assert.deepEqual(warnings, [['ALREADY_COMMITTED', 'warning']]);
+    assert.equal(root.hidden, true, '同一次点击内先撤掉这一行');
+    finish({ success: false, code: 'CONFLICT', error: '这条消息已经入场' });
+    await tick();
+    assert.equal(root.querySelectorAll('.topic-admission-row').length, 1);
+    assert.deepEqual(warnings, [['这条消息已经入场', 'warning']]);
     assert.equal(root.querySelector('[aria-label="撤回暂挂消息"]').disabled, false);
 });
-test('uncertain saved state exposes diagnostics without offering resume or withdrawal', async t => {
+
+test('停着的排队有“继续”；停着的一轮群聊可以继续，也可以结束这一轮', async t => {
     const { createTopicAdmissionQueueView } = await import('../modules/renderer/topicAdmissionQueueView.js');
     const dom = new JSDOM('<main></main>');
     t.after(() => dom.window.close());
     const scope = { itemType: 'group', itemId: 'g', topicId: 't' };
-    const view = createTopicAdmissionQueueView({
-        parent: dom.window.document.querySelector('main'),
-        getScope: () => scope,
-        api: {
-            topicAdmissionList: async () => ({ success: true, entries: [{
-                entryId: 'uncertain', scope, state: 'uncertain', committed: true,
-                error: 'save unknown', message: { content: 'hello' },
-            }] }),
-            onTopicAdmissionChanged: () => () => {},
-        },
-    });
-    t.after(() => view.dispose());
-    await view.refresh();
-    const root = dom.window.document.querySelector('.topic-admission-queue');
-    assert.match(root.textContent, /保存待核实 · 保留占用/);
-    assert.equal(root.querySelector('.topic-admission-status').title, 'save unknown');
-    assert.equal(root.querySelectorAll('button').length, 0);
-});
-
-for (const accepted of [false, true]) {
-    test(`terminal verification UI uses exact batch without generation or optimistic removal: ${accepted}`, async t => {
-        const { createTopicAdmissionQueueView } = await import('../modules/renderer/topicAdmissionQueueView.js');
-        const dom = new JSDOM('<main></main>');
-        t.after(() => dom.window.close());
-        const scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
-        let entries = [{
-            entryId: 'batch', scope, state: 'uncertain', committed: true,
-            message: { content: 'pending verification' },
-        }];
-        const calls = [];
-        const warnings = [];
-        let finish;
-        const view = createTopicAdmissionQueueView({
-            parent: dom.window.document.querySelector('main'),
-            getScope: () => scope,
-            notify: (...args) => warnings.push(args),
-            api: {
-                topicAdmissionList: async () => ({ success: true, entries }),
-                onTopicAdmissionChanged: () => () => {},
-                topicAdmissionResume: async () => assert.fail('verification must not generate'),
-                topicAdmissionWithdraw: async () => assert.fail('verification must not withdraw'),
-                topicAdmissionReconcile: (...args) => {
-                    calls.push(args);
-                    return new Promise(resolve => { finish = resolve; });
-                },
-            },
-        });
-        t.after(() => view.dispose());
-        await view.refresh();
-        const root = dom.window.document.querySelector('.topic-admission-queue');
-        const button = root.querySelector('button');
-        assert.equal(button.textContent, '核对终稿');
-        button.click();
-        assert.equal(root.querySelector('button').disabled, true);
-        assert.equal(root.querySelectorAll('.topic-admission-row').length, 1);
-        assert.deepEqual(calls, [[scope, 'batch']]);
-        if (accepted) entries = [];
-        finish(accepted ? { success: true } : { success: false, code: 'TERMINAL_UNCONFIRMED' });
-        await new Promise(resolve => setImmediate(resolve));
-        assert.equal(root.querySelectorAll('.topic-admission-row').length, accepted ? 0 : 1);
-        assert.equal(warnings.length, accepted ? 0 : 1);
-        if (!accepted) assert.equal(root.querySelector('button').disabled, false);
-    });
-}
-test('idle admission stays hidden, real deferral shows only until committed, diagnostics remain visible', async t => {
-    const { createTopicAdmissionQueueView } = await import('../modules/renderer/topicAdmissionQueueView.js');
-    const dom = new JSDOM('<main></main>');
-    t.after(() => dom.window.close());
-    const scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
-    let listener;
-    const entry = { entryId: 'message', scope, state: 'queued', deferred: false, message: { content: 'hello' } };
+    const topic = { ownerType: 'group', ownerId: 'g', topicId: 't' };
+    const calls = [];
     const view = createTopicAdmissionQueueView({
         parent: dom.window.document.querySelector('main'), getScope: () => scope,
-        api: {
-            topicAdmissionList: async () => ({ success: true, entries: [entry] }),
-            onTopicAdmissionChanged: callback => { listener = callback; return () => {}; },
-        },
+        api: { chatCoreCommand: async (...args) => { calls.push(args); return { success: true }; } },
     });
     t.after(() => view.dispose());
-    await view.refresh();
     const root = dom.window.document.querySelector('.topic-admission-queue');
-    assert.equal(root.hidden, true);
-    listener([{ ...entry, deferred: true }]);
-    assert.equal(root.hidden, false);
-    listener([{ ...entry, deferred: true, committed: true }]);
-    assert.equal(root.hidden, true);
-    listener([{ ...entry, state: 'advancing', committed: true }]);
-    assert.equal(root.hidden, true);
-    listener([{ ...entry, state: 'failed', error: 'disk full' }]);
-    assert.equal(root.hidden, false);
+    view.setCore(scope, [row('q1', scope, { state: 'failed', error: '请求失败' })]);
+    assert.match(root.textContent, /已暂停/);
+    const buttons = () => [...root.querySelectorAll('button')];
+    assert.deepEqual(buttons().map(button => button.textContent), ['继续', '×']);
+    buttons()[0].click();
+    await tick();
+    view.setCore(scope, [row('paused:r1', scope, { round: true, roundId: 'r1', state: 'failed', error: '成员的请求没有组装成' })]);
+    buttons()[0].click();
+    await tick();
+    root.querySelector('[aria-label="结束这一轮发言"]').click();
+    await tick();
+    // 结束的是这一行说的那一轮
+    assert.deepEqual(calls, [['resume', { topic }], ['resume', { topic }], ['stop', { topic, round: 'r1' }]]);
 });

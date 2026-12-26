@@ -5,7 +5,7 @@ import { createSidePaneController } from '../modules/ui-system/side-pane/side-pa
 import { defineChatTabType } from '../modules/ui-system/side-pane/tab-types/chat.js';
 import { createSideChatSurfaceOwner } from '../modules/renderer/sideChatSurfaceOwner.js';
 import { createSideChatDescriptor, createChildTopicForAgent } from '../modules/chat/sideChatSessionService.js';
-import { fixture } from './helpers/side-chat-surface-fixture.mjs';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 import { waitFor } from './helpers/wait-for.mjs';
 
 test('Full Side Chat lifecycle integration: open, refer, send, and close', async () => {
@@ -23,8 +23,7 @@ test('Full Side Chat lifecycle integration: open, refer, send, and close', async
     const dom = new JSDOM(markup);
     const doc = dom.window.document;
 
-    let sentRequest = null;
-    let cancelCalled = false;
+    const core = coreStub();
     let currentHistory = [];
 
     const mockCapabilities = {
@@ -48,15 +47,7 @@ test('Full Side Chat lifecycle integration: open, refer, send, and close', async
                 dispose: async () => {}
             };
         },
-        manager: {
-            async sendMessage(req) {
-                sentRequest = req;
-                req.onOperation?.({
-                    cancel: async () => { cancelCalled = true; return true; }
-                });
-                return { terminal: { event: { type: 'completed' } } };
-            }
-        }
+        ...core.capabilities,
     };
 
     const mockElectronAPI = {
@@ -145,8 +136,8 @@ test('Full Side Chat lifecycle integration: open, refer, send, and close', async
     form.requestSubmit();
 
     // 引用和问题的拼装见 side-chat-surface-owner.test.mjs；这里只看请求落在新建的子话题上
-    await waitFor(() => sentRequest && !form.hasAttribute('aria-busy'));
-    assert.equal(sentRequest.conversation.topicIdRef.get(), 'topic-child-999');
+    await waitFor(() => core.submitted().length === 1 && !form.hasAttribute('aria-busy'));
+    assert.deepEqual(core.submitted()[0].topic, { ownerType: 'agent', ownerId: 'agent-alice', topicId: 'topic-child-999' });
 
     // 5. Close chat tab
     await controller.closeTab(activeTab.id);
@@ -158,31 +149,4 @@ test('Full Side Chat lifecycle integration: open, refer, send, and close', async
     // Cleanup
     controller.dispose();
     dom.window.close();
-});
-
-// 停止辅助对话只取消它自己的流：同一个 chatManager / 流桥上的主聊天流照常接收
-test('Dual stream concurrency: cancelling side chat does not abort main chat stream', async t => {
-    const f = await fixture(t, { stream: true });
-    const main = { chunks: [], settled: null };
-    f.streamRoutes.register('main-stream', { kind: 'main-chat', start() {},
-        append(_id, chunk) { main.chunks.push(chunk); }, settle(result) { main.settled = result; }, release() {} });
-    f.bridge.accept({ type: 'data', messageId: 'main-stream', context: {}, chunk: 'main-1' });
-
-    f.submit('Side chat question');
-    await waitFor(() => f.requests.length === 1 && f.handle.isBusy());
-    await waitFor(() => main.chunks.length === 1);
-    const stopBtn = f.doc.querySelector('.side-chat-stop-btn');
-    assert.equal(stopBtn.hidden, false);
-
-    f.stop();
-    await f.untilIdle();
-    assert.equal(f.statuses.at(-1)?.code, 'cancelled');
-    assert.equal(stopBtn.hidden, true);
-
-    // 主聊天的流还登记着、还在收数据，也没有被结算
-    assert.ok(f.streamRoutes.claim('main-stream'));
-    f.bridge.accept({ type: 'data', messageId: 'main-stream', context: {}, chunk: 'main-2' });
-    await waitFor(() => main.chunks.length === 2);
-    assert.deepEqual(main.chunks, ['main-1', 'main-2']);
-    assert.equal(main.settled, null);
 });

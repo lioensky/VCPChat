@@ -1,0 +1,7 @@
+{
+  "userName": "阿澈",
+  "vcpServerUrl": "http://127.0.0.1:6005",
+  "vcpApiKey": "fixture-key",
+  "enableContextSanitizer": true,
+  "contextSanitizerDepth": 0
+}

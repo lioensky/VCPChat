@@ -558,12 +558,12 @@ FlowlockSession    -> 已生效的前端自主循环状态
 
 ### 10.6 原子认领
 
-主进程通过 IPC 提供以下接口：
+会话、心跳定时与认领都在主进程（`modules/services/flowlockService.js`），窗口只显示状态、发启停（`flowlock:state`、`flowlock:control`、`flowlock:event`），所以窗口刷新或关掉不影响进行中的心流。认领由主进程的 `modules/services/flowlockClaims.js` 提供，不再经 IPC：
 
 ```text
-claimPendingFlowlockTopic(agentId, constraints)
-restoreFlowlockClaim(agentId, requestId, reason)
-listPendingFlowlockTopics()
+claim(agentId, constraints)
+restore(agentId, requestId, reason)
+listPending()
 ```
 
 接口负责：
@@ -576,7 +576,7 @@ listPendingFlowlockTopics()
 6. 原子地将请求改为 consumed。
 7. 返回可信的 Topic ID、心跳和提示词。
 
-前端不直接扫描文件后自行选择“最新 Topic”。认领按 Agent 串行化；多个候选会返回冲突，目标历史文件不存在时请求会被标记为 `rejected`。如果认领后 Session 建立失败，前端调用补偿接口将该请求恢复为 `pending`。
+窗口不扫描文件，也不自行选择“最新 Topic”。认领按 Agent 串行化；多个候选会返回冲突，目标历史文件不存在时请求会被标记为 `rejected`。如果认领后 Session 建立失败，心流锁服务调用 `restore` 将该请求恢复为 `pending`。上次运行留下的请求在程序启动时恢复一次，不随窗口载入重复。
 
 ### 10.7 一个 Agent 一个 Topic Session
 

@@ -113,10 +113,13 @@ for (const itemType of ['agent', 'group']) {
         });
         // 模拟独立生命周期创建操作已经建好正式空历史。
         await queue.replace(scope, []);
-        await authority.replace({ ...scope, category: 'assistant-session-close' }, [{ id: 'session' }]);
+        // 单聊与群聊话题的整份写入都必须带读到的基线；不带的在入口就被拒绝，文件不动。
+        await assert.rejects(authority.replace(scope, [{ id: 'blind' }]), { code: 'HISTORY_BASELINE_REQUIRED' });
+        assert.deepEqual(await queue.read(scope), []);
+        await authority.replace({ ...scope, category: 'assistant-session-close' }, [{ id: 'session' }], { expectedHistory: [] });
         assert.deepEqual(await queue.read(scope), [{ id: 'session' }]);
         await queue.run(scope, () => rm(path.dirname(queue.getHistoryPath(scope.itemId, scope.topicId)), { recursive: true }));
-        await assert.rejects(authority.replace(scope, [{ id: 'late' }]), /HISTORY_DELETED/);
+        await assert.rejects(authority.replace(scope, [{ id: 'late' }], { expectedHistory: [{ id: 'session' }] }), /HISTORY_DELETED/);
         assert.equal(authority.getLocalCommitVersion(), 1);
         assert.deepEqual(await queue.read(scope), []);
     });

@@ -32,22 +32,15 @@ test('除本地 API 外，每个条目都声明了 IPC 通道', () => {
     }
 });
 
-test('群聊队列中断与 JEV 群聊 API 对 chat 角色可见，且主进程已注册', () => {
-    const handlers = fs.readFileSync(path.join(root, 'modules/ipc/groupChatHandlers.js'), 'utf8');
+test('群聊的发言、邀请、重做、停止与 JEV 不再有各自的通道，一律走聊天核心命令', () => {
     const chat = visibleTo('chat');
-    const contracts = [
-        ['interrupt-group-chat-queue', 'interruptGroupChatQueue'],
-        ['start-jev-group-chat', 'startJevGroupChat'],
-        ['continue-jev-group-chat', 'continueJevGroupChat'],
-        ['enqueue-jev-group-agent', 'enqueueJevGroupAgent'],
-        ['get-jev-group-chat-state', 'getJevGroupChatState'],
-    ];
-    for (const [channel, name] of contracts) {
-        assert.ok(chat.has(name), `chat 角色缺少 ${name}`);
-        assert.equal(byName.get(name).channel, channel);
-        assert.equal(byName.get(name).domain, 'groupChat');
-        assert.ok(handlers.includes(`ipcMain.handle('${channel}'`), `主进程缺少 ${channel}`);
+    for (const name of ['sendGroupChatMessage', 'inviteAgentToSpeak', 'redoGroupChatMessage', 'interruptGroupRequest',
+        'interruptGroupChatQueue', 'startJevGroupChat', 'continueJevGroupChat', 'enqueueJevGroupAgent', 'getJevGroupChatState',
+        'topicAdmissionSubmit', 'topicAdmissionWithdraw', 'topicAdmissionResume', 'onTopicAdmissionChanged']) {
+        assert.ok(!byName.has(name), `${name} 应已撤掉`);
     }
+    assert.ok(chat.has('chatCoreCommand'));
+    assert.equal(byName.get('chatCoreCommand').channel, 'chat-core:command');
 });
 
 test('主聊天语音 API 对 chat 可见，且不存在私自存盘的录音通道', () => {
@@ -96,22 +89,22 @@ test('使用角色 preload 的窗口都显式设置了 sandbox: false', () => {
     assert.equal(checked, 22, '角色 preload 窗口数量变化，请同步更新本测试的文件清单');
 });
 
-test('real stream subscription cleanup releases only its own callback registration', () => {
+test('real subscription cleanup releases only its own callback registration', () => {
     const { EventEmitter } = require('node:events');
     const { loadRegistry } = require('../preloads/core/registry');
-    const definition = [...loadRegistry().values()].find(value => value.entry.kind === 'subscription' && value.entry.channel === 'vcp-stream-event');
+    const definition = [...loadRegistry().values()].find(value => value.entry.kind === 'subscription' && value.entry.channel === 'chat-core:finished');
     assert.ok(definition);
     const ipcRenderer = new EventEmitter();
     const subscribe = definition.entry.build({ ipcRenderer });
     const seen = []; const callback = payload => seen.push(payload);
     const closeOld = subscribe(callback), closeNew = subscribe(callback);
-    ipcRenderer.emit('vcp-stream-event', {}, 'first');
+    ipcRenderer.emit('chat-core:finished', {}, 'first');
     assert.deepEqual(seen, ['first', 'first']);
     closeOld(); closeOld();
-    ipcRenderer.emit('vcp-stream-event', {}, 'second');
+    ipcRenderer.emit('chat-core:finished', {}, 'second');
     assert.deepEqual(seen, ['first', 'first', 'second']);
     closeNew();
-    assert.equal(ipcRenderer.listenerCount('vcp-stream-event'), 0);
+    assert.equal(ipcRenderer.listenerCount('chat-core:finished'), 0);
 });
 
 test('real multi-argument and signal subscriptions preserve their declared payload shapes', () => {

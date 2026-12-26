@@ -1,0 +1,24 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "u_sys",
+      "name": "系统后缀",
+      "type": "system_suffix",
+      "content": "回答里不要出现书号。",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": false
+    },
+    {
+      "id": "u_user",
+      "name": "用户后缀",
+      "type": "user_suffix",
+      "content": "请用一句话回答。",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": false
+    }
+  ],
+  "officialOverrides": {}
+}

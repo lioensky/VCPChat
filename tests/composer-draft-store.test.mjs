@@ -13,7 +13,7 @@ function makeTempDir() {
     return fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-composer-drafts-'));
 }
 
-test('composerDraftStore keeps runtime in memory, writes once on exit, and deletes file after takePersisted', () => {
+test('composerDraftStore writes on exit and keeps the file after takePersisted (a kill after startup must not lose drafts)', () => {
     const dir = makeTempDir();
     try {
         const attachmentFile = path.join(dir, 'sample.png');
@@ -57,11 +57,11 @@ test('composerDraftStore keeps runtime in memory, writes once on exit, and delet
         assert.equal(exitWrite.count, 1);
         assert.equal(fs.existsSync(store.filePath), true);
 
-        // Fresh store takes persisted drafts, drops missing attachments, and immediately deletes the file.
+        // Fresh store takes persisted drafts and drops missing attachments; the file stays until the drafts change.
         const nextStore = createComposerDraftStore({ appDataRoot: dir });
         const taken = nextStore.takePersisted();
         assert.equal(taken.success, true);
-        assert.equal(fs.existsSync(store.filePath), false, 'takePersisted must delete file immediately');
+        assert.equal(fs.existsSync(store.filePath), true, 'takePersisted must keep the file');
         assert.equal(taken.drafts['agent:nova:topic_1'].text, 'Topic 1 draft');
         assert.equal(taken.drafts['agent:nova:topic_1'].attachments.length, 1);
         assert.equal(taken.drafts['agent:nova:topic_1'].attachments[0].originalName, 'sample.png');
@@ -107,7 +107,7 @@ test('composerDraftStore does not clobber unread persisted drafts if process exi
 
         const taken = store.takePersisted();
         assert.equal(taken.drafts['agent:nova:topic_1'].text, 'Unread draft');
-        assert.equal(fs.existsSync(store.filePath), false);
+        assert.equal(fs.existsSync(store.filePath), true);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -139,6 +139,61 @@ test('composerDraftStore preserves in-memory drafts across renderer reload when 
         assert.equal(reloaded.drafts['agent:nova:topic_reload'].text, 'Reload survives');
         assert.equal(reloaded.drafts['agent:nova:topic_reload'].attachments[0].isLiveReference, true);
         assert.equal(fs.existsSync(store.filePath), false);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+const readDrafts = filePath => JSON.parse(fs.readFileSync(filePath, 'utf8')).drafts;
+
+test('save 等草稿写到磁盘才完成：此后程序被强行结束（不走退出流程），新进程仍取得回这份草稿', async () => {
+    const dir = makeTempDir();
+    try {
+        const store = createComposerDraftStore({ appDataRoot: dir });
+        store.takePersisted();
+        const result = await store.save({ 'agent:nova:topic_1': { text: '被退回的提问', attachments: [] } });
+        assert.deepEqual(result, { success: true });
+        assert.equal(readDrafts(store.filePath)['agent:nova:topic_1'].text, '被退回的提问');
+
+        // 没有调用 persistOnExitSync：等同被强行结束
+        const next = createComposerDraftStore({ appDataRoot: dir });
+        assert.equal(next.takePersisted().drafts['agent:nova:topic_1'].text, '被退回的提问');
+        // 取走之后再被强行结束一次，仍在
+        const third = createComposerDraftStore({ appDataRoot: dir });
+        assert.equal(third.takePersisted().drafts['agent:nova:topic_1'].text, '被退回的提问');
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('平时的改动随后也落盘：发出去的草稿不会在强行结束后重新冒出来；写不成时 save 拒绝', async () => {
+    const dir = makeTempDir();
+    try {
+        const store = createComposerDraftStore({ appDataRoot: dir, persistDebounceMs: 5 });
+        store.takePersisted();
+        await store.save({ 'agent:nova:topic_1': { text: '草稿', attachments: [] } });
+        store.applyPatch({ 'agent:nova:topic_1': null }); // 发送后清空
+        store.applyPatch({ 'agent:nova:topic_2': { text: '另一条', attachments: [] } });
+        await new Promise(resolve => setTimeout(resolve, 40));
+        await store.flush();
+        assert.deepEqual(Object.keys(readDrafts(store.filePath)), ['agent:nova:topic_2']);
+
+        store.applyPatch({ 'agent:nova:topic_2': null });
+        await store.flush();
+        assert.equal(fs.existsSync(store.filePath), false, '没有草稿时不留文件');
+
+        // 窗口刷新时内存里的比文件新：不再读文件
+        store.applyPatch({ 'agent:nova:topic_3': { text: '刚写的', attachments: [] } });
+        assert.equal(store.takePersisted().drafts['agent:nova:topic_3'].text, '刚写的');
+
+        // 退出流程被取消（确认框里选了不退出）之后，落盘照常进行
+        store.persistOnExitSync();
+        await store.save({ 'agent:nova:topic_4': { text: '退出取消之后', attachments: [] } });
+        assert.equal(readDrafts(store.filePath)['agent:nova:topic_4'].text, '退出取消之后');
+
+        const blocked = createComposerDraftStore({ appDataRoot: path.join(dir, 'file-not-dir') });
+        fs.writeFileSync(path.join(dir, 'file-not-dir'), 'x');
+        await assert.rejects(blocked.save({ 'agent:nova:topic_1': { text: '写不进去', attachments: [] } }));
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

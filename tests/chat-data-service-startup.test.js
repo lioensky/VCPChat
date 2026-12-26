@@ -41,6 +41,7 @@ function fixture(options = {}) {
                         healthCalls++;
                         return options.health?.();
                     }
+                    async chat() { return { ok: true, waiting: [] }; }
                 }
             };
             return require(name);
@@ -59,10 +60,12 @@ function fixture(options = {}) {
     const progress = stage => send({ type: 'startup_progress', protocolVersion: 3, stage });
     const ready = fields => send({
         type: 'ready', protocolVersion: 3, schemaVersion: 3,
-        port: 12345, authToken: 'test-only', instanceId: 'fixture', ...fields
+        port: 12345, authToken: 'test-only', viewToken: 'view-only', instanceId: 'fixture',
+        capabilities: require('../modules/services/chatDataService/lifecycle').REQUIRED_CAPABILITIES, ...fields
     });
     async function cleanup() {
-        lifecycle.enabled = false;
+        lifecycle.stopping = true;
+        lifecycle.stopped = true;
         clearTimeout(lifecycle.stabilityTimer);
         clearTimeout(lifecycle.restartTimer);
         if (!child.killed) {
@@ -105,7 +108,7 @@ test('recovery may exceed ordinary startup deadline without becoming ready early
     assert.ok(await pending);
 });
 
-test('repeated progress does not renew recovery budget; timeout opens circuit', async t => {
+test('repeated progress does not renew recovery budget; timeout blocks until retry', async t => {
     const f = fixture({ recoveryTimeoutMs: 70 });
     t.after(() => f.cleanup());
     const pending = f.lifecycle.start();
@@ -118,7 +121,8 @@ test('repeated progress does not renew recovery budget; timeout opens circuit', 
         await rejected;
         await delay(5);
         assert.equal(f.child.killed, true);
-        assert.equal(f.lifecycle.circuitOpen, true);
+        assert.equal(f.lifecycle.blocked, 'RECOVERY_TIMEOUT');
+        assert.equal(f.lifecycle.state.status, 'blocked');
         assert.equal(f.lifecycle.restartTimer, null);
         assert.equal(f.lifecycle.restartAttempts, 0);
     } finally {
@@ -133,7 +137,7 @@ test('legacy silent startup retains ordinary timeout and retry semantics', async
         error.code === 'STARTUP_TIMEOUT' && error.retryable === true
     );
     await delay(5);
-    assert.equal(f.lifecycle.circuitOpen, false);
+    assert.equal(f.lifecycle.blocked, null);
     assert.notEqual(f.lifecycle.restartTimer, null);
 });
 
@@ -182,7 +186,7 @@ test('stop during pending health cannot publish ready', async t => {
     f.ready();
     // Model the stop path while shutdown is awaiting child exit.
     f.lifecycle.stopping = true;
-    f.lifecycle.enabled = false;
+    f.lifecycle.stopped = true;
     f.child.kill();
     await rejected;
     completeHealth();

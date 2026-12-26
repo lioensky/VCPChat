@@ -179,15 +179,12 @@ test('assistant catalog preserves per-item speaking indicators across concurrent
     stream('start', 'background', 'op-bg', other);
     for (let i = 0; i < 4096; i++) stream('data', 'long', 'op-long');
     assert.equal(agentItem.dataset.activeStreamCount, '2');
-    window.itemListManager.stopStreamActivity('long', 'nova', 'topic-b');
+    stream('end', 'long', 'op-long');
     stream('data', 'long', 'op-long');
     assert.equal(agentItem.dataset.activeStreamCount, '1');
     stream('end', 'background', 'op-bg', other);
     stream('data', 'background', 'op-bg', other);
     assert.equal(agentItem.querySelector('.stream-speaking-indicator').hidden, true);
-    window.itemListManager.stopStreamActivity('pending', 'nova', 'topic-b');
-    stream('data', 'pending', 'op-pending');
-    assert.equal(agentItem.dataset.activeStreamCount, '0');
     stream('start', 'long', 'op-new');
     stream('end', 'long', 'op-long');
     assert.equal(agentItem.dataset.activeStreamCount, '1');

@@ -1,7 +1,8 @@
 'use strict';
 // 工具审批等待期间，服务端不往聊天流里写任何数据（心跳只在模型输出时有），
-// 群聊的块间看门狗会把「正在等人点允许」的回复当成僵死熔断：回复被丢掉，工具却在批准后照样执行。
-// main.js 把 VCPLog 的审批请求、渲染端发出的审批回应转到这里；某个助手还有审批挂着时，看门狗只续期不熔断。
+// 游戏请求的静默时限会把「正在等人点允许」的决策当成僵死中止：工具却在批准后照样执行。
+// main.js 把 VCPLog 的审批请求、渲染端发出的审批回应转到这里；某个助手还有审批挂着时，时限只续期不中止。
+// （群聊的回复由聊天核心收流，它有自己的静默与工具等待两档时限。）
 
 // 服务端审批默认 5 分钟超时；没收到回应（例如在别的客户端批了）的记录最多挂这么久
 const MAX_HOLD_MS = 15 * 60 * 1000;
@@ -35,41 +36,4 @@ function isWaitingForToolApproval(agentName, now = Date.now()) {
     return waiting;
 }
 
-function clearToolApprovals() {
-    pending.clear();
-}
-
-/** 保留非 Error 拒绝值；响应头超时不属于用户主动取消。 */
-function getGroupErrorMessage(error) {
-    if (typeof error?.message === 'string' && error.message) return error.message;
-    if (typeof error === 'string' && error) return error;
-    try {
-        return JSON.stringify(error) || '未知错误';
-    } catch {
-        return '无法序列化的错误';
-    }
-}
-
-function normalizeGroupFetchError(error, controller, timeoutMs) {
-    if (controller.signal.aborted && controller.signal.reason === 'ttft_timeout') {
-        const timeout = new Error(`等待 VCP 响应头超过 ${Math.round(timeoutMs / 1000)} 秒，已中止本轮请求。`, { cause: error });
-        timeout.name = 'TimeoutError';
-        return timeout;
-    }
-    if (error instanceof Error) return error;
-    const normalized = new Error(getGroupErrorMessage(error), { cause: error });
-    if (error?.name === 'AbortError') normalized.name = 'AbortError';
-    return normalized;
-}
-// 看门狗用字符串原因 abort（'chunk_idle_timeout'），reader 抛出的就是这个字符串，没有 .message；用户中止不带原因，抛的是 AbortError
-function isWatchdogAbort(streamError, controller) {
-    return typeof streamError === 'string' || (controller.signal.aborted && typeof controller.signal.reason === 'string' && streamError?.name !== 'AbortError');
-}
-
-/** 熔断时已收到的内容（可能含已执行的工具调用和结果）要留下，并写清楚为什么停了。 */
-function withWatchdogNote(content, idleMs) {
-    const note = `[System Message] 连续 ${Math.round(idleMs / 1000)} 秒没有收到 VCP 的数据，这一轮回复已中止${content ? '，上面是已收到的部分' : ''}。`;
-    return content ? `${content}\n\n${note}` : note;
-}
-
-module.exports = { noteToolApprovalMessage, isWaitingForToolApproval, clearToolApprovals, isWatchdogAbort, withWatchdogNote, getGroupErrorMessage, normalizeGroupFetchError, MAX_HOLD_MS };
+module.exports = { noteToolApprovalMessage, isWaitingForToolApproval, MAX_HOLD_MS };

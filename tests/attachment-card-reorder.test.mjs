@@ -1205,7 +1205,9 @@ test('3 秒停止撤回草稿联动 & 副屏行内编辑共存: 发出后调序�
                 attachFileBtn: dom.window.document.getElementById('attachBtn'),
             },
             electronAPI: {
-                topicAdmissionSubmit: async ({ message }) => {
+                chatCoreCommand: async (name, { message }) => {
+                    if (name === 'waiting') return { success: true, waiting: [] }; // 不在历史里的消息会先问核心
+                    assert.equal(name, 'submit');
                     submittedUserMsg = structuredClone(message);
                     await mutationQueue.replace({ itemId: agentId, itemType: 'agent', topicId }, [submittedUserMsg]);
                     historyRef.set([structuredClone(submittedUserMsg)]);
@@ -1266,7 +1268,7 @@ test('3 秒停止撤回草稿联动 & 副屏行内编辑共存: 发出后调序�
             doc: dom.window.document,
             getHistory: () => sideHistory,
             setHistory: (next) => { sideHistory = next; },
-            saveHistory: async (next) => { sideHistory = next; return { success: true }; },
+            mutateHistory: async (transform) => { sideHistory = transform(sideHistory); return { success: true }; },
             rerender: () => {},
             isBusy: () => false,
         });

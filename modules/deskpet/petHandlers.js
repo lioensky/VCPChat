@@ -133,6 +133,7 @@ function initialize(options) {
     ctx.services = {
         readSettings: typeof options.readSettings === 'function' ? options.readSettings : null,
         historyQueue: typeof options.historyQueue === 'function' ? options.historyQueue : null,
+        submitTopicMessage: typeof options.submitTopicMessage === 'function' ? options.submitTopicMessage : null,
         agentOps: typeof options.agentOps === 'function' ? options.agentOps : null,
     };
     ctx.idle = createIdleRunner({
@@ -154,7 +155,7 @@ function initialize(options) {
     voice.initialize({
         paths, findPet: (event) => ctx.petFromEvent(event), tts: options.tts,
         isExternalSpeech: (agentId, messageId) => ctx.sessions.get(agentId)?.sessions?.some(
-            row => row.messageId === messageId && row.topicId === `voicechat_${agentId}`
+            row => row.messageId === messageId && voiceChatSessions.isSessionTopic(agentId, row.topicId)
         ) === true,
     });
     ctx.controls = createPetControls({
@@ -279,7 +280,7 @@ function initialize(options) {
     listenHost(electron.powerMonitor, 'resume', ctx.displays.onDisplaysChanged);
     listenHost(electron.powerMonitor, 'unlock-screen', ctx.displays.onDisplaysChanged);
     import(pathToFileURL(path.join(paths.projectRoot, 'modules', 'emotion', 'emotionPrompt.js')).href)
-        .then((mod) => { ctx.emotionPrompt = mod; })
+        .then((mod) => { ctx.emotionPrompt = mod; ctx.promptChanged(); })
         .catch((error) => console.warn('[DeskPet] emotion prompt unavailable:', error.message));
     // 主窗口关掉时桌宠跟着关，否则剩下的透明窗口会让应用无法退出。
     listenHost(ctx.mainWindow, 'closed', closeAll);
@@ -324,11 +325,12 @@ module.exports = {
     // 只是勾选、可用、显示变了：改现有菜单（见 modules/deskpet/petTray.js）
     applyTrayState: isolated('applyTrayState', (menu) => petTray.applyTrayState(menu, ctx.menus.trayMenuItems()), false),
     setTrayRefresher: (fn) => { ctx.refreshTray = typeof fn === 'function' ? isolated('refreshTray', petTray.refreshWhenChanged(ctx.menus.trayMenuItems, fn)) : () => {}; },
+    // 聊天核心：各桌宠要追加的系统提示（数据），以及它变了时的通知（经 index.js 挂到 hostHooks）
+    systemAppend: isolated('systemAppend', ctx.stream.systemAppend, []),
+    setPromptChanged: (fn) => { ctx.promptChanged = typeof fn === 'function' ? isolated('promptChanged', fn) : () => {}; },
     getSystemPromptAppend: isolated('getSystemPromptAppend', ctx.stream.getSystemPromptAppend, ''),
-    appendProtocolToMessages: isolated('appendProtocolToMessages', ctx.stream.appendProtocolToMessages, (messages) => messages),
     onRequestStart: isolated('onRequestStart', ctx.stream.onRequestStart),
     onStreamPayload: isolated('onStreamPayload', ctx.stream.onStreamPayload),
-    onFullResponse: isolated('onFullResponse', ctx.stream.onFullResponse),
     onDistributedToolResult: isolated('onDistributedToolResult', ctx.proactive.onDistributedToolResult),
     forgetAgent: (agentId) => Promise.all([ctx.windows.forgetAgent(agentId), ctx.wake?.forget(agentId)]).catch((error) => console.warn('[DeskPet] forget agent failed:', error.message)),
     // 测试用

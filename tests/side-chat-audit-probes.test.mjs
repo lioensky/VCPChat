@@ -8,6 +8,7 @@ import { mountSideChatSurface, createSideChatSurfaceOwner } from '../modules/ren
 import { buildModelConfig } from '../modules/chat/singleChatRequestOrchestrator.js';
 import { captureSelectionReference } from '../modules/ui-system/side-pane/selection-reference.js';
 import { installMainComposer } from './helpers/main-composer.mjs';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -32,7 +33,8 @@ function createMockController(provider = { mountTab: async () => ({ dispose: asy
     return { dom, doc, ctrl };
 }
 
-function createMockCapabilities(send = async () => ({ terminal: { event: { type: 'completed' } } })) {
+// send：聊天核心答复 submit 之前要等的事（默认立即收下）
+function createMockCapabilities(send = async () => {}) {
     let selected;
     return {
         repository: {
@@ -52,7 +54,7 @@ function createMockCapabilities(send = async () => ({ terminal: { event: { type:
                 dispose: async () => {}
             };
         },
-        manager: { sendMessage: send },
+        ...coreStub({ onCommand: async name => { if (name === 'submit') await send(); return null; } }).capabilities,
         getSelected: () => selected
     };
 }
@@ -179,7 +181,8 @@ test('R06: Reference added during active send is preserved across completion', a
     // Add reference while request is in flight
     handle.addReference({ id: 'r2', text: 'added while sending' });
 
-    done({ terminal: { event: { type: 'completed' } } });
+    for (let i = 0; i < 5 && !done; i++) await tick();
+    done();
     await tick();
     await tick();
 
@@ -221,7 +224,8 @@ test('R11: Transport completion does not leave cancelled status', async () => {
     doc.querySelector('form').requestSubmit();
     doc.querySelector('.side-chat-stop-btn').click();
 
-    done(undefined);
+    for (let i = 0; i < 5 && !done; i++) await tick();
+    done();
     await tick();
     await tick();
 

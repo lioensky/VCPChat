@@ -20,8 +20,13 @@ test('journal missing, roundtrip, replacement and corrupt data', async t => {
     assert.deepEqual(await fs.readdir(root), ['journal.json']);
     await fs.writeFile(file, '{broken');
     await assert.rejects(store.load());
-    await fs.writeJson(file, { version: 3, entries: [] });
+    await fs.writeJson(file, { version: 4, entries: [] });
     await assert.rejects(store.load(), /corrupt/);
+    // 版本 3 多出的单聊派工回执不再读写；下次写入回到版本 2
+    await fs.writeJson(file, { version: 3, entries, standaloneLeases: [], dispatchReceipts: [{ key: 'k' }] });
+    assert.deepEqual(await store.loadState(), { entries, standaloneLeases: [] });
+    await store.save(entries);
+    assert.deepEqual(await fs.readJson(file), { version: 2, entries, standaloneLeases: [] });
     await fs.writeJson(file, { version: 2, entries: [] });
     await assert.rejects(store.loadState(), /lease journal/);
 });
@@ -77,61 +82,4 @@ test('journal replacement waits out another program briefly holding the file', a
     await assert.rejects(store.save([]), { code: 'ENOSPC' });
     assert.deepEqual((await store.loadState()).entries, [entry]);
     assert.deepEqual(await fs.readdir(root), ['journal.json']);
-});
-
-test('disk restart clears interrupted ownership and pauses staging without history replay', async t => {
-    const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-lease-recover-'));
-    t.after(() => fs.remove(root));
-    const store = createTopicMessageAdmissionStore(path.join(root, 'journal.json'));
-    const scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
-    const other = { ...scope, topicId: 'other' };
-    const create = () => new TopicMessageAdmission({
-        store, validate: async () => {},
-        commit: async () => assert.fail('recovery must not append messages'),
-        advance: async () => assert.fail('recovery must not generate'),
-    });
-    const first = create();
-    await first.initialize();
-    await first.acquire(scope, 'interrupted');
-    await first.submit({ scope, message: { id: 'pending', role: 'user' } });
-    await first.dispose();
-    const disk = await store.loadState();
-    assert.equal(disk.standaloneLeases[0].token, 'interrupted');
-    await store.save([...disk.entries, {
-        entryId: 'other-entry', scope: other, message: { id: 'other-message', role: 'user' },
-        state: 'queued',
-    }], disk.standaloneLeases);
-    const recovered = create();
-    t.after(() => recovered.dispose());
-    await recovered.initialize();
-    assert.deepEqual(recovered.snapshot(scope).map(entry => [entry.message.id, entry.state]), [['pending', 'recovered']]);
-    assert.equal(recovered.snapshot(other)[0].state, 'recovered');
-    assert.equal(recovered.leases.size, 0);
-    const cleaned = await store.loadState();
-    assert.deepEqual(cleaned.standaloneLeases, []);
-    assert.deepEqual(cleaned.entries.map(entry => entry.scope.topicId), ['t', 'other']);
-    await recovered.withdraw(scope, cleaned.entries[0].entryId);
-    assert.equal((await recovered.acquire(scope, 'retry')).success, true);
-});
-
-test('admission lends state only to a journal that snapshots synchronously', async () => {
-    const { TopicMessageAdmission } = require('../modules/services/topicMessageAdmission');
-    for (const snapshotsBeforeAwait of [false, true]) {
-        let received;
-        const entries = [{ message: { imageFrames: ['AAAA'] } }];
-        const service = new TopicMessageAdmission({
-            commit() {}, validate() {}, store: {
-                snapshotsBeforeAwait,
-                load: async () => [],
-                async save(next) {
-                    received = next;
-                    if (!snapshotsBeforeAwait) next[0].message.imageFrames.push('cannot escape');
-                },
-            },
-        });
-        await service.writeJournal(entries, [], []);
-        assert.equal(received === entries, snapshotsBeforeAwait);
-        assert.deepEqual(entries[0].message.imageFrames, ['AAAA']);
-    }
 });

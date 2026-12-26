@@ -15,20 +15,23 @@ fs2 = "0.4"
 futures = "0.3"
 hex = "0.4"
 html-escape = "0.2"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 jieba-rs = "0.7"
 notify = "8"
 parking_lot = "0.12"
 rand = "0.9"
 regex = "1"
+regress = { version = "0.12", features = ["utf16"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
 subtle = "2"
 tantivy = "0.25"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
-tokio-util = "0.7"
+tokio-util = { version = "0.7", features = ["rt"] }
 tower-http = { version = "0.6", features = ["limit", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -38,7 +41,9 @@ uuid = { version = "1", features = ["v4", "serde"] }
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

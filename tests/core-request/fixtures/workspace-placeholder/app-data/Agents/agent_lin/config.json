@@ -1,0 +1,19 @@
+{
+  "name": "林",
+  "systemPrompt": "你是{{AgentName}}。\n{{VCPChatWorkSpace}}\n另一个：{{VCPChatWorkSpace: Archive }}\n不存在的：{{VCPChatWorkSpace:Nowhere}}",
+  "model": "demo-model-1",
+  "temperature": 0.7,
+  "contextTokenLimit": 128000,
+  "maxOutputTokens": 4096,
+  "streamOutput": true,
+  "topics": [
+    {
+      "id": "topic_1790000000000",
+      "name": "借书",
+      "createdAt": 1790000000000
+    }
+  ],
+  "conversationOverrides": {
+    "workspaceId": "ws_books"
+  }
+}

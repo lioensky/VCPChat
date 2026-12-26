@@ -240,21 +240,6 @@ function addUsage(a, b) {
     };
 }
 
-function accumulateFirstRoundUsage(state, rawUsage) {
-    const current = state || { usage: null, sealed: false };
-    if (current.sealed) return current;
-    const next = normalizeUsage(rawUsage);
-    if (!next) return current;
-    if (!current.usage) return { usage: next, sealed: false };
-    const prev = current.usage;
-    const inputChanged = prev.inputTokens > 0 && next.inputTokens > 0 && next.inputTokens !== prev.inputTokens;
-    const outputDecreased = typeof next.outputTokens === 'number' && typeof prev.outputTokens === 'number' && next.outputTokens < prev.outputTokens;
-    const inputDropped = (next.inputTokens === undefined || next.inputTokens === 0) && prev.inputTokens > 0;
-    const totalDecreased = !inputDropped && typeof next.totalTokens === 'number' && typeof prev.totalTokens === 'number' && next.totalTokens < prev.totalTokens;
-    if (inputChanged || outputDecreased || totalDecreased) return { usage: prev, sealed: true };
-    return { usage: mergeRoundUsage(prev, next), sealed: false };
-}
-
 function mergeRoundUsage(prev, next) {
     if (!prev) return next;
     // 部分适配器首帧给 input+cached，尾帧省略 prompt_tokens 或传 0 占位：保留首帧 input 与缓存并校准 totalTokens
@@ -780,7 +765,7 @@ function createModelTrajectoryRecorder({
                         const hasText = Boolean(delta && typeof delta.content === 'string' && delta.content.length > 0);
                         const hasReasoning = Boolean(delta && typeof reasoning === 'string' && reasoning.length > 0);
                         const hasGeneration = Boolean(hasText || hasReasoning || toolDeltas.length > 0);
-                        // 与渲染端 nativeToolCallStream 一致：VCP 托管工具循环会剥离中间轮 finish_reason，
+                        // 与聊天核心的原生调用拼装一致：VCP 托管工具循环会剥离中间轮 finish_reason，
                         // 工具调用之后紧跟新的正文或思考分片即标志着上一轮已结束
                         if ((hasText || hasReasoning) && toolDeltas.length === 0 && call.activeToolCalls.size > 0) {
                             sealActiveToolCalls();
@@ -1082,7 +1067,6 @@ module.exports = {
     normalizeMessage,
     normalizeUsage,
     mergeRoundUsage,
-    accumulateFirstRoundUsage,
     estimateTokens,
     sanitizeFileKey,
     ownerFilePrefixes,

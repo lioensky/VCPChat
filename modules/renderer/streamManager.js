@@ -1076,6 +1076,7 @@ function renderStreamFrame(messageId) {
     }
 
     let { contentDiv, messageItem } = cachedDom;
+    if (messageItem.dataset?.stopPending) return;
     ensureStreamMessageAtFinalFloor(messageItem);
     const receivedText = accumulatedStreamText.get(messageId) || "";
     const segmentState = getOrCreateStreamSegmentState(messageId);
@@ -1712,7 +1713,6 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         topicId: message.topicId || message.context?.topicId || refs.currentTopicIdRef.get(),
         isGroupMessage: message.isGroupMessage || message.context?.isGroupMessage || false,
         agentName: message.name || message.context?.agentName,
-        admissionToken: message.admissionToken || message.context?.admissionToken,
         avatarUrl: message.avatarUrl || message.context?.avatarUrl,
         avatarColor: message.avatarColor || message.context?.avatarColor,
         streamOperationId,
@@ -1794,9 +1794,11 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         // 流所有权建立后保持准确的等待态。首个可见 token 到达时，
         // renderStreamFrame 才会原子移除 thinking 并建立 stable/tail 根。
         if (messageItem && messageItem.classList) {
-            messageItem.classList.add('streaming');
-            const initialVisibleText = accumulatedStreamText.get(messageId) || '';
-            messageItem.classList.toggle('thinking', initialVisibleText.trim() === '');
+            if (!messageItem.dataset?.stopPending) {
+                messageItem.classList.add('streaming');
+                const initialVisibleText = accumulatedStreamText.get(messageId) || '';
+                messageItem.classList.toggle('thinking', initialVisibleText.trim() === '');
+            }
             const contentDiv = messageItem.querySelector('.md-content');
             if (contentDiv) messageDomCache.set(messageId, { messageItem, contentDiv });
         }
@@ -2327,13 +2329,6 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
     }
     if (!stillOwnsTerminal()) return null;
     if (!transientModel) {
-        // If it's an assistant chat and the message is not found,
-        // it's likely the window was reset. Ignore gracefully.
-        if (storedContext && storedContext.topicId === 'assistant_chat') {
-            console.warn(`[StreamManager] Message ${messageId} not found in assistant history, likely due to reset. Ignoring.`);
-            discardStreamingMessage(messageId);
-            return;
-        }
         console.error(`[StreamManager] Message ${messageId} not found in history`, storedContext);
         discardStreamingMessage(messageId);
         return;
@@ -2398,10 +2393,6 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
                 const rawHtml = Array.isArray(assistantSegments)
                     ? renderHostedAssistantSegments(assistantSegments, renderText, contentDiv.ownerDocument)
                     : renderText(finalFullText);
-
-                if ((message?.role || 'assistant') === 'assistant') {
-                    messageItem.dataset.vcpTerminalPersisting = 'true';
-                }
 
                 if (typeof refs.renderPostProcessedHtml === 'function') {
                     await refs.renderPostProcessedHtml(contentDiv, rawHtml, {

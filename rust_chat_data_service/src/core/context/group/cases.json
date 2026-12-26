@@ -1,0 +1,249 @@
+{
+  "fileUrls": [
+    {
+      "path": "H:\\VCPChat\\AppData\\Agents\\agent_lin\\avatar.png",
+      "windows": true,
+      "url": "file:///H:/VCPChat/AppData/Agents/agent_lin/avatar.png"
+    },
+    {
+      "path": "C:\\Users\\阿 澈\\App Data\\Agents\\_Agent_1_2\\avatar.jpeg",
+      "windows": true,
+      "url": "file:///C:/Users/%E9%98%BF%20%E6%BE%88/App%20Data/Agents/_Agent_1_2/avatar.jpeg"
+    },
+    {
+      "path": "D:\\a#b\\c?d\\e%20f\\g^h\\i{j}k\\l`m\\n\"o\\p<q>r\\avatar.gif",
+      "windows": true,
+      "url": "file:///D:/a%23b/c%3Fd/e%2520f/g%5Eh/i%7Bj%7Dk/l%60m/n%22o/p%3Cq%3Er/avatar.gif"
+    },
+    {
+      "path": "D:\\x\\[y]\\z|w\\a'b\\c&d=e+f,g;h@i!j$k(l)m~n\\avatar.png",
+      "windows": true,
+      "url": "file:///D:/x/%5By%5D/z%7Cw/a'b/c&d=e+f,g;h@i!j$k(l)m%7En/avatar.png"
+    },
+    {
+      "path": "d:\\lower\\Agents\\a\\avatar.png",
+      "windows": true,
+      "url": "file:///d:/lower/Agents/a/avatar.png"
+    },
+    {
+      "path": "\\\\server\\share\\Agents\\a b\\avatar.png",
+      "windows": true,
+      "url": "file://server/share/Agents/a%20b/avatar.png"
+    },
+    {
+      "path": "\\\\Server-01\\Share$\\Agents\\a\\avatar.png",
+      "windows": true,
+      "url": "file://server-01/Share$/Agents/a/avatar.png"
+    },
+    {
+      "path": "/home/阿澈/app data/Agents/a#1/avatar.png",
+      "windows": false,
+      "url": "file:///home/%E9%98%BF%E6%BE%88/app%20data/Agents/a%231/avatar.png"
+    },
+    {
+      "path": "/srv/a%b/c?d/e\\f/g^h/avatar.webp",
+      "windows": false,
+      "url": "file:///srv/a%25b/c%3Fd/e%5Cf/g%5Eh/avatar.webp"
+    },
+    {
+      "path": "/tmp/tab\there/avatar.png",
+      "windows": false,
+      "url": "file:///tmp/tab%09here/avatar.png"
+    },
+    {
+      "path": "D:\\emoji😀\\é\\avatar.png",
+      "windows": true,
+      "url": "file:///D:/emoji%F0%9F%98%80/%C3%A9/avatar.png"
+    }
+  ],
+  "mediaPaths": [
+    {
+      "source": "file:///H:/VCPChat/AppData/UserData/attachments/a.png",
+      "windows": "H:/VCPChat/AppData/UserData/attachments/a.png",
+      "posix": "/H:/VCPChat/AppData/UserData/attachments/a.png"
+    },
+    {
+      "source": "file://H:/x/y.png",
+      "windows": "H:/x/y.png",
+      "posix": "H:/x/y.png"
+    },
+    {
+      "source": "file:///home/u/a%20b/%E5%9B%BE.png",
+      "windows": "home/u/a b/图.png",
+      "posix": "/home/u/a b/图.png"
+    },
+    {
+      "source": "file:///H:/a%2Fb/c%5Cd.png",
+      "windows": "H:/a/b/c\\d.png",
+      "posix": "/H:/a/b/c\\d.png"
+    },
+    {
+      "source": "file:///H:/bad%zz.png",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "file:///H:/bad%E5%9B.png",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "file:///H:/trail%",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "file:///H:/%f0%9f%98%80.png",
+      "windows": "H:/😀.png",
+      "posix": "/H:/😀.png"
+    },
+    {
+      "source": "file:///H:/%C0%AF.png",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "file:///H:/%ED%A0%80.png",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "file:///H:/plus+and space.png",
+      "windows": "H:/plus+and space.png",
+      "posix": "/H:/plus+and space.png"
+    },
+    {
+      "source": "file:///H:/%41%7a%25.png",
+      "windows": "H:/Az%.png",
+      "posix": "/H:/Az%.png"
+    },
+    {
+      "source": "file:////server/share/a.png",
+      "windows": "/server/share/a.png",
+      "posix": "//server/share/a.png"
+    },
+    {
+      "source": "file://",
+      "windows": "",
+      "posix": ""
+    },
+    {
+      "source": "file:///",
+      "windows": "",
+      "posix": "/"
+    },
+    {
+      "source": "FILE:///H:/x.png",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "D:\\Pictures\\x.png",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "file:///H:/%F4%90%80%80.png",
+      "windows": null,
+      "posix": null
+    },
+    {
+      "source": "file:///H:/%e5%9b%be%2e.png",
+      "windows": "H:/图..png",
+      "posix": "/H:/图..png"
+    }
+  ],
+  "times": [
+    {
+      "ms": 0,
+      "display": "08:00:00"
+    },
+    {
+      "ms": 1790006400789,
+      "display": "00:00:00"
+    },
+    {
+      "ms": 1790003723456,
+      "display": "23:15:23"
+    },
+    {
+      "ms": 1790035199999,
+      "display": "07:59:59"
+    },
+    {
+      "ms": 1790035200000,
+      "display": "08:00:00"
+    },
+    {
+      "ms": 946684799000,
+      "display": "07:59:59"
+    }
+  ],
+  "ints": [
+    {
+      "text": "0x10",
+      "value": 16,
+      "negativeZero": false
+    },
+    {
+      "text": "0X1f",
+      "value": 31,
+      "negativeZero": false
+    },
+    {
+      "text": " 12abc",
+      "value": 12,
+      "negativeZero": false
+    },
+    {
+      "text": "-0x1A",
+      "value": -26,
+      "negativeZero": false
+    },
+    {
+      "text": "+7.9",
+      "value": 7,
+      "negativeZero": false
+    },
+    {
+      "text": "0x",
+      "value": null,
+      "negativeZero": false
+    },
+    {
+      "text": "１２",
+      "value": null,
+      "negativeZero": false
+    },
+    {
+      "text": "",
+      "value": null,
+      "negativeZero": false
+    },
+    {
+      "text": "abc",
+      "value": null,
+      "negativeZero": false
+    },
+    {
+      "text": "1e3",
+      "value": 1,
+      "negativeZero": false
+    },
+    {
+      "text": "0b11",
+      "value": 0,
+      "negativeZero": false
+    },
+    {
+      "text": "-",
+      "value": null,
+      "negativeZero": false
+    },
+    {
+      "text": "９",
+      "value": null,
+      "negativeZero": false
+    }
+  ]
+}

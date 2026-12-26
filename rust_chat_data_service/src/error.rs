@@ -20,6 +20,9 @@ pub enum ServiceError {
     #[error("ambiguous identity: {0}")]
     Ambiguous(String),
 
+    #[error("{0}")]
+    Conflict(String),
+
     #[error("sync snapshot is stale: {0}")]
     SnapshotStale(String),
 
@@ -73,6 +76,7 @@ impl ServiceError {
                 false,
                 message.clone(),
             ),
+            Self::Conflict(message) => (StatusCode::CONFLICT, "CONFLICT", false, message.clone()),
             Self::SnapshotStale(message) => (
                 StatusCode::CONFLICT,
                 "SYNC_SNAPSHOT_STALE",

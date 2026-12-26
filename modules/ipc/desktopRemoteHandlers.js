@@ -178,43 +178,80 @@ async function handleCanvasControl(commandPayload) {
     }
 }
 
+let flowlockRef = null;
+let flowlockViewingRef = () => null;
+
+/** 心流锁在主进程（flowlockService）；getViewing 给出主窗口正在看的话题，命令没带 agentId 时用它。 */
+function useFlowlock(flowlock, getViewing = () => null) {
+    flowlockRef = flowlock;
+    flowlockViewingRef = getViewing;
+}
+
+/** 启停、设提示词、查状态：直接在主进程做，不需要窗口。返回 null 表示这条命令是给输入框的。 */
+async function runFlowlockSessionCommand({ command, agentId, topicId, prompt }) {
+    if (!['start', 'stop', 'promptee', 'status'].includes(command)) return null;
+    if (!flowlockRef) throw new Error('Flowlock is not available.');
+    const viewing = flowlockViewingRef();
+    const targetAgentId = agentId || (viewing?.ownerType === 'agent' ? viewing.ownerId : null);
+
+    if (command === 'status') {
+        const session = targetAgentId ? flowlockRef.getSession(targetAgentId) : null;
+        const statusInfo = {
+            isActive: session?.status === 'active',
+            isProcessing: Boolean(session?.activeMessageId),
+            agentId: session?.agentId || targetAgentId || null,
+            topicId: session?.topicId || null,
+            session,
+            activeAgents: flowlockRef.snapshot().filter(item => item.status === 'active').map(item => ({
+                agentId: item.agentId, topicId: item.topicId, round: item.round,
+                startedAt: item.startedAt, nextHeartbeatAt: item.nextHeartbeatAt,
+            })),
+        };
+        return {
+            status: 'success',
+            message: statusInfo.isActive
+                ? `Flowlock is active (Agent: ${statusInfo.agentId}, Topic: ${statusInfo.topicId}, Processing: ${statusInfo.isProcessing ? 'yes' : 'no'})`
+                : 'Flowlock is inactive.',
+            flowlockStatus: statusInfo,
+        };
+    }
+    if (command === 'start') {
+        if (!targetAgentId || !topicId) throw new Error('Missing agentId or topicId for start command');
+        await flowlockRef.start(targetAgentId, topicId, { startImmediately: false });
+        return { status: 'success', message: `Flowlock started for agent "${targetAgentId}" topic "${topicId}".` };
+    }
+    if (command === 'stop') {
+        if (!targetAgentId) throw new Error('Missing agentId for stop command');
+        await flowlockRef.stop(targetAgentId);
+        return { status: 'success', message: 'Flowlock stopped.' };
+    }
+    if (!targetAgentId || !prompt) throw new Error('Missing target agent or prompt for promptee command');
+    flowlockRef.setCustomPrompt(targetAgentId, prompt);
+    return { status: 'success', message: `Prompt appended: "${prompt}"` };
+}
+
 async function handleFlowlockControl(commandPayload) {
     try {
         const { command, agentId, topicId, prompt, promptSource, target, oldText, newText } = commandPayload;
         console.log(`[DesktopRemoteHandlers] handleFlowlockControl received command: ${command}`, commandPayload);
 
+        const handled = await runFlowlockSessionCommand({ command, agentId, topicId, prompt });
+        if (handled) return handled;
+
+        // 其余命令读写主窗口的输入框。
         if (!mainWindowRef || mainWindowRef.isDestroyed()) {
             throw new Error('Main window is not available.');
         }
 
-        if (command === 'get' || command === 'status') {
+        if (command === 'get') {
             const responseData = await requestFlowlock(
                 { command, agentId, topicId, prompt, promptSource, target, oldText, newText },
-                {
-                    timeoutMs: 5000,
-                    timeoutMessage: command === 'get'
-                        ? 'Timed out while querying current input content.'
-                        : 'Timed out while querying flowlock status.',
-                }
+                { timeoutMs: 5000, timeoutMessage: 'Timed out while querying current input content.' }
             );
-
-            if (command === 'get') {
-                return {
-                    status: 'success',
-                    message: `Current input content: "${responseData?.content || ''}"`,
-                    content: responseData?.content || '',
-                };
-            }
-
-            const statusInfo = responseData?.status || {};
-            const statusText = statusInfo.isActive
-                ? `Flowlock is active (Agent: ${statusInfo.agentId}, Topic: ${statusInfo.topicId}, Processing: ${statusInfo.isProcessing ? 'yes' : 'no'})`
-                : 'Flowlock is inactive.';
-
             return {
                 status: 'success',
-                message: statusText,
-                flowlockStatus: statusInfo,
+                message: `Current input content: "${responseData?.content || ''}"`,
+                content: responseData?.content || '',
             };
         }
 
@@ -224,15 +261,6 @@ async function handleFlowlockControl(commandPayload) {
 
         let naturalResponse = '';
         switch (command) {
-            case 'start':
-                naturalResponse = `Flowlock started for agent "${agentId}" topic "${topicId}".`;
-                break;
-            case 'stop':
-                naturalResponse = 'Flowlock stopped.';
-                break;
-            case 'promptee':
-                naturalResponse = `Prompt appended: "${prompt}"`;
-                break;
             case 'prompter':
                 naturalResponse = `Prompt source requested: "${promptSource}"`;
                 break;
@@ -725,4 +753,5 @@ module.exports = {
     handleDesktopRemoteControl,
     handleCanvasControl,
     handleFlowlockControl,
+    useFlowlock,
 };

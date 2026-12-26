@@ -154,6 +154,7 @@ test('TopicSponsor, MobileSync, and DeskPet idleChat stamp authoritative unreadS
         text: '今天天气不错～',
         updateConfig,
         historyQueue,
+        submit: async () => ({ success: true, queued: true }),
         now: 500,
     });
     cfg = await manager.readAgentConfig('hana');
@@ -169,6 +170,7 @@ test('TopicSponsor, MobileSync, and DeskPet idleChat stamp authoritative unreadS
         text: '晚上喝热咖啡吗？',
         updateConfig,
         historyQueue,
+        submit: async () => ({ success: true, queued: true }),
         now: 600,
     });
     cfg = await manager.readAgentConfig('hana');
@@ -322,6 +324,9 @@ test('ChatManager auto-clears non-manual unread topics on open while preserving 
         ...await import('../modules/chat/contextCompactionState.js'),
         ...await import('../modules/chat/chatHistoryMutationAuthority.js'),
         ...await import('../modules/chat/historyJsonEquality.js'),
+        ...await import('../modules/chat/outgoingUserMessage.js'),
+        ...await import('../modules/renderer/attachmentSortable.js'),
+        ...await import('../modules/renderer/unconfirmedSubmits.js'),
     };
     const dom = new JSDOM(`<!doctype html><html data-ui-mode="next"><body>
         <main class="main-content"><div class="chat-messages-container"><div id="chatMessages"></div></div>
@@ -342,8 +347,10 @@ test('ChatManager auto-clears non-manual unread topics on open while preserving 
     const chatManagerSource = (await fs.readFile(path.join(repoRoot, 'modules/chatManager.js'), 'utf8'))
         .replace(/import\s*\{\s*equalHistoryJson\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{[^}]*\}\s*from\s*['"]\.\/chat\/contextCompaction(?:Service|State)\.js['"];\s*/g, '')
-        .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/chat\/singleChatRequestOrchestrator\.js['"];\s*/, '')
+        .replace(/import\s*\{\s*createOutgoingUserMessage\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{\s*unconfirmedSubmits\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
     window.eval(`const publishConversationSelection = () => {};\n${chatManagerSource}\nwindow.__cm = chatManager;`);
 
@@ -362,7 +369,6 @@ test('ChatManager auto-clears non-manual unread topics on open while preserving 
     const countUpdates = [];
 
     window.__cm.init({
-        singleChatRequestOrchestrator: { buildRequest: async () => ({}), sendPrepared: async () => ({}) },
         historyMutationAuthority: compactionDeps.createChatHistoryMutationAuthority({
             repository: {
                 getHistory: async (_id, _type, tid) => [{ id: `m_${tid}`, role: 'assistant', content: 'hello' }],
@@ -587,13 +593,16 @@ test('TopicListManager coalesces in-flight count reads when concurrent TopicMess
     window.topicListManager.dispose();
 });
 
-test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigation preservation, failed IPC rollback, and topicAdmissionSubmit unread clearing', async () => {
+test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigation preservation, failed IPC rollback, and core submit unread clearing', async () => {
     const repoRoot = path.resolve(__dirname, '..');
     const compactionDeps = {
         ...await import('../modules/chat/contextCompactionService.js'),
         ...await import('../modules/chat/contextCompactionState.js'),
         ...await import('../modules/chat/chatHistoryMutationAuthority.js'),
         ...await import('../modules/chat/historyJsonEquality.js'),
+        ...await import('../modules/chat/outgoingUserMessage.js'),
+        ...await import('../modules/renderer/attachmentSortable.js'),
+        ...await import('../modules/renderer/unconfirmedSubmits.js'),
     };
     const dom = new JSDOM(`<!doctype html><html data-ui-mode="next"><body>
         <main class="main-content"><div class="chat-messages-container"><div id="chatMessages"></div></div>
@@ -614,8 +623,10 @@ test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigati
     const chatManagerSource = (await fs.readFile(path.join(repoRoot, 'modules/chatManager.js'), 'utf8'))
         .replace(/import\s*\{\s*equalHistoryJson\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{[^}]*\}\s*from\s*['"]\.\/chat\/contextCompaction(?:Service|State)\.js['"];\s*/g, '')
-        .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/chat\/singleChatRequestOrchestrator\.js['"];\s*/, '')
+        .replace(/import\s*\{\s*createOutgoingUserMessage\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{\s*unconfirmedSubmits\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
     window.eval(`const publishConversationSelection = () => {};\n${chatManagerSource}\nwindow.__cm = chatManager;`);
 
@@ -641,7 +652,6 @@ test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigati
     let admissionOutcome = { success: true, queued: true, entryId: 'e1' };
 
     window.__cm.init({
-        singleChatRequestOrchestrator: { buildRequest: async () => ({ messages: [], modelConfig: {} }), sendPrepared: async () => ({ streamingStarted: true }) },
         historyMutationAuthority: compactionDeps.createChatHistoryMutationAuthority({
             repository: {
                 getHistory: async (_id, _type, tid) => [{ id: `m_${tid}`, role: 'assistant', content: 'hi' }],
@@ -669,8 +679,7 @@ test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigati
                 if (tid === failSetUnreadForTopic) return { success: false, error: 'disk write error' };
                 return { success: true, unread, unreadSource: unread ? 'manual' : null };
             },
-            topicAdmissionSubmit: async () => admissionOutcome,
-            sendToVCP: async () => ({ streamingStarted: true }),
+            chatCoreCommand: async (name) => (name === 'submit' ? admissionOutcome : { success: true }),
         },
         chatRepository: {
             getHistory: async (_id, _type, tid) => [{ id: `m_${tid}`, role: 'assistant', content: 'hi' }],
@@ -745,7 +754,7 @@ test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigati
     assert.equal(selected.config.topics[2].unreadSource, 'sync');
     failSetUnreadForTopic = null;
 
-    // 4. ChatKernelV2 topicAdmissionSubmit path:
+    // 4. 聊天核心 submit：
     //    - Rejection leaves manual unread bookmark untouched
     //    - Accepted human send clears manual unread bookmark persistently & in memory!
     await window.__cm.selectTopic('t_manual_send');
@@ -775,7 +784,7 @@ test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigati
     assert.equal(unreadMarks.length, marksBeforeSend, 'automatic compaction continuation must not clear manual unread');
     assert.equal(selected.config.topics[3].unread, true);
 
-    // Accepted human send via topicAdmissionSubmit clears manual unread immutably!
+    // Accepted human send via core submit clears manual unread immutably!
     admissionOutcome = { success: true, queued: true, entryId: 'e_ok' };
     input.value = 'real human reply';
     await window.__cm.handleSendMessage();

@@ -10,10 +10,13 @@ export const EMOTION_TAG_PROMPT = [
     '标记不会显示给用户，不要解释它，也不要把它写进代码块、工具调用或日记里。',
 ].join('\n');
 
+/** 提示词里已经讲过情绪标记的样子。聊天核心拿它的写法（source 与 flags）自己判断，所以单独放着。 */
+export const EMOTION_TAG_PATTERN = /<!--\s*emo\s*[:：]/i;
+
 /** 要不要给这个 agent 加表情标记的说明：有地方显示、没关掉、自己的提示词里也还没写 */
 export function shouldAddEmotionTagPrompt({ systemPrompt = '', enabled = true, hasDisplay = false } = {}) {
     if (!hasDisplay || enabled === false) return false;
-    return !/<!--\s*emo\s*[:：]/i.test(String(systemPrompt || ''));
+    return !EMOTION_TAG_PATTERN.test(String(systemPrompt || ''));
 }
 
 /**

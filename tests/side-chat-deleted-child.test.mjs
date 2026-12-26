@@ -26,23 +26,15 @@ function setup() {
     const dependencies = new Map([
         ['electron', { ipcMain, dialog: {}, BrowserWindow: {} }],
         ['fs-extra', fse], ['path', path], ['crypto', require('node:crypto')],
-        ['../services/senderTaskRegistry', require('../modules/services/senderTaskRegistry.js')],
-        ['../services/toolLoopHandoff', require('../modules/services/toolLoopHandoff.js')],
-        ['../contextSanitizer', require('../modules/contextSanitizer.js')],
         ['../modelTrajectory', require('../modules/modelTrajectory.js')],
-        ['../agentMood', require('../modules/agentMood.js')],
         ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
         ['../services/historyMutationQueue', { HistoryMutationQueue }], ['./workspaceHandlers', {}], ['./sideChatHandlers', sideChatHandlers],
-        // 桌宠没打开时这些钩子全是空操作，用真实模块。
-        ['../hostHooks', require('../modules/hostHooks.js')],
         ['../chatRequestError', require('../modules/chatRequestError.js')],
         ['../utils/vcpServerRoutes', require('../modules/utils/vcpServerRoutes.js')],
-        ['../chat/sleepStreamIdle', require('../modules/chat/sleepStreamIdle.js')],
-        ['../chat/sleepStreamRequests', require('../modules/chat/sleepStreamRequests.js')],
-        ['../chat/hostedNativeFc', require('../modules/chat/hostedNativeFc.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
+        ['../services/agentTopicTitle', { createAgentTopicTitleSaver: () => async () => ({ success: false }) }],
     ]);
     vm.runInNewContext('(function(require,module,exports){' + source + '\n})', { console: { log() {}, warn() {}, error() {} }, TextDecoder, URL, fetch, AbortSignal })(
         name => { assert.ok(dependencies.has(name), 'unreviewed fixture dependency: ' + name); return dependencies.get(name); }, module, module.exports);
@@ -61,8 +53,9 @@ test('a side chat reply that finishes after its child was deleted leaves no orph
         assert.deepEqual((await call('side-chat:delete-child', 'agent_a', created.topicId)).removed, true);
 
         assert.equal(JSON.stringify(await call('get-chat-history', 'agent_a', created.topicId)), '[]');
-        const saved = await call('save-chat-history', 'agent_a', created.topicId, [{ id: 'late', role: 'assistant', content: 'late reply' }]);
+        const saved = await call('save-chat-history', 'agent_a', created.topicId, [{ id: 'late', role: 'assistant', content: 'late reply' }], { expectedHistory: [] });
         assert.equal(saved.success, false);
+        assert.notEqual(saved.code, 'HISTORY_BASELINE_REQUIRED');
         assert.equal(fs.existsSync(childDir), false);
     } finally { cleanup(); }
 });

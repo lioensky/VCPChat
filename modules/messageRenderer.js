@@ -430,43 +430,10 @@ function generateUniqueId() {
  * and then calls the Mermaid API to render them.
  * @param {HTMLElement} container The container element to search within.
  */
-async function waitForTerminalPersistence(messageDom, timeoutMs = 4000) {
-    if (!messageDom) return;
-    if (messageDom.dataset?.vcpTerminalPersisting === 'true' && !messageDom.dataset?.vcpPersistenceState) {
-        // Allow mainChatStreamConsumer one brief turn to advance from projectTerminal -> setPersistenceState('saving').
-        await new Promise((resolve) => setTimeout(resolve, 30));
-    }
-    if (messageDom.dataset?.vcpPersistenceState !== 'saving') return;
-
-    await new Promise((resolve) => {
-        let settled = false;
-        const finish = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            messageDom.removeEventListener?.('vcp:persistence-settled', finish);
-            resolve();
-        };
-        const timer = setTimeout(finish, timeoutMs);
-        messageDom.addEventListener?.('vcp:persistence-settled', finish, { once: true });
-    });
-}
-
 async function persistRepairedMermaidInHistory({ messageId, originalCode, fixedCode, targetContext, messageDom, isAutoRepair = false, manual = false }) {
     if (!messageId || !originalCode || !fixedCode) return;
 
-    await waitForTerminalPersistence(messageDom);
     if (rendererDisposed) return;
-
-    if (messageDom?.dataset?.vcpPersistenceState === 'unsaved') {
-        if (manual) {
-            mainRendererReferences?.uiHelper?.showToastNotification?.(
-                '原消息尚未保存至历史记录，本次图表仅临时显示修复结果；请先重试保存原消息',
-                'warning'
-            );
-        }
-        return;
-    }
 
     if (messageDom?._vcpMessageModel && messageDom._vcpMessageModel.id === messageId) {
         const modelPatch = patchMessageMermaidContent(messageDom._vcpMessageModel, originalCode, fixedCode);
@@ -514,7 +481,7 @@ async function persistRepairedMermaidInHistory({ messageId, originalCode, fixedC
 
         try {
             const found = await tryMutateDisk();
-            // Auxiliary windows (without vcpPersistenceState) may settle persistTerminal right after DOM projection.
+            // Auxiliary windows may settle persistTerminal right after DOM projection.
             if (!found && isAutoRepair && !rendererDisposed) {
                 await new Promise((resolve) => setTimeout(resolve, 150));
                 if (!rendererDisposed) {
@@ -3316,17 +3283,12 @@ function initializeMessageRenderer(refs) {
     if (features.contextMenu) contextMenu.initializeContextMenu(mainRendererReferences, {
         removeMessageById: removeMessageById,
         renderMessage: renderMessage,
-        startStreamingMessage: mainRendererReferences.streamStartCapability || streamManager.startStreamingMessage,
-        startStream: mainRendererReferences.streamStartCapability,
-        cancelStream: mainRendererReferences.cancelStreamCapability,
-        cancelStreamAdmissionRelay: mainRendererReferences.cancelStreamAdmissionRelay,
         discardStreamingMessage: streamManager.discardStreamingMessage,
         setContentAndProcessImages,
         processRenderedContent: wrappedProcessRenderedContent,
         runTextHighlights: contentProcessor.highlightAllPatternsInMessage,
         preprocessFullContent: preprocessFullContent,
         renderAttachments: renderAttachments,
-        interruptHandler: mainRendererReferences.interruptHandler,
         showForwardModal: mainRendererReferences.showForwardModal,
         ensureAudioContext: mainRendererReferences.ensureAudioContext,
         updateMessageContent,
@@ -3409,6 +3371,7 @@ function initializeMessageRenderer(refs) {
         streamManager,
         toggleEditMode: contextMenu.toggleEditMode,
         handleRegenerateResponse: contextMenu.handleRegenerateResponse,
+        handleGroupRedo: contextMenu.handleGroupRedo,
         showForwardModal: mainRendererReferences.showForwardModal,
         ensureAudioContext: mainRendererReferences.ensureAudioContext,
         extractSpeakableTextFromContentElement,
@@ -5422,22 +5385,7 @@ async function renderFullMessage(messageId, fullContent, agentName, agentId, opt
         message.name = agentName || message.name;
         message.agentId = agentId || message.agentId;
         mainRendererReferences.currentChatHistoryRef.set([...currentChatHistoryArray]);
-
-        // Save history
-        if (options.persistHistory !== false && currentSelectedItem && currentSelectedItem.id && currentTopicIdVal && currentSelectedItem.type === 'group') {
-            if (mainRendererReferences.chatRepository) {
-                try {
-                    await mainRendererReferences.historyMutationAuthority.replace({
-                        itemId: currentSelectedItem.id,
-                        itemType: currentSelectedItem.type,
-                        topicId: currentTopicIdVal,
-                        category: 'non-stream-terminal',
-                    }, currentChatHistoryArray.filter(m => !m.isThinking));
-                } catch (error) {
-                    console.error(`[MR renderFullMessage] FAILED to save GROUP history for ${currentSelectedItem.id}, topic ${currentTopicIdVal}:`, error);
-                }
-            }
-        }
+        // 历史由聊天核心保存（回复的终稿随视图到达），这里只更新画面：窗口不再整份回写群聊历史。
     } else {
         console.warn(`[renderFullMessage] Message ID ${messageId} not found in history. UI will be updated, but history may be inconsistent.`);
         // Even if not in history, we might still want to render it if the DOM element exists (e.g., from a 'thinking' state)
@@ -5745,6 +5693,8 @@ async function renderHistory(history, options = {}) {
                 // Commit the starting viewport before any first-batch hot-zone decision.
                 mainRendererReferences.uiHelper.scrollToBottom({ immediate: true });
                 await revealFirstBatch();
+                // 首批已在画面上：告诉调用方可以往后面接内容了（进行中的回复）。
+                options.onFirstBatchMounted?.();
                 // A second frame gives the revealed base content a paint
                 // opportunity before formula compilation starts in microtasks.
                 await renderTaskOwner.animationFrame(renderRoot, () => {});

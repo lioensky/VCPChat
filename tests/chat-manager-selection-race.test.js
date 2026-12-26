@@ -10,7 +10,9 @@ test.before(async () => {
         ...await import('../modules/chat/contextCompactionState.js'),
         ...await import('../modules/chat/chatHistoryMutationAuthority.js'),
         ...await import('../modules/chat/historyJsonEquality.js'),
+        ...await import('../modules/chat/outgoingUserMessage.js'),
         ...await import('../modules/renderer/attachmentSortable.js'),
+        ...await import('../modules/renderer/unconfirmedSubmits.js'),
     };
 });
 
@@ -46,12 +48,21 @@ function createFixture(options = {}) {
     };
     Object.assign(window, compactionDependencies);
     if (options.compactionService) window.createContextCompactionService = () => options.compactionService;
+    // 没等到答复的提交记在哪：每个夹具一份内存存储，等同一个窗口的 localStorage
+    const unconfirmedData = new Map();
+    const unconfirmedStore = compactionDependencies.createUnconfirmedSubmits({ storage: {
+        getItem: key => unconfirmedData.get(key) ?? null,
+        setItem: (key, value) => unconfirmedData.set(key, value),
+        removeItem: key => unconfirmedData.delete(key),
+    } });
+    window.unconfirmedSubmits = () => unconfirmedStore;
     const chatManagerSource = fs.readFileSync('modules/chatManager.js', 'utf8')
         .replace(/import\s*\{\s*equalHistoryJson\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{\s*createOutgoingUserMessage\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{[^}]*\}\s*from\s*['"]\.\/chat\/contextCompaction(?:Service|State)\.js['"];\s*/g, '')
-        .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/chat\/singleChatRequestOrchestrator\.js['"];\s*/, '')
         .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{\s*unconfirmedSubmits\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
     // 切换完成时发出去的会话，记下来给断言用
     window.__publishedSelections = [];
@@ -71,14 +82,11 @@ function createFixture(options = {}) {
     let nextHistoryReadGate = null;
     let nextHistorySaveError = null;
     let nextWatcherStartError = null;
-    let nextVcpError = null;
-    let nextVcpGate = null;
     let nextSettingsSaveGate = null;
     let historySaveCount = 0;
     const unreadMarks = [];
     let unreadRefreshes = 0;
     const savedSettings = [];
-    const sentRequests = [];
     const topicRequests = new Map();
     const createTopicRequests = new Map();
     const watcherRequests = new Map();
@@ -93,11 +101,7 @@ function createFixture(options = {}) {
         'agent-b': { id: 'agent-b', name: 'Agent B', agentDataPath: '/tmp/b', topics: [{ id: 'topic-b', createdAt: 2 }, { id: 'topic-b-2', createdAt: 3 }] },
         'group-jev': { id: 'group-jev', name: 'JEV Group', mode: 'jev', agentDataPath: '/tmp/group-jev', topics: [{ id: 'topic-jev', createdAt: 4 }] },
     };
-    const pendingGroupMessageIds = options.pendingGroupMessageIds || new Set();
-    const groupRenderer = options.groupRenderer || {
-        isPendingUserMessage: messageId => pendingGroupMessageIds.has(messageId),
-        acknowledgePendingUserMessage: messageId => pendingGroupMessageIds.delete(messageId),
-    };
+    const groupRenderer = options.groupRenderer || {};
     const chatMessages = window.document.getElementById('chatMessages');
     let canvasContentListener = null;
     let canvasClosedListener = null;
@@ -191,21 +195,6 @@ function createFixture(options = {}) {
             return { success: true };
         },
         setTopicUnread: async (...args) => { unreadMarks.push(args); return { success: true }; },
-        sendToVCP: async (...args) => {
-            sentRequests.push(args);
-            const gate = nextVcpGate;
-            if (gate) {
-                nextVcpGate = null;
-                gate.started.resolve();
-                await gate.release.promise;
-            }
-            if (nextVcpError) {
-                const error = nextVcpError;
-                nextVcpError = null;
-                throw error;
-            }
-            return { streamingStarted: true };
-        },
         saveSettings: async settings => {
             const gate = nextSettingsSaveGate;
             if (gate) {
@@ -217,38 +206,20 @@ function createFixture(options = {}) {
             return { success: true };
         },
     };
-    if (options.topicAdmissionSubmit) electronAPI.topicAdmissionSubmit = options.topicAdmissionSubmit;
-    const singleChatRequestOrchestrator = {
-        async buildRequest({ settings, agentConfig, history, messageId, context }) {
-            return {
-                messages: history
-                    .filter(message => message?.isThinking !== true)
-                    .map(message => ({ role: message.role, content: message.content })),
-                modelConfig: {
-                    model: agentConfig.model || 'fixture-model',
-                    stream: true,
-                },
-                messageId,
-                context,
-                settings,
-            };
-        },
-        async sendPrepared(request, settings) {
-            return electronAPI.sendToVCP(
-                settings.vcpServerUrl,
-                settings.vcpApiKey,
-                request.messages,
-                request.modelConfig,
-                request.messageId,
-                false,
-                request.context,
-            );
-        },
-    };
+    // 聊天核心的替身：收下消息即落盘，沿用历史保存的闸门与故障注入。
+    const submits = [];
+    electronAPI.chatCoreCommand = options.chatCoreCommand || (async (name, body) => {
+        assert.equal(name, 'submit');
+        if (options.coreSubmit) return options.coreSubmit(body);
+        const { ownerId, topicId: target } = body.topic;
+        const stored = histories.get(`${ownerId}:${target}`) || [];
+        await electronAPI.saveChatHistory(ownerId, target, [...stored, body.message]);
+        submits.push(JSON.parse(JSON.stringify(body)));
+        return { success: true };
+    });
     let initError = null;
     try {
         window.chatManager.init({
-        singleChatRequestOrchestrator,
         historyMutationAuthority: compactionDependencies.createChatHistoryMutationAuthority({
             repository: {
                 getHistory: (id, _type, topic) => electronAPI.getChatHistory(id, topic),
@@ -304,13 +275,12 @@ function createFixture(options = {}) {
         chatManager: window.chatManager,
         messageRenderer,
         electronAPI,
-        singleChatRequestOrchestrator,
         publishedSelections: window.__publishedSelections,
         initError,
         topicRequests,
         createTopicRequests,
         watcherRequests,
-        sentRequests,
+        submits,
         attachmentRef,
         configs,
         // 设置页删掉当前助手时直接改这两个 ref，再调 displayNoItemSelected
@@ -333,14 +303,6 @@ function createFixture(options = {}) {
         },
         failNextWatcherStart(message = 'controlled watcher failure') {
             nextWatcherStartError = new Error(message);
-        },
-        failNextVcpRequest(message = 'controlled VCP failure') {
-            nextVcpError = new Error(message);
-        },
-        holdNextVcpRequest() {
-            const gate = { started: deferred(), release: deferred() };
-            nextVcpGate = gate;
-            return gate;
         },
         holdNextSettingsSave() {
             const gate = { started: deferred(), release: deferred() };
@@ -529,7 +491,7 @@ test('history watcher startup failure does not block assistant navigation', asyn
     fixture.dom.window.close();
 });
 
-test('a send delayed before VCP dispatch cannot mutate the newly selected topic', async () => {
+test('a send delayed before the core accepts it cannot mutate the newly selected topic', async () => {
     const fixture = createFixture();
     const selectedA = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
     await new Promise(resolve => setImmediate(resolve));
@@ -556,9 +518,8 @@ test('a send delayed before VCP dispatch cannot mutate the newly selected topic'
     assert.equal(fixture.window.document.getElementById('messageInput').value, 'draft for B');
     assert.deepEqual(state.history.map(message => message.id), ['b-message']);
     assert.deepEqual(state.visibleMessageIds.filter(Boolean), ['b-message']);
-    assert.equal(fixture.sentRequests.length, 1);
-    assert.equal(fixture.sentRequests[0][6].agentId, 'agent-a');
-    assert.equal(fixture.sentRequests[0][6].topicId, 'topic-a');
+    assert.equal(fixture.submits.length, 1);
+    assert.deepEqual(fixture.submits[0].topic, { ownerType: 'agent', ownerId: 'agent-a', topicId: 'topic-a' });
     fixture.dom.window.close();
 });
 
@@ -577,7 +538,36 @@ test('a failed durable save preserves the draft and retracts the optimistic mess
     assert.equal(fixture.window.document.getElementById('messageInput').value, 'retry this draft');
     assert.deepEqual(state.history.map(message => message.id), ['a-message']);
     assert.deepEqual(state.visibleMessageIds.filter(Boolean), ['a-message']);
-    assert.equal(fixture.sentRequests.length, 0);
+    assert.equal(fixture.submits.length, 0);
+    fixture.dom.window.close();
+});
+
+test('聊天核心不在运行时：发送被拦下，不出气泡、不提交，草稿与附件原样留在输入框', async () => {
+    const notices = [];
+    const fixture = createFixture({ showToastNotification: (...args) => notices.push(args) });
+    const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
+    await new Promise(resolve => setImmediate(resolve));
+    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
+    await selected;
+
+    let down = true;
+    fixture.chatManager.setSendGate(() => (down ? '聊天核心未运行' : null));
+    const input = fixture.window.document.getElementById('messageInput');
+    input.value = '核心停着时写的话';
+    await fixture.chatManager.handleSendMessage();
+    assert.equal(input.value, '核心停着时写的话');
+    assert.equal(fixture.submits.length, 0);
+    assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message']);
+    assert.deepEqual(notices.at(-1), ['聊天核心未运行，消息未发送，草稿已保留', 'warning']);
+    // 快捷消息同样被拦下，并把原因交还调用方
+    await assert.rejects(fixture.chatManager.handleSendMessage('[[点击按钮:继续]]'), /聊天核心未运行/);
+    assert.equal(fixture.submits.length, 0);
+
+    // 核心恢复：同一份草稿原样发出
+    down = false;
+    await fixture.chatManager.handleSendMessage();
+    assert.equal(fixture.submits.length, 1);
+    assert.equal(fixture.submits[0].message.content, '核心停着时写的话');
     fixture.dom.window.close();
 });
 
@@ -606,17 +596,14 @@ test('a programmatic quick-action string sends its own content without consuming
     assert.deepEqual(durableUsers[0].attachments, []);
     assert.equal(input.value, '保留在输入框中的草稿');
     assert.deepEqual(fixture.state().attachedFiles, [pendingAttachment]);
-    assert.equal(fixture.sentRequests.length, 1);
-    assert.equal(fixture.sentRequests[0][2].at(-1).content, '[[点击按钮:继续]]');
+    assert.equal(fixture.submits.length, 1);
+    assert.equal(fixture.submits[0].message.content, '[[点击按钮:继续]]');
     fixture.dom.window.close();
 });
 
 test('an attachment added while the outgoing message is persisting remains in the draft', async () => {
     const fixture = createFixture();
-    const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-    await new Promise(resolve => setImmediate(resolve));
-    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-    await selected;
+    await selectAgentA(fixture);
 
     const firstAttachment = {
         file: { name: 'sent.txt', type: 'text/plain', size: 4 },
@@ -624,7 +611,8 @@ test('an attachment added while the outgoing message is persisting remains in th
         localPath: '/tmp/sent.txt',
     };
     fixture.attachmentRef.append(firstAttachment);
-    fixture.window.document.getElementById('messageInput').value = 'send with attachment';
+    const input = fixture.window.document.getElementById('messageInput');
+    input.value = 'send with attachment';
     const saveGate = fixture.holdNextHistorySave();
     const sending = fixture.chatManager.handleSendMessage();
     await saveGate.started.promise;
@@ -635,65 +623,19 @@ test('an attachment added while the outgoing message is persisting remains in th
         localPath: '/tmp/next.txt',
     };
     fixture.attachmentRef.append(lateAttachment);
+    input.value = 'next draft';
     saveGate.release.resolve();
     await sending;
 
-    assert.deepEqual(fixture.state().attachedFiles, [firstAttachment, lateAttachment]);
-    assert.equal(fixture.window.document.getElementById('messageInput').value, 'send with attachment');
+    assert.deepEqual(fixture.state().attachedFiles, [lateAttachment]);
+    assert.equal(input.value, 'next draft');
+    assert.deepEqual(fixture.submits[0].message.attachments.map(item => item.name), ['sent.txt']);
     fixture.dom.window.close();
 });
 
-test('stream ownership is published before upstream startup resolves', async () => {
+test('a second send in the same topic is submitted after the first one', async () => {
     const fixture = createFixture();
-    const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-    await new Promise(resolve => setImmediate(resolve));
-    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-    await selected;
-
-    const vcpGate = fixture.holdNextVcpRequest();
-    fixture.window.document.getElementById('messageInput').value = 'wait for upstream';
-    const sending = fixture.chatManager.handleSendMessage();
-    await vcpGate.started.promise;
-
-    const stateWhileConnecting = fixture.state();
-    const pendingAssistant = stateWhileConnecting.history.find(message => message.role === 'assistant' && message.isThinking);
-    assert.ok(pendingAssistant, 'the source history must own the pending assistant before upstream acknowledgement');
-    assert.ok(
-        fixture.window.document
-            .querySelector(`[data-message-id="${pendingAssistant.id}"]`)
-            ?.classList.contains('streaming'),
-        'the pending assistant must expose active stream styling during upstream startup'
-    );
-
-    vcpGate.release.resolve();
-    await sending;
-    fixture.dom.window.close();
-});
-
-test('failed VCP startup does not rewrite history to remove an unpersisted thinking message', async () => {
-    const fixture = createFixture();
-    const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-    await new Promise(resolve => setImmediate(resolve));
-    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-    await selected;
-
-    fixture.failNextVcpRequest();
-    fixture.window.document.getElementById('messageInput').value = 'request that fails before streaming';
-    await fixture.chatManager.handleSendMessage();
-
-    assert.equal(fixture.historySaveCount(), 1);
-    const durable = fixture.persistedHistory('agent-a', 'topic-a');
-    assert.deepEqual(durable.map(message => message.role), ['assistant', 'user']);
-    assert.equal(durable.some(message => message.isThinking), false);
-    fixture.dom.window.close();
-});
-
-test('a second send cannot enter the same topic while the first is starting', async () => {
-    const fixture = createFixture();
-    const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-    await new Promise(resolve => setImmediate(resolve));
-    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-    await selected;
+    await selectAgentA(fixture);
 
     const firstSave = fixture.holdNextHistorySave();
     const input = fixture.window.document.getElementById('messageInput');
@@ -706,12 +648,8 @@ test('a second send cannot enter the same topic while the first is starting', as
     firstSave.release.resolve();
     await Promise.all([firstSend, secondSend]);
 
-    const durableUsers = fixture.persistedHistory('agent-a', 'topic-a')
-        .filter(message => message.role === 'user')
-        .map(message => message.content);
-    assert.deepEqual(durableUsers, ['first concurrent message']);
-    assert.equal(fixture.sentRequests.length, 1);
-    assert.equal(input.value, 'second concurrent message');
+    assert.deepEqual(fixture.submits.map(body => body.message.content), ['first concurrent message', 'second concurrent message']);
+    assert.equal(input.value, '');
     fixture.dom.window.close();
 });
 
@@ -774,7 +712,7 @@ async function selectAgentA(fixture) {
 test('点新建话题立即清成空白页，连点只建一个；空白页上打的字和按下的发送归新话题', async () => {
     const requests = [];
     const fixture = createFixture({
-        topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+        chatCoreCommand: async (name, body) => { requests.push(body); return { success: true }; },
     });
     await selectAgentA(fixture);
     const input = fixture.window.document.getElementById('messageInput');
@@ -805,7 +743,7 @@ test('新建话题失败时回到原话题，空白页上打的字保留，等�
     const notices = [];
     const fixture = createFixture({
         showToastNotification: (...args) => notices.push(args),
-        topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+        chatCoreCommand: async (name, body) => { requests.push(body); return { success: true }; },
     });
     await selectAgentA(fixture);
     const before = fixture.state();
@@ -1116,57 +1054,6 @@ test('history sync does not delete a terminal message that commits while the fil
     fixture.dom.window.close();
 });
 
-test('JEV history sync cannot delete a pending user bubble from a pre-commit file snapshot', async () => {
-    const pendingGroupMessageIds = new Set();
-    const fixture = createFixture({ pendingGroupMessageIds });
-    const selected = fixture.chatManager.selectItem(
-        'group-jev',
-        'group',
-        'JEV Group',
-        null,
-        fixture.configs['group-jev']
-    );
-    await new Promise(resolve => setImmediate(resolve));
-    fixture.topicRequests.get('group-jev').resolve(fixture.configs['group-jev'].topics);
-    await selected;
-
-    const optimisticUser = {
-        id: 'jev-pending-user',
-        role: 'user',
-        content: '@Nova 请回答',
-        timestamp: 5,
-    };
-    pendingGroupMessageIds.add(optimisticUser.id);
-    fixture.setCurrentHistory([...fixture.state().history, optimisticUser]);
-    await fixture.window.document.defaultView.Promise.resolve();
-    const bubble = fixture.window.document.createElement('div');
-    bubble.className = 'message-item user';
-    bubble.dataset.messageId = optimisticUser.id;
-    fixture.window.document.getElementById('chatMessages').append(bubble);
-
-    // JEV 编排刚启动时，监听器读到了用户消息落盘前的旧快照。
-    await fixture.chatManager.syncHistoryFromFile('group-jev', 'group', 'topic-jev');
-    assert.ok(fixture.state().history.some(message => message.id === optimisticUser.id));
-    assert.ok(fixture.window.document.querySelector('[data-message-id="jev-pending-user"]'));
-
-    // 后续快照包含该消息，发送事务得到确认并释放保护。
-    fixture.setPersistedHistory('group-jev', 'topic-jev', [
-        { id: 'jev-existing', role: 'assistant', content: 'JEV', timestamp: 4 },
-        optimisticUser,
-    ]);
-    await fixture.chatManager.syncHistoryFromFile('group-jev', 'group', 'topic-jev');
-    assert.equal(pendingGroupMessageIds.has(optimisticUser.id), false);
-
-    // 确认后的真实文件删除仍应正常同步。
-    fixture.setPersistedHistory('group-jev', 'topic-jev', [
-        { id: 'jev-existing', role: 'assistant', content: 'JEV', timestamp: 4 },
-    ]);
-    await fixture.chatManager.syncHistoryFromFile('group-jev', 'group', 'topic-jev');
-    assert.equal(fixture.state().history.some(message => message.id === optimisticUser.id), false);
-    assert.equal(fixture.window.document.querySelector('[data-message-id="jev-pending-user"]'), null);
-    fixture.dom.window.close();
-});
-
 test('creating a topic commits a selection event after the empty history identity changes', async () => {
  const fixture=createFixture();
  const selecting=fixture.chatManager.selectItem('agent-a','agent','Agent A',null,fixture.configs['agent-a']);
@@ -1220,152 +1107,45 @@ test('deleting the current assistant tells selection followers that nothing is s
     fixture.dom.window.close();
 });
 
-test('a side conversation send leaves the main topic unread state and item list alone', async () => {
+// 侧聊自己走聊天核心（sideChatController），不再借主窗口的发送函数；这里只留主话题这一半。
+test('a main topic send goes to the chat core once and clears that topic unread mark', async () => {
     const fixture = createFixture();
     const selectedA = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
     await new Promise(resolve => setImmediate(resolve));
     fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
     await selectedA;
 
-    let sideHistory = [];
-    const sideInput = fixture.window.document.createElement('textarea');
-    await fixture.chatManager.handleSendMessage({
-        content: 'side question',
-        attachments: [],
-        input: sideInput,
-        conversation: {
-            selectedItemRef: { get: () => ({ ...fixture.configs['agent-a'], type: 'agent', config: fixture.configs['agent-a'] }) },
-            topicIdRef: { get: () => 'topic-side' },
-            historyRef: { get: () => sideHistory, set: value => { sideHistory = value; } },
-        },
-    });
-    assert.equal(fixture.sentRequests.length, 1, 'the side message was sent');
-    assert.deepEqual(fixture.unreadMarks, []);
-    assert.equal(fixture.unreadRefreshes(), 0);
-
     fixture.window.document.getElementById('messageInput').value = 'main question';
     await fixture.chatManager.handleSendMessage();
-    assert.equal(fixture.sentRequests.length, 2);
+    assert.equal(fixture.submits.length, 1);
     assert.deepEqual(fixture.unreadMarks, [['agent-a', 'topic-a', false]]);
     assert.equal(fixture.unreadRefreshes(), 1);
 });
 
 
-test('stream budget overflow invokes normal interrupt before terminal or interrupt acknowledgement', async () => {
-    const acknowledgement = deferred();
-    const events = [];
-    const fixture = createFixture({
-        settings: { enableContextCompaction: true },
-        interruptHandler: { interrupt(id) { events.push(`interrupt:${id}`); return acknowledgement.promise; } },
-        flowlockManager: { suspendForContextCompaction() { events.push('suspend'); } },
-    });
-    fixture.configs['agent-a'].contextTokenLimit = 100;
-    const selecting = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-    await new Promise(resolve => setImmediate(resolve));
-    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-    await selecting;
-    const scope = { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' };
-    const context = { agentId: 'agent-a', topicId: 'topic-a' };
-    const checking = fixture.chatManager.checkStreamContextBudget({
-        messageId: 'live', context, text: '结果'.repeat(100),
-    });
-    assert.deepEqual(events, ['suspend', 'interrupt:live']);
-    assert.equal(fixture.chatManager.isContextCompacting(scope), true);
-    await fixture.chatManager.checkStreamContextBudget({
-        messageId: 'live', context, text: '更多结果'.repeat(100),
-    });
-    assert.equal(events.length, 2, 'only one interrupt per response');
-    acknowledgement.resolve({ success: true });
-    await checking;
-    fixture.chatManager.abandonStreamContextCompaction({
-        messageId: 'live',
-        event: { outcome: { persistence: { error: new Error('disk unavailable') } } },
-    });
-    assert.equal(fixture.chatManager.isContextCompacting(scope), false);
-    assert.deepEqual(events, ['suspend', 'interrupt:live'], 'failed save must not resume heartbeat');
-    await fixture.chatManager.dispose();
-    fixture.dom.window.close();
-});
-
-
-for (const mode of ['manual', 'before-send', 'stream', 'stream-flowlock']) {
-    test(`compaction reply ownership: ${mode}`, async () => {
-        const { createCheckpointMessage } = await import('../modules/chat/contextCompactionPrompts.js');
-        const checkpoint = createCheckpointMessage(
-            { diaries: [], warnings: [], sourceCount: 1 },
-            '<context_checkpoint>fixture state</context_checkpoint>',
-            {}, { id: 'saved-checkpoint', timestamp: 100 }
-        );
-        let fixture;
-        let compactions = 0;
-        const service = {
-            isBusy: () => false,
-            dispose() {},
-            async compact({ history, onCommitted }) {
-                compactions++;
-                const next = [...history, checkpoint];
-                fixture.setPersistedHistory('agent-a', 'topic-a', next);
-                await onCommitted?.(next, checkpoint);
-                return { history: next, message: checkpoint };
-            },
-        };
-        fixture = createFixture({
-            compactionService: service,
-            settings: { enableContextCompaction: true },
-            interruptHandler: { interrupt: async () => ({ success: true }) },
-            flowlockManager: { isAgentLocked: () => mode === 'stream-flowlock' },
-        });
-        try {
-            fixture.configs['agent-a'].contextTokenLimit = mode === 'before-send' ? 500 : 100;
-            if (mode === 'before-send') {
-                fixture.setPersistedHistory('agent-a', 'topic-a', [
-                    { id: 'a-message', role: 'assistant', content: '旧'.repeat(660), timestamp: 1 },
-                ]);
-            }
-            const selecting = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
-            await new Promise(resolve => setImmediate(resolve));
-            fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
-            await selecting;
-            const input = fixture.window.document.getElementById('messageInput');
-            input.value = '保留草稿';
-            if (mode === 'manual') {
-                await fixture.chatManager.compactContext();
-            } else if (mode === 'before-send') {
-                input.value = '新问题';
-                await fixture.chatManager.handleSendMessage();
-            } else {
-                await fixture.chatManager.checkStreamContextBudget({
-                    messageId: 'overflow', context: { agentId: 'agent-a', topicId: 'topic-a' },
-                    text: '工具结果'.repeat(100),
-                });
-                await fixture.chatManager.finishStreamContextCompaction({ messageId: 'overflow' });
-            }
-            assert.equal(compactions, 1);
-            assert.equal(fixture.sentRequests.length, mode === 'manual' || mode === 'stream-flowlock' ? 0 : 1);
-            assert.equal(fixture.persistedHistory('agent-a', 'topic-a')
-                .filter(message => message.id === checkpoint.id).length, 1);
-            if (mode !== 'before-send') assert.equal(input.value, '保留草稿');
-            if (mode === 'stream') {
-                assert.equal(fixture.sentRequests[0][2].at(-1).content, checkpoint.content);
-                assert.equal(fixture.state().visibleMessageIds.filter(id => id === checkpoint.id).length, 1);
-            }
-        } finally {
-            await fixture.chatManager.dispose();
-            fixture.dom.window.close();
-        }
-    });
-}
-
-
-test('cancelling queued stream compaction prevents compression after partial reply commits', async () => {
+test('compaction reply ownership: manual', async () => {
+    const { createCheckpointMessage } = await import('../modules/chat/contextCompactionPrompts.js');
+    const checkpoint = createCheckpointMessage(
+        { diaries: [], warnings: [], sourceCount: 1 },
+        '<context_checkpoint>fixture state</context_checkpoint>',
+        {}, { id: 'saved-checkpoint', timestamp: 100 }
+    );
+    let fixture;
     let compactions = 0;
-    const fixture = createFixture({
-        settings: { enableContextCompaction: true },
-        compactionService: {
-            isBusy: () => false, cancel: () => false, dispose() {},
-            compact() { compactions++; throw new Error('must not run after cancellation'); },
+    const service = {
+        isBusy: () => false,
+        dispose() {},
+        async compact({ history, onCommitted }) {
+            compactions++;
+            const next = [...history, checkpoint];
+            fixture.setPersistedHistory('agent-a', 'topic-a', next);
+            await onCommitted?.(next, checkpoint);
+            return { history: next, message: checkpoint };
         },
-        interruptHandler: { interrupt: async () => ({ success: true }) },
+    };
+    fixture = createFixture({
+        compactionService: service,
+        settings: { enableContextCompaction: true },
     });
     try {
         fixture.configs['agent-a'].contextTokenLimit = 100;
@@ -1373,21 +1153,13 @@ test('cancelling queued stream compaction prevents compression after partial rep
         await new Promise(resolve => setImmediate(resolve));
         fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
         await selecting;
-        await fixture.chatManager.checkStreamContextBudget({
-            messageId: 'cancel-queued', context: { agentId: 'agent-a', topicId: 'topic-a' },
-            text: '工具返回'.repeat(100),
-        });
-        assert.equal(fixture.chatManager.isContextCompacting(), true);
-        assert.equal(fixture.chatManager.cancelContextCompaction(), true);
-        assert.equal(fixture.chatManager.isContextCompacting(), false);
-        fixture.setPersistedHistory('agent-a', 'topic-a', [
-            ...fixture.persistedHistory('agent-a', 'topic-a'),
-            { id: 'cancel-queued', role: 'assistant', content: '中止前已接收内容', timestamp: 10 },
-        ]);
-        await fixture.chatManager.finishStreamContextCompaction({ messageId: 'cancel-queued' });
-        assert.equal(compactions, 0);
-        assert.equal(fixture.sentRequests.length, 0);
-        assert.equal(fixture.persistedHistory('agent-a', 'topic-a').at(-1).content, '中止前已接收内容');
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = '保留草稿';
+        await fixture.chatManager.compactContext();
+        assert.equal(compactions, 1);
+        assert.equal(fixture.persistedHistory('agent-a', 'topic-a')
+            .filter(message => message.id === checkpoint.id).length, 1);
+        assert.equal(input.value, '保留草稿');
     } finally {
         await fixture.chatManager.dispose();
         fixture.dom.window.close();
@@ -1404,7 +1176,7 @@ async function selectAdmissionFixture(fixture, id = 'agent-a') {
 test('admission send consumes accepted draft without writing history or starting model', async () => {
     const requests = [];
     const fixture = createFixture({
-        topicAdmissionSubmit: async request => {
+        coreSubmit: async request => {
             requests.push(structuredClone(request));
             return { success: true, queued: true, entryId: 'entry' };
         },
@@ -1420,13 +1192,12 @@ test('admission send consumes accepted draft without writing history or starting
         const before = fixture.historySaveCount();
         await fixture.chatManager.handleSendMessage();
         assert.equal(requests.length, 1);
-        assert.equal(requests[0].scope.topicId, 'topic-a');
+        assert.equal(requests[0].topic.topicId, 'topic-a');
         assert.equal(requests[0].message.attachments[0]._fileManagerData.extractedText, 'abc');
-        assert.equal(requests[0].triggerPolicy, 'reply');
+        assert.equal(requests[0].trigger, 'reply');
         assert.equal(input.value, '');
         assert.equal(fixture.state().attachedFiles.length, 0);
         assert.equal(fixture.historySaveCount(), before);
-        assert.equal(fixture.sentRequests.length, 0);
         // 气泡先出，存盘仍只由主进程做
         assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message', requests[0].message.id]);
     } finally { fixture.dom.window.close(); }
@@ -1437,7 +1208,7 @@ test('发送先出气泡：点下即清空输入框，存盘后同一条原地�
     const gate = deferred();
     const requests = [];
     const fixture = createFixture({
-        topicAdmissionSubmit: async request => {
+        coreSubmit: async request => {
             requests.push(structuredClone(request));
             entered.resolve();
             await gate.promise;
@@ -1486,7 +1257,7 @@ test('发送没成功：撤回气泡，草稿和附件放回，期间写的新�
         const fixture = createFixture({
             showToastNotification: (...args) => notices.push(args),
             settings: scenario === 'preflight' ? { enableContextCompaction: true } : {},
-            topicAdmissionSubmit: submit,
+            coreSubmit: submit,
         });
         try {
             fixture.configs['agent-a'].contextTokenLimit = 500;
@@ -1510,13 +1281,56 @@ test('发送没成功：撤回气泡，草稿和附件放回，期间写的新�
     }
 });
 
+test('提交没等到答复：草稿放回，原样重发带着同一份回执和同一个消息标识；改过的草稿是新消息', async () => {
+    const receipt = { key: 'host:1', fingerprint: 'f1' };
+    const requests = [];
+    let answer = () => ({ success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true, receipt, error: '聊天核心没有答复' });
+    const fixture = createFixture({
+        showToastNotification() {},
+        coreSubmit: async request => { requests.push(structuredClone(request)); return answer(request); },
+    });
+    try {
+        await selectAdmissionFixture(fixture);
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = '在吗';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(input.value, '在吗', '草稿放回输入框');
+        assert.equal(requests[0].receipt, undefined, '第一次由主进程自己生成回执');
+        // 原样重发，仍没等到答复：回执接着留着
+        await fixture.chatManager.handleSendMessage();
+        assert.deepEqual(requests[1].receipt, receipt);
+        assert.equal(requests[1].message.id, requests[0].message.id);
+        assert.equal(input.value, '在吗');
+        // 再发一次，核心说那次已经收下
+        answer = () => ({ success: true, id: 'entry-1', replayed: true, queued: false });
+        await fixture.chatManager.handleSendMessage();
+        assert.deepEqual(requests[2].receipt, receipt);
+        assert.equal(requests[2].message.id, requests[0].message.id);
+        // 之后的发送是新消息
+        input.value = '在吗';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(requests[3].receipt, undefined);
+        assert.notEqual(requests[3].message.id, requests[0].message.id);
+
+        // 改过字的草稿不带那份回执
+        answer = () => ({ success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true, receipt: { key: 'host:2', fingerprint: 'f2' }, error: '聊天核心没有答复' });
+        input.value = '第二句';
+        await fixture.chatManager.handleSendMessage();
+        input.value = '第二句，改过了';
+        answer = () => ({ success: true, id: 'entry-2', replayed: false, queued: false });
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(requests.at(-1).receipt, undefined);
+        assert.notEqual(requests.at(-1).message.id, requests.at(-2).message.id);
+    } finally { fixture.dom.window.close(); }
+});
+
 test('发出后立刻切走话题：照常发出；没成功时放回原话题的草稿，不动当前输入框', async () => {
     for (const success of [true, false]) {
         const requests = [];
         const restored = [];
         const fixture = createFixture({
             settings: { enableContextCompaction: true },
-            topicAdmissionSubmit: async request => {
+            coreSubmit: async request => {
                 requests.push(structuredClone(request));
                 return success ? { success: true, queued: true } : { success: false, error: 'journal unavailable' };
             },
@@ -1537,13 +1351,13 @@ test('发出后立刻切走话题：照常发出；没成功时放回原话题�
             input.value = 'for B';
             await Promise.all([sending, switching]);
             assert.equal(requests.length, 1);
-            assert.equal(requests[0].scope.topicId, 'topic-a');
+            assert.equal(requests[0].topic.topicId, 'topic-a');
             assert.equal(requests[0].message.content, 'for A');
             assert.equal(input.value, 'for B');
             assert.deepEqual(fixture.state().history.map(message => message.id), ['b-message']);
             assert.ok(!fixture.state().visibleMessageIds.includes(requests[0].message.id));
             // 迟到的存盘通知也不能写进别的话题
-            assert.equal(fixture.chatManager.confirmOptimisticSend({ ...requests[0].scope }, requests[0].message), false);
+            assert.equal(fixture.chatManager.confirmOptimisticSend({ itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' }, requests[0].message), false);
             assert.deepEqual(JSON.parse(JSON.stringify(restored)), success ? [] : [{
                 scope: { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-a' },
                 text: 'for A\n\n回来后写的', attachments: [],
@@ -1559,7 +1373,7 @@ test('发送先等刚才的编辑存完；编辑没存成就不发，草稿放�
         const notices = [];
         const fixture = createFixture({
             showToastNotification: (...args) => notices.push(args),
-            topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+            coreSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
             initOverrides: { historyMutationAuthority: { settled: () => editing.promise } },
         });
         try {
@@ -1587,7 +1401,7 @@ test('附件还在处理时按发送：处理完再发一次；处理失败、�
         const notices = [];
         const fixture = createFixture({
             showToastNotification: (...args) => notices.push(args),
-            topicAdmissionSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
+            coreSubmit: async request => { requests.push(request); return { success: true, queued: true }; },
         });
         try {
             await selectAdmissionFixture(fixture);
@@ -1610,7 +1424,7 @@ test('附件还在处理时按发送：处理完再发一次；处理失败、�
 });
 
 test('没能马上入场的消息改由暂挂队列显示；按停止交回时撤掉气泡并放回输入框', async () => {
-    const fixture = createFixture({ topicAdmissionSubmit: async () => ({ success: true, queued: true }) });
+    const fixture = createFixture({ coreSubmit: async () => ({ success: true, queued: true }) });
     try {
         await selectAdmissionFixture(fixture);
         const input = fixture.window.document.getElementById('messageInput');
@@ -1643,7 +1457,7 @@ test('没能马上入场的消息改由暂挂队列显示；按停止交回时�
 
 test('admission rejection preserves draft and attachments without optimistic history', async () => {
     const fixture = createFixture({
-        topicAdmissionSubmit: async () => ({ success: false, error: 'journal unavailable' }),
+        coreSubmit: async () => ({ success: false, error: 'journal unavailable' }),
     });
     try {
         await selectAdmissionFixture(fixture);
@@ -1655,7 +1469,6 @@ test('admission rejection preserves draft and attachments without optimistic his
         assert.equal(input.value, 'retain');
         assert.equal(fixture.state().attachedFiles.length, 1);
         assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message']);
-        assert.equal(fixture.sentRequests.length, 0);
     } finally { fixture.dom.window.close(); }
 });
 
@@ -1664,7 +1477,7 @@ test('late admission acceptance cannot consume another topic draft', async () =>
     const entered = deferred();
     const requests = [];
     const fixture = createFixture({
-        topicAdmissionSubmit: async request => {
+        coreSubmit: async request => {
             requests.push(structuredClone(request));
             entered.resolve();
             await gate.promise;
@@ -1681,12 +1494,11 @@ test('late admission acceptance cannot consume another topic draft', async () =>
         input.value = 'for B';
         gate.resolve();
         await sending;
-        assert.equal(requests[0].scope.itemId, 'agent-a');
+        assert.equal(requests[0].topic.ownerId, 'agent-a');
         assert.equal(requests[0].message.content, 'for A');
         assert.equal(input.value, 'for B');
         assert.equal(fixture.state().selected.id, 'agent-b');
         assert.deepEqual(fixture.state().history.map(message => message.id), ['b-message']);
-        assert.equal(fixture.sentRequests.length, 0);
     } finally { fixture.dom.window.close(); }
 });
 
@@ -1713,10 +1525,16 @@ test('file sync protects every active stream and non-streaming local thinking pl
 });
 
 test('a file notification skipped during send is replayed after the send transaction', async () => {
-    const fixture = createFixture();
+    const gate = { started: deferred(), release: deferred() };
+    const fixture = createFixture({
+        coreSubmit: async () => {
+            gate.started.resolve();
+            await gate.release.promise;
+            return { success: true };
+        },
+    });
     try {
         await selectAdmissionFixture(fixture);
-        const gate = fixture.holdNextVcpRequest();
         const sending = fixture.chatManager.handleSendMessage({ content: 'send', attachments: [] });
         await gate.started.promise;
         const external = { id: 'external-during-send', role: 'assistant', content: 'external', timestamp: 100 };
@@ -1726,7 +1544,6 @@ test('a file notification skipped during send is replayed after the send transac
         gate.release.resolve();
         await sending;
         assert.ok(fixture.state().history.some(m => m.id === external.id));
-        assert.ok(fixture.state().history.some(m => m.isThinking), 'local thinking placeholder must survive compensation');
     } finally { fixture.dom.window.close(); }
 });
 
@@ -1762,108 +1579,6 @@ test('watcher starts after projection and compensates changes made before startu
         assert.equal(fixture.state().visibleMessageIds.filter(id => id === 'before-watcher').length, 1);
     } finally { fixture.dom.window.close(); }
 });
-
-test('normal compaction consumption wakes boundary wait without timeout cancellation', async () => {
-    const interruptEntered = deferred();
-    const compactGate = deferred();
-    const cancellations = [];
-    const fixture = createFixture({
-        settings: { enableContextCompaction: true },
-        interruptHandler: { interrupt: async () => { interruptEntered.resolve(); return { success: true }; } },
-        compactionService: {
-            isBusy: () => false, dispose() {},
-            compact: () => compactGate.promise,
-        },
-    });
-    try {
-        fixture.configs['agent-a'].contextTokenLimit = 10;
-        await selectAdmissionFixture(fixture);
-        const checking = fixture.chatManager.checkStreamContextBudget({
-            messageId: 'settled', context: { agentId: 'agent-a', topicId: 'topic-a' },
-            text: 'tool result'.repeat(100), cancelStream: (...args) => cancellations.push(args),
-        });
-        await interruptEntered.promise;
-        const finishing = fixture.chatManager.finishStreamContextCompaction({ messageId: 'settled' });
-        await checking;
-        assert.deepEqual(cancellations, [], 'normal wakeup is not a timeout even while intent remains owned');
-        compactGate.resolve(null);
-        await finishing;
-    } finally { await fixture.chatManager.dispose(); fixture.dom.window.close(); }
-});
-
-
-test('late budget IPC cannot acquire a lease after stream finalization', async () => {
-    let active = true;
-    let suspensions = 0;
-    const gate = deferred();
-    const fixture = createFixture({
-        streamProjection: { isMessageActive: () => active },
-        flowlockManager: { suspendForContextCompaction() { suspensions++; } },
-    });
-    try {
-        fixture.electronAPI.topicAdmissionList = () => gate.promise;
-        fixture.electronAPI.topicAdmissionRelay = async () => ({ success: true });
-        const checking = fixture.chatManager.checkStreamContextBudget({
-            messageId: 'late', context: { agentId: 'agent-a', topicId: 'topic-a', admissionToken: 'token' },
-            text: 'result',
-        });
-        active = false;
-        fixture.chatManager.abandonStreamContextCompaction({ messageId: 'late' });
-        gate.resolve({ success: true, entries: [{
-            scope: { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, state: 'queued',
-        }] });
-        await checking;
-        assert.equal(suspensions, 0);
-        assert.equal(fixture.chatManager.hasStreamAdmissionRelay('late'), false);
-    } finally { await fixture.chatManager.dispose(); fixture.dom.window.close(); }
-});
-
-for (const mode of ['cancel', 'error', 'handoff', 'settled-before-interrupt']) {
-    test(`stream relay lease ownership: ${mode}`, async () => {
-        const lease = {};
-        const resumed = [];
-        const interrupt = deferred();
-        const fixture = createFixture({
-            interruptHandler: { interrupt: () => interrupt.promise },
-            flowlockManager: {
-                suspendForContextCompaction: () => lease,
-                resumeAfterContextCompaction: value => resumed.push(value),
-            },
-        });
-        try {
-            fixture.electronAPI.topicAdmissionList = async () => ({
-                success: true, entries: [{
-                    scope: { itemType: 'agent', itemId: 'agent-a', topicId: 'topic-a' }, state: 'queued',
-                }],
-            });
-            fixture.electronAPI.topicAdmissionRelay = async () => {
-                if (mode === 'error') throw new Error('relay unavailable');
-                return { success: true };
-            };
-            fixture.electronAPI.topicAdmissionRelease = async () => ({ success: true });
-            fixture.electronAPI.topicAdmissionUncertain = async () => ({ success: true });
-            const context = { agentId: 'agent-a', topicId: 'topic-a', admissionToken: 'token' };
-            const checking = fixture.chatManager.checkStreamContextBudget({ messageId: 'relay', context, text: 'result' });
-            await new Promise(resolve => setImmediate(resolve));
-            assert.equal(fixture.chatManager.hasStreamAdmissionRelay('relay'), true);
-            if (mode === 'settled-before-interrupt') {
-                fixture.chatManager.abandonStreamContextCompaction({ messageId: 'relay' });
-            } else {
-                if (mode === 'cancel') fixture.chatManager.cancelStreamAdmissionRelay('relay');
-                const finishing = fixture.chatManager.finishStreamAdmissionRelay({ messageId: 'relay', context });
-                if (mode === 'error') await assert.rejects(finishing, /relay unavailable/);
-                else await finishing;
-            }
-            interrupt.resolve({ success: true });
-            await checking;
-            fixture.chatManager.abandonStreamContextCompaction({ messageId: 'relay' });
-            assert.equal(resumed.length, mode === 'handoff' ? 0 : 1);
-            if (resumed.length) assert.equal(resumed[0], lease);
-            assert.equal(fixture.chatManager.hasStreamAdmissionRelay('relay'), false);
-        } finally { interrupt.resolve({ success: true }); await fixture.chatManager.dispose(); fixture.dom.window.close(); }
-    });
-}
-
 
 test('attachment upload preserves concurrent durable replies and local placeholders', async () => {
     const fixture = createFixture();
@@ -1976,88 +1691,10 @@ test('a stale context-menu scope cannot compress the newly selected topic', asyn
     } finally { await fixture.chatManager.dispose(); fixture.dom.window.close(); }
 });
 
-test('ordinary send preflight counts expanded text before compaction or admission (#361)', async () => {
-    for (const scenario of ['oversized', 'fits-after-compaction', 'still-oversized']) {
-        const oversized = scenario === 'oversized';
-        const notices = [];
-        const compacted = [];
-        const submitted = [];
-        let fixture;
-        const oldMessage = {
-            id: 'a-message', role: 'assistant', content: '旧'.repeat(oversized ? 100 : 375), timestamp: 1,
-        };
-        fixture = createFixture({
-            settings: { enableContextCompaction: true },
-            showToastNotification: (...args) => notices.push(args),
-            topicAdmissionSubmit: async request => {
-                submitted.push(request);
-                return { success: true, queued: true };
-            },
-            compactionService: {
-                isBusy: () => false, cancel: () => false, dispose() {},
-                async compact({ history, onCommitted }) {
-                    compacted.push(Array.from(history, message => message.id));
-                    const checkpoint = {
-                        id: 'checkpoint', role: 'user',
-                        content: scenario === 'still-oversized' ? '摘'.repeat(600) : '旧话题摘要',
-                        contextCompaction: { kind: 'vchat-context-checkpoint', version: 1, checkpoint: '旧话题摘要' },
-                    };
-                    await onCommitted([oldMessage, checkpoint], checkpoint);
-                    return { success: true };
-                },
-            },
-        });
-        try {
-            fixture.configs['agent-a'].contextTokenLimit = 500;
-            fixture.setPersistedHistory('agent-a', 'topic-a', [oldMessage]);
-            await selectAdmissionFixture(fixture);
-            const input = fixture.window.document.getElementById('messageInput');
-            input.value = '请阅读';
-            const extractedText = '文'.repeat(oversized ? 1000 : 300);
-            const attachment = {
-                file: { type: 'text/plain', size: extractedText.length }, originalName: 'note.txt',
-                localPath: '/tmp/note.txt', _fileManagerData: { extractedText },
-            };
-            const originalAttachments = fixture.attachmentRef.append(attachment);
-
-            await fixture.chatManager.handleSendMessage();
-
-            assert.equal(fixture.historySaveCount(), 0);
-            assert.equal(fixture.sentRequests.length, 0);
-            if (oversized) {
-                assert.deepEqual(compacted, []);
-                assert.deepEqual(submitted, []);
-                assert.match(notices.at(-1)?.[0], /草稿已保留.*展开附件.*超过上限 500/);
-                assert.equal(input.value, '请阅读');
-                assert.deepEqual([...fixture.attachmentRef.get()], [...originalAttachments]);
-                assert.deepEqual(Array.from(fixture.state().history, message => message.id), ['a-message']);
-            } else {
-                assert.deepEqual(compacted, [['a-message']]);
-                if (scenario === 'still-oversized') {
-                    assert.deepEqual(submitted, []);
-                    assert.match(notices.at(-1)?.[0], /草稿已保留.*压缩后的请求.*超过上限 500/);
-                    assert.equal(input.value, '请阅读');
-                    assert.deepEqual([...fixture.attachmentRef.get()], [...originalAttachments]);
-                    continue;
-                }
-                assert.equal(submitted.length, 1);
-                assert.equal(submitted[0].message.content, '请阅读');
-                assert.equal(submitted[0].message.attachments[0]._fileManagerData.extractedText, extractedText);
-                assert.equal(input.value, '');
-                // 压缩快照补进历史后，刚发的气泡仍在最后
-                assert.deepEqual(Array.from(fixture.state().history, message => message.id), ['a-message', 'checkpoint', submitted[0].message.id]);
-                assert.deepEqual(fixture.state().visibleMessageIds, ['a-message', 'checkpoint', submitted[0].message.id]);
-            }
-        } finally {
-            fixture.dom.window.close();
-        }
-    }
-});
-
 test('admission send re-populates {{VCPChatCanvas}} placeholder, dispatches input event, and deduplicates stop-retract drafts while Canvas is open', async () => {
     const requests = [];
     const fixture = createFixture({
-        topicAdmissionSubmit: async request => {
+        coreSubmit: async request => {
             requests.push(structuredClone(request));
             return { success: true, queued: true, entryId: `entry-${requests.length}` };
         },
@@ -2174,7 +1811,7 @@ test('switching topics reads history while the selection is still being saved', 
         ]);
         reading.release.resolve();
         await new Promise(resolve => setImmediate(resolve));
-        assert.equal(fixture.window.document.querySelector('[data-message-id="b2-message"]'), null, '保存完成前不画');
+        assert.ok(fixture.window.document.querySelector('[data-message-id="b2-message"]'), '历史读完即可显示，不等设置落盘');
         saving.release.resolve();
         await selecting;
         assert.ok(fixture.window.document.querySelector('[data-message-id="b2-message"]'));

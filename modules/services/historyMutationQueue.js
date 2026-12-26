@@ -51,12 +51,17 @@ function clone(value) {
  * 重新读取磁盘上的最新历史，避免多个 mutate 操作之间丢失更新。
  * replace 保留完整替换语义：旧快照仍可能覆盖并发消息，调用方必须
  * 另行提供版本校验或基于最新历史的变更意图。此队列不提供跨进程锁。
+ *
+ * 分界：注入了 core（coreHistoryWriter）时，单聊话题（含 sidechat_ 开头的辅助对话）与群聊话题已有的历史只由聊天核心写，
+ * replace / mutate 化成核心的 history 命令并带上读到的版本；“写入第一份历史”（文件还不存在）
+ * 仍由这里写文件。
  */
 class HistoryMutationQueue {
-    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, logger = console } = {}) {
+    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, core = null, logger = console } = {}) {
         if (!userDataDir) throw new TypeError('HistoryMutationQueue requires userDataDir');
         this.userDataDir = userDataDir;
         this.fileWatcher = fileWatcher;
+        this.core = core;
         this.onActivity = onActivity;
         this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
         this.activityCache = new Map();
@@ -208,6 +213,12 @@ class HistoryMutationQueue {
             await fs.remove(tempPath).catch(() => {});
             throw error;
         }
+        await this.published(descriptor, history, historyPath, writtenStamp);
+        return { success: true };
+    }
+
+    /** 历史已经换成 history 之后的附带更新：大纲、活动时间、缓存与写入钩子。 */
+    async published(descriptor, history, historyPath, writtenStamp = null) {
         try {
             const current = await topicOutline.stat(historyPath);
             // rename may change ctime; inode, size and mtime identify our committed temp file.
@@ -236,7 +247,20 @@ class HistoryMutationQueue {
         } catch (error) {
             this.logger.warn('Cannot notify history written hook:', error.message);
         }
-        return { success: true };
+    }
+
+    /** 这次写入是否归聊天核心：单聊话题（辅助对话的子话题也是）或群聊话题、历史文件已在。 */
+    async ownedByCore(descriptor, requireExisting) {
+        if (!this.core || !['agent', 'group'].includes(descriptor.itemType || 'agent')) return false;
+        return requireExisting || fs.pathExists(this.getHistoryPath(descriptor.itemId, descriptor.topicId));
+    }
+
+    async commitToCore(descriptor, commit) {
+        const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
+        this.fileWatcher?.signalInternalSave?.();
+        const history = await commit(historyPath);
+        await this.published(descriptor, history, historyPath);
+        return { success: true, history };
     }
 
     replace(descriptor, history, { requireExisting = false, expectedHistory } = {}) {
@@ -248,6 +272,12 @@ class HistoryMutationQueue {
         }
         const baseline = expectedHistory === undefined ? undefined : clone(expectedHistory);
         return this.run(descriptor, async () => {
+            if (await this.ownedByCore(descriptor, requireExisting)) {
+                return this.commitToCore(descriptor, async historyPath => {
+                    await this.core.replace(descriptor, historyPath, snapshot, { expectedHistory: baseline });
+                    return snapshot;
+                });
+            }
             if (baseline !== undefined) {
                 if (requireExisting && !await fs.pathExists(this.getHistoryPath(descriptor.itemId, descriptor.topicId))) {
                     throw new Error('HISTORY_DELETED');
@@ -268,6 +298,10 @@ class HistoryMutationQueue {
             throw new TypeError('History mutation requires a transform');
         }
         return this.run(descriptor, async () => {
+            if (await this.ownedByCore(descriptor, requireExisting)) {
+                return this.commitToCore(descriptor, async historyPath => (
+                    await this.core.mutate(descriptor, historyPath, transform)).history);
+            }
             if (requireExisting && !await fs.pathExists(this.getHistoryPath(descriptor.itemId, descriptor.topicId))) {
                 throw new Error('HISTORY_DELETED');
             }

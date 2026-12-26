@@ -1625,7 +1625,7 @@ test('6. 副屏 Side-Chat 编辑态纯附件提交、副屏右键菜单增补/�
             descriptor: { child: { itemId: 'agent_s', topicId: 'side_t' } },
             getHistory: () => sideHistory,
             setHistory: (next) => { sideHistory = next; },
-            saveHistory: async (next) => { sideHistory = next; return { success: true }; },
+            mutateHistory: async transform => { sideHistory = transform(sideHistory); return { success: true }; },
             rerender: () => {},
             updateMessageUI: async (id) => { uiUpdatedId = id; },
             isBusy: () => false,

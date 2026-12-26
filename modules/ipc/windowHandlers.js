@@ -6,7 +6,6 @@ const crypto = require('crypto');
 const path = require('path');
 const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths');
 const windowPinService = require('../services/windowPinService');
-const { createDesktopTaskNotificationService } = require('../services/desktopTaskNotification');
 
 /**
  * Initializes window control IPC handlers.
@@ -17,9 +16,6 @@ let ipcHandlersRegistered = false;
 let forumWindowInstance = null;
 let memoWindowInstance = null;
 let logWindowInstance = null;
-let desktopTaskNotifyWindowRef = null;
-let desktopTaskNotifyOptions = {};
-let desktopTaskNotificationService = null;
 
 /**
  * 大体积 payload（如截图 dataURL/Blob）通过 token 在主进程内一次性缓存，
@@ -59,10 +55,6 @@ const cleanupExpiredImagePayloads = () => {
 };
 
 function initialize(mainWindow, openChildWindows, options = {}) {
-    desktopTaskNotifyWindowRef = mainWindow || null;
-    if (options && typeof options === 'object') {
-        desktopTaskNotifyOptions = { ...desktopTaskNotifyOptions, ...options };
-    }
     if (ipcHandlersRegistered) {
         return;
     }
@@ -559,26 +551,6 @@ function initialize(mainWindow, openChildWindows, options = {}) {
         const windowService = require('../services/windowService');
         const WINDOW_APP_IDS = require('../services/windowAppIds');
         await windowService.open(WINDOW_APP_IDS.TASK);
-    });
-
-    if (typeof ipcMain.removeHandler === 'function') {
-        ipcMain.removeHandler('desktop-task-notify');
-    }
-    ipcMain.handle('desktop-task-notify', async (_event, payload) => {
-        if (!desktopTaskNotificationService) {
-            desktopTaskNotificationService = createDesktopTaskNotificationService({
-                getMainWindow: () => (
-                    typeof desktopTaskNotifyOptions.getMainWindow === 'function'
-                        ? desktopTaskNotifyOptions.getMainWindow()
-                        : desktopTaskNotifyWindowRef
-                ),
-                settingsManager: {
-                    readSettings: () => desktopTaskNotifyOptions.settingsManager?.readSettings?.(),
-                },
-                projectRoot: desktopTaskNotifyOptions.projectRoot || '',
-            });
-        }
-        return desktopTaskNotificationService.notify(payload);
     });
 
     windowPinService.setupGlobalWindowPinObserver(app, mainWindow);

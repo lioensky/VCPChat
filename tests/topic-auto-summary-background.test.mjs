@@ -11,118 +11,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(__dirname, '..');
 const topicTitleInput = require('../modules/shared/topicTitleInput');
 
-function loadCreateStreamCapabilities() {
-    const source = fs.readFileSync(path.join(rootDir, 'modules/renderer/mainChatSurfaceAdapter.js'), 'utf8');
-    const begin = source.indexOf('function createStreamCapabilities(');
-    const end = source.indexOf('/** Main-window composition owner.', begin);
-    assert.ok(begin >= 0 && end > begin);
-    return vm.runInNewContext(
-        `${source.slice(begin, end)}; createStreamCapabilities`,
-        {
-            console,
-            isSideChatChildTopicId: id => typeof id === 'string' && id.startsWith('sidechat_'),
-        },
-    );
-}
-
-test('streaming afterPersist triggers background single-chat summary without blocking compaction', async () => {
-    const createCapabilities = loadCreateStreamCapabilities();
-    const summaryCalls = [];
-    const reports = [];
-    let compactionFinished = false;
-    let resolveSummary;
-    const pendingSummary = new Promise(resolve => { resolveSummary = resolve; });
-
-    const root = { ownerDocument: { defaultView: { chatAPI: {} } } };
-    const capabilities = createCapabilities(root, {
-        streamProjection: {},
-        historyPersistence: {},
-        messageRenderer: {},
-        getSelection: () => ({ type: 'agent', id: 'agent-active' }),
-        getTopicId: () => 'topic-active',
-        reportError: (...args) => reports.push(args),
-        chatManager: {
-            hasStreamAdmissionRelay: () => false,
-            attemptTopicSummarizationIfNeeded(target) {
-                summaryCalls.push(target);
-                return pendingSummary;
-            },
-            async finishStreamContextCompaction() {
-                compactionFinished = true;
-            },
-        },
-    });
-
-    await capabilities.afterPersist({
-        messageId: 'm1',
-        terminal: { kind: 'completed' },
-        finalized: { context: { agentId: 'agent-bg', topicId: 'topic-bg', isGroupMessage: false } },
-    });
-
-    assert.equal(compactionFinished, true);
-    assert.deepEqual(structuredClone(summaryCalls), [{ agentId: 'agent-bg', topicId: 'topic-bg' }]);
-    assert.equal(reports.length, 0);
-
-    resolveSummary();
-
-    // Side chat & group chat never trigger single-chat summary
-    await capabilities.afterPersist({
-        messageId: 'm2',
-        terminal: { kind: 'completed' },
-        finalized: { context: { agentId: 'agent-bg', topicId: 'sidechat_parent_1', isGroupMessage: false } },
-    });
-    await capabilities.afterPersist({
-        messageId: 'm3',
-        terminal: { kind: 'completed' },
-        finalized: { context: { groupId: 'g1', agentId: 'agent-bg', topicId: 't-group', isGroupMessage: true } },
-    });
-    assert.equal(summaryCalls.length, 1);
-});
-
-test('streaming afterPersist catches summary rejection and sync throw cleanly', async () => {
-    const createCapabilities = loadCreateStreamCapabilities();
-    const reports = [];
-    const root = { ownerDocument: { defaultView: { chatAPI: {} } } };
-
-    for (const mode of ['throw', 'reject']) {
-        const capabilities = createCapabilities(root, {
-            streamProjection: {},
-            historyPersistence: {},
-            messageRenderer: {},
-            getSelection: () => ({ type: 'agent', id: 'a1' }),
-            getTopicId: () => 't1',
-            reportError: (...args) => reports.push(args),
-            chatManager: {
-                hasStreamAdmissionRelay: () => false,
-                attemptTopicSummarizationIfNeeded() {
-                    if (mode === 'throw') throw new Error('sync boom');
-                    return Promise.reject(new Error('async boom'));
-                },
-                async finishStreamContextCompaction() {},
-            },
-        });
-        await capabilities.afterPersist({
-            messageId: `m-${mode}`,
-            terminal: { kind: 'completed' },
-            finalized: { context: { agentId: 'a1', topicId: 't1', isGroupMessage: false } },
-        });
-    }
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(reports.length, 2);
-});
-
 test('preload exposes optional options parameter on saveAgentTopicTitle', () => {
     const preloadSource = fs.readFileSync(path.join(rootDir, 'preloads/api/chat.js'), 'utf8');
     assert.match(preloadSource, /saveAgentTopicTitle:\s*invoke\('save-agent-topic-title',\s*'agentId',\s*'topicId',\s*'newTitle',\s*'options'\)/);
 });
 
-test('save-agent-topic-title enforces onlyIfDefault atomically with zero writes when skipped', async () => {
+test('save-agent-topic-title enforces onlyIfDefault atomically with zero writes when skipped', async t => {
+    // 窗口里的改名（IPC）与主进程的自动命名共用这一个保存函数
     const source = fs.readFileSync(path.join(rootDir, 'modules/ipc/chatHandlers.js'), 'utf8');
-    const begin = source.indexOf("    ipcMain.handle('save-agent-topic-title'");
-    const end = source.indexOf("    ipcMain.handle('regenerate-agent-topic-title'", begin);
-    assert.ok(begin >= 0 && end > begin);
+    assert.match(source, /ipcMain\.handle\('save-agent-topic-title', \(event, agentId, topicId, newTitle, options = \{\}\) => \(\s*saveAgentTopicTitle\(agentId, topicId, newTitle, options\)/);
 
-    let handler;
     let writeCount = 0;
     let exists = true;
     let storedConfig = {
@@ -151,25 +49,12 @@ test('save-agent-topic-title enforces onlyIfDefault atomically with zero writes 
             storedConfig = structuredClone(next);
         },
     };
-
-    const ipcMain = {
-        handle(channel, fn) {
-            if (channel === 'save-agent-topic-title') handler = fn;
-        },
-    };
-    const fsMock = {
-        async pathExists() {
-            return exists;
-        },
-    };
-
-    vm.runInNewContext(source.slice(begin, end), {
-        ipcMain,
-        agentConfigManager: fakeManager,
-        fs: fsMock,
-        isUntitledTopicTitle: topicTitleInput.isUntitled,
-        console,
-    });
+    const { createAgentTopicTitleSaver } = require('../modules/services/agentTopicTitle.js');
+    const save = createAgentTopicTitleSaver({ agentConfigManager: fakeManager, pathExists: async () => exists });
+    const originalError = console.error;
+    console.error = () => {};
+    t.after(() => { console.error = originalError; });
+    const handler = (_event, ...args) => save(...args);
 
     assert.equal(typeof handler, 'function');
 
@@ -324,251 +209,128 @@ test('topicSummarizer returns null on failure/timeout/untitled instead of fallba
     assert.ok(timeoutErrors.some(msg => msg.includes('timed out')));
 });
 
-test('chatManager attemptTopicSummarizationIfNeeded deduplicates, avoids cross-talk, and preserves item shape', async () => {
-    const source = fs.readFileSync(path.join(rootDir, 'modules/chatManager.js'), 'utf8');
-    const begin = source.indexOf('    async function attemptTopicSummarizationIfNeeded(');
-    const end = source.indexOf('    function createRequestTextOptions(', begin);
-    assert.ok(begin >= 0 && end > begin);
-
-    const makeHistory = () => [
-        { role: 'user', content: '1' },
-        { role: 'assistant', content: '2' },
-        { role: 'user', content: '3' },
-        { role: 'assistant', content: '4' },
-    ];
-
-    let selected = { type: 'agent', id: 'agent-front', name: 'Front', topics: [{ id: 't-front', name: '前台话题' }] };
-    const savedCalls = [];
-    const errorLogs = [];
-    let getHistoryCalls = 0;
-    let getConfigCalls = 0;
-    let summarizeCalls = 0;
-    let loadTopicListCalls = 0;
-    let saveMode = 'ok';
-    let releaseSummarize;
-    const summarizeGate = new Promise(resolve => { releaseSummarize = resolve; });
-
-    const attempt = vm.runInNewContext(
-        `${source.slice(begin, end)}; attemptTopicSummarizationIfNeeded`,
-        {
-            globalThis: { topicTitleInput },
-            inFlightTopicSummaries: new Set(),
-            currentSelectedItemRef: {
-                get: () => selected,
-                set: next => { selected = next; },
-            },
-            currentTopicIdRef: { get: () => 't-front' },
-            // 故意让内存引用滞后为空，验证未显式传入 history 时仍从权威 getHistory 读取
-            currentChatHistoryRef: { get: () => [] },
-            async getHistory() {
-                getHistoryCalls += 1;
-                return makeHistory();
-            },
-            electronAPI: {
-                async getAgentConfig(id) {
-                    getConfigCalls += 1;
-                    return {
-                        name: id === 'agent-bg' ? 'BgAgent' : 'Front',
-                        topics: id === 'agent-bg'
-                            ? [{ id: 't-bg', name: '新话题 20:45:05' }]
-                            : [{ id: 't-front', name: '新话题 21:00:00' }],
-                    };
-                },
-                async saveAgentTopicTitle(agentId, topicId, newTitle, opts) {
-                    savedCalls.push({ agentId, topicId, newTitle, opts });
-                    if (saveMode === 'skipped') {
-                        return { success: false, skipped: true, error: '话题不存在或已被删除。', topics: [] };
-                    }
-                    return { success: true, topics: [{ id: topicId, name: newTitle }] };
-                },
-            },
-            messageRenderer: {
-                async summarizeTopicFromMessages() {
-                    summarizeCalls += 1;
-                    await summarizeGate;
-                    return '后台自动命名';
-                },
-            },
-            topicListManager: { loadTopicList() { loadTopicListCalls += 1; } },
-            document: { getElementById: () => ({ classList: { contains: () => true } }) },
-            console: {
-                log() {},
-                warn() {},
-                error(...args) { errorLogs.push(args.join(' ')); },
-            },
-        },
-    );
-
-    // Partial target objects must not fall back to foreground selection
-    await attempt({ agentId: 'agent-bg' });
-    await attempt({ topicId: 't-bg' });
-    await attempt({});
-    assert.equal(getHistoryCalls, 0);
-    assert.equal(getConfigCalls, 0);
-    assert.equal(savedCalls.length, 0);
-
-    const p1 = attempt({ agentId: 'agent-bg', topicId: 't-bg' });
-    const p2 = attempt({ agentId: 'agent-bg', topicId: 't-bg' });
-    releaseSummarize();
-    await Promise.all([p1, p2]);
-
-    assert.equal(summarizeCalls, 1);
-    assert.deepEqual(structuredClone(savedCalls), [{
-        agentId: 'agent-bg',
-        topicId: 't-bg',
-        newTitle: '后台自动命名',
-        opts: { onlyIfDefault: true },
-    }]);
-    // Foreground flat object untouched
-    assert.equal(selected.id, 'agent-front');
-    assert.equal(selected.config, undefined);
-    assert.deepEqual(structuredClone(selected.topics), [{ id: 't-front', name: '前台话题' }]);
-    assert.equal(loadTopicListCalls, 0);
-
-    // Foreground flat object keeps flat shape when its own topic updates
-    await attempt({ agentId: 'agent-front', topicId: 't-front' });
-    assert.equal(selected.config, undefined);
-    assert.deepEqual(structuredClone(selected.topics), [{ id: 't-front', name: '后台自动命名' }]);
-    assert.equal(loadTopicListCalls, 1);
-
-    // skipped result stays silent even when error field is present
-    saveMode = 'skipped';
-    await attempt({ agentId: 'agent-front', topicId: 't-front' });
-    assert.equal(errorLogs.length, 0);
-});
-
-test('chatManager filters system notices, blocks sidechat topics, and circuit-breaks repeated summary failures', async () => {
-    const source = fs.readFileSync(path.join(rootDir, 'modules/chatManager.js'), 'utf8');
-    const begin = source.indexOf('    async function attemptTopicSummarizationIfNeeded(');
-    const end = source.indexOf('    function createRequestTextOptions(', begin);
-    assert.ok(begin >= 0 && end > begin);
-
-    let summarizeCalls = 0;
-    let shouldSucceed = false;
-    const retryState = new Map();
-    const attempt = vm.runInNewContext(
-        `${source.slice(begin, end)}; attemptTopicSummarizationIfNeeded`,
-        {
-            globalThis: { topicTitleInput },
-            navigator: { platform: 'Win32' },
-            inFlightTopicSummaries: new Set(),
-            topicSummaryRetryState: retryState,
-            currentSelectedItemRef: { get: () => null, set() {} },
-            currentTopicIdRef: { get: () => null },
-            async getHistory() { return []; },
-            electronAPI: {
-                async getAgentConfig() {
-                    return { name: 'Nova', topics: [{ id: 't-retry', name: '新话题 09:00:00' }] };
-                },
-                async saveAgentTopicTitle(_a, topicId, newTitle) {
-                    return { success: true, topics: [{ id: topicId, name: newTitle }] };
-                },
-            },
-            messageRenderer: {
-                async summarizeTopicFromMessages() {
-                    summarizeCalls += 1;
-                    return shouldSucceed ? '重试恢复标题' : null;
-                },
-            },
-            topicListManager: { loadTopicList() {} },
-            document: { getElementById: () => null },
-            console: { log() {}, warn() {}, error() {} },
-        },
-    );
-
-    // Sidechat child topics and system-inflated 4-item histories never invoke summarization
-    const makeTurns = pairs => pairs.flatMap((_, idx) => [
-        { role: 'user', content: `u${idx}` },
-        { role: 'assistant', content: `a${idx}` },
-    ]);
-    await attempt({ agentId: '_Agent_1', topicId: 'sidechat_123_abc', history: makeTurns([1, 2]) });
-    await attempt({
-        agentId: '_Agent_1',
-        topicId: 't-retry',
+// 自动命名在主进程（modules/services/topicAutoTitle.js），由聊天核心的结束帧触发，不需要窗口。
+function autoTitleRig(overrides = {}) {
+    const { createTopicAutoTitle } = require('../modules/services/topicAutoTitle.js');
+    const state = {
+        clock: 1_000_000,
+        configs: { 'agent-bg': { name: 'BgAgent', topics: [{ id: 't-bg', name: '新话题 20:45:05' }] } },
         history: [
-            { role: 'user', content: 'u1' },
-            { role: 'system', content: 'stream error 1' },
-            { role: 'system', content: 'stream error 2' },
-            { role: 'assistant', content: 'a1' },
+            { role: 'user', content: '1' }, { role: 'assistant', content: '2' },
+            { role: 'user', content: '3' }, { role: 'assistant', content: '4' },
         ],
+        settings: { vcpServerUrl: 'http://vcp', vcpApiKey: 'k', userName: '小明', topicSummaryModel: 'm' },
+        answer: async () => '后台自动命名',
+        save: async (_agentId, topicId, title) => ({ success: true, topics: [{ id: topicId, name: title }] }),
+        calls: { history: 0, config: 0, generate: [], saved: [], errors: [] },
+    };
+    const title = createTopicAutoTitle({
+        readHistory: async () => { state.calls.history += 1; return state.history; },
+        readAgentConfig: async id => { state.calls.config += 1; return structuredClone(state.configs[id]); },
+        readSettings: async () => state.settings,
+        generate: async (...args) => { state.calls.generate.push(args); return state.answer(); },
+        saveTitle: async (...args) => { state.calls.saved.push(args); return state.save(...args); },
+        now: () => state.clock,
+        logger: { error: (...args) => state.calls.errors.push(args.join(' ')) },
+        ...overrides,
     });
-    assert.equal(summarizeCalls, 0);
+    return { title, state };
+}
 
-    // Failure #1 at 4 effective messages: immediate same-turn re-trigger is throttled
-    await attempt({ agentId: '_Agent_1', topicId: 't-retry', history: makeTurns([1, 2]) });
-    await attempt({ agentId: '_agent_1', topicId: 't-retry', history: makeTurns([1, 2]) });
-    assert.equal(summarizeCalls, 1);
+test('main-process auto title deduplicates, needs a full target, and saves only over a default name', async () => {
+    const { title, state } = autoTitleRig();
+    for (const target of [{ agentId: 'agent-bg' }, { topicId: 't-bg' }, {}, undefined]) await title.attempt(target);
+    assert.deepEqual([state.calls.history, state.calls.config], [0, 0]);
 
-    // Failure #2 at 6 effective messages, Failure #3 at 8 effective messages -> circuit breaker trips
-    await attempt({ agentId: '_Agent_1', topicId: 't-retry', history: makeTurns([1, 2, 3]) });
-    await attempt({ agentId: '_Agent_1', topicId: 't-retry', history: makeTurns([1, 2, 3, 4]) });
-    assert.equal(summarizeCalls, 3);
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    state.answer = async () => { await gate; return '<think>想一想</think>\n1. 标题：后台自动命名！'; };
+    const first = title.attempt({ agentId: 'agent-bg', topicId: 't-bg' });
+    const second = title.attempt({ agentId: 'agent-bg', topicId: 't-bg' });
+    release();
+    assert.deepEqual(await Promise.all([first, second]), [{ titled: true, title: '后台自动命名' }, { titled: false }]);
+    assert.equal(state.calls.generate.length, 1);
+    assert.deepEqual(state.calls.saved, [['agent-bg', 't-bg', '后台自动命名', { onlyIfDefault: true }]]);
+    // 给模型的素材：最近四条，说话人用用户名与助手名；请求记在这个话题的调用轨迹下
+    assert.deepEqual(state.calls.generate[0], [
+        '小明: 1\nBgAgent: 2\n小明: 3\nBgAgent: 4',
+        { vcpUrl: 'http://vcp', vcpApiKey: 'k', topicSummaryModel: 'm' },
+        { agentId: 'agent-bg', topicId: 't-bg' },
+    ]);
 
-    // Further turns do not hammer broken summary endpoint once 3 consecutive failures occurred
-    shouldSucceed = true;
-    await attempt({ agentId: '_Agent_1', topicId: 't-retry', history: makeTurns([1, 2, 3, 4, 5]) });
-    assert.equal(summarizeCalls, 3);
+    // 期间已被用户改名：保存跳过，不算失败，也不报错
+    state.save = async () => ({ success: false, skipped: true, error: '话题不存在或已被删除。', topics: [] });
+    assert.deepEqual(await title.attempt({ agentId: 'agent-bg', topicId: 't-bg' }), { titled: false });
+    assert.deepEqual(state.calls.errors, []);
 });
 
-test('stream-end title checks skip named topics before reading history and recheck before summarizing', async () => {
-    const source = fs.readFileSync(path.join(rootDir, 'modules/chatManager.js'), 'utf8');
-    const start = source.indexOf('    async function attemptTopicSummarizationIfNeeded(');
-    const end = source.indexOf('    function createRequestTextOptions(', start);
-    assert.ok(start >= 0 && end > start);
-    const target = { agentId: 'bg', topicId: 't' };
-    const history = [{ role: 'user' }, { role: 'assistant' }, { role: 'user' }, { role: 'assistant' }];
-    const calls = [];
-    let listed = 'Named topic';
-    let saved = 'Renamed by hand';
-    const attempt = vm.runInNewContext(source.slice(start, end) + '; attemptTopicSummarizationIfNeeded', {
-        globalThis: { topicTitleInput },
-        currentSelectedItemRef: { get: () => ({ id: 'front', type: 'agent' }) },
-        currentTopicIdRef: { get: () => 'front-topic' },
-        inFlightTopicSummaries: new Set(),
-        topicSummaryRetryState: new Map(),
-        async getHistory() {
-            calls.push('history');
-            return history;
-        },
-        electronAPI: {
-            async getAgentTopics(id) {
-                calls.push('topics/' + id);
-                if (listed == null) throw Error('list unavailable');
-                return [{ id: 't', name: listed }];
-            },
-            async getAgentConfig(id) {
-                calls.push('config/' + id);
-                return { topics: [{ id: 't', name: saved }] };
-            },
-            async saveAgentTopicTitle(id, topic, name, options) {
-                calls.push([id, topic, name, options.onlyIfDefault]);
-                return { success: true };
-            },
-        },
-        messageRenderer: {
-            async summarizeTopicFromMessages() {
-                calls.push('summary');
-                return 'Generated title';
-            },
-        },
-        console: { error(...args) { throw Error(args.join(' ')); } },
-    });
-    // Already named: one topic-list read, no history copy.
-    await attempt(target);
-    assert.deepEqual(calls.splice(0), ['topics/bg']);
-    // Listed as untitled but renamed meanwhile: the fresh config still wins.
-    listed = '新话题 1';
-    await attempt(target);
-    assert.deepEqual(calls.splice(0), ['topics/bg', 'history', 'config/bg']);
-    // The list read fails: fall back to the original path.
-    listed = null;
-    saved = '新话题 2';
-    await attempt(target);
-    const write = ['bg', 't', 'Generated title', true];
-    assert.deepEqual(calls.splice(0), ['topics/bg', 'history', 'config/bg', 'summary', write]);
-    // An explicit history skips the pre-check.
-    await attempt({ ...target, history });
-    assert.deepEqual(calls, ['config/bg', 'summary', write]);
+test('main-process auto title skips named, deleted and side-chat topics before reading history', async () => {
+    const { title, state } = autoTitleRig();
+    state.configs['agent-bg'].topics = [{ id: 't-bg', name: '已经起好的名字' }];
+    await title.attempt({ agentId: 'agent-bg', topicId: 't-bg' });
+    await title.attempt({ agentId: 'agent-bg', topicId: 't-gone' });
+    await title.attempt({ agentId: 'agent-bg', topicId: 'sidechat_1_ab' });
+    assert.equal(state.calls.history, 0);
+    assert.equal(state.calls.generate.length, 0);
+
+    // 不到两轮对话不命名；系统消息、思考占位与压缩快照不算对话
+    state.configs['agent-bg'].topics = [{ id: 't-bg', name: '新话题 1' }];
+    state.history = [
+        { role: 'system', content: 'notice' }, { role: 'user', content: '1' }, { role: 'assistant', content: '2' },
+        { role: 'assistant', content: '', isThinking: true },
+        { role: 'user', content: 'ck', contextCompaction: { kind: 'vchat-context-checkpoint', version: 1, checkpoint: 'x' } },
+        { role: 'user', content: '3' },
+    ];
+    await title.attempt({ agentId: 'agent-bg', topicId: 't-bg' });
+    assert.equal(state.calls.generate.length, 0);
+    state.history.push({ role: 'assistant', content: '4' });
+    assert.equal((await title.attempt({ agentId: 'agent-bg', topicId: 't-bg' })).titled, true);
+    assert.equal(state.calls.generate[0][0], '小明: 1\nBgAgent: 2\n小明: 3\nBgAgent: 4');
+});
+
+test('main-process auto title backs off after failures and gives up after three', async () => {
+    const { title, state } = autoTitleRig();
+    const target = { agentId: 'agent-bg', topicId: 't-bg' };
+    state.answer = async () => '新话题 12:00:00'; // 模型回了个默认名：无效
+    await title.attempt(target);
+    assert.equal(state.calls.generate.length, 1);
+    assert.equal(state.calls.saved.length, 0);
+
+    // 没有新的一轮、也没过冷却：不再请求
+    await title.attempt(target);
+    assert.equal(state.calls.generate.length, 1);
+    // 过了冷却再试；多了一轮对话也再试
+    state.clock += 60_000;
+    await title.attempt(target);
+    assert.equal(state.calls.generate.length, 2);
+    state.history = [...state.history, { role: 'user', content: '5' }, { role: 'assistant', content: '6' }];
+    state.answer = async () => { throw new Error('network down'); };
+    await title.attempt(target);
+    assert.equal(state.calls.generate.length, 3);
+    assert.equal(state.calls.errors.length, 1);
+    // 三次失败后不再试
+    state.clock += 600_000;
+    state.answer = async () => '终于有标题';
+    await title.attempt(target);
+    assert.equal(state.calls.generate.length, 3);
+
+    // 没配置服务器或密钥：不请求，也不计失败
+    const unconfigured = autoTitleRig();
+    unconfigured.state.settings = { vcpServerUrl: '' };
+    await unconfigured.title.attempt(target);
+    unconfigured.state.settings = { vcpServerUrl: 'http://vcp', vcpApiKey: 'k' };
+    assert.equal((await unconfigured.title.attempt(target)).titled, true);
+});
+
+test('main-process title cleaning keeps letters and digits of any script and truncates by code point', () => {
+    const { cleanTitle } = require('../modules/services/topicAutoTitle.js');
+    assert.equal(cleanTitle('  \n标题: 架构重构方案。\n解释'), '架构重构方案');
+    assert.equal(cleanTitle('アニメ感想 2026!'), 'アニメ感想2026');
+    assert.equal(Array.from(cleanTitle('𠮷'.repeat(20))).length, 12);
+    assert.equal(cleanTitle('<think>只有思考'), null);
+    assert.equal(cleanTitle('新话题 12:00:00'), null);
+    assert.equal(cleanTitle('！！！'), null);
+    assert.equal(cleanTitle(null), null);
 });
 
 test('Windows uppercase _Agent_* directory emits canonical casing and refreshes topicListManager', async () => {

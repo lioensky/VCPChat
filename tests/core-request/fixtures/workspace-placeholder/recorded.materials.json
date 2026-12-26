@@ -1,0 +1,10 @@
+{
+  "systemAppend": null,
+  "sanitized": [],
+  "workspace": [
+    {
+      "text": "当前聊天记录文件路径: H:\\VCPChat\\AppData\\UserData\\agent_lin\\topics\\topic_1790000000000\\history.json\n当前话题创建于: 2026-09-21 22:13\n\n你是林。\n{{VCPChatWorkSpace}}\n另一个：{{VCPChatWorkSpace: Archive }}\n不存在的：{{VCPChatWorkSpace:Nowhere}}\n\n再列一次：{{VCPChatWorkSpace}}",
+      "expanded": "当前聊天记录文件路径: H:\\VCPChat\\AppData\\UserData\\agent_lin\\topics\\topic_1790000000000\\history.json\n当前话题创建于: 2026-09-21 22:13\n\n你是林。\n[VCPChat 工作区: Books]\n根目录: D:\\Books\n已索引文件数: 3\n以下为相对根目录的路径，已应用 .gitignore 与默认忽略规则（.git、node_modules、虚拟环境等）。\n因字符预算限制，目录只展开到第 2 层（设置为 3 层）。\n标注\"未展开\"的目录共 1 个。\n需要文件内容时，请按\"根目录 + 相对路径\"读取真实文件。\n\n书单.md\n目录/\n  A 区.txt\n  B 区.txt\n旧档/ (未展开)\n[/VCPChat 工作区: Books]\n另一个：[VCPChat 工作区: Archive]\n根目录: D:\\Archive\n已索引文件数: 1（已达索引上限，部分文件未收录）\n以下为相对根目录的路径，已应用 .gitignore 与默认忽略规则（.git、node_modules、虚拟环境等）。\n另有 2 个顶层条目因字符预算被省略。\n需要文件内容时，请按\"根目录 + 相对路径\"读取真实文件。\n\n｛｛VCPChatWorkSpace:Books｝｝.txt\n[/VCPChat 工作区: Archive]\n不存在的：[VCPChat 工作区 \"Nowhere\" 未登记或已停用]\n\n再列一次：[VCPChat 工作区: Books]\n根目录: D:\\Books\n已索引文件数: 3\n以下为相对根目录的路径，已应用 .gitignore 与默认忽略规则（.git、node_modules、虚拟环境等）。\n因字符预算限制，目录只展开到第 2 层（设置为 3 层）。\n标注\"未展开\"的目录共 1 个。\n需要文件内容时，请按\"根目录 + 相对路径\"读取真实文件。\n\n书单.md\n目录/\n  A 区.txt\n  B 区.txt\n旧档/ (未展开)\n[/VCPChat 工作区: Books]"
+    }
+  ]
+}

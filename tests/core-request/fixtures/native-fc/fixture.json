@@ -1,0 +1,25 @@
+{
+  "description": "托管的原生函数调用开启：请求体带 vcptools 工具；历史里分段保存的调用与回执展开成多轮。同时走带工具注入的接口。",
+  "covers": [
+    "native FC on",
+    "hosted tool history",
+    "tool injection route"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

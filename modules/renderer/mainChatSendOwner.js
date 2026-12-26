@@ -21,15 +21,10 @@ export function createMainChatSendOwner({
     topicIdRef,
     streamProjection,
     chatAPI,
-    interruptHandler,
-    getAdapter,
-    onLocalStreamStop,
     getChatManager,
-    messageRenderer,
     notify,
     hasDraft = () => false,
-    isGroupQueueActive = () => false,
-    clearGroupQueueActive = null,
+    getGroupRound = () => null, // 群话题进行中的一轮（聊天核心的 queues.round），没有时为 null
     getRetractWindowMs = () => 3000, // 发出后这段时间内按停止，连同提问撤回到输入框
     now = () => Date.now(),
 }) {
@@ -81,10 +76,14 @@ export function createMainChatSendOwner({
     };
 
     const getInterruptibleMessage = ({ messageId, context } = getCurrentProjection()) => {
+        const preview = getChatManager()?.preview;
+        if (preview?.stopping(messageId)) return null;
+        const pending = preview?.interruptible();
+        if (pending) return pending;
         const history = historyRef.get();
         if (!messageId || !isContextCurrent(context)) {
             const item = messagesRoot?.querySelector('.message-item.assistant.streaming, .message-item.assistant.thinking, .message-item.streaming');
-            if (!item?.isConnected) return null;
+            if (!item?.isConnected || preview?.stopping(item.dataset?.messageId)) return null;
             const isStreaming = item.classList.contains('streaming');
             const message = history.find(entry => entry?.role === 'assistant'
                 && (item.dataset?.messageId ? entry.id === item.dataset.messageId : entry.isThinking === true));
@@ -112,7 +111,7 @@ export function createMainChatSendOwner({
         const selected = selectedItemRef.get();
         const topicId = topicIdRef.get();
         if (selected?.type !== 'group' || !selected.id || !topicId) return null;
-        return isGroupQueueActive(selected.id, topicId) === true
+        return getGroupRound(selected.id, topicId)
             ? { groupId: selected.id, topicId }
             : null;
     };
@@ -216,80 +215,24 @@ export function createMainChatSendOwner({
         return true;
     };
 
-    // （管理员：按下去就停，不等后台；发出后马上按停止就是发错了，连提问一起撤回到输入框)。
-    // 只认占位里明确记下的 replyToMessageId：重新生成、续写、自动接话都没有记，按停止时不能撤掉前面那条提问。
-    const findRepliedUserMessage = message => (message.replyToMessageId
-        ? historyRef.get().find(entry => entry?.id === message.replyToMessageId && entry.role === 'user') || null
-        : null);
-
-    // 首个数据到达前没有流可收尾，也就没有人归还话题占用：由按停止的这一方归还，否则之后的消息会一直排队。
-    // 非流式回复不在这里归还：它的请求在主进程里照常返回，由发起方自己收尾。
-    const releaseStoppedAdmission = (scope, token) => {
-        if (!token || typeof chatAPI?.topicAdmissionRelease !== 'function') return;
-        Promise.resolve(chatAPI.topicAdmissionRelease(scope, token, { saved: true })).then(receipt => {
-            if (!receipt?.success && receipt?.code !== 'STALE_LEASE') {
-                throw new Error(receipt?.error || receipt?.code || '未知错误');
-            }
-        }).catch(error => {
-            console.error('[MainChatSendOwner] topic release failed:', error);
-            if (!disposed) notify?.(`话题占用未能释放：${error.message}`, 'error');
-        });
-    };
-
+    // 停止交给聊天核心：它保留已收到的内容，并把还没入场的消息退回输入框。
     const stopSingleNow = async (activeMessage, selected) => {
         const id = activeMessage.id;
-        const manager = getChatManager();
-        const scope = {
-            itemType: 'agent', itemId: activeMessage.context?.agentId || activeMessage.agentId || selected?.id,
+        const topic = {
+            ownerType: 'agent', ownerId: activeMessage.context?.agentId || activeMessage.agentId || selected?.id,
             topicId: activeMessage.context?.topicId || activeMessage.topicId || topicIdRef.get(),
         };
-        const userMessage = findRepliedUserMessage(activeMessage);
-        const draft = userMessage ? manager?.getSentDraft?.(userMessage.id) : null;
-        const sentAt = Number(draft?.sentAt ?? userMessage?.timestamp);
-        const admissionToken = activeMessage.isStreaming === true
-            ? activeMessage.admissionToken || activeMessage.context?.admissionToken : null;
-        const retract = Boolean(userMessage) && Number.isFinite(sentAt) && now() - sentAt <= getRetractWindowMs();
         try {
-            manager?.cancelStreamAdmissionRelay?.(id);
-            if (typeof chatAPI?.topicAdmissionCancelPending === 'function') {
-                // 还在排队、没入场的消息一起取消，由 returnedMessages.js 放回输入框
-                Promise.resolve(chatAPI.topicAdmissionCancelPending(scope)).then(cancellation => {
-                    if (!cancellation?.success) throw new Error(cancellation?.error || cancellation?.code || '未知错误');
-                }).catch(error => {
-                    if (!disposed) notify?.(`后续队列取消未确认：${error.message}`, 'error');
-                });
-            }
-            // 先在本地收尾（同步那一步就不再接收后续内容），再通知后台、不等它：
-            // 主进程先断开这条连接，后台按“客户端断开”同样停掉模型，通知没送到也不会接着花钱。
-            const pendingContext = !retract && admissionToken ? {
-                ...activeMessage.context, agentId: scope.itemId, topicId: scope.topicId, admissionToken,
-            } : null;
-            const adapter = getAdapter?.();
-            const managedStop = adapter?.stopMainLane?.(id, pendingContext);
-            const local = Promise.resolve(managedStop ?? adapter?.cancelStream?.(id, 'user-stop', pendingContext))
-                .catch(error => { console.warn('[MainChatSendOwner] local stop failed:', error); return null; });
-            // closeLocal suppresses the IPC terminal. Retire this sidebar stream synchronously.
-            onLocalStreamStop?.(id, scope.itemId, scope.topicId);
-            if (!managedStop) Promise.resolve(interruptHandler?.interrupt?.(id, { closeLocal: true }))
-                .then(result => { if (!result?.success) console.warn('[MainChatSendOwner] 后台未确认中止（连接已断开）:', result?.error); })
-                .catch(error => console.warn('[MainChatSendOwner] interrupt notice failed:', error));
-            const outcome = await local;
-            if (!outcome) releaseStoppedAdmission(scope, admissionToken);
-            if (disposed) return false;
-            // 还没开始流（占位“思考中”）时没有可收尾的流：直接撤掉占位
-            if (!outcome && getInterruptibleMessage()?.id === id) {
-                streamProjection?.discardStreamingMessage?.(id);
-                historyRef.set(historyRef.get().filter(message => message?.id !== id));
-                messageRenderer?.removeMessageById?.(id, false);
-            }
-            // 等收尾存盘时可能已切到别的话题：删除和放回输入框都只认当前话题，这时不撤回，原话题里的问答照样保留
-            if (retract && isContextCurrent({ agentId: scope.itemId, topicId: scope.topicId })) {
-                // 收尾已存盘、话题已放开：原话先放回输入框，再从历史里删掉这一问一答，中途刷新也不丢
-                manager?.restoreSentDrafts?.([userMessage]);
-                messageRenderer?.removeMessageById?.(id, true);
-                messageRenderer?.removeMessageById?.(userMessage.id, true);
-            }
-            return true;
+            // 发出后很快就按停止算发错了：是否在时限内由核心按它收下提问的时刻判断。
+            // 带上用户看着点停止的那条回复：停止到达核心时它若已经结束、话题里已是下一条回复，核心不动那一条。
+            const body = { topic, reply: id, retractWithinMs: getRetractWindowMs() };
+            const preview = getChatManager()?.preview;
+            const result = await (preview ? preview.stop(body) : chatAPI.chatCoreCommand('stop', body));
+            if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
+            return Boolean(result?.success);
+        } catch (error) {
+            if (!disposed) notify?.(`中止未确认：${error.message}`, 'error');
+            return false;
         } finally {
             stoppingMessageIds.delete(id);
             inFlightInterruptIds.delete(id);
@@ -297,35 +240,38 @@ export function createMainChatSendOwner({
         }
     };
 
+    // 群聊的停止：中止当前这位的回复、清空这一轮余下的发言，排队里的用户消息退回输入框。群聊不撤回提问。
+    // 带上用户看着的这一轮：停止到达核心时它若已经结束、话题里已是后来的一轮，核心不动那一轮。
+    const stopGroupNow = async (groupId, topicId) => {
+        try {
+            const round = getGroupRound(groupId, topicId)?.id;
+            const result = await chatAPI.chatCoreCommand('stop', {
+                topic: { ownerType: 'group', ownerId: groupId, topicId }, ...(round ? { round } : {}),
+            });
+            if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
+            return Boolean(result?.success);
+        } catch (error) {
+            if (!disposed) notify?.(`中止未确认：${error.message}`, 'error');
+            return false;
+        }
+    };
+
     const interrupt = async () => {
         if (disposed) return false;
         const activeMessage = getInterruptibleMessage();
         if (!activeMessage) {
+            // 两位成员之间、或 JEV 裁决中：没有回复在流，这一轮仍可停
             const activeQueue = getActiveGroupQueueScope();
             if (!activeQueue) return false;
             const queueKey = `${activeQueue.groupId}:${activeQueue.topicId}`;
             if (stoppingQueueScopeKey === queueKey) return true;
             stoppingQueueScopeKey = queueKey;
             update();
-            let queueResult = { success: false, error: '群聊队列中止接口不可用。' };
-            try {
-                if (typeof chatAPI?.interruptGroupChatQueue === 'function') {
-                    queueResult = await chatAPI.interruptGroupChatQueue(activeQueue.groupId, activeQueue.topicId);
-                }
-            } catch (error) {
-                queueResult = { success: false, error: error?.message || '未知错误' };
-            } finally {
+            try { return await stopGroupNow(activeQueue.groupId, activeQueue.topicId); }
+            finally {
                 if (stoppingQueueScopeKey === queueKey) stoppingQueueScopeKey = null;
+                update();
             }
-            if (disposed) return false;
-            clearGroupQueueActive?.(activeQueue.groupId, activeQueue.topicId);
-            update();
-            if (queueResult?.success) {
-                notify?.(queueResult.message || '已停止后续群聊队列。', 'success');
-                return true;
-            }
-            notify?.(`中止失败：${queueResult?.error || '未知错误'}`, 'error');
-            return false;
         }
         if (inFlightInterruptIds.has(activeMessage.id)) return true;
         stoppingMessageIds.add(activeMessage.id);
@@ -334,62 +280,16 @@ export function createMainChatSendOwner({
 
         const selected = selectedItemRef.get();
         const isGroup = activeMessage.isGroupMessage === true || selected?.type === 'group';
-        // 单聊按停止立即在本地收尾，不等后台确认（stopSingleNow）。群聊仍走原来的路。
         if (!isGroup) return stopSingleNow(activeMessage, selected);
-        let result = { success: false, error: '无法发送中止请求。' };
         try {
-            try {
-                if (isGroup) {
-                    clearGroupQueueActive?.(
-                        activeMessage.groupId || activeMessage.context?.groupId || selected?.id,
-                        activeMessage.topicId || activeMessage.context?.topicId || topicIdRef.get()
-                    );
-                    result = typeof chatAPI?.interruptGroupRequest === 'function'
-                        ? await chatAPI.interruptGroupRequest(activeMessage.id)
-                        : { success: false, error: '群聊中止接口不可用。' };
-                } else if (typeof interruptHandler?.interrupt === 'function') {
-                    result = await interruptHandler.interrupt(activeMessage.id);
-                }
-            } catch (error) {
-                result = { success: false, error: error?.message || '中止请求异常。' };
-            }
-            if (disposed) {
-                stoppingMessageIds.delete(activeMessage.id);
-                return false;
-            }
-            if (result?.success) {
-                const stillActive = getInterruptibleMessage()?.id === activeMessage.id
-                    || (typeof streamProjection?.isMessageActive === 'function' && streamProjection.isMessageActive(activeMessage.id) === true);
-                if (!stillActive) {
-                    stoppingMessageIds.delete(activeMessage.id);
-                }
-                update();
-                notify?.('已发送中止信号。', 'success');
-                return true;
-            }
-
-            const localOutcome = typeof getAdapter === 'function'
-                ? await getAdapter()?.cancelStream?.(
-                    activeMessage.id,
-                    result?.error || 'interrupt-request-failed'
-                )
-                : null;
-            if (disposed) {
-                stoppingMessageIds.delete(activeMessage.id);
-                return false;
-            }
-            // 中止请求可能要等好几秒，期间回答已经自己收尾；那时它不再是占位，不能删
-            if (!localOutcome && getInterruptibleMessage()?.id === activeMessage.id) {
-                streamProjection?.discardStreamingMessage?.(activeMessage.id);
-                historyRef.set(historyRef.get().filter(message => message?.id !== activeMessage.id));
-                messageRenderer?.removeMessageById?.(activeMessage.id, false);
-            }
-            stoppingMessageIds.delete(activeMessage.id);
-            update();
-            notify?.(`中止失败：${result?.error || '未知错误'}，已在本地停止。`, 'error');
-            return true;
+            return await stopGroupNow(
+                activeMessage.groupId || activeMessage.context?.groupId || selected?.id,
+                activeMessage.context?.topicId || activeMessage.topicId || topicIdRef.get()
+            );
         } finally {
+            stoppingMessageIds.delete(activeMessage.id);
             inFlightInterruptIds.delete(activeMessage.id);
+            update();
         }
     };
 

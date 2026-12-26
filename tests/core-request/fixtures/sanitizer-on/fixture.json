@@ -1,0 +1,24 @@
+{
+  "description": "上下文净化开启、深度 1：较早的助手消息由 HTML 转成 Markdown，最近 1 条保持原样；含原始工具块的消息直通。",
+  "covers": [
+    "sanitizer on with depth",
+    "html to markdown"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u10",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

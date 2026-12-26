@@ -410,11 +410,14 @@
         return result;
     }
 
-    global.flowlockProtocol = Object.freeze({
+    const api = Object.freeze({
         parse,
         transformForRender,
         createSafeScanText
     });
+    global.flowlockProtocol = api;
+    // 主进程的心流锁（modules/services/flowlockService.js）用同一份解析。
+    if (typeof module === 'object' && module.exports) module.exports = api;
 
     console.log('[Flowlock Protocol] Safe parser initialized.');
 })(typeof window !== 'undefined' ? window : globalThis);

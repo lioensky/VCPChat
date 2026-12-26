@@ -3,7 +3,7 @@
  * 不解释载荷中的 Markdown/HTML；缺失结束符属于损坏输入，保守隔离到文末。
  */
 export const TOOL_BATCH_START_PREFIX = '<<<[VCP_TOOL_BATCH_START:';
-export const TOOL_BATCH_END_PREFIX = '<<<[VCP_TOOL_BATCH_END:';
+const TOOL_BATCH_END_PREFIX = '<<<[VCP_TOOL_BATCH_END:';
 const START_PATTERN = /<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>/g;
 
 export function collectToolBatchRanges(text) {

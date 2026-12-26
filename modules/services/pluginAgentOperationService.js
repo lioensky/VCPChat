@@ -896,7 +896,7 @@ class PluginAgentOperationService {
             const historyFile = this.historyMutationQueue.getHistoryPath(agent.id, topicId);
             if (existing) {
                 if (!await fs.pathExists(historyFile)) throw new Error('派工话题历史不存在，未重建');
-                return { scope, topic: existing };
+                return { scope, topic: existing, replayed: true };
             }
             if (!await fs.pathExists(historyFile)) {
                 await this.historyMutationQueue.replace(scope, []);

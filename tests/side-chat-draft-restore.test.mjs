@@ -12,6 +12,7 @@ import { defineChatTabType } from '../modules/ui-system/side-pane/tab-types/chat
 import { createSideChatDescriptor } from '../modules/chat/sideChatSessionService.js';
 import { createSideChatDraftStore, sideChatDraftKey } from '../modules/renderer/side-chat/draft-store.js';
 import { waitFor } from './helpers/wait-for.mjs';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 
 async function fixture(t, legacyInput = {}) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-side-draft-restore-'));
@@ -26,7 +27,9 @@ async function fixture(t, legacyInput = {}) {
     const dom = new JSDOM('<aside id="pane"><div id="tabs"></div><div id="content"></div></aside>', { url: 'https://side-chat.test' });
     const doc = dom.window.document, drafts = createSideChatDraftStore({ getStorage: () => dom.window.localStorage });
     const deletions = [], sessions = [], metadataWrites = [], toasts = [];
+    const core = coreStub();
     const chatAPI = {
+        ...core.api,
         listSideChatMetadata: (...args) => call('side-chat:list-metadata', ...args),
         saveSideChatMetadata: (...args) => {
             const promise = call('side-chat:save-metadata', ...args);
@@ -40,7 +43,7 @@ async function fixture(t, legacyInput = {}) {
         let controller;
         const wiring = createSideChatWiring({ doc, win: dom.window, chatAPI,
             chatRepository: { getHistory: (agent, _type, topic) => chatAPI.getChatHistory(agent, topic), saveHistory: async () => ({ success: true }) },
-            chatManager: { sendMessage() { throw new Error('No generation during restoration'); } },
+            createCoreClient: core.capabilities.createCoreClient,
             uiHelper: { showToastNotification: (message, type) => toasts.push({ message, type }) },
             selectedItemRef: { get: () => ({ id: 'agent', type: 'agent', config: { model: 'default-model' } }) },
             topicIdRef: { get: () => 'parent' }, historyRef: { get: () => [] }, getController: () => controller,

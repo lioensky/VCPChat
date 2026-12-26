@@ -3097,6 +3097,17 @@ html .vcp-ui-scope .invite-agent-button:hover {
     transform: translateY(-1px);
 }
 
+/* 这一轮里正在发言与等着发言的成员（聊天核心的 round） */
+html .vcp-ui-scope .invite-agent-button[data-round="speaking"] {
+    border-color: var(--highlight-text);
+    box-shadow: inset 0 0 0 1px var(--highlight-text);
+}
+
+html .vcp-ui-scope .invite-agent-button[data-round="planned"] {
+    border-style: dashed;
+    border-color: var(--highlight-text);
+}
+
 html .vcp-ui-scope .invite-agent-button img {
     width: 20px;
     height: 20px;

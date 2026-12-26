@@ -10,33 +10,44 @@ const GESTURE_PROMPT = [
     '通用动作：nod（点头）shake（摇头）tilt（歪头）cheer（开心地跳一下）bow（鞠躬）；如提供模型能力名称，也可直接填写完整名称（保留内部空格）。一次选一个即可，只按需使用，不要每句都写。',
 ].join('\n');
 
+// 提示词里已经写了动作说明、或情绪标记带动作的例子，就不再加动作说明。
+const GESTURE_PATTERN = /【桌宠动作】|<!--\s*emo\s*[:：][^>]*\/(?:nod|shake|tilt|cheer|bow)\b/i;
+const CAPABILITY_PATTERN = /【模型能力】/;
+const unless = (pattern) => ({ source: pattern.source, flags: pattern.flags });
+
 function createPetStream(ctx) {
     const { pets } = ctx;
 
-    /** 该 agent 的桌宠打开时，返回要追加到 system prompt 的情绪标记和动作说明（情绪标记与侧栏差分立绘共用一段）。 */
-    function getSystemPromptAppend(agentId, systemPrompt = '') {
-        if (!agentId || !pets.has(agentId) || !ctx.emotionPrompt) return '';
+    /**
+     * 该 agent 的桌宠打开时要追加到 system prompt 的各段，写成数据：{ text, unless }，
+     * unless 是一条正则（source、flags），系统提示词匹配它就不加这一段。聊天核心按同样的规则自己判断。
+     */
+    function systemAppendParts(agentId) {
+        if (!agentId || !pets.has(agentId) || !ctx.emotionPrompt) return [];
         // 侧栏立绘已经加过、或者角色自己的提示词里写了标记说明，就不再重复。
-        const parts = [];
-        if (ctx.emotionPrompt.shouldAddEmotionTagPrompt({ systemPrompt, hasDisplay: true })) parts.push(ctx.emotionPrompt.EMOTION_TAG_PROMPT);
-        if (!/【桌宠动作】|<!--\s*emo\s*[:：][^>]*\/(?:nod|shake|tilt|cheer|bow)\b/i.test(String(systemPrompt || ''))) parts.push(GESTURE_PROMPT);
+        const parts = [
+            { text: ctx.emotionPrompt.EMOTION_TAG_PROMPT, unless: unless(ctx.emotionPrompt.EMOTION_TAG_PATTERN) },
+            { text: GESTURE_PROMPT, unless: unless(GESTURE_PATTERN) },
+        ];
         const pet = pets.get(agentId);
-        if (pet.ready && pet.backendKind === 'live2d' && pet.capabilitiesOutfit === pet.outfit
-            && !String(systemPrompt).includes('【模型能力】')) {
+        if (pet.ready && pet.backendKind === 'live2d' && pet.capabilitiesOutfit === pet.outfit) {
             const prompt = capabilityPrompt(pet.capabilities);
-            if (prompt) parts.push(prompt);
+            if (prompt) parts.push({ text: prompt, unless: unless(CAPABILITY_PATTERN) });
         }
-        return parts.join('\n');
+        return parts;
     }
 
-    function appendProtocolToMessages(messages, agentId) {
-        if (!Array.isArray(messages)) return messages;
-        const first = messages[0];
-        const hasSystem = first && first.role === 'system' && typeof first.content === 'string';
-        const append = getSystemPromptAppend(agentId, hasSystem ? first.content : '');
-        if (!append) return messages;
-        if (hasSystem) return [{ ...first, content: `${first.content}\n\n${append}` }, ...messages.slice(1)];
-        return [{ role: 'system', content: append }, ...messages];
+    /** 全部开着的桌宠各自要追加的段落，推给聊天核心（chatCoreRuntime.js）。 */
+    function systemAppend() {
+        return [...pets.keys()].flatMap((agentId) => systemAppendParts(agentId).map((part) => ({ agentId, ...part })));
+    }
+
+    /** 该 agent 的桌宠打开时，返回要追加到 system prompt 的情绪标记和动作说明（情绪标记与侧栏差分立绘共用一段）。 */
+    function getSystemPromptAppend(agentId, systemPrompt = '') {
+        const prompt = String(systemPrompt || '');
+        return systemAppendParts(agentId)
+            .filter((part) => !new RegExp(part.unless.source, part.unless.flags).test(prompt))
+            .map((part) => part.text).join('\n');
     }
 
     function extractDeltaText(chunk) {
@@ -81,23 +92,13 @@ function createPetStream(ctx) {
         }
     }
 
-    /** 非流式回复：整条内容一次性转过去。 */
-    function onFullResponse(messageId, context, response) {
-        const agentId = context?.agentId;
-        if (!agentId) return;
-        const text = response?.choices?.[0]?.message?.content;
-        if (typeof text === 'string' && text) forward(agentId, { type: 'data', messageId: String(messageId), text });
-        forward(agentId, { type: 'end', messageId: String(messageId) });
-    }
-
     return {
+        systemAppend,
         getSystemPromptAppend,
-        appendProtocolToMessages,
         extractDeltaText,
         forward,
         onRequestStart,
         onStreamPayload,
-        onFullResponse,
     };
 }
 

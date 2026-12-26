@@ -651,6 +651,7 @@ class AttachmentEditSessionManager {
                 if (shouldMutateHistory) {
                     let matchedInHistory = false;
                     await this.historyMutationQueue.mutate(descriptor, (latest) => {
+                        matchedInHistory = false; // 核心在读写之间写过文件时会在最新历史上重算
                         if (!Array.isArray(latest)) return latest;
                         if (isComposerTarget) {
                             const next = latest.map(msg => {

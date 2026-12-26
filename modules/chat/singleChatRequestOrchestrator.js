@@ -4,6 +4,7 @@ export {
     buildDefaultMessageContent, buildModelConfig, normalizeContentParts, updateFirstTextPart,
 } from './chatContextPipeline.js';
 
+// 只剩学术任务（modules/scholar/taskDispatch.js）用它组装一次性请求；聊天回复的请求由聊天核心组装。
 export function createSingleChatRequestOrchestrator({ electronAPI, tavernEngine = null } = {}) {
     if (!electronAPI) throw new Error('SingleChatRequestOrchestrator requires electronAPI');
     async function buildRequest(options) {
@@ -26,17 +27,5 @@ export function createSingleChatRequestOrchestrator({ electronAPI, tavernEngine 
             },
         };
     }
-    async function sendPrepared(request, settings) {
-        if (!request || !settings) throw new Error('Single chat requires request and settings');
-        if (!settings.vcpServerUrl) throw new Error('请先配置 VCP 服务器 URL。');
-        return electronAPI.sendToVCP(
-            settings.vcpServerUrl, settings.vcpApiKey, request.messages,
-            request.modelConfig, request.messageId, false, request.context,
-        );
-    }
-    async function send(options) {
-        const request = await buildRequest(options);
-        return { response: await sendPrepared(request, options.settings), request };
-    }
-    return Object.freeze({ buildRequest, sendPrepared, send });
+    return Object.freeze({ buildRequest });
 }

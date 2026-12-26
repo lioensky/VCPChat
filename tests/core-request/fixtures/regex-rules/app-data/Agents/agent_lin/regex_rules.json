@@ -1,0 +1,83 @@
+[
+  {
+    "id": "r1",
+    "title": "去掉舞台说明",
+    "findPattern": "/（[^）]*）/g",
+    "replaceWith": "",
+    "applyToContext": true,
+    "applyToFrontend": true,
+    "applyToRoles": [
+      "assistant"
+    ],
+    "minDepth": 1,
+    "maxDepth": -1
+  },
+  {
+    "id": "r2",
+    "title": "书名加注",
+    "findPattern": "/《(.+?)》/g",
+    "replaceWith": "《$1》[馆藏:$&]",
+    "applyToContext": true,
+    "applyToRoles": [
+      "user"
+    ],
+    "minDepth": 1,
+    "maxDepth": 2
+  },
+  {
+    "id": "r3",
+    "title": "只在界面生效",
+    "findPattern": "/三楼/g",
+    "replaceWith": "3F",
+    "applyToFrontend": true,
+    "applyToRoles": [
+      "user",
+      "assistant"
+    ]
+  },
+  {
+    "id": "r4",
+    "title": "已停用",
+    "findPattern": "/周五/g",
+    "replaceWith": "星期五",
+    "enabled": false,
+    "applyToContext": true,
+    "applyToRoles": [
+      "user",
+      "assistant"
+    ]
+  },
+  {
+    "id": "r5",
+    "title": "忽略大小写与后行断言",
+    "findPattern": "/(?<=b)\\s*区/gi",
+    "replaceWith": "-ZONE",
+    "applyToContext": true,
+    "applyToRoles": [
+      "assistant"
+    ],
+    "minDepth": 1,
+    "maxDepth": 1
+  },
+  {
+    "id": "r6",
+    "title": "非法的写法",
+    "findPattern": "没有斜杠",
+    "replaceWith": "x",
+    "applyToContext": true,
+    "applyToRoles": [
+      "user",
+      "assistant"
+    ]
+  },
+  {
+    "id": "r7",
+    "title": "删除（没有替换内容）",
+    "findPattern": "/吗/",
+    "applyToContext": true,
+    "applyToRoles": [
+      "user"
+    ],
+    "minDepth": 2
+  }
+]

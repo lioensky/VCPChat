@@ -6,7 +6,7 @@ const { BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } = requ
 const { isQuality } = require('../utils/translationContract');
 const { put } = require('../scholar/paperStore');
 
-function initializeScholar({ appDataRoot, getMainWindow, openChildWindows, listAgents = async () => [], readAgent, readSettings = async () => ({}) }) {
+function initializeScholar({ appDataRoot, getMainWindow, openChildWindows, listAgents = async () => [], readAgent, readSettings = async () => ({}), getMusicState = null }) {
     const root = path.join(appDataRoot, 'Scholar');
     let library, window;
     const translationFile = path.join(root, 'translation.json');
@@ -52,7 +52,8 @@ function initializeScholar({ appDataRoot, getMainWindow, openChildWindows, listA
     }
     const tasks = require('../scholar/tasks').createScholarTasks({root, listAgents, getLibrary,
         recent: async (...args) => (await getLibrary()).recent(...args),
-        prepareDispatch: require('../scholar/taskDispatch').createScholarDispatch({readAgent,readSettings})});
+        prepareDispatch: require('../scholar/taskDispatch').createScholarDispatch({readAgent,readSettings,
+            service: require('../services/vcpComplete').createVcpComplete({readSettings,getMusicState,appDataRoot})})});
     const taskApi = require('../scholar/taskApi').createTaskApi(tasks);
     require('electron').app.once('will-quit', () => tasks.close());
     const from = (event, win) => win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame;

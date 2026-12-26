@@ -512,6 +512,7 @@
             const button = doc.createElement('button');
             button.type = 'button';
             button.className = 'invite-agent-button';
+            button.dataset.agentId = member.id; // 邀请栏据此标出这一轮里正在发言与等着发言的成员
             button.title = groupConfig.mode === 'jev'
                 ? `将 ${member.name} 插入 JEV 发言队列`
                 : `邀请 ${member.name} 发言`;

@@ -43,9 +43,6 @@ export function createChatRepository(electronAPI) {
         getHistory(itemId, itemType, topicId) {
             return invoke(itemType === 'group' ? 'getGroupChatHistory' : 'getChatHistory', itemId, topicId);
         },
-        persistAssistant(scope, message) {
-            return invoke('topicAdmissionPersistAssistant', scope, message);
-        },
         async saveHistory(itemId, itemType, topicId, history, options) {
             const result = await invoke(itemType === 'group' ? 'saveGroupChatHistory' : 'saveChatHistory',
                 itemId, topicId, history, options);

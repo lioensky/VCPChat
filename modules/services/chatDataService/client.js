@@ -3,6 +3,10 @@
 const { TextDecoder } = require('node:util');
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+// 话题被占住（归档、搬移，核心至多替它占 30 秒）时，这几种命令在核心里等着。这边要等得比它久：
+// 先报了超时，那边随后照做，用户看到的就是“失败了却又发出去了”。
+const HELD_CHAT_COMMANDS = new Set(['submit', 'import', 'history']);
+const HELD_TIMEOUT_MS = 45_000;
 
 class ChatDataServiceError extends Error {
     constructor(message, options = {}) {
@@ -198,6 +202,44 @@ class ChatDataServiceClient {
             clearTimeout(timeout);
             if (options.signal) {
                 options.signal.removeEventListener('abort', abortFromCaller);
+            }
+        }
+    }
+
+    chat(command, body) {
+        return this.request('POST', `/v1/chat/${command}`, body, HELD_CHAT_COMMANDS.has(command) ? { timeoutMs: HELD_TIMEOUT_MS } : {});
+    }
+
+    /** 整份运行态推给聊天核心（modules/services/chatCoreRuntime.js）。 */
+    chatRuntime(state) {
+        return this.chat('runtime', state);
+    }
+
+    /** 答复核心在事件流上发来的 materials 请求（modules/services/chatCoreMaterials.js）。图片帧可能很大，放宽等待。 */
+    chatMaterials(answer) {
+        return this.request('POST', '/v1/chat/materials', answer, { timeoutMs: 60_000 });
+    }
+
+    /** 聊天核心给主进程的事件流；连接断开即结束。 */
+    async *chatHostFrames({ signal } = {}) {
+        const response = await fetch(`${this.baseUrl}/v1/chat/host`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${this.authToken}`, 'Content-Type': 'application/json' },
+            body: '{}',
+            signal
+        });
+        if (!response.ok || !response.body) {
+            throw new ChatDataServiceError(`VCP-CDS event stream failed with HTTP ${response.status}.`, {
+                code: 'HTTP_ERROR', status: response.status
+            });
+        }
+        let buffer = '';
+        for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+            buffer += chunk;
+            for (let end; (end = buffer.indexOf('\n\n')) >= 0;) {
+                const event = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                if (event.startsWith('data:')) yield JSON.parse(event.slice(5));
             }
         }
     }

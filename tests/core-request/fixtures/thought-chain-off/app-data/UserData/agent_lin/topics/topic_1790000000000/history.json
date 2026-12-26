@@ -1,0 +1,47 @@
+[
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "这本书适合小学生吗？",
+    "timestamp": 1790000100000,
+    "id": "msg_u0"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "[--- VCP元思考链: \"借阅判断\" ---]\n先确认馆藏，再看预约规则。\n[--- 元思考链结束 ---]\n适合，文字很浅。\n\n<think>\n要不要推荐别的？\n</think>\n另外可以看看绘本区。",
+    "timestamp": 1790000160000,
+    "id": "msg_a1",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "查一下绘本区的库存。\n<thinking>\n用户自己写的独占行标签同样会被当作思维链。\n</thinking>\n谢谢",
+    "timestamp": 1790000220000,
+    "id": "msg_u2"
+  },
+  {
+    "role": "assistant",
+    "name": "林",
+    "agentId": "agent_lin",
+    "avatarUrl": null,
+    "avatarColor": "#5a7d9a",
+    "content": "行内的 <think>不算</think> 思维链。\n\n[[VCP调用结果信息汇总:\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 绘本区现有 12 册\nVCP调用结果结束]]\n\n\n\n[[VCP调用结果信息汇总: [HIDDEN]\n- 工具名称: BookSearch\n- 执行状态: ✅ SUCCESS\n- 返回内容: 这一块被用户隐藏了，不进上下文\nVCP调用结果结束]]\n\n\n\n查到了，共 12 册。\n  [--- VCP元思考链 ---]  \r\n带回车的也算。\r\n[--- 元思考链结束 ---]",
+    "timestamp": 1790000280000,
+    "id": "msg_a3",
+    "isGroupMessage": false,
+    "finishReason": "completed"
+  },
+  {
+    "role": "user",
+    "name": "阿澈",
+    "content": "好。",
+    "timestamp": 1790000340000,
+    "id": "msg_u4"
+  }
+]

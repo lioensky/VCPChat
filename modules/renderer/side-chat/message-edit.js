@@ -12,7 +12,7 @@ export function createSideChatMessageEditor({
     descriptor = null,
     getHistory,
     setHistory,
-    saveHistory,
+    mutateHistory,
     rerender,
     updateMessageUI = null,
     isBusy,
@@ -69,9 +69,19 @@ export function createSideChatMessageEditor({
             close();
             return;
         }
-        const content = old.content && typeof old.content === 'object'
-            ? { ...old.content, text: newText }
-            : newText;
+        // 只改这一条的正文与本次编辑过的附件：在哪一份历史上做都一样（画面上的、刚从磁盘读到的），其余字段与别的消息不动。
+        const applyEdit = list => {
+            const at = list.findIndex(m => m?.id === messageId);
+            if (at === -1) return null;
+            const base = list[at];
+            const next = list.slice();
+            next[at] = {
+                ...base,
+                ...(attachmentsChanged ? { attachments: preparedAttachments.attachments } : {}),
+                content: base.content && typeof base.content === 'object' ? { ...base.content, text: newText } : newText,
+            };
+            return next;
+        };
 
         editing.saving = true;
         editing.input.disabled = true;
@@ -80,29 +90,24 @@ export function createSideChatMessageEditor({
         editing.editor.setAttribute('aria-busy', 'true');
         onSavingChange?.(true);
         try {
-            const latestBeforeSave = getHistory() || history;
-            const liveIndex = latestBeforeSave.findIndex(m => m?.id === messageId);
-            const targetIndex = liveIndex >= 0 ? liveIndex : index;
-            const baseMsg = latestBeforeSave[targetIndex] || old;
-            const nextMsg = {
-                ...baseMsg,
-                content,
-                ...(attachmentsChanged && Array.isArray(preparedAttachments?.attachments)
-                    ? { attachments: preparedAttachments.attachments }
-                    : {}),
-            };
-            const next = latestBeforeSave.slice();
-            next[targetIndex] = nextMsg;
-            const result = await saveHistory(next);
+            // 交的不是窗口手里的整份历史：在最新历史上改这一条，核心其间存下的回复不受影响。
+            const result = await mutateHistory(latest => {
+                const next = applyEdit(latest);
+                if (!next) throw new Error('这条消息已不在历史中');
+                return next;
+            });
             if (active !== editing) return;
             if (result && (result.success === false || result.error)) {
                 throw new Error(result.error || '未知错误');
             }
             // Publish the acknowledged history before admitting another send.
-            setHistory(next);
+            const shown = getHistory() || history;
+            const projected = applyEdit(shown) || shown;
+            setHistory(projected);
+            const nextMsg = projected.find(message => message.id === messageId);
             editing.saving = false;
             close();
-            if (attachmentsChanged && typeof updateMessageUI === 'function') {
+            if (nextMsg && attachmentsChanged && typeof updateMessageUI === 'function') {
                 await updateMessageUI(messageId, nextMsg);
             } else {
                 rerender(messageId, newText);

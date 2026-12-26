@@ -4,20 +4,17 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 
+// 回复结局的通知整条在主进程做（窗口不在也通知）；“每条回复只通知一次”由 chatReplyFinish 的落盘账保证。
 const {
     isMainWindowForeground,
     focusMainWindowSafely,
     formatDesktopNotificationContent,
     createDesktopTaskNotificationService,
-} = require('../modules/services/desktopTaskNotification.js');
-
-const {
     cleanDesktopNotificationSummary,
-    createDesktopTaskNotificationDeduper,
     isEligibleSingleChatNotification,
     resolveAgentAndTopicNames,
-    notifyDesktopTaskOutcome,
-} = await import('../modules/renderer/desktopTaskNotificationNotifier.js');
+    createReplyOutcomeNotifier,
+} = require('../modules/services/desktopTaskNotification.js');
 
 function createMockNotificationClass({ onShow = null } = {}) {
     const instances = [];
@@ -230,7 +227,7 @@ test('主进程工具函数：平台不支持或窗口已销毁时不抛异常',
     assert.equal(throwingService._activeCount(), 0);
 });
 
-test('渲染端摘要清洗：剥离思考链、工具块、HTML 与 Markdown 并做单行截断', () => {
+test('摘要清洗：剥离思考链、工具块、HTML 与 Markdown 并做单行截断', () => {
     const raw = `<think>内部推理过程\n多行</think>\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」X「末」\n<<<[END_TOOL_REQUEST]>>>\n### 完成总结\n这是 **加粗** 和 <span>HTML</span> 与 [链接](https://a.test) 文本。`;
     assert.equal(
         cleanDesktopNotificationSummary(raw),
@@ -255,88 +252,51 @@ test('渲染端摘要清洗：剥离思考链、工具块、HTML 与 Markdown �
     assert.equal(cleanDesktopNotificationSummary('<think>未闭合思考中'), '');
 });
 
-test('渲染端通知：api.getAgentConfig 保留 this 上下文且正确查到原助手名', async () => {
+test('回复结局通知：按回复所在的助手与话题反查名称，不看窗口当前选中谁', async () => {
     const sent = [];
-    const api = {
-        prefix: 'Nova',
-        async getAgentConfig(agentId) {
-            return {
-                name: `${this.prefix}-Pro`,
-                topics: [{ id: 't_bg', name: `来自-${agentId}` }],
-            };
-        },
-        async desktopTaskNotify(payload) {
-            sent.push(payload);
-            return { sent: true };
-        },
-    };
-    const deduper = createDesktopTaskNotificationDeduper();
-    const res = await notifyDesktopTaskOutcome({
-        api,
-        deduper,
-        status: 'completed',
-        messageId: 'm-this',
-        context: { agentId: 'a_bg', topicId: 't_bg' },
-        content: '已完成',
-        isActiveTopic: false,
-        selectedItem: { id: 'a_other', name: '其他助手' },
+    const notify = createReplyOutcomeNotifier({
+        service: { notify: async payload => { sent.push(payload); return { sent: true }; } },
+        getAgentConfig: async agentId => ({ name: 'Nova-Pro', topics: [{ id: 't_bg', name: `来自-${agentId}` }] }),
+    });
+    const res = await notify({
+        status: 'completed', messageId: 'm-this', context: { agentId: 'a_bg', topicId: 't_bg' },
+        content: '**已完成**', isActiveTopic: false,
     });
     assert.deepEqual(res, { sent: true });
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].agentName, 'Nova-Pro');
-    assert.equal(sent[0].topicTitle, '来自-a_bg');
+    assert.deepEqual(sent, [{
+        messageId: 'm-this', status: 'completed', agentName: 'Nova-Pro', topicTitle: '来自-a_bg',
+        summary: '已完成', isActiveTopic: false,
+    }]);
 });
 
-test('渲染端过滤与去重：跳过群聊、侧栏、取消，且同 messageId 绝不重复发送', async () => {
+test('回复结局通知的过滤：跳过群聊、辅助对话、取消与空正文；失败用错误原因作摘要', async () => {
     const sentPayloads = [];
-    const api = {
-        desktopTaskNotify: async payload => {
-            sentPayloads.push(payload);
-            return { sent: true };
-        },
-    };
-    const deduper = createDesktopTaskNotificationDeduper(3);
+    const notify = createReplyOutcomeNotifier({
+        service: { notify: async payload => { sentPayloads.push(payload); return { sent: true }; } },
+    });
 
     assert.equal(isEligibleSingleChatNotification({ isGroupMessage: true, agentId: 'g1', topicId: 't1' }), false);
     assert.equal(isEligibleSingleChatNotification({ agentId: 'a1', topicId: 'sidechat_123_abcd' }), false);
     assert.equal(isEligibleSingleChatNotification({ agentId: 'a1', topicId: 'topic_1' }), true);
 
-    await notifyDesktopTaskOutcome({
-        api,
-        deduper,
-        status: 'cancelled',
-        messageId: 'm-cancel',
-        context: { agentId: 'a1', topicId: 't1' },
-        content: '被取消',
-    });
-    await notifyDesktopTaskOutcome({
-        api,
-        deduper,
-        status: 'completed',
-        messageId: 'm-dup',
-        context: { agentId: 'a1', topicId: 't1', agentName: 'Nova', topicTitle: '主话题' },
-        content: '第一遍完成',
-        isActiveTopic: false,
-    });
-    await notifyDesktopTaskOutcome({
-        api,
-        deduper,
-        status: 'failed',
-        messageId: 'm-dup',
-        context: { agentId: 'a1', topicId: 't1', agentName: 'Nova', topicTitle: '主话题' },
-        error: '紧接着 renderError 重复回调',
-        isActiveTopic: false,
-    });
+    const context = { agentId: 'a1', topicId: 't1', agentName: 'Nova', topicTitle: '主话题' };
+    assert.deepEqual(await notify({ status: 'cancelled', messageId: 'm-cancel', context, content: '被取消' }), { sent: false, reason: 'cancelled' });
+    assert.deepEqual(await notify({ status: 'completed', messageId: 'm-side', context: { agentId: 'a1', topicId: 'sidechat_123_abcd' }, content: 'x' }), { sent: false, reason: 'ineligible' });
+    assert.deepEqual(await notify({ status: 'completed', messageId: 'm-empty', context, content: '<think>只有思考</think>' }), { sent: false, reason: 'empty' });
+    assert.deepEqual(await notify({ status: 'streaming', messageId: 'm-odd', context, content: 'x' }), { sent: false, reason: 'invalid-status' });
+    assert.equal(sentPayloads.length, 0);
 
-    assert.equal(sentPayloads.length, 1);
-    assert.equal(sentPayloads[0].status, 'completed');
-    assert.equal(sentPayloads[0].summary, '第一遍完成');
+    await notify({ status: 'completed', messageId: 'm-ok', context, content: '第一遍完成', isActiveTopic: true });
+    await notify({ status: 'failed', messageId: 'm-fail', context, error: new Error('HTTP 503') });
+    await notify({ status: 'failed', messageId: 'm-fail2', context, error: null });
+    assert.deepEqual(sentPayloads.map(payload => [payload.status, payload.summary, payload.isActiveTopic]), [
+        ['completed', '第一遍完成', true], ['failed', 'HTTP 503', false], ['failed', '生成回复时发生错误', false],
+    ]);
 });
 
-test('渲染端名称解析：切去别的助手后仍能按 context.agentId 精准反查原助手名与原话题名', async () => {
+test('名称解析：按 context.agentId 反查原助手名与原话题名', async () => {
     const resolved = await resolveAgentAndTopicNames({
         context: { agentId: 'agent_nova', topicId: 'topic_99' },
-        selectedItem: { id: 'agent_other', name: '别的助手' },
         getAgentConfig: async agentId => {
             assert.equal(agentId, 'agent_nova');
             return {

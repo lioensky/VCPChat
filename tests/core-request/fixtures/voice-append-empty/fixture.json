@@ -1,0 +1,50 @@
+{
+  "description": "提交方给了空的追加文字、Agent 也没有系统提示词：桌宠的说明照常加，自成一条系统消息。",
+  "covers": [
+    "empty system prompt append"
+  ],
+  "tz": "Asia/Shanghai",
+  "surface": "voice",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null,
+    "options": {
+      "systemPromptAppend": "",
+      "stream": true
+    }
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "deskPet": {
+      "agent_lin": {
+        "ready": true,
+        "backendKind": "sprite",
+        "outfit": "default",
+        "capabilitiesOutfit": "default",
+        "capabilities": {
+          "items": [
+            {
+              "kind": "expression",
+              "name": "exp_smile.exp3.json",
+              "controlName": "微笑"
+            },
+            {
+              "kind": "motion",
+              "name": "wave.motion3.json",
+              "controlName": "挥手"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "o_brief",
+      "builtinKey": "o_brief",
+      "name": "官方：简洁",
+      "type": "system_suffix",
+      "content": "【官方】保持简洁。",
+      "enabled": false,
+      "scope": "global",
+      "wrap": false,
+      "source": "official",
+      "isBuiltin": true
+    },
+    {
+      "id": "o_tone",
+      "builtinKey": "o_tone",
+      "name": "官方：语气",
+      "type": "user_suffix",
+      "content": "【官方】语气平和。",
+      "enabled": false,
+      "scope": "agent",
+      "wrap": false,
+      "source": "official",
+      "isBuiltin": true
+    }
+  ]
+}

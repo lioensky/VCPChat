@@ -1,0 +1,31 @@
+{
+  "description": "首页与原生函数调用同时存在：两者都写进同一个扩展字段。",
+  "covers": [
+    "project home with native FC"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": null,
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "projectHome": {
+      "topic_1790000000000": {
+        "projectId": "proj_reading_room",
+        "name": "",
+        "content": "只读首页文件时没有名字和待办。",
+        "todos": []
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "description": "用户消息之外另带一段临时提示（例如别处要求的回应）：追加为最后一条用户消息，用户后缀规则落在它上面。",
+  "covers": [
+    "temporary prompt"
+  ],
+  "tz": "Asia/Shanghai",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": "[系统提示:] 读者刚刚补充：周五下午三点后才能来。"
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

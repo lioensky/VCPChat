@@ -96,10 +96,9 @@ test('snapshot failure aborts; workspace failure preserves the original prompt',
     assert.match(result.messagesForVCP[0].content, /\{\{VCPChatWorkSpace\}\}/);
 });
 
-test('four entry points delegate and cannot own Tavern/system/workspace assembly', () => {
+test('request entry points delegate and cannot own Tavern/system/workspace assembly', () => {
     for (const path of [
-        'modules/chat/singleChatRequestOrchestrator.js', 'modules/renderer/messageContextMenu.js',
-        'modules/event-listeners.js', 'Flowlockmodules/flowlock-integration.js',
+        'modules/chat/singleChatRequestOrchestrator.js',
     ]) {
         const source = fs.readFileSync(new URL('../' + path, import.meta.url), 'utf8');
         assert.match(source, /await assembleRequestMessages\(/, path);

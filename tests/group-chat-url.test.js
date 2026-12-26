@@ -17,12 +17,11 @@ test('group replies follow the VCP tool injection setting like single chat', () 
     assert.throws(() => resolveGroupChatUrl('not a url', true), TypeError);
 });
 
-test('both agent request sites use it; title generation and interrupt select their own routes', () => {
-    const source = fs.readFileSync(path.resolve(__dirname, '../Groupmodules/groupchat.js'), 'utf8');
-    assert.equal(source.match(/fetch\(resolveGroupChatUrl\(globalVcpSettings\.vcpUrl, globalVcpSettings\.enableVcpToolInjection\)/g)?.length, 2);
-    assert.equal(source.match(/fetch\(globalVcpSettings\.vcpUrl,/g), null);
+test('the member request uses it; title generation and interrupt select their own routes', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../Groupmodules/groupRequest.js'), 'utf8');
+    assert.match(source, /url: resolveGroupChatUrl\(settings\.vcpUrl, settings\.enableVcpToolInjection\)/);
     assert.match(source, /enableVcpToolInjection: settings\.enableVcpToolInjection === true/);
-    assert.match(source, /vcpServerEndpoint\(globalSettings\.vcpUrl, 'interrupt'\)/);
+    assert.match(source, /interruptUrl: vcpServerEndpoint\(settings\.vcpUrl, 'interrupt'\)/);
     const titles = fs.readFileSync(path.resolve(__dirname, '../Groupmodules/topicTitleManager.js'), 'utf8');
-    assert.match(titles, /fetch\(vcpChatUrl\(globalVcpSettings\.vcpUrl\),/);
+    assert.match(titles, /fetch\(vcpChatUrl\(effectiveVcpUrl\),/);
 });

@@ -1,0 +1,24 @@
+{
+  "description": "续写与心流锁心跳：窗口按设置里的 continueWritingPrompt 定好提示词交给核心，追加为最后一条用户消息，用户后缀规则落在它上面。",
+  "covers": [
+    "continue writing prompt from settings"
+  ],
+  "tz": "Asia/Shanghai",
+  "surface": "continue",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": null,
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": "[系统提示:] 接着往下说，不必复述。"
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData"
+  }
+}

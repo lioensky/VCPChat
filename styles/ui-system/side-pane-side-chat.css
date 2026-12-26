@@ -208,34 +208,12 @@ html .side-chat-textarea:where(.vcp-ui-scope, .vcp-ui-scope *)::placeholder {
     text-overflow: ellipsis;
 }
 
-html .side-chat-persistence-badge:where(.vcp-ui-scope, .vcp-ui-scope *) {
-    display: inline-flex;
-    align-items: center;
-    padding: 1px 5px;
-    border-radius: 4px;
-    font-size: calc(var(--vcp-ui-font-size) - 4px);
-    font-weight: 500;
-    line-height: 1.3;
-}
-
 html .side-chat-status-error:where(.vcp-ui-scope, .vcp-ui-scope *) {
     color: var(--vcp-ui-port-color-ef4444);
 }
 
 html body[data-vcp-theme="light"] .side-chat-status-error:where(.vcp-ui-scope, .vcp-ui-scope *) {
     color: var(--vcp-ui-port-color-dc2626);
-}
-
-html .side-chat-status-unsaved:where(.vcp-ui-scope, .vcp-ui-scope *) {
-    color: var(--vcp-ui-port-color-f59e0b);
-    background: var(--vcp-ui-port-color-rgba-245-158-11-0-12);
-    border: 1px solid var(--vcp-ui-port-color-rgba-245-158-11-0-3);
-}
-
-html body[data-vcp-theme="light"] .side-chat-status-unsaved:where(.vcp-ui-scope, .vcp-ui-scope *) {
-    color: var(--vcp-ui-port-color-b45309);
-    background: var(--vcp-ui-port-color-rgba-245-158-11-0-15);
-    border: 1px solid var(--vcp-ui-port-color-rgba-245-158-11-0-35);
 }
 
 html .side-chat-reference-box .vcp-ui-icon:where(.vcp-ui-scope, .vcp-ui-scope *) {

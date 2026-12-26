@@ -12,7 +12,7 @@ if (!fs.existsSync(electronPackage)) fail('Electron package is not installed');
 const electron = await import('electron');
 const runtime = typeof electron.default === 'string' ? electron.default : electron;
 if (typeof runtime !== 'string' || !fs.existsSync(runtime)) fail('Electron runtime binary is missing');
-for (const file of ['modules/chat/streamSession.js', 'modules/chat/streamCoordinator.js', 'renderer.js']) {
+for (const file of ['modules/renderer/chatCoreClient.js', 'modules/services/chatCoreHost.js', 'renderer.js']) {
     if (!fs.existsSync(path.join(root, file))) fail(`source entry missing: ${file}`);
 }
 const nativeRuntime = process.env.VCPCHAT_NATIVE_RUNTIME_INPUT

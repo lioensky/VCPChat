@@ -7,6 +7,8 @@ const { JSDOM } = require('jsdom');
 
 const uiHelpersSource = fs.readFileSync('modules/ui-helpers.js', 'utf8');
 const chatManagerRawSource = fs.readFileSync('modules/chatManager.js', 'utf8');
+// chatManager 用它造发出的用户消息：没有别的依赖，去掉 export 后原样放进同一个作用域
+const outgoingUserMessageSource = fs.readFileSync('modules/chat/outgoingUserMessage.js', 'utf8').replace(/^export\s+/gm, '');
 
 function stripChatManagerImports(source) {
     return source
@@ -153,16 +155,16 @@ function createComposerFixture() {
     window.createContextCompactionService = () => ({ isBusy: () => false, dispose() {} });
     window.eval(`
         const publishConversationSelection = () => {};
+        const unconfirmedSubmits = () => ({ take: () => null, note() {} });
         const buildDefaultMessageContent = async () => [];
         const updateFirstTextPart = parts => parts;
         const shouldCompactContext = () => false;
         const contextExceedsCompactableBudget = () => false;
         const preflightContextSend = () => ({ ok: true });
         const assertContextWithinLimit = () => {};
-        const providerUsageAnchor = () => null;
         const effectiveContextHistory = list => list;
         const isContextCheckpoint = () => false;
-        const summarizeCompactionInput = () => ({});
+        ${outgoingUserMessageSource}
         ${strippedChatManager}
         window.__testChatManager = chatManager;
     `);
@@ -468,7 +470,7 @@ test('Leonida theme VCPLeonidaMotion input mirror stays synchronized with {{VCPC
         electronAPI: {
             onCanvasContentUpdate: cb => { fx.reboundCanvasUpdate = cb; return () => {}; },
             onCanvasWindowClosed: cb => { fx.reboundCanvasClosed = cb; return () => {}; },
-            topicAdmissionSubmit: async req => { submitted.push(req); return { success: true, queued: true }; },
+            chatCoreCommand: async (name, req) => { assert.equal(name, 'submit'); submitted.push(req); return { success: true }; },
         },
         uiHelper: fx.uiHelper,
         modules: {

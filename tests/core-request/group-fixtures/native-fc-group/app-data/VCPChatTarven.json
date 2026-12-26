@@ -1,0 +1,8 @@
+{
+  "version": 3,
+  "rules": [],
+  "officialOverrides": {},
+  "hostedNativeFcEnabled": true,
+  "hostedNativeFcScope": "group",
+  "hostedNativeFcDescription": "  需要查询馆藏时调用。  "
+}
