@@ -430,7 +430,40 @@ test('renderer 延后 hold 到生成阶段、对已回收消息保守放开开�
             },
         });
 
-        assert.deepEqual(mod._test.contentKinds([item]), { tools: true, thoughts: true, timestamps: true });
+        assert.deepEqual(mod._test.contentKinds([item]), { tools: true, thoughts: true, timestamps: true, floorNumbers: true });
+
+        // Live (non-evicted) contentKinds checks for floorNumbers visibility
+        const liveFloor = window.document.createElement('div');
+        liveFloor.className = 'message-item assistant';
+        liveFloor.innerHTML = '<div class="details-and-bubble-wrapper"><div class="name-time-block"><div class="sender-name" data-vcp-message-floor="90">Nova</div></div><div class="md-content">hi</div></div>';
+        const hiddenMeta = window.document.createElement('div');
+        hiddenMeta.className = 'message-item user user-bubble-meta-hidden';
+        hiddenMeta.innerHTML = '<div class="details-and-bubble-wrapper"><div class="name-time-block" style="display:none"><div class="sender-name" data-vcp-message-floor="92">Spike</div></div><div class="md-content">hidden</div></div>';
+        const islandOnly = window.document.createElement('div');
+        islandOnly.className = 'message-item system';
+        islandOnly.innerHTML = '<div class="md-content"><div class="sender-name" data-vcp-message-floor="888">Fake</div>sys</div>';
+        window.document.getElementById('chatMessages')?.append(liveFloor, hiddenMeta, islandOnly);
+        try {
+            assert.equal(mod._test.contentKinds([liveFloor]).floorNumbers, true);
+            assert.equal(mod._test.contentKinds([hiddenMeta]).floorNumbers, false);
+            assert.equal(mod._test.contentKinds([islandOnly]).floorNumbers, false);
+
+            // createSnapshot cache key must distinguish floorNumbers: false/undefined vs true
+            const snapshot = mod._test.createSnapshot([liveFloor]);
+            const snapUndef = await snapshot({ tools: true, thoughts: true, timestamps: true });
+            const snapFalse = await snapshot({ tools: true, thoughts: true, timestamps: true, floorNumbers: false });
+            const snapTrue = await snapshot({ tools: true, thoughts: true, timestamps: true, floorNumbers: true });
+            assert.equal(snapFalse, snapUndef);
+            assert.notEqual(snapTrue, snapFalse);
+            const snapFalseDoc = new JSDOM(`<body>${snapFalse.items[0].html}</body>`).window.document;
+            const snapTrueDoc = new JSDOM(`<body>${snapTrue.items[0].html}</body>`).window.document;
+            assert.equal(snapFalseDoc.querySelector('.message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name')?.hasAttribute('data-vcp-message-floor'), false);
+            assert.equal(snapTrueDoc.querySelector('.message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name')?.getAttribute('data-vcp-message-floor'), '90');
+        } finally {
+            liveFloor.remove();
+            hiddenMeta.remove();
+            islandOnly.remove();
+        }
 
         const ac = new AbortController();
         const promise = mod._test.renderPreview([item], { width: 700, tools: true, thoughts: true, timestamps: true, pad: 16, scale: 1 }, { signal: ac.signal });
@@ -856,6 +889,30 @@ test('collectCapturePayload 在关闭工具调用时清理空壳角色分界线�
         assert.equal(expandedDoc.querySelectorAll('.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-role-divider').length, 0);
         assert.equal(expandedDoc.querySelector('.mid-prose')?.textContent, '中间说明正文');
         assert.equal(expandedDoc.querySelector('.final')?.textContent, '展开后最终回答');
+
+        // 4b. floorNumbers 默认关（undefined/false 均剥离），显式 true 保留（含 user 与嵌套 HTML 岛假 .sender-name）
+        const floorItem = window.document.createElement('div');
+        floorItem.className = 'message-item assistant';
+        floorItem.innerHTML = '<div class="details-and-bubble-wrapper"><div class="name-time-block"><div class="sender-name" data-vcp-message-floor="90">Nova</div></div><div class="md-content"><div class="sender-name" id="island-fake" data-vcp-message-floor="999">Fake</div>hi</div></div>';
+        const userFloorItem = window.document.createElement('div');
+        userFloorItem.className = 'message-item user';
+        userFloorItem.innerHTML = '<div class="details-and-bubble-wrapper"><div class="name-time-block"><div class="sender-name" data-vcp-message-floor="91">Spike</div></div><div class="md-content">yo</div></div>';
+        window.document.getElementById('chatMessages')?.append(floorItem, userFloorItem);
+        try {
+            const floorUndefined = parse(collectCapturePayload([floorItem], baseOpts).items[0].html);
+            const floorFalse = parse(collectCapturePayload([floorItem], { ...baseOpts, floorNumbers: false }).items[0].html);
+            const floorTrue = parse(collectCapturePayload([floorItem], { ...baseOpts, floorNumbers: true }).items[0].html);
+            const userFloorFalse = parse(collectCapturePayload([userFloorItem], { ...baseOpts, floorNumbers: false }).items[0].html);
+            const userFloorTrue = parse(collectCapturePayload([userFloorItem], { ...baseOpts, floorNumbers: true }).items[0].html);
+            assert.equal(floorUndefined.querySelector('.message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name')?.hasAttribute('data-vcp-message-floor'), false);
+            assert.equal(floorFalse.querySelector('.message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name')?.hasAttribute('data-vcp-message-floor'), false);
+            assert.equal(floorTrue.querySelector('.message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name')?.getAttribute('data-vcp-message-floor'), '90');
+            assert.equal(userFloorFalse.querySelector('.message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name')?.hasAttribute('data-vcp-message-floor'), false);
+            assert.equal(userFloorTrue.querySelector('.message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name')?.getAttribute('data-vcp-message-floor'), '91');
+        } finally {
+            floorItem.remove();
+            userFloorItem.remove();
+        }
 
         // 5. 嵌套分界包裹工具结果 + 末尾孤立 <br> -> 一并清除，保留前段正文
         const nestedOff = collectCapturePayload([window.document.getElementById('m-nested-trailing')], { ...baseOpts, tools: false });

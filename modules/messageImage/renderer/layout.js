@@ -275,6 +275,10 @@ function serializeStaticItem(source, settings) {
     const clone = cloneFiltered(doc, source, settings, source);
     if (!clone) throw new Error('有一条消息没有内容可画。');
     clone.removeAttribute('data-message-image-picked');
+    if (!settings.floorNumbers) {
+        clone.querySelector(':scope > .details-and-bubble-wrapper > .name-time-block > .sender-name')
+            ?.removeAttribute('data-vcp-message-floor');
+    }
     clone.setAttribute('data-message-image-drawing', '');
     for (const [key, value] of Object.entries({
         width: `${width}px`,

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
 import { openPreview } from '../modules/messageImage/renderer/preview.js';
 
-const defaults = { width: null, tools: true, thoughts: true, timestamps: true, pad: 16, scale: 1.25 };
+const defaults = { width: null, tools: true, thoughts: true, timestamps: true, floorNumbers: false, pad: 16, scale: 1.25 };
 const first = Uint8Array.of(1);
 const second = Uint8Array.of(2);
 
@@ -401,6 +401,7 @@ test('manual preview mode does not render until generate is clicked and aborts o
     assert.equal(f.action('generate-stage').hidden, false);
     assert.equal(f.$('[data-value="width"]').textContent, '720 px');
     assert.equal(f.$('[data-setting="tools"]').checked, false);
+    assert.equal(f.$('[data-setting="floorNumbers"]').checked, false);
 
     // Adjusting settings before generating must not trigger render
     f.input('width', 680);
@@ -590,4 +591,30 @@ test('适应内容只在选中时附加 fit，成功导出后下次沿用；拖�
     await until(() => renders.at(-1).width === 700);
     assert.equal(renders.at(-1).fit, undefined);
     assert.equal(next.$('[data-mode="custom"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('floorNumbers defaults unchecked, persists when checked, and disables without overwriting when unavailable', async (t) => {
+    const storage = new Map();
+    const saved = () => JSON.parse(storage.get('message-image.exportPreferences.v1') || 'null');
+    const waitReady = (panel) => until(() => !panel.action('copy').disabled);
+
+    const initial = fixture(t, {}, storage);
+    const toggle = initial.$('[data-setting="floorNumbers"]');
+    assert.equal(toggle.checked, false);
+    assert.equal(toggle.disabled, false);
+    await waitReady(initial);
+    initial.input('floorNumbers', true);
+    await waitReady(initial);
+    initial.action('copy').click();
+    await initial.result;
+    assert.equal(saved().floorNumbers, true);
+
+    const unavailable = fixture(t, { available: { tools: true, thoughts: true, timestamps: true, floorNumbers: false } }, storage);
+    const unavailableToggle = unavailable.$('[data-setting="floorNumbers"]');
+    assert.equal(unavailableToggle.checked, false);
+    assert.equal(unavailableToggle.disabled, true);
+    await waitReady(unavailable);
+    unavailable.action('copy').click();
+    await unavailable.result;
+    assert.equal(saved().floorNumbers, true);
 });

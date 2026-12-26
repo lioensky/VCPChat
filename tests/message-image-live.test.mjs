@@ -174,3 +174,15 @@ test('实时预览不可用时退回手动生成', async (t) => {
     assert.equal(f.$('[data-action="copy"]').disabled, true);
     assert.equal(warn.mock.callCount(), 1);
 });
+
+test('实时预览切换保留楼层号重新收集并传出最新状态', async (t) => {
+    const f = panel(t);
+    await f.ready();
+    assert.equal(f.$('[data-setting="floorNumbers"]').checked, false);
+    assert.equal(f.live.layouts.at(-1).floorNumbers, false);
+    f.$('[data-setting="floorNumbers"]').click();
+    assert.equal(f.live.stopped, 0);
+    await f.ready();
+    assert.deepEqual([f.live.mounts, f.live.stopped], [2, 1]);
+    assert.equal(f.live.layouts.at(-1).floorNumbers, true);
+});

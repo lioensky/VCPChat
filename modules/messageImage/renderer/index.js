@@ -76,7 +76,7 @@ function createSnapshot(items, cardKeys = () => undefined) {
     let last = null;
     return async (settings, signal) => {
         throwIfAborted(signal);
-        const key = [settings.tools, settings.thoughts, settings.timestamps].join();
+        const key = [settings.tools, settings.thoughts, settings.timestamps, Boolean(settings.floorNumbers)].join();
         if (last?.key === key) return last.payload;
         const background = backgroundOf(document.getElementById('chatMessages'));
         const release = await holdItems(items, signal);
@@ -130,10 +130,22 @@ async function holdItems(items, signal) {
 // 所选消息里有没有工具调用、思考过程：没有的开关在面板里不可用；未唤醒的冷消息先保守放开开关，点生成后再精准过滤。
 function contentKinds(items) {
     const hasEvicted = items.some((item) => item.dataset?.vcpDomEvicted === 'true');
+    const hasVisibleFloor = items.some((item) => {
+        const sender = item.querySelector(':scope > .details-and-bubble-wrapper > .name-time-block > .sender-name[data-vcp-message-floor]');
+        if (!sender) return false;
+        const metaBlock = sender.parentElement;
+        if (!metaBlock) return false;
+        try {
+            return getComputedStyle(metaBlock).display !== 'none';
+        } catch {
+            return true;
+        }
+    });
     return {
         tools: hasEvicted || items.some((item) => item.querySelector(TOOL_BLOCKS.join(','))),
         thoughts: hasEvicted || items.some((item) => item.querySelector(THOUGHT_BLOCKS.join(','))),
         timestamps: hasEvicted || items.some((item) => item.querySelector(TIMESTAMP_SELECTOR)),
+        floorNumbers: hasEvicted || hasVisibleFloor,
     };
 }
 
@@ -376,4 +388,4 @@ export function install(context = {}) {
 }
 
 // 测试用
-export const _test = { exportCards, setSliceLimit: (value) => { sliceLimit = value || SLICE; }, startPicking, stopPicking, exportItems, renderPreview, holdItems, contentKinds, pickedItems: () => (picking ? pickedItems() : []), isPicking: () => Boolean(picking) };
+export const _test = { exportCards, setSliceLimit: (value) => { sliceLimit = value || SLICE; }, startPicking, stopPicking, exportItems, renderPreview, holdItems, contentKinds, createSnapshot, pickedItems: () => (picking ? pickedItems() : []), isPicking: () => Boolean(picking) };

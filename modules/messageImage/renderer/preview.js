@@ -14,7 +14,7 @@ const PIXELS = [1080, 1440]; // 按字号排版时的两档输出像素宽
 const PHONE_VIEW = 600; // 按字号排版时预览放大到的宽度，与手机上的样子相同，只是更大
 const CANCELLED = { canceled: true };
 const PREFERENCE_KEY = 'message-image.exportPreferences.v1';
-const CONTENT_KEYS = ['tools', 'thoughts', 'timestamps'];
+const CONTENT_KEYS = ['tools', 'thoughts', 'timestamps', 'floorNumbers'];
 
 const ACTION_LABEL = { copy: '复制为图片', save: '保存为图片' };
 const PAGED_LABEL = { copy: '复制当前页', save: '保存全部页' };
@@ -75,7 +75,7 @@ function ratioIcon(width, height) {
     return `<svg viewBox="0 0 40 32" aria-hidden="true"><rect x="${20 - w / 2}" y="${16 - h / 2}" width="${w}" height="${h}" rx="1.5"/></svg>`;
 }
 
-function buildPanel({ primaryAction, scales, count, available }) {
+function buildPanel({ primaryAction, scales, count, available, defaults = {} }) {
     const dialog = document.createElement('dialog');
     dialog.className = 'message-image-preview';
     dialog.tabIndex = -1;
@@ -83,7 +83,7 @@ function buildPanel({ primaryAction, scales, count, available }) {
     const toggle = (key, label, none) => `
         <label class="message-image-preview-toggle"${available[key] ? '' : ' data-empty'}>
             <span>${label}${available[key] ? '' : `<small>${none}</small>`}</span>
-            <input type="checkbox" data-setting="${key}" checked${available[key] ? '' : ' disabled'}>
+            <input type="checkbox" data-setting="${key}"${defaults[key] ? ' checked' : ''}${available[key] ? '' : ' disabled'}>
         </label>`;
     dialog.innerHTML = `
         <div class="message-image-preview-frame">
@@ -173,6 +173,7 @@ function buildPanel({ primaryAction, scales, count, available }) {
                         ${toggle('tools', '保留工具调用', '所选消息不含工具调用')}
                         ${toggle('thoughts', '保留思考过程', '所选消息不含思考过程')}
                         ${toggle('timestamps', '保留消息时间', '所选消息不含时间')}
+                        ${toggle('floorNumbers', '保留楼层号', '所选消息不含可见楼层号')}
                     </div>
                     <div class="message-image-preview-setting" data-cards hidden>
                         <span class="message-image-preview-label">内容卡片 · 仅本次</span>
@@ -239,7 +240,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     const defaultAction = primaryAction === 'save' ? 'save' : 'copy';
     const has = Object.fromEntries(CONTENT_KEYS.map(key => [key, available[key] !== false]));
     // 原宽仍由当前消息决定，不把上次聊天的尺寸写进偏好。
-    const defaults = { width: null, tools: true, thoughts: true, timestamps: true, pad: 16, scale };
+    const defaults = { width: null, tools: true, thoughts: true, timestamps: true, floorNumbers: false, pad: 16, scale };
     const remembered = readPreferences(defaults);
     const settings = { ...(remembered ?? defaults) };
     let preferenceHint = remembered ? '已沿用上次导出设置' : '成功导出后记住设置';
@@ -254,7 +255,7 @@ export async function openPreview({ initialWidth, initialScale, primaryAction, c
     loadStyle();
 
     const dialog = buildPanel({
-        primaryAction: defaultAction, count, available: has,
+        primaryAction: defaultAction, count, available: has, defaults,
         scales: [...new Set([1, scale, settings.scale, 2])].sort((a, b) => a - b),
     });
     const $ = (selector) => dialog.querySelector(selector);
