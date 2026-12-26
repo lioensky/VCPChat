@@ -199,3 +199,24 @@ test('语音、划词窗口的重新回复带上本窗口的组装参数', async
     }]]);
     assert.deepEqual(f.state.notices, []);
 });
+
+// 右键“中止回复”：单聊带上被点的那条回复的标识，停止到达核心时它若已经结束，不会误停话题里的下一条回复。
+test('右键中止回复：单聊的停止带回复标识，群聊的不带', async t => {
+    const f = fixture(t);
+    const stop = async message => {
+        const item = f.bubble(message.id, 'streaming');
+        f.menu.showContextMenu({ preventDefault() {}, clientX: 0, clientY: 0, pageX: 0, pageY: 0 }, item, message);
+        const option = [...f.dom.window.document.querySelectorAll('#chatContextMenu .context-menu-item')]
+            .find(node => /中止回复/.test(node.textContent));
+        assert.ok(option, '进行中的回复有“中止回复”');
+        option.click();
+        await tick();
+        return f.state.commands.at(-1);
+    };
+    assert.deepEqual(await stop({ id: 'reply-live', role: 'assistant', isThinking: true }), ['stop', {
+        topic: { ownerType: 'agent', ownerId: 'agent-1', topicId: 'topic-1' }, reply: 'reply-live',
+    }]);
+    assert.deepEqual(await stop({ id: 'member-live', role: 'assistant', isThinking: true, isGroupMessage: true, groupId: 'g1' }), ['stop', {
+        topic: { ownerType: 'group', ownerId: 'g1', topicId: 'topic-1' },
+    }]);
+});

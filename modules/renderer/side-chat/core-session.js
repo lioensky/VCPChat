@@ -202,7 +202,11 @@ export function createSideChatCoreSession({
         isBusy: () => isReplying() || queued.length > 0,
         sync,
         submit: body => command('submit', body),
-        stopReply: body => command('stop', body),
+        /** 带上此刻显示着的那条回复：停止到达核心时它若已经结束，不会误停下一条。没有回复在显示时（只清排队）不带。 */
+        stopReply(body) {
+            const reply = [...live].at(-1) || client?.replyOf?.(scope) || null;
+            return command('stop', { ...body, ...(reply ? { reply } : {}) });
+        },
         /** 话题空闲时先把提问画出来；核心确认入场后换成存下的那条。 */
         async showOptimistic(message) {
             optimistic.add(message.id);

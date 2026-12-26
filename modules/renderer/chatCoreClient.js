@@ -354,6 +354,12 @@ export function createChatCoreClient({
         /** 进行中回复所在的话题（任何话题）；已结束或不归核心的回复返回 null。 */
         topicOf: messageId => speaking.get(messageId)?.topic || null,
         isReplying: scope => [...speaking.values()].some(item => sameScope(toScope(item.topic), scope)),
+        /** 这个话题里窗口此刻看到的进行中的回复标识（停止时带上，迟到的停止不误停下一条）；没有时为 null。 */
+        replyOf(scope) {
+            for (const [id, item] of speaking) if (sameScope(toScope(item.topic), scope)) return id;
+            for (const [id, state] of turns) if (sameScope(toScope(state.topic), scope)) return id;
+            return null;
+        },
         /** 群话题进行中的一轮：{ id, mode, speaking, plan, deciding, closing }；没有时为 null。只知道订阅着的话题。 */
         roundOf: scope => (scope ? rounds.get(keyOf(scope)) || null : null),
         dispose() {

@@ -131,7 +131,8 @@ function showContextMenu(event, messageItem, message) {
                 topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
             };
             try {
-                const result = await electronAPI.chatCoreCommand('stop', { topic });
+                // 单聊带上这条回复的标识：停止到达核心时它若已经结束，不会误停话题里的下一条回复。
+                const result = await electronAPI.chatCoreCommand('stop', message.isGroupMessage ? { topic } : { topic, reply: activeMessageId });
                 if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
             } catch (error) {
                 uiHelper.showToastNotification(`中止未确认：${error.message}`, 'error');
