@@ -15,7 +15,7 @@ test('lifecycle inspector reports ownership metadata without payload content', a
     window.chatAPI = { getMainLifecycleSnapshot: async () => ({
         embeddedSessions: [{ action: 'open-notes-window' }], activeEmbeddedAction: null,
         tasks: [{ requestId: 'request-1', operation: 'embedded:create', state: 'running', ageMs: 2 }],
-        chatTasks: [{ requestId: 'message-1', operation: 'chat:stream', state: 'running', ageMs: 1 }],
+        chatTasks: [{ requestId: 'message-1', operation: 'chat:reply', state: 'streaming', ageMs: 1 }],
         domains: [{ name: 'terminal', state: 'declared', channels: 11, calls: 0 }],
         terminalExecutor: { loaded: true, distributedServer: false },
     }) };
@@ -35,7 +35,7 @@ test('lifecycle inspector reports ownership metadata without payload content', a
     assert.equal(renderer.performance[0].name, 'next.mount');
     assert.equal(renderer.streams.activeMessageId, 'safe-stream');
     assert.equal(main.tasks[0].operation, 'embedded:create');
-    assert.equal(main.chatTasks[0].operation, 'chat:stream');
+    assert.equal(main.chatTasks[0].operation, 'chat:reply');
     assert.equal(main.domains[0].state, 'declared');
     assert.deepEqual({ ...main.terminalExecutor }, { loaded: true, distributedServer: false });
     const serialized = JSON.stringify({ renderer, main });

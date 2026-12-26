@@ -17,8 +17,9 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
     const waiting = new Map(); // 核心在等主窗口答复的 prepare（单聊只有压缩）
     const listeners = new Set();
     // 核心事件流里各话题的现状：进行中的回复、还有排队或待退回的话题。只供主进程判断“忙不忙”。
-    const replying = new Map(); // 回复标识 → 话题键
+    const replying = new Map(); // 回复标识 → { topic, speaker, phase, since }
     const pending = new Set(); // 话题键
+    const starting = new Map(); // 话题键 → 话题：有排队且没停着，下一条回复马上开始
     const keyOf = topic => `${topic?.ownerId}/${topic?.topicId}`.toLowerCase();
     let controller = null;
     let stopped = false;
@@ -40,16 +41,24 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
     const runtime = runtimeSources ? createChatCoreRuntime({ client, sources: runtimeSources, logger }) : null;
     listeners.add(createChatCoreMaterials({ client, sources: materialSources, logger }).accept);
     function accept(frame) {
-        if (frame.reset) { waiting.clear(); replying.clear(); pending.clear(); }
+        if (frame.reset) { waiting.clear(); replying.clear(); pending.clear(); starting.clear(); }
         if (frame.reset) void runtime?.reset();
         if (frame.activity) {
+            const before = new Map(replying);
             replying.clear();
-            for (const item of frame.activity) replying.set(item.id, keyOf(item.topic));
+            for (const item of frame.activity) {
+                replying.set(item.id, {
+                    topic: item.topic, speaker: item.speaker || null, phase: item.phase || null,
+                    since: before.get(item.id)?.since || Date.now(),
+                });
+            }
         }
         for (const item of frame.queues || []) {
             // 群话题一轮里两位成员之间没有回复在流，但这一轮还没完。
             if (item.queue?.length || item.returned?.length || item.round) pending.add(keyOf(item.topic));
             else pending.delete(keyOf(item.topic));
+            if (item.queue?.length && !item.paused) starting.set(keyOf(item.topic), item.topic);
+            else starting.delete(keyOf(item.topic));
         }
         for (const turn of frame.turns || []) {
             // gone：核心已不再保留这条回复，它等的答复也不必再给。
@@ -138,8 +147,25 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         /** 话题正在回复，或还有排队、待退回的消息。scope 是主进程通用的 { itemId, topicId }。 */
         isBusy(scope) {
             const key = keyOf({ ownerId: scope?.itemId, topicId: scope?.topicId });
-            return pending.has(key) || [...replying.values()].includes(key);
+            return pending.has(key) || [...replying.values()].some(item => keyOf(item.topic) === key);
         },
+        /**
+         * 这位助手名下（任一单聊话题）有回复在进行，或有排队马上要开始。except 是正在收尾的那条回复，不算。
+         * 读的是事件流已经给到的现状，不另外询问核心；停着等用户处理的排队不算。
+         */
+        isAgentReplying(agentId, { except = null } = {}) {
+            const mine = topic => topic?.ownerType === 'agent' && String(topic.ownerId).toLowerCase() === String(agentId).toLowerCase();
+            for (const [id, item] of replying) if (id !== except && mine(item.topic)) return true;
+            for (const topic of starting.values()) if (mine(topic)) return true;
+            return false;
+        },
+        /** 全部进行中的回复，供诊断快照使用。 */
+        activity: () => [...replying].map(([id, item]) => ({
+            requestId: id, operation: 'chat:reply', state: item.phase,
+            ownerType: item.topic?.ownerType, ownerId: item.topic?.ownerId, topicId: item.topic?.topicId,
+            ...(item.speaker ? { speaker: item.speaker } : {}),
+            ageMs: Date.now() - item.since,
+        })),
         /** 有回复正在进行：退出前据此提示。停着等用户处理的排队不算。 */
         hasActiveWork: () => replying.size > 0,
         onFrame(listener) { listeners.add(listener); return () => listeners.delete(listener); },

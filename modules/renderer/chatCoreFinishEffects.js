@@ -58,7 +58,19 @@ export function createChatCoreFinishEffects({
         }
     }
 
-    function onFinished({ id, topic, phase, error = null, message = null } = {}) {
+    // 上下文读数按“最后一次请求的实际用量”显示：核心在回复结束时才给，照流里用量分片的形状交给读数。
+    function reportUsage(messageId, context, usage) {
+        const input = usage?.inputTokens;
+        if (!(input > 0)) return;
+        const pressure = getPressure();
+        pressure?.acceptPressureEvent?.({
+            type: 'data', messageId, context,
+            chunk: { usage: { prompt_tokens: input, completion_tokens: usage.outputTokens ?? 0 } },
+        });
+        pressure?.acceptPressureEvent?.({ type: 'end', messageId, context });
+    }
+
+    function onFinished({ id, topic, phase, error = null, message = null, usage = null } = {}) {
         const { ownerType, ownerId: agentId, topicId } = topic || {};
         if (!id || ownerType !== 'agent' || !agentId || !topicId || isSideChatChildTopicId(topicId)) return;
         const context = { agentId, topicId };
@@ -89,7 +101,10 @@ export function createChatCoreFinishEffects({
                 selectedItem: selected,
             }));
         }
-        run('context pressure', () => getPressure()?.refresh());
+        run('context pressure', () => {
+            reportUsage(messageId, context, usage);
+            return getPressure()?.refresh();
+        });
     }
 
     const unsubscribe = api.onChatCoreFinished?.(onFinished);
