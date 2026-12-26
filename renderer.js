@@ -1640,7 +1640,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 },
             },
             queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },
-            returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
+            returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.saveChanges },
             // 辅助对话的子话题不在话题列表里，它的回复不点亮列表上的活动标记
             onActivity: event => {
                 if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);

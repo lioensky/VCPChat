@@ -52,7 +52,7 @@ function fakeServer(t) {
     return { connections, failures };
 }
 
-function harness(t, { scope = scopeA, gates = {}, confirm = () => false, commandResult = { success: true } } = {}) {
+function harness(t, { scope = scopeA, gates = {}, confirm = () => false, commandResult = { success: true }, flush = () => {} } = {}) {
     const server = fakeServer(t);
     const log = [];
     const errors = [];
@@ -81,7 +81,7 @@ function harness(t, { scope = scopeA, gates = {}, confirm = () => false, command
             remove: id => record('remove', id),
         },
         queue: { set: (target, entries) => record('queue', target, entries) },
-        returned: { restore: (items, target) => record('restore', items, target), flush: () => record('flush') },
+        returned: { restore: (items, target) => record('restore', items, target), flush: () => { record('flush'); return flush(); } },
         onActivity: event => record('activity', event),
         onChange: () => record('change'),
         reportError: (...args) => errors.push(args),
@@ -288,6 +288,36 @@ test('退回的消息只放回一次，草稿落盘后再签收，重连后不�
     assert.deepEqual(h.names().filter(name => ['restore', 'flush', 'command'].includes(name)), ['restore', 'flush', 'command']);
     assert.deepEqual(h.of('command'), [['confirm-returned', { topic: topicA, ids: ['r1', 'r2'] }]]);
     assert.equal(h.errors.length, 0);
+});
+
+test('草稿还没写到磁盘就不签收：此时程序被强行结束，核心仍留着这条，下次启动再退回', async t => {
+    let saved;
+    const saving = new Promise(resolve => { saved = resolve; });
+    const h = harness(t, { flush: () => saving });
+    const connection = await h.open();
+    connection.send({ queues: [{ topic: topicA, queue: [], returned: [{ id: 'r1', message: { id: 'm1' } }] }] });
+    await until(() => h.of('flush').length === 1);
+    await settle();
+    assert.deepEqual(h.of('command'), [], '草稿还在写，不能签收');
+    saved();
+    await until(() => h.of('command').length === 1);
+    assert.deepEqual(h.of('command'), [['confirm-returned', { topic: topicA, ids: ['r1'] }]]);
+});
+
+test('草稿没存成：不签收并报错；核心再给出时不重复放回，只重新存、重新签收', async t => {
+    const results = [() => Promise.reject(new Error('磁盘已满')), () => Promise.resolve()];
+    const h = harness(t, { flush: () => results.shift()() });
+    const connection = await h.open();
+    const queues = [{ topic: topicA, queue: [], returned: [{ id: 'r1', message: { id: 'm1' } }] }];
+    connection.send({ queues });
+    await until(() => h.errors.length === 1);
+    assert.equal(h.errors[0][1].message, '磁盘已满');
+    assert.deepEqual(h.of('command'), []);
+    connection.send({ queues });
+    await until(() => h.of('command').length === 1);
+    assert.equal(h.of('restore').length, 1, '输入框里已经有了，不放第二遍');
+    assert.equal(h.of('flush').length, 2);
+    assert.deepEqual(h.of('command'), [['confirm-returned', { topic: topicA, ids: ['r1'] }]]);
 });
 
 test('签收失败要报错', async t => {

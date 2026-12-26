@@ -131,7 +131,7 @@ function removeFileIfExistsSync(targetPath) {
     }
 }
 
-function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.json' } = {}) {
+function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.json', persistDebounceMs = 500 } = {}) {
     if (!appDataRoot) {
         throw new Error('createComposerDraftStore requires appDataRoot');
     }
@@ -140,6 +140,53 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
     const tmpPath = `${filePath}.tmp`;
     let inMemoryDrafts = {};
     let hasHydratedOrSynced = false;
+    // 草稿随改随存：程序被强行结束时，输入框里的字（含聊天核心退回的提问）不能只在内存里。
+    let fileRead = false; // 文件只在本次运行第一次取草稿时读；之后以内存为准
+    let writing = Promise.resolve();
+    let writeTimer = null;
+    let closed = false;
+    const liveTmpPath = `${filePath}.${process.pid}.tmp`;
+
+    /** 把当前草稿写到磁盘，返回的 Promise 在写完（或删掉空文件）后才完成；失败时拒绝。 */
+    function persist() {
+        if (writeTimer !== null) {
+            clearTimeout(writeTimer);
+            writeTimer = null;
+        }
+        const run = async () => {
+            if (closed) return;
+            const clean = sanitizeDraftMap(inMemoryDrafts, { validateFiles: false });
+            if (Object.keys(clean).length === 0) {
+                await fs.promises.rm(filePath, { force: true });
+                return;
+            }
+            await fs.promises.mkdir(resolvedRoot, { recursive: true });
+            await fs.promises.writeFile(liveTmpPath, JSON.stringify({ version: 1, savedAt: Date.now(), drafts: clean }, null, 2), 'utf8');
+            if (closed) { // 退出时的同步写入已经落下更新的一份
+                await fs.promises.rm(liveTmpPath, { force: true });
+                return;
+            }
+            await fs.promises.rename(liveTmpPath, filePath);
+        };
+        writing = writing.then(run, run);
+        return writing;
+    }
+
+    function schedulePersist() {
+        if (closed || writeTimer !== null) return;
+        writeTimer = setTimeout(() => {
+            writeTimer = null;
+            persist().catch(error => console.warn('[ComposerDraftStore] Failed to persist drafts:', error.message));
+        }, persistDebounceMs);
+        writeTimer.unref?.();
+    }
+
+    /** 应用改动并等它落盘。聊天核心退回的提问要等这一步完成才签收。 */
+    async function save(patch) {
+        applyPatch(patch);
+        await persist();
+        return { success: true };
+    }
 
     function setSnapshot(rawDrafts) {
         hasHydratedOrSynced = true;
@@ -165,6 +212,7 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
             if (!text.trim() && attachments.length === 0) delete inMemoryDrafts[key];
             else inMemoryDrafts[key] = { text, attachments };
         }
+        schedulePersist();
     }
     function getSnapshot() {
         return cloneJsonSafe(inMemoryDrafts) || {};
@@ -173,7 +221,10 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
     function takePersisted() {
         hasHydratedOrSynced = true;
         let restored = {};
-        if (fs.existsSync(filePath)) {
+        // 文件留着不删：取走之后程序若被强行结束，下次启动还要靠它。窗口刷新时内存里的更新，不再读文件。
+        const readFile = !fileRead && fs.existsSync(filePath);
+        fileRead = true;
+        if (readFile) {
             try {
                 const rawText = fs.readFileSync(filePath, 'utf8');
                 const parsed = JSON.parse(rawText);
@@ -184,10 +235,9 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
             } catch (error) {
                 console.warn('[ComposerDraftStore] Failed to parse persisted drafts, ignoring:', error.message);
                 restored = {};
-            } finally {
                 removeFileIfExistsSync(filePath);
-                removeFileIfExistsSync(tmpPath);
             }
+            removeFileIfExistsSync(tmpPath);
             inMemoryDrafts = { ...restored };
         } else {
             removeFileIfExistsSync(tmpPath);
@@ -201,6 +251,11 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
     }
 
     function persistOnExitSync() {
+        closed = true;
+        if (writeTimer !== null) {
+            clearTimeout(writeTimer);
+            writeTimer = null;
+        }
         if (!hasHydratedOrSynced) {
             return { wrote: false, count: 0, skipped: true, filePath };
         }
@@ -232,6 +287,8 @@ function createComposerDraftStore({ appDataRoot, fileName = 'composer-drafts.jso
         filePath,
         setSnapshot,
         applyPatch,
+        save,
+        flush: () => persist(),
         getSnapshot,
         takePersisted,
         persistOnExitSync,

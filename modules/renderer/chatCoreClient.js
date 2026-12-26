@@ -30,6 +30,7 @@ export function createChatCoreClient({
 }) {
     const turns = new Map(); // 回复标识 -> { topic, speaker, context, started, terminal }
     const restored = new Set();
+    const signing = new Set(); // 正在签收、或已经签收成的退回项
     const rounds = new Map(); // 群话题 -> 进行中的一轮（queues.round）
     const members = new Map(); // 成员标识 -> { name, avatarUrl }，排队行上的点名用
     const shownQueue = new Map(); // 话题 -> 当前显示的那一批排队行
@@ -198,14 +199,27 @@ export function createChatCoreClient({
                     queue.set(scope, entries);
                 });
             }
+            if (!returned) continue; // 没有输入框接手的订阅方不签收
             const fresh = item.returned.filter(entry => !restored.has(entry.id));
-            if (!returned || !fresh.length) continue; // 没有输入框接手的订阅方不签收
             for (const entry of fresh) restored.add(entry.id);
-            returned.restore(fresh.map(entry => entry.message).filter(Boolean), scope);
-            returned.flush(); // 草稿先送到主进程，再签收
-            command('confirm-returned', { topic: item.topic, ids: fresh.map(entry => entry.id) })
-                .then(result => { if (!result?.success) throw new Error(result?.error || '签收失败'); })
-                .catch(error => reportError('[ChatCore] returned messages', error));
+            if (fresh.length) returned.restore(fresh.map(entry => entry.message).filter(Boolean), scope);
+            // 放回过、核心却还列着的（上次草稿没存成，或签收没送到）：不再放回，只重新签收。
+            const unsigned = item.returned.map(entry => entry.id).filter(id => !signing.has(id));
+            if (unsigned.length) void sign(item.topic, unsigned);
+        }
+    }
+
+    // 签收退回的消息：草稿写到磁盘之后才签。先签后存的话，中间程序被强行结束，核心已经忘了这条，输入框里的字也没了。
+    // 没存成就不签，核心下一次给出排队时再试。
+    async function sign(topic, ids) {
+        for (const id of ids) signing.add(id);
+        try {
+            await returned.flush();
+            const result = await command('confirm-returned', { topic, ids });
+            if (!result?.success) throw new Error(result?.error || '签收失败');
+        } catch (error) {
+            for (const id of ids) signing.delete(id); // 没签成的下次再试
+            reportError('[ChatCore] returned messages', error);
         }
     }
 
