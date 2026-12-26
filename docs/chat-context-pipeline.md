@@ -1,8 +1,11 @@
 # Single-chat context assembly
 
 `modules/chat/chatContextPipeline.js` owns `assembleRequestMessages(options)`.
-Normal sends delegate through `singleChatRequestOrchestrator`; regeneration,
-keyboard continuation and Flowlock call the same assembler directly.
+Chat requests (send, regeneration, continuation, Flowlock) are now assembled by
+the Rust chat core (see `VChat-Core-Context.md`). This JS assembler remains in use
+by scholar tasks through `singleChatRequestOrchestrator`; some of its helpers are
+also used by context pressure, input optimization and compaction. Keep the two
+implementations consistent when changing assembly rules.
 
 ## Ownership
 

@@ -176,9 +176,15 @@ assert.match(read('modules/messageRenderer.js'), /transientStreamHistory: mainRe
     'MessageRenderer must pass through the injected transient-history provider');
 assert.doesNotMatch(read('modules/renderer/streamManager.js'), /chatRepository/,
     'StreamProjection must not retain direct repository authority');
-const historyPersistenceSource = read('modules/chat/chatHistoryPersistence.js');
-assert.match(historyPersistenceSource, /createHistoryPersistence[\s\S]*repository\.getHistory[\s\S]*repository\.saveHistory/,
-    'ChatHistoryPersistence must own the durable stream read/merge/write policy');
+// 历史只由聊天核心写：窗口只发意图和显示视图，主进程的改动化成带版本校验的 history 命令。
+const chatCoreClientSource = read('modules/renderer/chatCoreClient.js');
+assert.doesNotMatch(chatCoreClientSource, /saveChatHistory|saveGroupChatHistory|saveHistory|historyMutationAuthority/,
+    'the window-side chat core client must only display; it must never persist history');
+const coreHistoryWriterSource = read('modules/services/coreHistoryWriter.js');
+assert.match(coreHistoryWriterSource, /command\('history'[\s\S]*expect/,
+    'main-process history changes must go to the chat core with the expected revision');
+assert.match(read('main.js'), /createCoreHistoryWriter\(/,
+    'the main process must compose the core history writer');
 // 语音与划词窗口的会话归聊天核心：窗口不自己发请求、不收旧流事件、不整段保存历史。
 for (const auxiliaryWindow of ['Voicechatmodules/voicechat.js', 'rust_assistant_engine/ui/assistant.js']) {
     const auxiliarySource = read(auxiliaryWindow);
@@ -190,8 +196,6 @@ for (const auxiliaryWindow of ['Voicechatmodules/voicechat.js', 'rust_assistant_
 const assistantHandlersSource = read('modules/ipc/assistantHandlers.js');
 assert.match(assistantHandlersSource, /did-finish-load/, 'assistant context must wait for renderer load');
 assert.match(assistantHandlersSource, /send\(['"]assistant-data['"]/, 'assistant context must be sent to the loaded renderer');
-assert.doesNotMatch(historyPersistenceSource, /\b(?:window|document|electronAPI)\b/,
-    'ChatHistoryPersistence must remain independent from DOM and Electron');
 assert.match(read('modules/chat/chatDomRenderer.js'), /createChatDomRenderer/,
     'ChatDomRenderer must define the explicit root/teardown adapter');
 assert.match(read('modules/chat/contentRuntime.js'), /createRenderModel/,
@@ -257,12 +261,6 @@ assert.match(read('modules/renderer/streamManager.js'), /createDesktopPushConsum
     'StreamManager may only consume Desktop push through its explicit owned capability');
 assert.doesNotMatch(read('modules/renderer/streamManager.js'), /persistProjectedStreamTerminal|finalizeStreamedMessage/,
     'StreamManager must not expose a second durable terminal facade');
-assert.match(read('modules/renderer/mainChatSurfaceAdapter.js'), /persistTerminal: projected => services\.historyPersistence\.commit/,
-    'MainChatSurfaceAdapter must own the production durable commit capability');
-assert.match(read('renderer.js'), /createChatHistoryPersistence\(chatRepository\)[\s\S]*historyPersistence,/,
-    'the main renderer must compose the durable provider with its real repository');
-assert.match(read('modules/chat/vcpStreamBridge.js'), /disposeOperation[\s\S]*handle\.dispose[\s\S]*operation\.chain/,
-    'message-scoped Surface retraction must reach bridge quiescence without a producer terminal');
 assert.match(read('modules/chat/surfaceConversation.js'), /createSurfaceConversation[\s\S]*selectedItemRef[\s\S]*topicIdRef[\s\S]*historyRef[\s\S]*dispose/,
     'internal chat Surfaces must own fixed conversation identity, local history and disposal authority');
 assert.doesNotMatch(read('modules/renderer/streamManager.js'), /(?<![A-Za-z_$])(document|window)\s*[.\[]/,
@@ -273,40 +271,33 @@ assert.match(read('renderer.js'), /createSurfaceConversation[\s\S]*conversationC
     'internal Surface renderers must receive an explicit conversation capability');
 assert.match(read('modules/ui-system/interactive-chat-app.js'), /createChatCoreClient[\s\S]*chatCoreCommand\('submit'/,
     'interactive chat must submit to and render from the chat core');
-assert.match(read('modules/chat/vcpStreamBridge.js'), /MAX_RETIRED_SESSIONS[\s\S]*retireSession[\s\S]*retiredSessions\.size/,
-    'late-event tombstones must be bounded for a long-lived main window');
-assert.match(read('modules/chat/streamConsumerRegistry.js'), /dispose\(\)[\s\S]*lease\.active = false[\s\S]*routes\.clear/,
-    'registry disposal must revoke routes already captured by stream consumers');
-assert.match(read('modules/renderer/mainChatStreamConsumer.js'), /persistTerminal\(projected\)[\s\S]*catch \(sideEffectError\)[\s\S]*post-commit side effect failed/,
-    'post-commit side effects must not rewrite a successful durable outcome');
+assert.match(chatCoreClientSource, /dispose\(\)[\s\S]*disposed = true[\s\S]*\+\+generation[\s\S]*controller\?\.abort\(\)/,
+    'disposing a chat core subscription must revoke frames already in flight');
+assert.match(chatCoreClientSource, /if \(!live\(\)\) return;/,
+    'frames of a superseded subscription must be dropped');
+assert.match(read('modules/services/chatCoreEffects.js'), /REPORTED_LIMIT[\s\S]*reported\.delete\(/,
+    'the settled-reply memory must be bounded for a long-lived main process');
 assert.doesNotMatch(read('modules/renderer/messageContextMenu.js'), /contextMenuDependencies\.(?:startStreamingMessage|finalizeStreamedMessage)/,
     'regeneration and context-menu cancellation must use the coordinator-owned bridge');
-assert.match(read('modules/renderer/mainChatSendOwner.js'), /getAdapter\(\)\?\.cancelStream/,
-    'main send-button owner cancellation fallback must use the coordinator-owned operation');
+assert.match(read('modules/renderer/mainChatSendOwner.js'), /chatCoreCommand\('stop'/,
+    'the main send button must stop replies through the chat core');
 assert.doesNotMatch(read('renderer.js'), /mainChatAdapter\?\.cancelStream|function\s+interruptActiveResponseFromSendButton/,
     'renderer composition must not regain cancellation policy');
-const rendererStreamHandler = read('renderer.js');
-assert.match(rendererStreamHandler, /createMainChatEventBridge/,
-    'main VCP event subscription must be owned by an explicit event bridge');
-assert.match(rendererStreamHandler, /mainChatEventBridge\?\.dispose/,
-    'main VCP event subscription must be disposed with the main Surface');
-assert.doesNotMatch(rendererStreamHandler, /messageRenderer\.renderFullMessage\(/,
+assert.match(rendererSource, /createChatCoreClient\(/,
+    'the main window view subscription must be owned by the chat core client');
+assert.match(rendererSource, /chatCoreClient\.dispose\(\)/,
+    'the main window view subscription must be disposed with the window');
+assert.doesNotMatch(rendererSource, /messageRenderer\.renderFullMessage\(/,
     'renderer must not retain a non-streaming terminal fallback');
-assert.doesNotMatch(rendererStreamHandler, /messageRenderer\.removeMessageById\(/,
-    'renderer must not retain a non-streaming removal fallback');
 const compositionSource = read('modules/renderer/mainChatComposition.js');
-assert.match(compositionSource, /createMainChatSurfaceAdapter\(/,
-    'main chat must be owned by a real MainChatSurfaceAdapter');
+assert.match(compositionSource, /createChatSurface\([\s\S]*?mode: 'interactive'/,
+    'main chat composition must compose a real interactive ChatSurface');
 assert.match(compositionSource, /createChatOperations/,
     'main chat composition must provide a real operation consumer');
-assert.match(read('modules/renderer/mainChatSurfaceAdapter.js'), /createChatSurface\([\s\S]*?mode: 'interactive'/,
-    'MainChatSurfaceAdapter must compose a real interactive ChatSurface');
 assert.match(read('modules/ui-system/standalone-chat-app.js'), /id: 'standalone-chat-history'/,
     'standalone read-only chat must have a registered internal-app consumer');
 assert.match(read('modules/ui-system/standalone-chat-app.js'), /createChatSurfaceSlots/,
     'named surface slots must have a real production consumer');
-assert.match(read('modules/renderer/mainChatComposition.js'), /createChatOperations/,
-    'main chat must have a real operation consumer');
 assert.match(read('modules/chat/chatPresentationState.js'), /createChatPresentationState/,
     'presentation state must define a narrow read-only state provider');
 assert.match(read('modules/ui-system/standalone-chat-app.js'), /createChatPresentationState/,
@@ -366,10 +357,10 @@ assert.doesNotMatch(read('modules/renderer/messageContextMenu.js'), /electronAPI
     'message edit persistence must use ChatRepository rather than renderer IPC fallbacks');
 assert.match(read('Flowlockmodules/flowlock-integration.js'), /requires a ready ChatManager provider/,
     'Flowlock must fail fast when its production history consumer is absent or not ready');
-assert.match(read('Flowlockmodules/flowlock-integration.js'), /requires a history mutation authority/,
-    'Flowlock must fail fast when its durable mutation authority is absent');
+assert.match(read('Flowlockmodules/flowlock-integration.js'), /chatCoreCommand\('submit'/,
+    'Flowlock heartbeats must be submitted to the chat core');
 assert.doesNotMatch(read('Flowlockmodules/flowlock-integration.js'), /saveChatHistory|saveGroupChatHistory/,
-    'Flowlock must not bypass the shared durable history mutation authority');
+    'Flowlock must not save history; the chat core owns it');
 for (const sourceFile of [
     'modules/chatManager.js',
     'modules/topicListManager.js',

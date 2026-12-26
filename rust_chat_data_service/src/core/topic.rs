@@ -2236,7 +2236,7 @@ impl Owner {
         }
     }
 
-    /// 写进历史的消息；内容规则同 `streamTerminalPayload.js`。
+    /// 写进历史的消息；内容规则见 `reply` 模块的 `write_content`。
     ///
     /// 群聊的回复写发言的成员，字段次序照旧版群聊（`buildGroupAssistantHistoryEntry`），便于对照旧文件。
     fn compose(&self, reply: &Reply, outcome: Outcome, phase: Phase, name: Option<&str>, author: Option<&Author>, prefix: Option<u64>) -> Box<RawValue> {

@@ -1,5 +1,7 @@
 # Chat Event Producer/Consumer 类型化路线
 
+> 注：窗口与主进程的旧收流内核（`streamSession`、`streamCoordinator`、`vcpStreamBridge`、`chatEventContract` 及对应的 transcript snapshot、不变量脚本）已删除，聊天事务现由 Rust 核心持有（见 `VChat-Core.md`）。文中涉及这些对象的内容不再适用。
+
 更新日期：2026-08-21。本文件是 D0-D7 之后的独立开发计划，不是当前 D7 完成声明，也不要求在现有 PR 中重写全部事件系统。
 
 ## 目标

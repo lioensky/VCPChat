@@ -236,7 +236,7 @@ impl Reply {
     }
 
     /// 把 `"content":…`（以及需要时的 `"assistantSegments":…`）写入消息对象。
-    /// 规则与 `streamTerminalPayload.js` 的 `buildTerminalPayload` 相同。
+    /// 中断与出错时已收到内容的取舍沿用旧 JS 终稿的规则。
     /// 可在生成途中调用（写恢复日志），不改变解析状态。
     pub fn write_content(&self, out: &mut String, outcome: Outcome) {
         let draft = !self.drafts.is_empty();

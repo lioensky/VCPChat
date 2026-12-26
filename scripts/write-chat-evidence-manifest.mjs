@@ -75,7 +75,6 @@ const manifest = {
             graphRegistered: graph.registeredDynamic.length,
             undiscovered: graph.undiscovered.length,
         },
-        transcriptSnapshots: contracts.filter(contract => contract.kind === 'snapshot').map(contract => contract.snapshot),
         artifactPlane: 'electron-runtime-present',
         realElectronSequence: mainChatEvidence ? (mainChatPass ? 'pass' : 'fail') : 'manual_required',
         realElectronUiApps: uiAppsEvidence ? (uiAppsPass ? 'pass' : 'fail') : 'manual_required',
@@ -95,7 +94,6 @@ const manifest = {
     artifacts: {
         graph: 'docs/contracts/generated/chat-event-graph.json',
         contracts: 'docs/contracts/chat-contracts.json',
-        transcript: 'docs/contracts/snapshots/chat-stream.json',
         nativeRuntime: `modules/services/chatDataService/bin/${process.platform}-${process.arch}`,
         electronMainChat: mainChatEvidence?.path || null,
         electronUiApps: uiAppsEvidence?.path || null,

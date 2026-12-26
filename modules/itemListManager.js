@@ -67,7 +67,7 @@ window.itemListManager = (() => {
     // 流状态独立于列表 DOM 保存，确保列表刷新或切换会话后仍能恢复后台说话标识。
     const activeStreamOwners = new Map();
     const activeStreamsByItem = new Map();
-    // Like vcpStreamBridge, bound late-IPC protection independently of reply length.
+    // Bound late-event protection independently of reply length.
     const retiredStreamIds = new Set();
     const stoppedBeforeFirstFrame = new Set();
     function rememberStopped(set, id) {

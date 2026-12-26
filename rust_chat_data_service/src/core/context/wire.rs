@@ -2,7 +2,7 @@
 //!
 //! 一次回复可能走几步：缺材料时向主进程要（`materials` 帧），上下文放不下时请窗口先压缩
 //! （`prepare` 帧，`kind: "compact"`），都齐了才发出。每一步都从文件重读，所以其间历史、配置的改动都算数。
-//! 对应今天的 `coreReplyRequest.js`（`fitContext`）与 `contextCompactionService.js` 的 `preflightContextSend`。
+//! 预算核对的规则同 `contextCompactionService.js` 的 `preflightContextSend`。
 
 use std::{
     path::{Path, PathBuf},

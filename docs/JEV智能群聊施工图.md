@@ -18,9 +18,11 @@
 
 | 模块 | 职责 |
 |---|---|
-| `Groupmodules/groupchat.js` | 群聊主引擎、历史读写、Agent 请求执行、模式分流、统一中止入口 |
+| `rust_chat_data_service/src/core/` | 群聊一轮的调度：发言计划、串行回复、裁决请求、插话、插队、停止与保存 |
+| `modules/services/chatCoreGroup.js` | 主进程一端：组装成员请求、执行 JEV 裁决、自动命名 |
+| `Groupmodules/groupRequest.js` | 群成员一次发言的请求体 |
+| `Groupmodules/groupchat.js` | 群组与话题配置、标题 |
 | `Groupmodules/modes/jevDecisionMode.js` | 构造 JEV 请求、解析概率、执行阈值和 Top-K 截断 |
-| `Groupmodules/jevGroupSessionOrchestrator.js` | 每群组话题的 JEV 状态机、自治循环、插话、插队和优雅停止 |
 | `Groupmodules/groupContextWindow.js` | 群成员模型的最近楼层窗口 |
 | `modules/services/globalJevService.js` | 从全局设置读取 JEV 配置并调用客户端 |
 | `modules/services/jevClient.js` | TypeSafe/OpenRouter 请求、超时、代理和重试 |
@@ -38,7 +40,7 @@
 用户发言 / 发起群聊 / 继续群聊 / 手动插队
                     │
                     ▼
-        每话题 JEV Session Orchestrator
+         聊天核心（每话题一个所有者）
                     │
           读取最新完整群聊历史
                     │
@@ -101,67 +103,26 @@ JEV 只负责语义判断；阈值、排序、K 上限和安全轮数由本地�
 
 ---
 
-## 5. 会话状态机
+## 5. 轮次推进
 
-```text
-idle
- ├── 用户发言──────────────► arbitrating
- ├── 继续群聊──────────────► arbitrating
- ├── 发起群聊──────────────► speaking（随机首位）
- └── 手动成员──────────────► speaking
-
-arbitrating
- ├── 有效 Top-K ───────────► speaking
- ├── 智能结束──────────────► idle
- ├── 历史版本变化──────────► 丢弃旧结果并重新裁决
- └── 用户停止队列──────────► idle
-
-speaking
- ├── 当前 Agent 完成且仍有队列 ► speaking
- ├── 当前批完成────────────► arbitrating
- └── 用户停止队列──────────► 当前 Agent 完成后 idle
-```
-
-同一群组话题只允许一个 JEV 自治运行实例。
+轮次由聊天核心推进（见 `VChat-Core-Group.md`）：计划里还有成员时依次发言，计划为空时请主进程裁决，裁决收场或达到 `maxAutonomousRounds` 时结束。开场（随机首位）与继续是 `submit` 的 `opening`。
 
 ---
 
 ## 6. 人类插话语义
 
-### 普通插话
-
-- 消息立即通过历史变更队列原子追加。
-- 不打断当前正在输出的 Agent。
-- 不清空当前 Top-K 剩余队列。
-- 后续 Agent 启动前读取最新历史，因此能看到插话。
-- 当前批结束后使用包含插话的最新历史重新裁决。
-- 连续多次插话只更新历史版本，不创建多个自治任务。
-
-### `@成员`
-
-- 当前 Agent 继续完成。
-- 被点名成员提升为下一位。
-- 如果该成员已经在剩余队列中，只调整顺序，不重复入队。
-
-### 裁决期间插话
-
-- 已发出的旧裁决允许返回。
-- 返回后比较 `historyRevision`。
-- 如果版本已变化，则丢弃旧结果并重新裁决。
+- 进行中收到的消息排队，当前成员说完后写入历史并选人；不打断正在输出的回复。
+- 正文里 `@成员` 点到的成员进入新计划并排在裁决之前；受邀而尚未发言的成员仍排在最前。
+- 新计划取代旧计划里尚未发言的成员。
+- 等裁决期间有消息或邀请入场，这次裁决作废并重新请求。
 
 ---
 
 ## 7. 队列停止语义
 
-“中止群聊队列”现统一为所有群聊模式的优雅停止：
-
-- 停止尚未开始的成员。
-- 停止后续 JEV 裁决。
-- 不打断当前已经开始的流式回复。
-- 当前回复继续生成并正常落盘。
-- 顺序发言、自然随机、邀请发言和 JEV 模式使用相同语义。
-
-如果需要立即终止当前消息，使用该消息右键菜单中的“中止回复”。该入口仍会取消本地请求并尝试调用远程中断接口。
+- “中止群聊”（`stop` 的 `scope: "round"`）：当前回复说完并保存，后续成员与裁决取消。
+- 停止按钮与“中止回复”（`scope: "all"`）：中止当前回复并清空计划。
+- 两者都把未入场的用户消息退回输入框。
 
 ---
 
@@ -268,42 +229,15 @@ JEV 权威配置位于：
 
 ---
 
-## 10. IPC
+## 10. 命令与视图
 
-| 通道 | 用途 |
-|---|---|
-| `send-group-chat-message` | 用户发言；JEV 模式下启动或更新当前自治会话 |
-| `start-jev-group-chat` | 无用户消息时随机成员开场 |
-| `continue-jev-group-chat` | 从 idle 强制执行一次继续裁决 |
-| `enqueue-jev-group-agent` | 手动插入成员 |
-| `get-jev-group-chat-state` | 查询当前运行状态 |
-| `interrupt-group-chat-queue` | 优雅停止后续队列，不中止当前流 |
-| `interrupt-group-request` | 立即中止指定当前回复 |
-
-控制事件复用 `vcp-stream-event`：
-
-- `group_queue_state`
-- `group_queue_updated`
-- `group_queue_stopped`
-- `jev_arbitration_started`
-- `jev_arbitration_result`
-
-这些事件由非流式消费者接收，不进入消息流投影。
+界面经 `chatCoreCommand` 发 `submit`（发言、`speakers` 邀请与重做、`opening`）和 `stop`；轮次状态取自视图 `queues` 项的 `round`（`deciding` 表示正在裁决）。字段见 `VChat-Core-Group.md`。
 
 ---
 
 ## 11. 历史一致性
 
-JEV 路径禁止持有旧历史快照后整体覆盖文件。
-
-用户消息、Agent 终稿、错误消息和中断后的部分消息均应通过 `HistoryMutationQueue.mutate()`：
-
-1. 在同一话题队列中串行。
-2. 操作开始时重新读取最新磁盘历史。
-3. 按消息 ID 幂等追加。
-4. 原子替换历史文件。
-
-这保证 Agent 输出期间的人类插话不会被旧内存快照覆盖。
+群聊回复与入场的消息由聊天核心写入历史，读取最新内容后按消息标识增改，主进程与窗口不整体覆盖文件。
 
 ---
 
@@ -313,11 +247,10 @@ JEV 路径禁止持有旧历史快照后整体覆盖文件。
 
 ```text
 tests/group-jev-decision-mode.test.js
-tests/group-jev-session-orchestrator.test.js
 tests/group-jev-integration-contract.test.js
-tests/group-chat-queue-interrupt.test.js
+tests/group-request.test.js
+tests/group-core-commands.test.cjs
 tests/group-context-window.test.js
-tests/group-sequential-mode.test.js
 tests/global-jev-service.test.js
 ```
 
@@ -326,13 +259,14 @@ tests/global-jev-service.test.js
 ```bash
 node --test \
   tests/group-jev-decision-mode.test.js \
-  tests/group-jev-session-orchestrator.test.js \
   tests/group-jev-integration-contract.test.js \
-  tests/group-chat-queue-interrupt.test.js \
+  tests/group-request.test.js \
+  tests/group-core-commands.test.cjs \
   tests/group-context-window.test.js \
-  tests/group-sequential-mode.test.js \
   tests/global-jev-service.test.js
 ```
+
+调度逻辑的测试在 `rust_chat_data_service`（`npm run test:cds`）。
 
 人工群聊重点观察：
 
