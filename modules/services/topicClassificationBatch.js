@@ -24,6 +24,7 @@ function createTopicClassificationBatch({ statePath, historyQueue, loadOwnerConf
         if (!options.length) throw new Error('请先为当前归属创建分类');
         const byId = new Map(config.topics.map(row => [row?.id, row]));
         const counts = { ready: 0, needsOutline: 0, empty: 0, classified: 0, missing: 0 };
+        let previouslyUnmatched = 0;
         const samples = [];
         const items = [];
         for (const topicId of topicIds) {
@@ -34,6 +35,7 @@ function createTopicClassificationBatch({ statePath, historyQueue, loadOwnerConf
             const current = await inspect(file({ ...scope, topicId }));
             if (current.status === 'history-missing') { counts.missing++; continue; }
             if (current.status === 'empty') { counts.empty++; continue; }
+            if (row.categoryId == null && typeof row.categoryJobId === 'string' && row.categoryJobId) previouslyUnmatched++;
             const ready = current.status === 'ready';
             const source = ready ? current.doc.source : await stat(file({ ...scope, topicId }));
             const summary = ready ? buildTopicClassification(current.doc.rows, options).state.summary : null;
@@ -41,13 +43,13 @@ function createTopicClassificationBatch({ statePath, historyQueue, loadOwnerConf
             counts[ready ? 'ready' : 'needsOutline']++;
             if (ready && samples.length < 3) samples.push(summary);
         }
-        return { options, counts, items, samples, token: hash([scope, !!overwrite, options, items, counts]) };
+        return { options, counts, previouslyUnmatched, items, samples, token: hash([scope, !!overwrite, options, items, counts]) };
     }
     async function preview(request) {
         const { itemType, itemId, topicIds, overwrite } = request ?? {};
         if (!Array.isArray(topicIds) || !topicIds.length || topicIds.length > 20000) throw new TypeError('无效的分类任务范围（最多 20000 项）');
-        const { options, counts, samples, token } = await plan({ itemType, itemId }, [...new Set(topicIds)], overwrite === true);
-        return { options: options.map(row => row.name), counts, samples, token };
+        const { options, counts, previouslyUnmatched, samples, token } = await plan({ itemType, itemId }, [...new Set(topicIds)], overwrite === true);
+        return { options: options.map(row => row.name), counts, previouslyUnmatched, samples, token };
     }
     async function prepare(scope, ids, request) {
         if (ids.length > 20000 || !['ready', 'fill'].includes(request.mode)) throw new TypeError('无效的分类任务参数');
@@ -62,7 +64,10 @@ function createTopicClassificationBatch({ statePath, historyQueue, loadOwnerConf
     async function execute(scope, item, job, signal) {
         const config = await loadOwnerConfig(scope);
         const row = locate(config, scope.topicId);
-        if (row?.categoryJobId === job.id) return 'done';
+        if (row?.categoryJobId === job.id) {
+            item.matched = row.categoryId != null;
+            return 'done';
+        }
         const check = (current, topic) => {
             if (!topic || hash(revision(topic)) !== hash(item.revision) || hash(candidates(current)) !== hash(job.options)) {
                 throw mismatch('归属、候选或人工分类已变更，未写入');
@@ -95,9 +100,29 @@ function createTopicClassificationBatch({ statePath, historyQueue, loadOwnerConf
             return { topics: current.topics.map(topic => topic === latest
                 ? { ...topic, categoryId, categoryRevision: randomUUID(), categoryJobId: job.id } : topic) };
         }, 'classification');
+        item.matched = categoryId !== null;
         return 'done';
     }
-    return { ...createTopicOutlineBatch({ statePath, prepare, execute, checkpointEvery: 1, onActivityChange,
+    async function onLoad(job) {
+        if (!job?.scope || !job.items.some(item => item.state === 'done' && typeof item.matched !== 'boolean')) return;
+        const config = await loadOwnerConfig(job.scope).catch(() => null);
+        const byId = new Map((config?.topics ?? []).map(row => [row?.id, row]));
+        for (const item of job.items) {
+            if (item.state === 'done' && typeof item.matched !== 'boolean') {
+                item.matched = byId.get(item.topicId)?.categoryId != null;
+            }
+        }
+    }
+    function extraCounts(items) {
+        let classified = 0, unmatched = 0;
+        for (const item of items) {
+            if (item.state !== 'done') continue;
+            if (item.matched) classified++;
+            else unmatched++;
+        }
+        return { classified, unmatched };
+    }
+    return { ...createTopicOutlineBatch({ statePath, prepare, execute, checkpointEvery: 1, onActivityChange, onLoad, extraCounts,
         workersFor: job => Number.isInteger(job.concurrency) && job.concurrency >= 1 && job.concurrency <= 250 ? job.concurrency : 10 }), preview };
 }
 module.exports = { createTopicClassificationBatch };
