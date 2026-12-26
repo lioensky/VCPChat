@@ -1,5 +1,6 @@
 //! VCP Chat Core：聊天事务的唯一所有者。约定见 `docs/VChat-Core.md`。
 
+mod attachments;
 mod context;
 mod group;
 mod history;
@@ -54,6 +55,8 @@ const MAX_WATCHED_TOPICS: usize = 64;
 #[derive(Clone)]
 pub struct ChatCore {
     topics: Topics,
+    /// 附件库：远端客户端上传的字节与桌面端存的在同一处。
+    attachments: Arc<attachments::Attachments>,
     /// 只能观看，不能提交；交给窗口使用。
     view_token: Arc<str>,
     closing: CancellationToken,
@@ -73,6 +76,7 @@ impl ChatCore {
         let groups = topic::Groups::new(config.app_data.clone(), config.agents_dir.clone());
         let history = history::History::new(reconciler, search, reconcile_lock);
         Ok(Self {
+            attachments: attachments::Attachments::new(&config.user_data_dir),
             topics: Topics::new(history, store, groups, wire, closing.clone())?,
             view_token: Arc::from(view_token),
             closing,
@@ -111,7 +115,7 @@ pub fn command_routes() -> Router<ChatCore> {
         .route("/v1/chat/waiting", post(waiting))
         .route("/v1/chat/host", post(host))
         .layer(DefaultBodyLimit::max(MAX_COMMAND_BYTES));
-    large.merge(runtime).merge(small)
+    large.merge(runtime).merge(small).merge(attachments::routes())
 }
 
 /// 窗口直连的只读视图。
@@ -195,6 +199,10 @@ struct Lease {
 type Answer = ServiceResult<Json<Accepted>>;
 
 async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> Answer {
+    // 引用附件库的附件须已上传：不然要到组装时才发现读不到，那时只会悄悄少一张图。
+    if let Some(message) = &request.message {
+        core.attachments.check(message.get())?;
+    }
     let done = core.topics.submit(request).await?;
     Ok(Json(Accepted { id: done.id, message_id: done.message_id, replayed: Some(done.replayed), queued: Some(done.queued), ..OK.0 }))
 }

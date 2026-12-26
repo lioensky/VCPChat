@@ -33,6 +33,7 @@ use crate::{
 };
 use clap::Parser;
 
+mod attachments;
 mod review;
 mod wire;
 
