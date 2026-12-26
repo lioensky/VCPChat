@@ -956,7 +956,9 @@ export function mountComposerContextPressure({
             }
             if (!(chunk?.usage || chunk?.vcp_checkpoint)) return;
             const stream = liveStreams.get(event.messageId);
-            const streamOffset = estimateTextTokens(stream?.text || '') + (stream?.tool_calls?.length
+            // 聊天核心的报告带着当时正文的长度：合并进同一帧的后续正文、重新订阅时的全文，不算进偏移。
+            const shownText = Number.isSafeInteger(event.textLength) ? (stream?.text || '').slice(0, event.textLength) : stream?.text || '';
+            const streamOffset = estimateTextTokens(shownText) + (stream?.tool_calls?.length
                 ? estimateTextTokens(JSON.stringify(stream.tool_calls)) : 0);
             const obs = observedChunks.get(event.messageId);
             const observedOffset = obs ? estimateTextTokens(obs.text) + (obs.callChars ? estimateTextTokens(obs.callChars) : 0) : 0;

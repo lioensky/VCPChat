@@ -467,3 +467,23 @@ test('onTurn 给出当前话题回复的起、正文、收尾；topicOf 覆盖�
     assert.equal(seen.length, 3);
 });
 
+
+test('回复途中的用量、输入来源明细与存档通知交给订阅者：排在同一帧的正文之后，存档通知在用量之前，不进渲染器', async t => {
+    const h = harness(t);
+    const events = [];
+    h.client.onTurn(event => events.push(event));
+    const connection = await h.open();
+    const checkpoint = { tokensBefore: 9000, tokensAfter: 3000 };
+    const inputAudit = { items: [{ kind: 'system', tokensEstimate: 400 }] };
+    connection.send({ turns: [reply({ phase: 'waiting', checkpoint })] });
+    connection.send({ turns: [{ id: 'reply-1', append: [{ part: 0, text: '查一下' }], usage: { inputTokens: 3100, outputTokens: 20, at: 3 }, inputAudit, phase: 'streaming' }] });
+    connection.send({ turns: [{ id: 'reply-1', usage: { inputTokens: 3400, outputTokens: 8, at: 3 } }] });
+    // 中途重新订阅的那种帧：两样一起到。
+    connection.send({ turns: [{ id: 'reply-1', usage: { inputTokens: 3600, outputTokens: 1, at: 3 }, checkpoint }] });
+    await until(() => events.filter(event => event.type === 'usage').length === 3);
+    assert.deepEqual(events.map(event => event.type), ['start', 'checkpoint', 'data', 'usage', 'usage', 'checkpoint', 'usage']);
+    assert.deepEqual(events[1], { type: 'checkpoint', messageId: 'reply-1', context, checkpoint });
+    assert.deepEqual(events[3], { type: 'usage', messageId: 'reply-1', context, usage: { inputTokens: 3100, outputTokens: 20, at: 3 }, inputAudit });
+    assert.equal(events[4].inputAudit, null);
+    assert.deepEqual(h.of('append').map(args => args[1]), ['查一下']);
+});

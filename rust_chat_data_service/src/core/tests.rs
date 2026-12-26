@@ -922,6 +922,75 @@ async fn a_request_that_does_not_stream_is_answered_whole() {
     assert_eq!(rig.backend.requests.lock()[0]["stream"], false);
 }
 
+/// 把窗口这条连接接下来的帧里某条回复的内容攒起来，直到 `done` 满意。
+async fn watch(rig: &Rig, cursor: &mut Cursor, id: &str, seen: &mut Vec<Value>, done: impl Fn(&[Value]) -> bool) {
+    for _ in 0..400 {
+        let frame = rig.frame(cursor);
+        seen.extend(frame["turns"].as_array().into_iter().flatten().filter(|turn| turn["id"] == id).cloned());
+        if done(seen) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("等不到视图里的内容：{seen:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn windows_get_the_usage_of_each_request_its_input_audit_and_the_checkpoint_notice() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    let feed = rig.feed();
+    let (mut host, mut window) = (Cursor::new(Scope::Host), Cursor::new(Scope::Topics(vec![topic("t")])));
+    rig.frame(&mut window);
+    rig.send("t", "u1").await;
+    let id = rig.dispatch("t").await;
+    let line = |line: Value| format!("data: {line}\n\n").into_bytes();
+    let has = |key: &'static str| move |seen: &[Value]| seen.iter().any(|turn| turn.get(key).is_some());
+    let checkpoint = json!({ "tokensBefore": 9000, "tokensAfter": 3000, "triggerTokens": 8000,
+        "tokenParts": { "system": 1000, "archive": 500, "retained": 1200, "tail": 300 } });
+    let audit = json!({ "items": [{ "kind": "system", "count": 1, "chars": 40, "tokensEstimate": 12 }, { "kind": "tool", "round": 1, "name": "Search" }] });
+    let mut seen = vec![];
+
+    // 正文之前的存档通知：窗口当时就知道，这还不算开始生成。
+    feed.send(Ok(line(json!({ "choices": [{ "index": 0, "delta": {}, "finish_reason": null }], "vcp_checkpoint": checkpoint })))).await.unwrap();
+    watch(&rig, &mut window, &id, &mut seen, has("checkpoint")).await;
+    assert_eq!(seen.last().unwrap()["checkpoint"], checkpoint);
+    assert_eq!(rig.core.topics.views().phase(&id), Some(Phase::Waiting));
+
+    // 第一次请求的用量在工具执行之前就到了窗口，带着输入来源明细。
+    feed.send(Ok(text("查一下"))).await.unwrap();
+    feed.send(Ok(line(json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }],
+        "usage": { "prompt_tokens": 3100, "completion_tokens": 20 }, "vcp_input_audit": audit, "vcp_private": "不外传" })))).await.unwrap();
+    seen.clear();
+    watch(&rig, &mut window, &id, &mut seen, has("usage")).await;
+    let turn = seen.last().unwrap();
+    assert_eq!(turn["usage"], json!({ "inputTokens": 3100, "outputTokens": 20, "at": 3 }));
+    assert_eq!(turn["inputAudit"], audit);
+    assert!(turn.get("checkpoint").is_none() && turn.get("vcp_private").is_none(), "看过的不再给，也不是整片转发");
+
+    // 第二次请求：只给新的用量；这次没有明细，上一次的不重复给。
+    feed.send(Ok(text("查到了"))).await.unwrap();
+    feed.send(Ok(line(json!({ "choices": [{ "delta": {}, "finish_reason": "stop" }], "usage": { "prompt_tokens": 3400, "completion_tokens": 8 } })))).await.unwrap();
+    seen.clear();
+    watch(&rig, &mut window, &id, &mut seen, has("usage")).await;
+    assert_eq!(seen.last().unwrap()["usage"], json!({ "inputTokens": 3400, "outputTokens": 8, "at": 6 }));
+    assert!(seen.iter().all(|turn| turn.get("inputAudit").is_none() && turn.get("checkpoint").is_none()));
+
+    // 中途才订阅的窗口：一帧里拿到存档通知与最新一次请求的用量，没有已经过时的明细。
+    let late = rig.frame(&mut Cursor::new(Scope::Topics(vec![topic("t")])));
+    let late = &late["turns"][0];
+    assert_eq!((&late["checkpoint"], &late["usage"]["inputTokens"], late.get("inputAudit")), (&checkpoint, &json!(3400), None));
+    assert_eq!(late["append"][0]["text"], "查一下查到了");
+
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    let frame = rig.frame(&mut host);
+    let settled = frame["turns"].as_array().unwrap().iter().find(|turn| turn["id"] == id.as_str()).unwrap()["settled"].clone();
+    assert_eq!(settled["pressure"], json!({ "usage": { "inputTokens": 3400, "outputTokens": 8 }, "checkpoint": checkpoint }));
+    let saved = rig.history("t")[1].to_string();
+    assert!(!saved.contains("tokensBefore") && !saved.contains("inputAudit") && !saved.contains("pressure"), "不进历史：{saved}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_host_learns_how_a_reply_ended_and_windows_see_reasoning() {
     let rig = rig().await;

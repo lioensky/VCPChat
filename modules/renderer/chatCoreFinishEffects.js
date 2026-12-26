@@ -26,9 +26,12 @@ export function createChatCoreFinishEffects({
     });
     const clearPressure = messageId => run('context pressure', () => getPressure()?.setLiveStream({ messageId, active: false }));
 
-    function onLive({ type, messageId, context, chunk }) {
+    function onLive({ type, messageId, context, chunk, usage, inputAudit, checkpoint }) {
         const reply = live.get(messageId);
-        if (type === 'start') {
+        if (type === 'usage' || type === 'checkpoint') {
+            // 回复途中的读数：每次请求的用量一到就更新，不等回复结束。
+            run('context pressure', () => reportPressure(messageId, context, { usage, inputAudit, checkpoint }));
+        } else if (type === 'start') {
             live.set(messageId, { context, text: '', finished: null });
             emit(type, messageId, context);
         } else if (type === 'data' && reply) {
@@ -58,19 +61,28 @@ export function createChatCoreFinishEffects({
         }
     }
 
-    // 上下文读数按“最后一次请求的实际用量”显示：核心在回复结束时才给，照流里用量分片的形状交给读数。
-    function reportUsage(messageId, context, usage) {
-        const input = usage?.inputTokens;
-        if (!(input > 0)) return;
+    // 上下文读数按“最后一次请求的实际用量”显示：照流里分片的形状交给读数，取舍规则在它那里。
+    // 存档通知先交：它之后的用量才作数。usage.at 是报告时正文的长度，读数据此只把之后的正文算作增量。
+    function reportPressure(messageId, context, { usage, inputAudit, checkpoint } = {}) {
         const pressure = getPressure();
-        pressure?.acceptPressureEvent?.({
-            type: 'data', messageId, context,
-            chunk: { usage: { prompt_tokens: input, completion_tokens: usage.outputTokens ?? 0 } },
-        });
-        pressure?.acceptPressureEvent?.({ type: 'end', messageId, context });
+        const accept = (chunk, extra) => pressure?.acceptPressureEvent?.({ type: 'data', messageId, context, ...extra, chunk });
+        if (checkpoint) accept({ vcp_checkpoint: checkpoint });
+        if (usage?.inputTokens > 0) {
+            accept({
+                usage: { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens ?? 0 },
+                ...(inputAudit ? { vcp_input_audit: inputAudit } : {}),
+            }, Number.isSafeInteger(usage.at) ? { textLength: usage.at } : {});
+        }
     }
 
-    function onFinished({ id, topic, phase, error = null, message = null, usage = null } = {}) {
+    // 回复结束：核心把结束时的读数再给一遍，没在看这个话题时也补得上。
+    function reportFinal(messageId, context, pressure) {
+        if (!pressure) return;
+        reportPressure(messageId, context, pressure);
+        getPressure()?.acceptPressureEvent?.({ type: 'end', messageId, context });
+    }
+
+    function onFinished({ id, topic, phase, error = null, message = null, pressure = null } = {}) {
         const { ownerType, ownerId: agentId, topicId } = topic || {};
         if (!id || ownerType !== 'agent' || !agentId || !topicId || isSideChatChildTopicId(topicId)) return;
         const context = { agentId, topicId };
@@ -102,7 +114,7 @@ export function createChatCoreFinishEffects({
             }));
         }
         run('context pressure', () => {
-            reportUsage(messageId, context, usage);
+            reportFinal(messageId, context, pressure);
             return getPressure()?.refresh();
         });
     }
