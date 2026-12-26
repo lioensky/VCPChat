@@ -1,5 +1,7 @@
 # Chat Kernel 证据与契约自动化增强路线
 
+> 注：窗口与主进程的旧收流内核（`streamSession`、`streamCoordinator`、`vcpStreamBridge`、`chatEventContract` 及对应的 transcript snapshot、不变量脚本）已删除，聊天事务现由 Rust 核心持有（见 `VChat-Core.md`）。文中涉及这些对象的内容不再适用。
+
 更新日期：2026-08-21。本文是 D0-D7 之后的工程化增强路线，不改变当前 D0-D7 的完成判定，也不把缺失的跨 Windows、打包、GPU/DPI 和人工 soak 证据隐含地视为已完成。
 
 ## 目的与范围

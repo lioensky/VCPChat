@@ -425,7 +425,7 @@ function generateUniqueId() {
 async function waitForTerminalPersistence(messageDom, timeoutMs = 4000) {
     if (!messageDom) return;
     if (messageDom.dataset?.vcpTerminalPersisting === 'true' && !messageDom.dataset?.vcpPersistenceState) {
-        // Allow mainChatStreamConsumer one brief turn to advance from projectTerminal -> setPersistenceState('saving').
+        // Allow the terminal projection one brief turn to advance to setPersistenceState('saving').
         await new Promise((resolve) => setTimeout(resolve, 30));
     }
     if (messageDom.dataset?.vcpPersistenceState !== 'saving') return;

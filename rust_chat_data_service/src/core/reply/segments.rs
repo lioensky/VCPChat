@@ -1,4 +1,4 @@
-//! 会话快照：平面正文与 `assistantSegments`（`streamSession.js`、`appendAssistantSegmentText`）。
+//! 会话快照：平面正文与 `assistantSegments`（拼接规则同 `appendAssistantSegmentText`）。
 //! 分段只记在正文里的范围，不另存一份文字。
 
 use super::fc::{write_calls, Call};

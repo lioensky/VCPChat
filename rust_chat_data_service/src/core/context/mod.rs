@@ -244,7 +244,7 @@ pub fn temporary_prompt(request: &Request) -> Option<JsStr> {
     temporary.map(u)
 }
 
-/// 窗口一侧（`coreReplyRequest.js` 与 `chatContextPipeline.js` 的 `assembleRequestMessages`）。
+/// 请求体的前半段，规则同 `chatContextPipeline.js` 的 `assembleRequestMessages`。
 fn window_side(
     inputs: &Inputs,
     history: &[Value],

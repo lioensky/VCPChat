@@ -109,7 +109,6 @@ jobs:
             docs/contracts/chat-contract.schema.json
             docs/contracts/chat-contracts.json
             docs/contracts/generated/chat-event-graph.json
-            docs/contracts/snapshots/*.json
 
       - name: Run complete UI system gate
         run: npm run check:ui-system

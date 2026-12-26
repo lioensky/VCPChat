@@ -54,6 +54,8 @@ Vgame 是人类与 Agent 进行游戏性互动的平台，不是单一游戏插�
 
 ### 2.3 群聊
 
+> 注：本节是 2026-10-05 的调研记录。此后普通群聊的调度与保存已移入聊天核心，游戏发言由 `modules/ipc/gameHandlers.js` 复用 `Groupmodules/groupRequest.js` 自行请求（见 `VChat-Core-Group.md`）；本节涉及 `groupchat.js` 发言路径的描述不再适用。
+
 - Groupmodules/groupchat.js：两个发言路径共同历史构建；selectGroupContextHistory 只截取窗口，不是按受众授权过滤。
 - invitePromptContent 作为最终临时 user 消息加入请求，不显式追加进持久化历史。
 - 当前只有 Agent 名称替换，没有 Vgame 观察占位符服务。

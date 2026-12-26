@@ -51,59 +51,34 @@
     ]
   },
   {
-    "id": "chat.stream.lifecycle",
+    "id": "chat.core.reply.lifecycle",
     "kind": "event",
-    "owner": "modules/chat/streamSession.js",
+    "owner": "rust_chat_data_service/src/core/topic.rs",
     "status": "pass",
     "producer": [
-      "modules/chat/streamSession.js",
-      "modules/chat/streamCoordinator.js"
+      "rust_chat_data_service/src/core/view.rs"
     ],
     "consumers": [
-      "modules/renderer/streamManager.js",
-      "modules/chat/vcpStreamBridge.js"
-    ],
-    "mode": "emit",
-    "durable": false,
-    "terminal": {
-      "kinds": [
-        "completed",
-        "failed",
-        "cancelled",
-        "discarded"
-      ],
-      "single": true,
-      "late": "discard"
-    },
-    "sourceEntry": "tests/stream-session.test.mjs",
-    "invalidCase": "scripts/fixtures/chat-contract-invalid.mjs",
-    "evidence": [
-      "npm run test:chat-kernel",
-      "npm run test:chat-contract-invariants"
-    ]
-  },
-  {
-    "id": "chat.stream.completed.persistence",
-    "kind": "event",
-    "owner": "modules/chat/streamCoordinator.js",
-    "status": "pass",
-    "producer": [
-      "modules/chat/streamCoordinator.js"
-    ],
-    "consumers": [
-      "modules/chat/chatHistoryPersistence.js"
+      "modules/renderer/chatCoreClient.js",
+      "modules/services/chatCoreEffects.js",
+      "modules/services/chatCoreGroup.js"
     ],
     "mode": "emit",
     "durable": true,
     "terminal": {
       "kinds": [
-        "completed"
+        "completed",
+        "cancelled",
+        "failed",
+        "retracted"
       ],
-      "single": true
+      "single": true,
+      "late": "discard"
     },
-    "sourceEntry": "tests/stream-coordinator.test.mjs",
+    "sourceEntry": "rust_chat_data_service/src/core/tests.rs",
     "evidence": [
-      "npm run test:chat-kernel"
+      "npm run test:cds",
+      "node --test tests/chat-core-client.test.mjs tests/chat-core-effects.test.js tests/chat-core-group.test.js"
     ]
   },
   {
@@ -165,50 +140,6 @@
     },
     "evidence": [
       "RESPONSE_EVENT is the constant 'vcp-comfyui-agent-response'; exactly one success or error reply per set-widget-value requestId; no automated test yet"
-    ]
-  },
-  {
-    "id": "snapshot.chat-stream.completed",
-    "kind": "snapshot",
-    "owner": "scripts/test-chat-transcript-snapshot.mjs",
-    "status": "pass",
-    "snapshot": "docs/contracts/snapshots/chat-stream.json",
-    "sourceEntry": "scripts/test-chat-transcript-snapshot.mjs",
-    "evidence": [
-      "npm run test:chat-transcript-snapshot"
-    ]
-  },
-  {
-    "id": "snapshot.chat-stream.cancelled",
-    "kind": "snapshot",
-    "owner": "scripts/test-chat-transcript-snapshot.mjs",
-    "status": "pass",
-    "snapshot": "docs/contracts/snapshots/chat-stream-cancel.json",
-    "sourceEntry": "scripts/test-chat-transcript-snapshot.mjs",
-    "evidence": [
-      "npm run test:chat-transcript-snapshot"
-    ]
-  },
-  {
-    "id": "snapshot.chat-stream.failed",
-    "kind": "snapshot",
-    "owner": "scripts/test-chat-transcript-snapshot.mjs",
-    "status": "pass",
-    "snapshot": "docs/contracts/snapshots/chat-stream-failed.json",
-    "sourceEntry": "scripts/test-chat-transcript-snapshot.mjs",
-    "evidence": [
-      "npm run test:chat-transcript-snapshot"
-    ]
-  },
-  {
-    "id": "snapshot.chat-stream.discarded",
-    "kind": "snapshot",
-    "owner": "scripts/test-chat-transcript-snapshot.mjs",
-    "status": "pass",
-    "snapshot": "docs/contracts/snapshots/chat-stream-discarded.json",
-    "sourceEntry": "scripts/test-chat-transcript-snapshot.mjs",
-    "evidence": [
-      "npm run test:chat-transcript-snapshot"
     ]
   },
   {
@@ -343,7 +274,7 @@
     "dynamicSites": [
       {
         "file": "modules/deskpet/petHandlers.js",
-        "line": 253,
+        "line": 254,
         "kind": "event-listener",
         "match": "target?.on?.(event"
       }
@@ -469,7 +400,7 @@
     "dynamicSites": [
       {
         "file": "modules/ipc/musicHandlers.js",
-        "line": 422,
+        "line": 431,
         "kind": "event-send",
         "match": "event.sender.send(channel"
       }
@@ -1548,9 +1479,27 @@
       { "file": "modules/ipc/mijiaHandlers.js", "line": 168, "kind": "event-listener", "match": "ipcMain.handle(channel" },
       { "file": "modules/ipc/musicDesktopLyrics.js", "line": 103, "kind": "event-send", "match": "win.webContents.send(channel" },
       { "file": "modules/ipc/musicHandlers.js", "line": 41, "kind": "event-send", "match": "win.webContents.send(channel" },
-      { "file": "modules/ipc/musicHandlers.js", "line": 264, "kind": "event-listener", "match": "musicWindow.on(eventName" },
-      { "file": "modules/renderer/animationMountController.js", "line": 109, "kind": "custom-event-listener", "match": "target.addEventListener(type" },
-      { "file": "modules/services/topicMessageAdmissionHost.js", "line": 84, "kind": "event-listener", "match": "ipcMain.handle(channel" }
+      { "file": "modules/ipc/musicHandlers.js", "line": 271, "kind": "event-listener", "match": "musicWindow.on(eventName" },
+      { "file": "modules/renderer/animationMountController.js", "line": 109, "kind": "custom-event-listener", "match": "target.addEventListener(type" }
+    ]
+  },
+  {
+    "id": "source.dynamic.modules.renderer.agentemotionfeed",
+    "kind": "source-review",
+    "owner": "modules/renderer/agentEmotionFeed.js",
+    "status": "reviewed",
+    "dynamic": true,
+    "review": "CORE_REPLY_EVENT is the constant 'vcp:core-reply-stream' imported from chatCoreFinishEffects.js, which is its only dispatcher; the feed removes the same listener on dispose.",
+    "dynamicSites": [
+      {
+        "file": "modules/renderer/agentEmotionFeed.js",
+        "line": 49,
+        "kind": "custom-event-listener",
+        "match": "coreEvents.addEventListener(CORE_REPLY_EVENT"
+      }
+    ],
+    "evidence": [
+      "node --test tests/side-pane-emotion-robustness.test.mjs"
     ]
   }
 ]

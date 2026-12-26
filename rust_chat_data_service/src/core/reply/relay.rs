@@ -1,4 +1,4 @@
-//! 工具返回处与上下文预算：决定能否在这里中止并接续。规则同 `chatStreamLane.js`。
+//! 工具返回处与上下文预算：决定能否在这里中止并接续。规则沿用旧 JS 流通道。
 
 use super::{
     fc::{write_calls, Call},

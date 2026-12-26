@@ -1,6 +1,6 @@
 //! 随请求体交给核心的两个 token 估算：`prefixEstimate`（回复之前的历史，随用量一起保存）
 //! 与工具往返接力用的 `budget`。对应 `chat/contextCompactionService.js` 的
-//! `estimateHistoryPrefixTokens`、`measureContextTokens` 与 `sendToVCP` 的 `forCore` 分支。
+//! `estimateHistoryPrefixTokens`、`measureContextTokens`。
 //! 估的是历史文件与 Agent 原始提示词，不是组装出来的请求体；结果要与 JS 写进历史的旧锚点可比，规则照抄。
 
 use super::content::strip_hidden_window;

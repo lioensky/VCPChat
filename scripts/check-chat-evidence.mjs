@@ -18,4 +18,4 @@ for (const args of commands) {
     const result = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
     if (result.status !== 0) process.exit(result.status || 1);
 }
-console.log('Chat evidence gate passed (contracts, invariants, invalid runner, artifact plane and transcript snapshot).');
+console.log('Chat evidence gate passed (contracts, invalid runners, artifact plane and packaged artifact).');
