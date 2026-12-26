@@ -50,8 +50,12 @@ impl Owner {
     /// 一条回复刚开出来：从头组装。
     pub(super) fn begin_assembly(&mut self, automatic: bool) {
         let reply = self.record.reply.as_ref().expect("a reply was just opened");
-        self.shared.views.open(&reply.id, &self.record.topic, reply.speaker.as_deref());
-        self.shared.views.set_replaces(&reply.id, &reply.replaced);
+        let origin = crate::core::view::Origin {
+            entry: reply.entry.id.clone(),
+            question: reply.entry.answers.clone().zip(self.asked_at),
+            replaces: reply.replaced.clone(),
+        };
+        self.shared.views.open(&reply.id, &self.record.topic, reply.speaker.as_deref(), origin);
         let request = Request {
             owner_id: self.record.topic.owner_id.clone(),
             topic_id: self.record.topic.topic_id.clone(),

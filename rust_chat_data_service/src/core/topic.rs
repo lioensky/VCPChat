@@ -785,7 +785,7 @@ impl Owner {
             // 发出了而后端没有答复过的（要换掉的消息还在历史里）当没发出：旧内容留着，等用户继续，核心不自己重发。
             Some(reply) if reply.sent && reply.replaced.is_empty() => {
                 owner.started_at = now_ms();
-                owner.shared.views.open(&reply.id, &owner.record.topic, reply.speaker.as_deref());
+                owner.shared.views.open(&reply.id, &owner.record.topic, reply.speaker.as_deref(), Default::default());
                 owner.record.reply = Some(reply);
                 if owner.record.reply.as_ref().is_some_and(|reply| reply.message.is_none()) {
                     let message = owner.compose(&Reply::default(), Outcome::Failed(CLOSED), Phase::Failed, None, None, None);

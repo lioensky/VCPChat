@@ -27,6 +27,7 @@ import { mountComposerContextPressure } from './modules/renderer/composerContext
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
 import { compactForCore, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
+import { createMainChatPreview } from './modules/renderer/mainChatPreview.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
 import { createChatCoreStatus, describeCoreNotice, showCorePause } from './modules/renderer/chatCoreStatus.js';
 import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
@@ -1612,7 +1613,20 @@ mainChatSettingsPresentationOwner.configureStartup({
         chatManager.setSendGate(chatCoreStatus.sendRefusal);
         ownedRendererSubscriptions.add(chatCoreStatus);
         // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，核心要先压缩单聊上下文时由这里压缩。
+        const preview = createMainChatPreview({
+            root: chatMessagesDiv, input: messageInput, manager: chatManager,
+            render: message => messageRenderer.renderMessage(message, false),
+            selected: currentSelectedItemRef.get, history: mainHistoryRef.get,
+            showRows: entries => {
+                const scope = currentChatScope();
+                if (scope) admissionQueueView.setCore(scope, entries);
+            },
+            update: () => mainChatSendOwner.update(),
+            command: (name, body) => chatAPI.chatCoreCommand(name, body),
+        });
+        chatManager.setPreview(preview);
         chatCoreClient = createChatCoreClient({
+            preview,
             api: chatAPI,
             getScope: currentChatScope,
             describe: (scope, speaker) => {
@@ -1644,8 +1658,8 @@ mainChatSettingsPresentationOwner.configureStartup({
                     return true;
                 },
             },
-            queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },
-            returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.saveChanges },
+            queue: { set: (scope, entries) => preview.setRows(entries) },
+            returned: { restore: preview.restore, flush: mainChatDraftOwner.saveChanges },
             // 辅助对话的子话题不在话题列表里，它的回复不点亮列表上的活动标记
             onActivity: event => {
                 if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);

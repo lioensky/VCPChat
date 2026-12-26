@@ -552,7 +552,7 @@ async fn views_are_swept_on_a_timer() {
     let (dir, closing) = (tempfile::tempdir().unwrap(), CancellationToken::new());
     let core = open_core(dir.path(), &closing);
     let views = core.topics.views();
-    views.open("r1", &topic("t"), None);
+    views.open("r1", &topic("t"), None, Default::default());
     views.finish("r1", &topic("t"), vec![crate::core::view::removal(&["m1".into()])], None, Phase::Completed, None);
     assert_eq!(views.held(), (1, 1));
     tokio::time::sleep(Duration::from_secs(90)).await;

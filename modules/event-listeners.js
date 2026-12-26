@@ -174,12 +174,19 @@ export function setupEventListeners(deps) {
         }
 
         // 请求、收流与保存都在聊天核心；话题忙时直接拒绝，不排队
-        const result = await chatAPI.chatCoreCommand('submit', {
-            topic: { ownerType: 'agent', ownerId: currentSelectedItem.id, topicId: currentTopicId },
-            trigger: 'reply',
-            prompt: temporaryPrompt,
-            immediate: true,
-        });
+        const preview = chatManager.preview;
+        const local = preview?.begin();
+        let result;
+        try {
+            result = await chatAPI.chatCoreCommand('submit', {
+                topic: { ownerType: 'agent', ownerId: currentSelectedItem.id, topicId: currentTopicId },
+                trigger: 'reply',
+                prompt: temporaryPrompt,
+                immediate: true,
+            });
+        } finally {
+            preview?.submitted(local, result);
+        }
         if (!result?.success) {
             uiHelperFunctions.showToastNotification(`话题暂不可续写：${result?.error || result?.code || '占用中'}`, 'info');
         }

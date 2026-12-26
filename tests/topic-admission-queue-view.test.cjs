@@ -63,7 +63,7 @@ test('核心拒绝撤回时提示原因，排队行留着', async t => {
     view.setCore(scope, [row('pending', scope)]);
     const root = dom.window.document.querySelector('.topic-admission-queue');
     root.querySelector('[aria-label="撤回暂挂消息"]').click();
-    assert.equal(root.querySelector('[aria-label="撤回暂挂消息"]').disabled, true);
+    assert.equal(root.hidden, true, '同一次点击内先撤掉这一行');
     finish({ success: false, code: 'CONFLICT', error: '这条消息已经入场' });
     await tick();
     assert.equal(root.querySelectorAll('.topic-admission-row').length, 1);

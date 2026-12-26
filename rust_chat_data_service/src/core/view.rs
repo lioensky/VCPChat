@@ -73,7 +73,17 @@ enum Part {
     Calls(String),
 }
 
+/// 与回复一起发布，窗口首帧就可以按标识接管气泡。
+#[derive(Default)]
+pub struct Origin {
+    pub entry: String,
+    pub question: Option<(String, Instant)>,
+    pub replaces: Vec<String>,
+}
+
 struct Turn {
+    entry: String,
+    question: Option<(String, Instant)>,
     topic: TopicKey,
     key: String,
     phase: Phase,
@@ -209,7 +219,7 @@ impl Views {
         value
     }
 
-    pub fn open(&self, id: &str, topic: &TopicKey, speaker: Option<&str>) {
+    pub fn open(&self, id: &str, topic: &TopicKey, speaker: Option<&str>, origin: Origin) {
         self.update(|board| {
             // 所有者意外重启后会再次打开同一条回复，已有的内容留着。
             if board.turns.iter().any(|(open, _)| open == id) {
@@ -227,7 +237,9 @@ impl Views {
                     notes: Default::default(),
                     error: None,
                     facts: None,
-                    replaces: None,
+                    entry: origin.entry,
+                    question: origin.question,
+                    replaces: (!origin.replaces.is_empty()).then(|| serde_json::to_string(&origin.replaces).unwrap_or_default()),
                     sent: None,
                     sent_given: None,
                     speaker: speaker.map(str::to_owned),
@@ -576,6 +588,13 @@ impl Turn {
         if seen.phase.is_none() {
             out.push_str(",\"topic\":");
             out.push_str(&serde_json::to_string(&self.topic).unwrap_or_default());
+            if !self.entry.is_empty() {
+                out.push_str(",\"entryId\":");
+                out.push_str(&quote(&self.entry));
+            }
+            if let Some((id, at)) = &self.question {
+                out.push_str(&format!(",\"questionId\":{},\"questionAgeMs\":{}", quote(id), at.elapsed().as_millis()));
+            }
             if let Some(speaker) = &self.speaker {
                 out.push_str(",\"speaker\":");
                 out.push_str(&quote(speaker));
@@ -761,7 +780,7 @@ mod tests {
     async fn the_saved_message_and_the_ending_reach_subscribers_in_one_step() {
         let views = Views::default();
         let message = RawValue::from_string(r#"{"id":"r1","role":"assistant","content":"好"}"#.into()).unwrap();
-        views.open("r1", &topic("t"), None);
+        views.open("r1", &topic("t"), None, Default::default());
         views.apply("r1", vec![Event::Text("好".encode_utf16().collect())]);
         let mut early = Cursor::new(Scope::Topics(vec![topic("t")]));
         assert_eq!(frame(&views, &mut early)["turns"][0]["append"][0]["text"], "好");
@@ -774,7 +793,7 @@ mod tests {
         let late = frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])));
         assert!(late.get("turns").is_none() && late.get("changes").is_none());
         // 撤回同理：删掉提问与“已撤回”一起到。
-        views.open("r2", &topic("t"), None);
+        views.open("r2", &topic("t"), None, Default::default());
         frame(&views, &mut early);
         views.finish("r2", &topic("t"), vec![removal(&["u2".into()])], None, Phase::Retracted, None);
         let last = frame(&views, &mut early);
@@ -787,11 +806,11 @@ mod tests {
         let views = Views::default();
         for n in 0..50 {
             let id = format!("r{n}");
-            views.open(&id, &topic("t"), None);
+            views.open(&id, &topic("t"), None, Default::default());
             views.apply(&id, vec![Event::Text("很长的正文".encode_utf16().collect())]);
             views.finish(&id, &topic("t"), vec![removal(&[id.clone()])], None, Phase::Completed, None);
         }
-        views.open("live", &topic("t"), None);
+        views.open("live", &topic("t"), None, Default::default());
         assert_eq!(views.held(), (51, 50));
         tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
         views.sweep();
@@ -801,7 +820,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_sent_request_body_is_not_kept_for_the_whole_reply() {
         let views = Views::default();
-        views.open("r1", &topic("t"), None);
+        views.open("r1", &topic("t"), None, Default::default());
         views.set_sent("r1", r#"{"name":"砚","body":{"messages":[]}}"#.into());
         // 没有主进程来取之前一直留着。
         tokio::time::advance(RETAIN * 4).await;

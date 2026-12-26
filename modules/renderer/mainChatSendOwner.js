@@ -76,10 +76,14 @@ export function createMainChatSendOwner({
     };
 
     const getInterruptibleMessage = ({ messageId, context } = getCurrentProjection()) => {
+        const preview = getChatManager()?.preview;
+        if (preview?.stopping(messageId)) return null;
+        const pending = preview?.interruptible();
+        if (pending) return pending;
         const history = historyRef.get();
         if (!messageId || !isContextCurrent(context)) {
             const item = messagesRoot?.querySelector('.message-item.assistant.streaming, .message-item.assistant.thinking, .message-item.streaming');
-            if (!item?.isConnected) return null;
+            if (!item?.isConnected || preview?.stopping(item.dataset?.messageId)) return null;
             const isStreaming = item.classList.contains('streaming');
             const message = history.find(entry => entry?.role === 'assistant'
                 && (item.dataset?.messageId ? entry.id === item.dataset.messageId : entry.isThinking === true));
@@ -221,7 +225,9 @@ export function createMainChatSendOwner({
         try {
             // 发出后很快就按停止算发错了：是否在时限内由核心按它收下提问的时刻判断。
             // 带上用户看着点停止的那条回复：停止到达核心时它若已经结束、话题里已是下一条回复，核心不动那一条。
-            const result = await chatAPI.chatCoreCommand('stop', { topic, reply: id, retractWithinMs: getRetractWindowMs() });
+            const body = { topic, reply: id, retractWithinMs: getRetractWindowMs() };
+            const preview = getChatManager()?.preview;
+            const result = await (preview ? preview.stop(body) : chatAPI.chatCoreCommand('stop', body));
             if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
             return Boolean(result?.success);
         } catch (error) {

@@ -1076,6 +1076,7 @@ function renderStreamFrame(messageId) {
     }
 
     let { contentDiv, messageItem } = cachedDom;
+    if (messageItem.dataset?.stopPending) return;
     ensureStreamMessageAtFinalFloor(messageItem);
     const receivedText = accumulatedStreamText.get(messageId) || "";
     const segmentState = getOrCreateStreamSegmentState(messageId);
@@ -1793,9 +1794,11 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         // 流所有权建立后保持准确的等待态。首个可见 token 到达时，
         // renderStreamFrame 才会原子移除 thinking 并建立 stable/tail 根。
         if (messageItem && messageItem.classList) {
-            messageItem.classList.add('streaming');
-            const initialVisibleText = accumulatedStreamText.get(messageId) || '';
-            messageItem.classList.toggle('thinking', initialVisibleText.trim() === '');
+            if (!messageItem.dataset?.stopPending) {
+                messageItem.classList.add('streaming');
+                const initialVisibleText = accumulatedStreamText.get(messageId) || '';
+                messageItem.classList.toggle('thinking', initialVisibleText.trim() === '');
+            }
             const contentDiv = messageItem.querySelector('.md-content');
             if (contentDiv) messageDomCache.set(messageId, { messageItem, contentDiv });
         }

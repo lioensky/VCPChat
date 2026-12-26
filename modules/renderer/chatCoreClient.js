@@ -26,7 +26,7 @@ async function* readFrames(body) {
 }
 
 export function createChatCoreClient({
-    api, getScope, describe, stream, history, queue, returned, onActivity, onChange, onRound, reportError = console.error,
+    api, getScope, describe, stream, history, queue, returned, preview, onActivity, onChange, onRound, reportError = console.error,
 }) {
     const turns = new Map(); // 回复标识 -> { topic, speaker, context, started, terminal }
     const restored = new Set();
@@ -79,6 +79,7 @@ export function createChatCoreClient({
     async function applyTurn(turn, scope, live) {
         const id = turn.id;
         if (turn.gone) {
+            preview?.end(turn);
             if (turns.get(id)?.started) {
                 stream.discardStreamingMessage(id);
                 history.remove(id); // 留下的气泡还是“正在回复”的样子：拿掉，由下面的重读按历史画
@@ -108,10 +109,12 @@ export function createChatCoreClient({
                 name: context.agentName, avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
                 isGroupMessage: true, groupId: context.groupId,
             } : describe(scope);
-            await stream.startStreamingMessage({
+            const message = {
                 id, role: 'assistant', ...author, agentId: context.agentId, topicId: context.topicId,
                 content: '', isThinking: true, timestamp: Date.now(), context, streamOperationId: id,
-            });
+            };
+            if (!context.isGroupMessage) preview?.start(turn, message);
+            await stream.startStreamingMessage(message);
             // 起气泡期间换了订阅：这条回复没人收尾了，丢掉（新订阅已接手同一条时除外）。
             if (!live()) {
                 if (!turns.has(id)) stream.discardStreamingMessage(id);
@@ -136,6 +139,7 @@ export function createChatCoreClient({
         }
         if (!settled) return;
         turns.delete(id);
+        preview?.end(turn);
         const message = state.terminal;
         if (state.started && message) {
             await stream.projectStreamTerminal(id, message.finishReason, context, {
@@ -277,6 +281,7 @@ export function createChatCoreClient({
             }
         }
         for (const change of frame.changes || []) {
+            if (change.upsert) preview?.admit(change.upsert);
             const reply = change.upsert && turns.get(change.upsert.id);
             if (reply) reply.terminal = change.upsert;
             else if (!shown(toScope(change.topic), change)) sync = true;
@@ -320,6 +325,7 @@ export function createChatCoreClient({
             // 视图断了（核心退出、连接中断）：进行中的回复不再有人收尾，“正在回复”的名单也不再可信。
             // 都放掉，否则发送键一直停在“中止”上；重连后的第一帧带着仍在进行的回复的全部内容，会重建。
             if (live()) {
+                preview?.reset();
                 const had = turns.size || speaking.size;
                 forget();
                 applyActivity([]);
@@ -336,6 +342,7 @@ export function createChatCoreClient({
         const next = ['agent', 'group'].includes(scope?.itemType) && scope.itemId && scope.topicId ? scope : null;
         if (controller && sameScope(next, watched)) return;
         controller?.abort();
+        preview?.reset();
         forget();
         orphans.clear(); // 换了话题，画面整个重建
         watched = next;

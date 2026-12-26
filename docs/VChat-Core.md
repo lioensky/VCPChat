@@ -51,6 +51,7 @@
 | 名称 | 含义 |
 |---|---|
 | `view` | 视图与主进程事件流 |
+| `view.origin` | 回复首帧给出排队项标识，可撤回的提问另带标识与入场时长 |
 | `attachments` | 附件库的上传与下载 |
 | `attachments.text` | 文档附件的正文在组装时向主进程取（`materials` 的 `attachmentText`），单聊与群聊都是 |
 | `stop.reply`、`stop.round` | `stop` 认 `reply`、`round`，对不上的答复 `stale: true` |
@@ -145,6 +146,7 @@ GET /v1/chat/attachments/5f1c…?thumb=200
 { reset?, changes?, reread?, queues?, turns?, activity? }
 ```
 
+- 回复首帧的 `entryId` 对应提交回执的 `id`。本次运行中新入场、可随停止退回的提问另有 `questionId` 和 `questionAgeMs`（核心发帧时距入场的毫秒数）。主窗口先显示点击效果，按标识与视图核对，撤回仍由核心按收到停止命令时的时长决定。预览不写历史，退回仍以核心给出的全文和附件为准。
 - 每个订阅者一个游标，每帧是“上次之后的全部新内容”。读得慢自然合并，不丢失、不重复；无人观看的话题不产生正文帧。
 - 第一帧 `reset: true`，含进行中回复的完整内容。窗口先订阅、再读历史；刷新、重连、切换话题走同一条路。
 - `changes`：历史的改动，`{ topic, upsert, after }`、`{ topic, remove: [标识] }` 或 `{ topic, reread: true }`（整体替换，或有消息插到了最前面，应重读历史）。`upsert` 按标识替换，没有则放在 `after` 之后，`after` 为空时放在末尾。

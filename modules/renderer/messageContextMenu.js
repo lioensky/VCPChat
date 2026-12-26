@@ -999,7 +999,9 @@ function beginRegeneratePreview(originalMessageId) {
         ownerWindow?.clearTimeout(timer);
         findBubble(message.id)?.remove();
         // 还留在页面上的旧气泡仍在历史里，照常显示。
-        hiddenItems.forEach(node => node.classList.remove('regenerate-hidden'));
+        hiddenItems.forEach(node => {
+            if (!node.dataset.pendingReplacement) node.classList.remove('regenerate-hidden');
+        });
         return true;
     };
     // 视图帧可能比提交的答复先到，所以从点下起就留意新气泡。

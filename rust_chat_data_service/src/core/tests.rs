@@ -886,6 +886,9 @@ async fn stopping_right_after_sending_takes_the_question_back() {
     let frame = rig.frame(&mut window);
     assert!(changes(&frame).contains(&json!({ "topic": topic("t"), "remove": ["u1"] })));
     assert_eq!(frame["turns"][0]["phase"], "retracted");
+    assert_eq!(frame["turns"][0]["entryId"], asked);
+    assert_eq!(frame["turns"][0]["questionId"], "u1");
+    assert!(frame["turns"][0]["questionAgeMs"].is_u64());
     rig.wait("停止通知", || rig.backend.interrupts.lock().iter().any(|notice| notice["requestId"] == id.as_str())).await;
     rig.core.topics.confirm_returned(&topic("t"), vec![asked, waiting]).await.unwrap();
     rig.wait("记录清空", || rig.records() == 0).await;

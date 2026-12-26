@@ -24,6 +24,8 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
     const coreEntries = new Map(); // 话题 -> 排队
     let disposed = false;
     const pending = new Set();
+    const withdrawing = new Set();
+    const keyOf = entry => entry.message.id || entry.entryId;
     let notice = null; // 聊天核心不在运行时的说明：{ text, action, onAction }
     let noticeBusy = false;
     const labels = { queued: '等待入场', failed: '已暂停' };
@@ -31,25 +33,32 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
     const act = async (entry, resume) => {
         if (disposed || pending.has(entry.entryId)) return;
         pending.add(entry.entryId);
+        if (!resume) withdrawing.add(keyOf(entry));
         render();
         try {
             const topic = entry.topic || { ownerType: 'agent', ownerId: entry.scope.itemId, topicId: entry.scope.topicId };
             // 停着的一轮群聊不是一条排队：“×”是结束这一行说的那一轮（已经换了一轮的话核心不动）
             const result = resume ? await api.chatCoreCommand('resume', { topic })
                 : entry.round ? await api.chatCoreCommand('stop', { topic, ...(entry.roundId ? { round: entry.roundId } : {}) })
-                    : await api.chatCoreCommand('withdraw', { topic, id: entry.entryId });
+                    : await withdraw(topic, entry);
             if (!result?.success) throw new Error(result?.error || result?.code || '操作失败');
         } catch (error) {
+            withdrawing.delete(keyOf(entry));
             notify?.(error.message || String(error), 'warning');
         } finally {
             pending.delete(entry.entryId);
             render();
         }
     };
+    async function withdraw(topic, entry) {
+        const id = entry.receipt ? await entry.receipt : entry.entryId;
+        if (!id) throw new Error('该消息未进入排队');
+        return api.chatCoreCommand('withdraw', { topic, id });
+    }
     function render() {
         if (disposed) return;
         for (const child of [...root.children]) if (child !== style) child.remove();
-        const visible = [...coreEntries.values()].flat().filter(entry => sameScope(entry.scope, getScope()));
+        const visible = [...coreEntries.values()].flat().filter(entry => sameScope(entry.scope, getScope()) && !withdrawing.has(keyOf(entry)));
         root.hidden = !visible.length && !notice;
         if (notice) {
             // 与排队行同一种行：整句显示、不截断，起不来的故障带一个“重试”。
@@ -124,6 +133,9 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
     return {
         setCore(scope, list) {
             const key = `${scope.itemType}/${scope.itemId}/${scope.topicId}`;
+            for (const old of coreEntries.get(key) || []) {
+                if (!list.some(entry => keyOf(entry) === keyOf(old))) withdrawing.delete(keyOf(old));
+            }
             if (list.length) coreEntries.set(key, list);
             else coreEntries.delete(key);
             render();

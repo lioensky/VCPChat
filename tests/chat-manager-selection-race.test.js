@@ -1811,7 +1811,7 @@ test('switching topics reads history while the selection is still being saved', 
         ]);
         reading.release.resolve();
         await new Promise(resolve => setImmediate(resolve));
-        assert.equal(fixture.window.document.querySelector('[data-message-id="b2-message"]'), null, '保存完成前不画');
+        assert.ok(fixture.window.document.querySelector('[data-message-id="b2-message"]'), '历史读完即可显示，不等设置落盘');
         saving.release.resolve();
         await selecting;
         assert.ok(fixture.window.document.querySelector('[data-message-id="b2-message"]'));
