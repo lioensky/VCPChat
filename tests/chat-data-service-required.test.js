@@ -11,6 +11,10 @@ const { PassThrough } = require('node:stream');
 const { setTimeout: delay } = require('node:timers/promises');
 const realClient = require('../modules/services/chatDataService/client');
 
+// 握手里的能力清单取自 Rust 源码里的那一份：应用要的每一项，现在的核心都得给得出。
+const CAPABILITIES = [...fs.readFileSync(path.join(__dirname, '../rust_chat_data_service/src/core/mod.rs'), 'utf8')
+    .match(/pub const CAPABILITIES: &\[&str\] = &\[([\s\S]*?)\];/)[1].matchAll(/^\s*"([^"]+)",/gm)].map(match => match[1]);
+
 const source = fs.readFileSync(
     path.join(__dirname, '../modules/services/chatDataService/lifecycle.js'), 'utf8'
 );
@@ -35,7 +39,8 @@ function fixture(options = {}) {
                     };
                     child.ready = fields => child.stdout.write(`${JSON.stringify({
                         type: 'ready', protocolVersion: 3, schemaVersion: 3,
-                        port: 12345, authToken: 'test-only', viewToken: 'view-only', instanceId: 'fixture', ...fields
+                        port: 12345, authToken: 'test-only', viewToken: 'view-only', instanceId: 'fixture',
+                        capabilities: CAPABILITIES, ...fields
                     })}\n`);
                     child.crash = () => child.emit('exit', 1, null);
                     children.push(child);
@@ -166,25 +171,32 @@ test('协议号相同却没有聊天核心的旧程序（握手里没有只读�
     assert.equal(f.lifecycle.state.status, 'ready');
 });
 
-test('握手齐全但没有聊天命令的路由：同样停下说明；路由一时问不到的照常重启', async t => {
-    const answers = [
-        () => { throw new realClient.ChatDataServiceError('not found', { code: 'HTTP_ERROR', status: 404 }); },
-    ];
+test('握手里的能力清单缺了应用要用的一项：停下说明，不去试探路由；清单齐全才就绪', async t => {
+    const { REQUIRED_CAPABILITIES } = require('../modules/services/chatDataService/lifecycle');
+    assert.ok(REQUIRED_CAPABILITIES.length > 0);
+    for (const name of REQUIRED_CAPABILITIES) assert.ok(CAPABILITIES.includes(name), `核心的清单里没有 ${name}`);
     const asked = [];
+    let offered;
     const f = fixture({
-        onSpawn: child => queueMicrotask(() => child.ready()),
-        chat: (...args) => { asked.push(args); return (answers.shift() || (() => ({ ok: true, waiting: [] })))(); },
+        onSpawn: child => queueMicrotask(() => child.ready({ capabilities: offered })),
+        chat: (...args) => { asked.push(args); return { ok: true, waiting: [] }; },
     });
     t.after(() => f.cleanup());
-    await assert.rejects(f.lifecycle.start(), { code: 'CORE_INCOMPATIBLE' });
-    assert.equal(JSON.stringify(asked), JSON.stringify([['waiting', {}]]));
-    assert.equal(f.lifecycle.state.status, 'blocked');
-    assert.equal(f.lifecycle.restartTimer, null);
-
-    // 超时之类的瞬态故障不算版本问题：按退避重启，随后就绪
-    answers.push(() => { throw new realClient.ChatDataServiceError('timed out', { code: 'TIMEOUT', retryable: true }); });
-    await assert.rejects(f.lifecycle.retry(), { code: 'TIMEOUT' });
-    await until(() => f.lifecycle.state.status === 'ready', '重启后就绪');
+    // 旧程序：没有清单，或清单里少一项
+    for (const old of [undefined, 'view', CAPABILITIES.filter(name => name !== 'stop.round')]) {
+        offered = old;
+        await assert.rejects(f.lifecycle.retry(), { code: 'CORE_INCOMPATIBLE' });
+        assert.equal(f.lifecycle.state.status, 'blocked');
+        assert.match(f.lifecycle.state.message, /缺少本应用需要的功能/);
+        assert.equal(f.lifecycle.restartTimer, null);
+        assert.equal(f.lifecycle.client, null);
+    }
+    assert.match(f.lifecycle.lastStartError.message, /stop\.round/, '日志里写明缺的是哪一项');
+    // 核心会的比应用要的多：照常就绪
+    offered = [...CAPABILITIES, 'something.newer'];
+    assert.ok(await f.lifecycle.retry());
+    assert.equal(f.lifecycle.state.status, 'ready');
+    assert.deepEqual(asked, [], '就绪与否只看握手，不发试探请求');
 });
 
 test('找不到程序：同样停下说明，不排重启', async t => {

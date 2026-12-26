@@ -10,6 +10,11 @@ const { ChatDataServiceClient, ChatDataServiceError } = require('./client');
 
 const PROTOCOL_VERSION = 3;
 const SCHEMA_VERSION = 3;
+// 本应用要用到的聊天核心能力；核心在就绪握手的 capabilities 里列出它会的（rust_chat_data_service/src/core/mod.rs）。
+// 少一项就不算就绪：协议号相同的旧程序会收下命令却不照做（比如不认 stop 的 round，迟到的停止就停错一轮）。
+const REQUIRED_CAPABILITIES = Object.freeze([
+    'view', 'attachments', 'attachments.text', 'stop.reply', 'stop.round', 'materials.ask', 'submit.receipt', 'history.expect',
+]);
 
 // 重启间隔：1 秒起每次翻倍，封顶 30 秒；稳定运行一分钟后从头算。
 const RESTART_BASE_MS = 1000;
@@ -251,7 +256,6 @@ class ChatDataServiceLifecycle extends EventEmitter {
                         protocolVersion: PROTOCOL_VERSION
                     });
                     await client.health();
-                    await requireChatRoutes(client);
                     if (settled || this.stopping || this.process !== child) return;
                     handshakeReceived = true;
                     this.handshake = frame;
@@ -406,19 +410,12 @@ function validateHandshake(handshake) {
             code: 'CORE_INCOMPATIBLE', retryable: false
         });
     }
-}
-
-/** 握手之外再实际问一次聊天命令的路由（只读的 waiting）：没有这条路由的程序同样不能当作就绪。 */
-async function requireChatRoutes(client) {
-    try {
-        await client.chat('waiting', {});
-    } catch (error) {
-        if (error?.status === 404 || error?.status === 405) {
-            throw new ChatDataServiceError('VCP-CDS runtime has no chat command routes.', {
-                code: 'CORE_INCOMPATIBLE', retryable: false, cause: error
-            });
-        }
-        throw error;
+    const offered = Array.isArray(handshake.capabilities) ? handshake.capabilities : [];
+    const missing = REQUIRED_CAPABILITIES.filter(name => !offered.includes(name));
+    if (missing.length) {
+        throw new ChatDataServiceError(`VCP-CDS runtime lacks required capabilities: ${missing.join(', ')}.`, {
+            code: 'CORE_INCOMPATIBLE', retryable: false
+        });
     }
 }
 
@@ -471,6 +468,7 @@ module.exports = {
     ChatDataServiceLifecycle,
     PROTOCOL_VERSION,
     SCHEMA_VERSION,
+    REQUIRED_CAPABILITIES,
     validateHandshake,
     describeState,
     resolveRuntimeTarget,

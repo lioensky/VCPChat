@@ -60,7 +60,8 @@ function fixture(options = {}) {
     const progress = stage => send({ type: 'startup_progress', protocolVersion: 3, stage });
     const ready = fields => send({
         type: 'ready', protocolVersion: 3, schemaVersion: 3,
-        port: 12345, authToken: 'test-only', viewToken: 'view-only', instanceId: 'fixture', ...fields
+        port: 12345, authToken: 'test-only', viewToken: 'view-only', instanceId: 'fixture',
+        capabilities: require('../modules/services/chatDataService/lifecycle').REQUIRED_CAPABILITIES, ...fields
     });
     async function cleanup() {
         lifecycle.stopping = true;
