@@ -2469,3 +2469,47 @@ body.chat-presentation-immersive .message-item.user .md-content:empty {
     background-color: color-mix(in srgb, var(--input-bg) 88%, transparent);
     outline: none;
 }
+
+/* Message floor badge (#seq), aligned with TopicMemo.prepareTurns().
+ * Attribute lives directly on .sender-name so standard attr() reads its own
+ * attribute with zero inheritance into HTML islands and zero empty boxes.
+ * Only classic right-aligned user bubbles swap ::before -> ::after so
+ * panel/immersive/user-bubble-ui-disabled can never render double badges. */
+#chatMessages .message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name[data-vcp-message-floor]::before,
+body:not(.chat-presentation-panel):not(.chat-presentation-immersive) #chatMessages .message-item.user:not(.user-bubble-ui-disabled) > .details-and-bubble-wrapper > .name-time-block > .sender-name[data-vcp-message-floor]::after {
+    content: "#" attr(data-vcp-message-floor);
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 500;
+    font-style: normal;
+    line-height: 1.25;
+    letter-spacing: 0;
+    text-transform: none;
+    text-shadow: none;
+    color: var(--secondary-text);
+    -webkit-text-fill-color: var(--secondary-text);
+    opacity: 0.96;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: color-mix(in srgb, var(--primary-text) 7%, transparent);
+    border: 1px solid color-mix(in srgb, var(--primary-text) 12%, transparent);
+    border-radius: 4px;
+    padding: 0 4px;
+    vertical-align: middle;
+    pointer-events: none;
+    user-select: none;
+}
+
+#chatMessages .message-item > .details-and-bubble-wrapper > .name-time-block > .sender-name[data-vcp-message-floor]::before {
+    margin-inline-end: 5px;
+}
+
+body:not(.chat-presentation-panel):not(.chat-presentation-immersive) #chatMessages .message-item.user:not(.user-bubble-ui-disabled) > .details-and-bubble-wrapper > .name-time-block > .sender-name[data-vcp-message-floor]::before {
+    content: none;
+    margin-inline-end: 0;
+}
+
+body:not(.chat-presentation-panel):not(.chat-presentation-immersive) #chatMessages .message-item.user:not(.user-bubble-ui-disabled) > .details-and-bubble-wrapper > .name-time-block > .sender-name[data-vcp-message-floor]::after {
+    margin-inline-start: 5px;
+}

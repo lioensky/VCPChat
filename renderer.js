@@ -44,6 +44,7 @@ const streamManager = createStreamProjection({
 });
 const messageRenderer = createMessageRenderer({
     streamManager,
+    subscribeHistoryChange: watchConversationHistory,
     renderHtmlCacheMaxEntries: 2500,
     renderHtmlCacheMaxBytes: 64 * 1024 * 1024,
 });
@@ -211,6 +212,7 @@ import {
     bumpConversationHistory,
     followConversationSelection,
     watchConversationCurrent,
+    watchConversationHistory,
 } from './modules/ui-system/sources/conversation-current.js';
 import { createNonStreamingEventConsumer } from './modules/renderer/nonStreamingEventConsumer.js';
 import { createChatPresentationState } from './modules/chat/chatPresentationState.js';

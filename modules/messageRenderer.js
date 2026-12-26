@@ -10,6 +10,7 @@ import { stripToolBatches, collectToolBatchRanges } from './renderer/toolBatchRe
 import { splitToolBatchDomains, transformToolBatchText, composeToolBatchHtml } from './renderer/toolBatchDomains.js';
 import { isContextCheckpoint } from './chat/contextCompactionState.js';
 import { createProjectForgeTopicSurface } from './renderer/projectForgeTopicSurface.js';
+import { applyMessageFloor, computeFloorMap, projectFloorNumbers } from './renderer/floorProjection.js';
 import { createMessageSummaryViewer } from './renderer/messageSummaryViewer.js';
 import { avatarColorCache, getDominantAvatarColor } from './renderer/colorUtils.js';
 import { createImageHandler } from './renderer/imageHandler.js';
@@ -90,6 +91,12 @@ const visibilityOptimizer = options.visibilityOptimizer || createVisibilityOptim
 
 const streamManager = options.streamManager;
 if (!streamManager) throw new TypeError('MessageRenderer requires an owned StreamProjection');
+const subscribeHistoryChange = typeof options.subscribeHistoryChange === 'function'
+    ? options.subscribeHistoryChange
+    : null;
+const floorProjectionEnabled = Boolean(subscribeHistoryChange);
+let floorSyncGeneration = 0;
+let floorSyncScheduled = false;
 const emoticonUrlFixer = options.emoticonUrlFixer || createEmoticonUrlFixer();
 const contentProcessor = options.contentProcessor || createContentProcessor();
 const contextMenu = options.contextMenu || createMessageContextMenu();
@@ -2803,6 +2810,8 @@ let chartEmbedHost = null;
 let summaryViewer = null;
 let unregisterTransferDropZone = null;
 function disposeRendererListeners() {
+    floorSyncGeneration += 1;
+    floorSyncScheduled = false;
     unregisterTransferDropZone?.();
     unregisterTransferDropZone = null;
     summaryViewer?.closeMicrocard?.();
@@ -2811,6 +2820,19 @@ function disposeRendererListeners() {
     toolPresentation?.dispose();
     toolPresentation = null;
     rendererListenerDisposers.splice(0).reverse().forEach(dispose => { try { dispose(); } catch (error) { console.warn('[MessageRenderer] listener dispose failed:', error); } });
+}
+function scheduleFloorProjection() {
+    if (floorSyncScheduled || rendererDisposed) return;
+    const generation = floorSyncGeneration;
+    floorSyncScheduled = true;
+    queueMicrotask(() => {
+        if (generation !== floorSyncGeneration) return;
+        floorSyncScheduled = false;
+        if (rendererDisposed) return;
+        const root = mainRendererReferences?.chatMessagesDiv;
+        if (!root?.isConnected) return;
+        projectFloorNumbers(root, mainRendererReferences.currentChatHistoryRef?.get());
+    });
 }
 function disposeRendererResources() {
     rendererDisposed = true;
@@ -3052,6 +3074,13 @@ function initializeMessageRenderer(refs) {
     });
     mainRendererReferences.chatMessagesDiv.setAttribute('data-vcp-projectforge-root', '');
     projectForgeTopicSurface.replaceHistory(mainRendererReferences.chatMessagesDiv, mainRendererReferences.currentChatHistoryRef.get());
+    if (floorProjectionEnabled) {
+        projectFloorNumbers(mainRendererReferences.chatMessagesDiv, mainRendererReferences.currentChatHistoryRef.get());
+        const unsubscribeFloorHistory = subscribeHistoryChange(scheduleFloorProjection);
+        if (typeof unsubscribeFloorHistory === 'function') {
+            rendererListenerDisposers.push(unsubscribeFloorHistory);
+        }
+    }
 
     applyMarkdownPolicy(mainRendererReferences.markedInstance);
     templateCompiler = createRenderTemplateCompiler({ mainRendererReferences, contentProcessor, fixEmoticonUrlsInMarkdown, deferToolRequest, registerLazyTool, toolResultFullContentMap });
@@ -4836,6 +4865,9 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
     // 只有显式的离屏 UI 替换流程可以请求创建新节点。
     const existingMessageDom = renderRoot.querySelector(`.message-item[data-message-id="${message.id}"]`);
     if (existingMessageDom && renderContext.replaceExisting !== true) {
+        if (floorProjectionEnabled) {
+            applyMessageFloor(existingMessageDom, existingMessageDom.dataset?.messageId ?? message.id, computeFloorMap(currentChatHistory));
+        }
         return existingMessageDom;
     }
 
@@ -4855,6 +4887,9 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
         { document: mainRendererReferences.document, window: mainRendererReferences.window }
     );
     applyKnownMessageHeight(messageItem, message, renderRoot, renderContext.expectedShellWidth);
+    if (floorProjectionEnabled) {
+        applyMessageFloor(messageItem, message.id, computeFloorMap(currentChatHistory));
+    }
     renderContext.batchOwned?.add(messageItem);
     // DOM 气泡拥有只用于交互解析的消息快照。JEV 的历史同步可能在右键事件
     // 到达时正处于替换窗口，不能因此让一个仍可见的气泡失去上下文菜单。
@@ -5895,6 +5930,9 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
     if (!isRenderSessionActive(renderSessionId)) return;
 
     const renderRoot = renderContext.root || mainRendererReferences.chatMessagesDiv;
+    const batchHistoryAtBuild = floorProjectionEnabled
+        ? mainRendererReferences.currentChatHistoryRef.get()
+        : null;
     const batchOwned = new Set();
     const context = { ...renderContext, batchOwned };
     const build = async msg => {
@@ -5936,6 +5974,12 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
             while (before === renderRoot._vcpHistoryPhase?.spacer
                 || before?.classList?.contains('topic-timestamp-bubble')) before = before.nextSibling;
             renderRoot.insertBefore(fragment, before);
+            if (floorProjectionEnabled) {
+                const historyAtCommit = mainRendererReferences.currentChatHistoryRef.get();
+                if (historyAtCommit !== batchHistoryAtBuild) {
+                    projectFloorNumbers(renderRoot, historyAtCommit);
+                }
+            }
             if (context.prependHistory && renderRoot._vcpHistoryPhase?.active) {
                 mainRendererReferences.uiHelper.scrollToBottom({ immediate: true });
             }
@@ -6152,6 +6196,13 @@ const messageRenderer = {
         if (newMessageDom) {
             cleanupMessageDomResources(existingMessageDom, messageId);
             existingMessageDom.replaceWith(newMessageDom);
+            if (floorProjectionEnabled) {
+                applyMessageFloor(
+                    newMessageDom,
+                    messageId,
+                    computeFloorMap(mainRendererReferences.currentChatHistoryRef.get())
+                );
+            }
             // 重新观察
             observeRenderedMessage(newMessageDom);
             // 运行后续处理 logic
