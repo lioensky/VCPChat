@@ -139,3 +139,17 @@ test('等历史的时候换了话题：旧话题的帧作废，不在新话题�
     assert.equal(h.text.has('r-a'), false);
     assert.deepEqual(h.errors, []);
 });
+
+// 订阅在恢复上次话题之前就开始，但 window.chatCoreClient 要等启动走完才公开：
+// 它被当作“窗口可以操作了”的标志，过早公开时侧栏页签还没接上点击，点话题页签无效、话题列表一直是空的。
+test('window.chatCoreClient 在侧栏接好、上次话题恢复之后才公开', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const source = await readFile(new URL('../renderer.js', import.meta.url), 'utf8');
+    const published = [...source.matchAll(/window\.chatCoreClient\s*=/g)].map(match => match.index);
+    assert.equal(published.length, 1);
+    const started = source.indexOf('startChatCore();');
+    const restored = source.indexOf('await chatManager.restoreLastOpenState(');
+    const sidebarReady = source.indexOf('await window.uiManager.init(');
+    assert.ok(started > 0 && started < restored, '订阅仍在恢复上次话题之前开始');
+    assert.ok(restored < sidebarReady && sidebarReady < published[0], '公开在侧栏页签接好之后');
+});

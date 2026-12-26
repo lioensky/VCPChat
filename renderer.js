@@ -1633,7 +1633,6 @@ mainChatSettingsPresentationOwner.configureStartup({
             onChange: () => mainChatSendOwner.update(),
             onRound: (scope, round) => window.GroupRenderer?.showRound?.(scope, round),
         });
-        window.chatCoreClient = chatCoreClient;
         // 回复结束后的命名、心流锁、通知、表情、话题条数与上下文读数。
         const chatCoreFinishEffects = createChatCoreFinishEffects({
             api: chatAPI, chatManager, repository: chatRepository,
@@ -1946,6 +1945,8 @@ mainChatSettingsPresentationOwner.configureStartup({
 
     // 订阅在恢复上次话题之前就开始了；那一步失败时在这里补上。
     if (!chatCoreClient) startChatCore();
+    // 到这里侧栏页签、话题列表等都已接好才公开：外部（验收脚本、插件）把它当作“窗口启动完成”的标志。
+    window.chatCoreClient = chatCoreClient;
 
     // --- Initialize Flowlock Module ---
     if (window.initializeFlowlockIntegration) {
