@@ -1958,7 +1958,6 @@ if (!gotTheLock) {
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
-            getMusicState: musicHandlers.getMusicState,
             fileWatcher, // 注入文件监控器
             agentConfigManager,
             settingsManager: appSettingsManager,
@@ -2158,7 +2157,6 @@ if (!gotTheLock) {
                 embeddedSessions: embedded.sessions,
                 activeEmbeddedAction: embedded.activeAction,
                 tasks: embeddedAppTasks.snapshot(),
-                chatTasks: chatHandlers.getVcpStreamTaskSnapshot(),
                 domains: domainActivator.snapshot(),
                 subscriptions: stateSubscriptions.snapshot(),
                 gitWatchers: gitHandlers.watchSnapshot(),
