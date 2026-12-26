@@ -38,9 +38,14 @@
         "parameters": {
           "type": "object",
           "required": [
+            "maid",
             "keyword"
           ],
           "properties": {
+            "maid": {
+              "type": "string",
+              "description": "待检索记忆库的目标 AI 角色名称（如 小克）"
+            },
             "keyword": {
               "type": "string",
               "description": "搜索关键词表达式（支持精确短语 \"...\"、加权 (词:1.5)、排除 [闲聊] 与或逻辑 {A|B}）"
