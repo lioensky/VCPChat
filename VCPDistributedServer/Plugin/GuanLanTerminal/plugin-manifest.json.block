@@ -1,7 +1,7 @@
 {
   "manifestVersion": "1.0.0",
   "name": "GuanLanTerminal",
-  "version": "5.0.0",
+  "version": "5.3.0",
   "displayName": "观澜 · A股智能投研终端",
   "description": "观澜（GuanLan）渲染层伴生插件：在右侧栏主页提供「观澜看盘」实时持仓与买点五态动效卡片，并在右侧栏「应用 → 观澜终端」打开独立原生投研终端窗口（实盘驾驶舱、换股三路径比较、五层选股漏斗、95 细分行业轮动、GL-JCL 模拟实验室、概率校准与个股深度抽屉）。数据由后端插件 GuanLan 只读提供。",
   "author": "观澜 & 冬竹子（翔）",

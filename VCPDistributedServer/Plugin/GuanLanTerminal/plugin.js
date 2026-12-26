@@ -1,5 +1,5 @@
 /**
- * GuanLanTerminal · VCPChat Renderer Plugin (v5.0.0)
+ * GuanLanTerminal · VCPChat Renderer Plugin (v5.3.0)
  * pluginType: renderer | Zero core VCPChat file changes.
  *
  * Loaded by VCPDistributedServer/frontend-plugin-loader.js as a classic deferred script,
@@ -31,9 +31,10 @@
             ? new URL('VCPDistributedServer/Plugin/GuanLanTerminal/plugin.js', window.location.href).href
             : '');
 
-    // Strict read-only route allowlist covering all 13 terminal GET endpoints.
-    const ROUTE = /^\/(?:(?:overview|real|paper|market|sector-rotation|blotter|health|research)(?:\?refresh=1)?|calibration(?:\?(?:month=\d{4}-\d{2}(?:&refresh=1)?|refresh=1))?|swap-compare\?[A-Za-z0-9_=&.%+-]{1,400}|stock\/\d{6}(?:\/extra)?(?:\?refresh=1)?|stock\/\d{6}\/sizing\?[A-Za-z0-9_=&.%+-]{1,320})$/;
-    const ALLOWED_TABS = new Set(['real', 'paper', 'calibration', 'market', 'blotter', 'research', 'health']);
+    // Strict route allowlist covering all terminal GET endpoints plus unified Studio/Archive endpoints.
+    const ROUTE = /^\/(?:(?:overview|real|paper|market|sector-rotation|blotter|health|research|studio)(?:\?refresh=1)?|archive(?:\?(?:limit=\d{1,3}(?:&refresh=1)?|refresh=1))?|archive\/timeline\/\d{6}(?:\?refresh=1)?|(?:studio|archive)\/action|calibration(?:\?(?:month=\d{4}-\d{2}(?:&refresh=1)?|refresh=1))?|swap-compare\?[A-Za-z0-9_=&.%+-]{1,400}|stock\/\d{6}(?:\/extra)?(?:\?refresh=1)?|stock\/\d{6}\/sizing\?[A-Za-z0-9_=&.%+-]{1,320})$/;
+    const POST_ROUTES = new Set(['/studio/action', '/archive/action']);
+    const ALLOWED_TABS = new Set(['real', 'paper', 'calibration', 'market', 'blotter', 'research', 'health', 'archive', 'studio']);
 
     /* ═══════════════ Pure Signal Classification Model ═══════════════ */
 
@@ -232,6 +233,117 @@
             || (mins >= 12 * 60 + 58 && mins <= 15 * 60 + 5);
     }
 
+    function describePulseHeartbeat(pulseHealth, tradingWindowOpen) {
+        if (pulseHealth && pulseHealth.enabled === true) {
+            const mode = pulseHealth.mode;
+            const interval = Number(pulseHealth.interval_seconds) || 0;
+            if (mode === 'fast') {
+                return {
+                    cls: 'is-fast',
+                    dot: true,
+                    text: `快心跳 ${interval || 25}s`,
+                    title: `后台动态变频监控中（逼近关键位，${pulseHealth.nearest_symbol || ''} 距线 ${pulseHealth.min_key_distance_pct ?? '--'}%）`,
+                };
+            }
+            if (mode === 'calm') {
+                return {
+                    cls: 'is-calm',
+                    dot: true,
+                    text: `慢呼吸 ${interval || 60}s`,
+                    title: '后台平静期低频巡航中（关前端照常运行）',
+                };
+            }
+            if (mode === 'error') {
+                return {
+                    cls: 'is-warn',
+                    dot: false,
+                    text: '行情退避',
+                    title: `后台行情异常退避重试中：${pulseHealth.last_error || '待核'}`,
+                };
+            }
+            if (mode === 'degraded') {
+                return {
+                    cls: 'is-warn',
+                    dot: false,
+                    text: '行情延迟',
+                    title: `后台检测到行情源暂返旧报价或延迟，正在短周期重试（${pulseHealth.reason || 'degraded'}）`,
+                };
+            }
+            return {
+                cls: 'is-idle',
+                dot: false,
+                text: '休市待命',
+                title: '休市期间后台已自动停刷，开盘恢复',
+            };
+        }
+        if (tradingWindowOpen) {
+            return { cls: '', dot: true, text: '盘中', title: '交易时段每 30s 自动刷新' };
+        }
+        return { cls: 'is-idle', dot: false, text: '休市', title: '非交易时段暂停自动轮询，可点右侧刷新' };
+    }
+
+    function formatWakeupSummary(wake) {
+        if (!wake) return '';
+        if (wake.ok === false) return String(wake.summary || '未完成复核（唤醒失败）');
+        return String(wake.summary || '').replace(/（(?:待复核|待尾盘核判|请[^）]*?(?:复核|处置|下单|执行)[^）]*?)）/g, '（已复核）');
+    }
+
+    function describePulseWakeup(pulseHealth, { isDemo = false, nowMs = Date.now() } = {}) {
+        if (!isDemo && (!pulseHealth || pulseHealth.enabled !== true)) {
+            return { visible: false, cls: '', text: '', title: '' };
+        }
+        const agentLabel = typeof pulseHealth?.agent_name === 'string' && pulseHealth.agent_name.trim()
+            ? pulseHealth.agent_name.trim() : '';
+        const busy = Boolean(pulseHealth?.dispatcher?.agent_busy);
+        const basketSize = Number(pulseHealth?.dispatcher?.basket_size || 0);
+        const latestWake = Array.isArray(pulseHealth?.recent_wakeups) && pulseHealth.recent_wakeups.length
+            ? pulseHealth.recent_wakeups[0] : null;
+        const formattedSummary = formatWakeupSummary(latestWake);
+        const todayPrefix = new Date(nowMs + 8 * 3600000).toISOString().slice(0, 10);
+        const wakeMs = latestWake && typeof latestWake.at === 'string' ? Date.parse(latestWake.at) : NaN;
+        const wakeToday = Number.isFinite(wakeMs) && new Date(wakeMs + 8 * 3600000).toISOString().slice(0, 10) === todayPrefix;
+        if (busy) {
+            return {
+                visible: true,
+                cls: 'is-busy',
+                text: agentLabel ? ('⏳ ' + agentLabel + '复核中') : '⏳ 复核中',
+                title: (agentLabel || 'Agent') + ' 正在后台静默复核中（篮子待派 ' + basketSize + ' 项）' + (formattedSummary ? ('\n上次记录：' + formattedSummary) : ''),
+            };
+        }
+        if (isDemo && latestWake) {
+            return {
+                visible: true,
+                cls: 'is-woke',
+                text: '✅ 演示·1',
+                title: '✅ 已复核 · ' + formattedSummary,
+            };
+        }
+        if (wakeToday) {
+            const tStr = new Date(wakeMs + 8 * 3600000).toISOString().slice(11, 16);
+            const cnt = Math.max(1, Number(latestWake.count) || 1);
+            if (latestWake.ok === false) {
+                return {
+                    visible: true,
+                    cls: 'is-warn',
+                    text: '⚠️ ' + tStr + '失败',
+                    title: '今日内部唤醒未完成：' + tStr + '\n' + formattedSummary + '\n点击查看终端系统健康',
+                };
+            }
+            return {
+                visible: true,
+                cls: 'is-woke',
+                text: cnt > 1 ? ('✅ ' + tStr + '·' + cnt) : ('✅ ' + tStr),
+                title: '今日最近内部唤醒（✅ 已完成复核）：' + tStr + '（合并 ' + cnt + ' 项' + (agentLabel ? (' · ' + agentLabel) : '') + '）\n触发事项：' + formattedSummary + (latestWake.conclusion ? ('\n复核结论：' + latestWake.conclusion) : '') + '\n点击查看终端系统健康',
+            };
+        }
+        return {
+            visible: true,
+            cls: 'is-idle',
+            text: '🔔 0次',
+            title: '今日尚无内部唤醒（进入 ~' + (pulseHealth?.buffer_pct ?? 2.2) + '% 备战区或关键位时自动静默唤醒' + (agentLabel ? (' ' + agentLabel) : '') + '）',
+        };
+    }
+
     function computeBackoffMs(failCount, baseMs = 30_000, maxMs = 300_000) {
         const n = Number(failCount);
         if (!Number.isFinite(n) || n <= 0) return 0;
@@ -245,6 +357,12 @@
             overview: {
                 status: 'ok',
                 market: { trend: '震荡' },
+                pulse_health: {
+                    enabled: true, agent_name: '观澜', mode: 'fast', interval_seconds: 25,
+                    nearest_symbol: '600900', min_key_distance_pct: 1.8,
+                    dispatcher: { agent_busy: false, basket_size: 0 },
+                    recent_wakeups: [{ at: new Date().toISOString(), count: 1, summary: '演示 · 600900 入备战区预研', ok: true }],
+                },
                 indices: {
                     items: [
                         { code: '000300', name: '沪深300', pct_chg: 0.62 },
@@ -379,21 +497,32 @@
             return cachedSettings;
         }
 
-        function buildFetchOptions(headers) {
+        function buildFetchOptions(headers, method = 'GET', bodyObj = undefined) {
             const opts = {
-                method: 'GET',
+                method,
                 headers,
                 redirect: 'error',
             };
+            if (method === 'POST') {
+                opts.headers = { ...headers, 'Content-Type': 'application/json', 'X-GuanLan-Client': '1' };
+                opts.body = JSON.stringify(bodyObj && typeof bodyObj === 'object' ? bodyObj : {});
+            }
             if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
                 opts.signal = AbortSignal.timeout(45_000);
             }
             return opts;
         }
 
-        async function request(route) {
+        async function request(route, options = {}) {
             if (typeof route !== 'string' || route.includes('..') || !ROUTE.test(route)) {
                 return { success: false, message: '观澜终端请求路径不合法。' };
+            }
+            const method = options && String(options.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
+            if (method === 'POST' && !POST_ROUTES.has(route)) {
+                return { success: false, message: '仅允许对 Studio/Archive 动作端点发起 POST 请求。' };
+            }
+            if (method === 'GET' && POST_ROUTES.has(route)) {
+                return { success: false, message: '该动作端点仅支持 POST 请求。' };
             }
             if (typeof readSettings !== 'function' || typeof fetchImpl !== 'function') {
                 return { success: false, message: '观澜终端网关未正确初始化。' };
@@ -408,12 +537,12 @@
                 const headers = apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
                 let response = await fetchImpl(
                     new URL(`/api/plugins/GuanLan/api${route}`, origin).toString(),
-                    buildFetchOptions(headers),
+                    buildFetchOptions(headers, method, options?.body),
                 );
                 if (response.status === 404 && localFallbackPort && isLoopbackOrigin(origin)) {
                     response = await fetchImpl(
                         new URL(`http://127.0.0.1:${localFallbackPort}/guanlan/api${route}`).toString(),
-                        buildFetchOptions({}),
+                        buildFetchOptions({}, method, options?.body),
                     );
                 }
                 const body = await response.json().catch(() => null);
@@ -450,7 +579,7 @@
             if (!msg || typeof msg !== 'object' || msg.type !== 'guanlan-terminal:req') return false;
             const id = typeof msg.id === 'string' ? msg.id : '';
             if (!id) return false;
-            const result = await request(msg.route);
+            const result = await request(msg.route, { method: msg.method, body: msg.body });
             try {
                 if (!source.closed && typeof source.postMessage === 'function') {
                     source.postMessage({
@@ -673,17 +802,51 @@
 
             refs.statusPill.replaceChildren();
             refs.statusPill.className = 'vcp-gl-status-pill';
+            refs.statusPill.removeAttribute('style');
             if (snap.isDemo) {
                 refs.statusPill.classList.add('is-demo');
                 refs.statusPill.textContent = '动效预览 ×';
                 refs.statusPill.title = '点击返回实时账户数据';
-            } else if (isChinaTradingWindow()) {
-                refs.statusPill.append(el('span', 'vcp-gl-live-dot'), el('span', '', '盘中'));
-                refs.statusPill.title = '交易时段每 30s 自动刷新';
             } else {
-                refs.statusPill.classList.add('is-idle');
-                refs.statusPill.textContent = '休市';
-                refs.statusPill.title = '非交易时段暂停自动轮询，可点右侧刷新';
+                const hb = describePulseHeartbeat(snap.overview?.pulse_health || snap.real?.pulse_health, isChinaTradingWindow());
+                if (hb.cls) refs.statusPill.classList.add(hb.cls);
+                if (hb.cls === 'is-fast') {
+                    refs.statusPill.style.cssText = 'border-color:color-mix(in srgb,var(--gl-amber) 50%,transparent);background:color-mix(in srgb,var(--gl-amber) 16%,transparent);color:var(--gl-amber)';
+                } else if (hb.cls === 'is-warn') {
+                    refs.statusPill.style.cssText = 'border-color:color-mix(in srgb,var(--gl-crimson) 45%,transparent);background:color-mix(in srgb,var(--gl-crimson) 14%,transparent);color:var(--gl-crimson)';
+                }
+                if (hb.dot) {
+                    const dotEl = el('span', 'vcp-gl-live-dot');
+                    if (hb.cls === 'is-fast') {
+                        dotEl.style.cssText = 'background:var(--gl-amber);box-shadow:0 0 9px var(--gl-amber);animation-duration:0.85s';
+                    }
+                    refs.statusPill.append(dotEl, el('span', '', hb.text));
+                } else {
+                    refs.statusPill.textContent = hb.text;
+                }
+                refs.statusPill.title = hb.title;
+            }
+            if (refs.wakeupPill) {
+                const wk = describePulseWakeup(snap.overview?.pulse_health || snap.real?.pulse_health, { isDemo: Boolean(snap.isDemo) });
+                if (!wk.visible) {
+                    refs.wakeupPill.hidden = true;
+                    refs.wakeupPill.style.display = 'none';
+                } else {
+                    const baseStyle = 'display:inline-flex;min-width:0;max-width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;flex:0 1 auto;';
+                    let tone = '';
+                    if (wk.cls === 'is-busy') {
+                        tone = 'border-color:color-mix(in srgb,var(--gl-amber) 50%,transparent);background:color-mix(in srgb,var(--gl-amber) 15%,transparent);color:var(--gl-amber);';
+                    } else if (wk.cls === 'is-woke') {
+                        tone = 'border-color:color-mix(in srgb,var(--gl-gold) 45%,transparent);background:color-mix(in srgb,var(--gl-gold) 13%,transparent);color:var(--gl-gold);';
+                    } else if (wk.cls === 'is-warn') {
+                        tone = 'border-color:color-mix(in srgb,var(--gl-crimson) 45%,transparent);background:color-mix(in srgb,var(--gl-crimson) 14%,transparent);color:var(--gl-crimson);';
+                    }
+                    refs.wakeupPill.hidden = false;
+                    refs.wakeupPill.className = 'vcp-gl-status-pill' + (wk.cls ? ' ' + wk.cls : '');
+                    refs.wakeupPill.style.cssText = baseStyle + tone;
+                    refs.wakeupPill.textContent = wk.text;
+                    refs.wakeupPill.title = wk.title;
+                }
             }
 
             const trendRaw = String(snap.overview?.market?.trend || '');
@@ -871,13 +1034,23 @@
             const header = el('div', 'side-pane-launcher-group-header');
             const headLeft = el('div', 'vcp-gl-head-left');
             const title = el('h3', 'side-pane-launcher-group-title', '观澜看盘');
+            title.style.flexShrink = '0';
             const statusPill = el('span', 'vcp-gl-status-pill is-idle', '休市');
+            statusPill.style.flexShrink = '0';
             statusPill.addEventListener('click', (e) => {
                 if (!demoMode) return;
                 e.stopPropagation();
                 toggleDemo(false);
             });
-            headLeft.append(title, statusPill);
+            const wakeupPill = el('span', 'vcp-gl-status-pill is-idle');
+            wakeupPill.hidden = true;
+            wakeupPill.style.cssText = 'display:none;min-width:0;max-width:118px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;flex:0 1 auto;';
+            wakeupPill.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (demoMode) toggleDemo(false);
+                else openDeepLink('health');
+            });
+            headLeft.append(title, statusPill, wakeupPill);
 
             const actions = el('div', 'vcp-gl-head-actions');
 
@@ -963,6 +1136,7 @@
                 portGroup,
                 holdingsList,
                 radarWrap,
+                wakeupPill,
             };
             return group;
         }
@@ -1325,6 +1499,8 @@
             classifyHoldings,
             classifyBuySignals,
             isChinaTradingWindow,
+            describePulseHeartbeat,
+            describePulseWakeup,
             computeBackoffMs,
             buildDemoShowcase,
             sanitizeOpenQuery,
