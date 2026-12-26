@@ -147,9 +147,13 @@ struct Accepted {
     revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<Vec<Box<serde_json::value::RawValue>>>,
+    /// 这次停止指明的回复已不是当前这一条，什么都没做。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stale: Option<bool>,
 }
 
-const OK: Json<Accepted> = Json(Accepted { ok: true, id: None, message_id: None, replayed: None, queued: None, lease: None, revision: None, waiting: None });
+const OK: Json<Accepted> =
+    Json(Accepted { ok: true, id: None, message_id: None, replayed: None, queued: None, lease: None, revision: None, waiting: None, stale: None });
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -167,6 +171,10 @@ struct Stop {
     /// 群聊：`round` 只停后续，`reply` 只停当前这一位；缺省 `all`。
     #[serde(default)]
     scope: StopScope,
+    /// 要停的是哪一条回复（视图里的 `turns[].id`）。给了而它已不是当前这一条时什么都不做，答复带 `stale: true`：
+    /// 迟到的停止不会停掉后来的回复、清掉后来的排队。不给则停当前的。
+    #[serde(default)]
+    reply: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -214,8 +222,8 @@ async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> An
 }
 
 async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
-    core.topics.stop_within(&target.topic, target.scope, target.retract_within_ms.map(Duration::from_millis)).await?;
-    Ok(OK)
+    let stale = core.topics.stop_reply(&target.topic, target.scope, target.retract_within_ms.map(Duration::from_millis), target.reply).await?;
+    Ok(Json(Accepted { stale: stale.then_some(true), ..OK.0 }))
 }
 
 async fn discard(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {

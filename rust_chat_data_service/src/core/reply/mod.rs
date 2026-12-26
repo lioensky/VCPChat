@@ -22,6 +22,9 @@ pub use usage::Usage;
 const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// 非流式响应的上限。
 const MAX_WHOLE_BYTES: usize = 64 * 1024 * 1024;
+/// 一条流式回复收到的字节总数的上限：单行有上限，行数没有，正文、思考与调用参数都随它一直涨。
+const MAX_STREAM_BYTES: usize = if cfg!(test) { 16 * 1024 * 1024 } else { 64 * 1024 * 1024 };
+const CUT_SHORT: &str = "连接在回复结束前关闭";
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
@@ -55,6 +58,12 @@ pub struct Reply {
     meter: meter::Meter,
     relay: relay::Scanner,
     done: bool,
+    /// 最近一帧带着结束原因，其后没有新的内容。
+    terminal: bool,
+    /// 最近一行 `data:` 不是完整的 JSON。
+    torn: bool,
+    /// 已收到的字节数。
+    received: usize,
     /// 非流式响应：整个响应体是一份 JSON，收齐后一次解析。
     whole: Option<Vec<u8>>,
     model: Option<String>,
@@ -78,6 +87,10 @@ impl Reply {
             body.extend_from_slice(bytes);
             return if body.len() > MAX_WHOLE_BYTES { Err("响应超过 64 MiB".into()) } else { Ok(()) };
         }
+        self.received += bytes.len();
+        if self.received > MAX_STREAM_BYTES {
+            return Err("响应超过 64 MiB".into());
+        }
         self.lines.push(bytes);
         self.drain(false, out)?;
         if self.lines.partial() > MAX_LINE_BYTES {
@@ -86,22 +99,34 @@ impl Reply {
         Ok(())
     }
 
-    /// 连接关闭：处理没有换行的最后一行。
+    /// 连接关闭：处理没有换行的最后一行，并判断这条回复是否说完了。
+    ///
+    /// 后端每条正常收尾的路径（说完、工具轮数用尽、上游报错、被中止）都以 `data: [DONE]` 结束，
+    /// 它是说完的凭据。没有它而最后一帧带着 `finish_reason` 的也算说完（直连的上游不一定发 `[DONE]`）；
+    /// 多轮工具调用里中间几轮的 `finish_reason` 之后还有内容，不算。
+    /// 两样都没有、或停在半行 JSON 上，是连接中途断了：Err，由调用方把已收到的存成中断的回复。
     pub fn end(&mut self, out: &mut Vec<Event>) -> Result<(), String> {
-        match self.whole.take() {
-            Some(body) => self.accept_whole(&body, out),
-            None => self.drain(true, out),
+        if let Some(body) = self.whole.take() {
+            let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&body);
+            // 后端不理会 `stream: false`、仍然按流返回的，照流的规矩收尾。
+            if !body.starts_with(b"data:") {
+                return self.accept_whole(body, out);
+            }
+            self.lines.push(body);
+        }
+        self.drain(false, out)?;
+        let tail = self.lines.partial() > 0;
+        self.torn = false;
+        self.drain(true, out)?;
+        if self.done || (self.terminal && !(tail && self.torn)) {
+            Ok(())
+        } else {
+            Err(CUT_SHORT.into())
         }
     }
 
     /// 非流式响应与流式的最后一片同形，只是内容在 `message` 而不是 `delta` 里。
     fn accept_whole(&mut self, body: &[u8], out: &mut Vec<Event>) -> Result<(), String> {
-        let body = body.strip_prefix(b"\xef\xbb\xbf").unwrap_or(body);
-        // 后端不理会 `stream: false`、仍然按流返回。
-        if body.starts_with(b"data:") {
-            self.lines.push(body);
-            return self.drain(true, out);
-        }
         let mut response = match parse(&u(&String::from_utf8_lossy(body))) {
             Ok(response @ Value::Obj(_)) => response,
             Err(js::ParseError::TooDeep) => return Err("响应嵌套过深".into()),
@@ -137,8 +162,13 @@ impl Reply {
     }
 
     fn accept(&mut self, data: &str, out: &mut Vec<Event>) -> Result<(), String> {
+        self.torn = false;
         let chunk = match parse(&u(data)) {
-            Ok(Value::Null) | Err(js::ParseError::Invalid) => return Ok(()),
+            Ok(Value::Null) => return Ok(()),
+            Err(js::ParseError::Invalid) => {
+                self.torn = true;
+                return Ok(());
+            }
             Err(js::ParseError::TooDeep) => return Err("响应嵌套过深".into()),
             Ok(chunk) => chunk,
         };
@@ -160,8 +190,14 @@ impl Reply {
             return Ok(());
         }
         let first = chunk.get("choices").and_then(Value::first);
-        if let Some(finish) = text(get(first, "finish_reason")) {
-            self.finish = Some(finish);
+        match text(get(first, "finish_reason")) {
+            Some(finish) => {
+                self.finish = Some(finish);
+                self.terminal = true;
+            }
+            // 又来了新的一段：前面那个结束原因只是多轮里的一轮。
+            None if first.is_some() => self.terminal = false,
+            None => {}
         }
         let delta = get(first, "delta");
         let reasoning = get(delta, "reasoning_content").or_else(|| get(delta, "reasoning"));

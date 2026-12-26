@@ -291,7 +291,7 @@ fn blocked(error: &anyhow::Error) -> bool {
 }
 
 /// 与 `historyMutationQueue.js` 的 `validateSegment` 相同。
-fn valid_segment(value: &str) -> bool {
+pub fn valid_segment(value: &str) -> bool {
     let stem = value.split('.').next().unwrap_or_default().to_ascii_lowercase();
     let numbered = |prefix: &str| {
         stem.strip_prefix(prefix).is_some_and(|rest| rest.len() == 1 && matches!(rest.as_bytes()[0], b'1'..=b'9'))

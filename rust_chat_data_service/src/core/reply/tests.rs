@@ -183,3 +183,53 @@ fn a_checkpoint_notice_voids_the_usage_before_it_and_is_told_once() {
     assert_eq!(meter(&out)[3..], ["usage 100+0@0"]);
     assert!(facts(&reply)["pressure"].get("inputAudit").is_none() && facts(&reply)["pressure"]["checkpoint"]["tokensAfter"] == 3000);
 }
+
+/// 连接关闭时怎样才算说完：`[DONE]`，或最后一帧带着结束原因。
+#[test]
+fn a_stream_is_finished_only_by_a_terminal_frame() {
+    let line = |chunk: &str| format!("data: {chunk}\n\n");
+    let stop = r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
+    let tools = r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#;
+    let usage = r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
+    let ended = |stream: String| {
+        let (mut reply, mut out) = (Reply::default(), vec![]);
+        reply.read(stream.as_bytes(), &mut out).unwrap();
+        (reply.end(&mut out), content(&reply, Outcome::Completed)["content"].clone())
+    };
+    let cut = Err("连接在回复结束前关闭".to_owned());
+    // 什么标记都没有；停在半行上；中间一轮的结束原因之后又有内容。
+    assert_eq!(ended(line(&text("一半"))), (cut.clone(), "一半".into()));
+    assert_eq!(ended(format!("{}data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"丢", line(&text("一半")))), (cut.clone(), "一半".into()));
+    assert_eq!(ended(format!("{}{}{}", line(&text("查")), line(tools), line(&text("结果")))), (cut.clone(), "查结果".into()));
+    // 结束原因之后又是半行：也不算。
+    assert_eq!(ended(format!("{}{}data: {{\"choi", line(&text("好")), line(stop))).0, cut);
+    // 算说完的：`[DONE]`（哪怕没有换行）；最后一帧带结束原因，其后只有用量、注释或空行。
+    assert_eq!(ended(format!("{}data: [DONE]", line(&text("好")))).0, Ok(()));
+    assert_eq!(ended(format!("{}{}", line(&text("好")), line(stop))).0, Ok(()));
+    assert_eq!(ended(format!("{}{}{}: vcp-keepalive\n\n", line(&text("好")), line(stop), line(usage))).0, Ok(()));
+    // 声明不流式、后端却按流返回的，同样要有结束标记。
+    let whole = |stream: String| {
+        let (mut reply, mut out) = (Reply::default(), vec![]);
+        reply.expect_whole();
+        reply.read(stream.as_bytes(), &mut out).unwrap();
+        reply.end(&mut out)
+    };
+    assert_eq!(whole(line(&text("一半"))), cut);
+    assert_eq!(whole(format!("{}data: [DONE]\n\n", line(&text("好")))), Ok(()));
+}
+
+/// 行数没有上限，但一条回复收到的字节总数有。
+#[test]
+fn a_stream_cannot_grow_without_bound() {
+    let (mut reply, mut out) = (Reply::default(), vec![]);
+    // 每行都远不到单行上限，也都不产生内容。
+    let filler = format!(": {}\n\n", "保活".repeat(1024 * 128)).into_bytes();
+    let mut failed = None;
+    for _ in 0..64 {
+        if let Err(error) = reply.read(&filler, &mut out) {
+            failed = Some(error);
+            break;
+        }
+    }
+    assert_eq!(failed.as_deref(), Some("响应超过 64 MiB"));
+}

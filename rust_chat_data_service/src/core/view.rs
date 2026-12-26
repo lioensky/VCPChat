@@ -23,6 +23,8 @@ use crate::domain::{OwnerType, TopicKey};
 const RETAIN: Duration = Duration::from_secs(30);
 /// “这个话题有改动已清除”的记号再留这么久：落后更多的订阅者早已断开，重连后第一帧本来就重读。
 const RETAIN_PURGED: Duration = Duration::from_secs(3600);
+/// 没有人来取帧时，隔这么久清理一次。
+pub const SWEEP_EVERY: Duration = RETAIN;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -241,14 +243,7 @@ impl Views {
     }
 
     pub fn set_phase(&self, id: &str, phase: Phase, error: Option<String>) {
-        self.turn(id, |turn| {
-            turn.phase = phase;
-            turn.error = error;
-            turn.settled_at = phase.settled().then(Instant::now);
-            if phase.settled() {
-                turn.sent = None;
-            }
-        });
+        self.turn(id, |turn| turn.settle(phase, error));
     }
 
     fn turn(&self, id: &str, change: impl FnOnce(&mut Turn)) {
@@ -261,13 +256,31 @@ impl Views {
 
     /// 历史新增或替换了一条消息。
     pub fn upserted(&self, topic: &TopicKey, message: &RawValue, after: Option<&str>) {
-        let after = serde_json::to_string(&after).unwrap_or_default();
-        self.change(topic, format!("{{\"upsert\":{},\"after\":{after}}}", message.get()));
+        self.changed(topic, vec![upsert(message, after)]);
     }
 
-    /// 回复结束后的事实，随结束的那一帧交给主进程。
-    pub fn set_facts(&self, id: &str, facts: String) {
-        self.turn(id, |turn| turn.facts = Some(facts));
+    /// 一条回复的结局，连同它引起的历史改动，一步给出：订阅者要么都还没看到，要么在同一帧里一起看到。
+    /// 分两步的话，恰在其间订阅的窗口会把改动当作“已在历史里”跳过，随后只收到结局。
+    pub fn finish(&self, id: &str, topic: &TopicKey, changes: Vec<String>, facts: Option<String>, phase: Phase, error: Option<String>) {
+        self.update(|board| {
+            board.push(topic, changes);
+            if let Some((_, turn)) = board.turns.iter_mut().find(|(open, _)| open == id) {
+                turn.facts = facts.or(turn.facts.take());
+                turn.settle(phase, error);
+            }
+        });
+    }
+
+    /// 没有人来取帧时的定时清理。不通知订阅者：清掉的内容他们下次来取时自会得知（`gone`、`reread`）。
+    pub fn sweep(&self) {
+        self.board.lock().purge();
+    }
+
+    /// 还留着的回复与历史改动各有多少。
+    #[cfg(test)]
+    pub fn held(&self) -> (usize, usize) {
+        let board = self.board.lock();
+        (board.turns.len(), board.changes.len())
     }
 
     /// 请求已发出：署名与请求体交给主进程，供调用记录等附带功能使用。
@@ -283,26 +296,19 @@ impl Views {
 
     /// 历史里的这些消息被删除。
     pub fn removed(&self, topic: &TopicKey, ids: &[String]) {
-        self.change(topic, format!("{{\"remove\":{}}}", serde_json::to_string(ids).unwrap_or_default()));
+        self.changed(topic, vec![removal(ids)]);
     }
 
     /// 历史被整体替换：订阅者重读。
     pub fn replaced(&self, topic: &TopicKey) {
-        self.change(topic, "{\"reread\":true}".to_owned());
+        self.changed(topic, vec!["{\"reread\":true}".to_owned()]);
     }
 
-    fn change(&self, topic: &TopicKey, change: String) {
-        let topic_json = serde_json::to_string(topic).unwrap_or_default();
-        self.update(|board| {
-            board.serial += 1;
-            board.changes.push(Change {
-                serial: board.serial,
-                key: topic_key(topic),
-                json: format!("{{\"topic\":{topic_json},{}", &change[1..]),
-                topic: topic_json,
-                at: Instant::now(),
-            });
-        });
+    /// 历史的几项改动（见 [`upsert`]、[`removal`]），一步给出。
+    pub fn changed(&self, topic: &TopicKey, changes: Vec<String>) {
+        if !changes.is_empty() {
+            self.update(|board| board.push(topic, changes));
+        }
     }
 
     pub fn set_queue(&self, topic: &TopicKey, json: String) {
@@ -505,6 +511,20 @@ impl Views {
 }
 
 impl Board {
+    fn push(&mut self, topic: &TopicKey, changes: Vec<String>) {
+        let topic_json = serde_json::to_string(topic).unwrap_or_default();
+        for change in changes {
+            self.serial += 1;
+            self.changes.push(Change {
+                serial: self.serial,
+                key: topic_key(topic),
+                json: format!("{{\"topic\":{topic_json},{}", &change[1..]),
+                topic: topic_json.clone(),
+                at: Instant::now(),
+            });
+        }
+    }
+
     fn purge(&mut self) {
         self.turns.retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
         for (_, turn) in &mut self.turns {
@@ -541,6 +561,15 @@ impl Board {
 }
 
 impl Turn {
+    fn settle(&mut self, phase: Phase, error: Option<String>) {
+        self.phase = phase;
+        self.error = error;
+        self.settled_at = phase.settled().then(Instant::now);
+        if phase.settled() {
+            self.sent = None;
+        }
+    }
+
     fn frame(&mut self, id: &str, seen: &mut Seen, host: bool) -> Option<String> {
         let mut out = format!("{{\"id\":{}", quote(id));
         let empty = out.len();
@@ -651,6 +680,17 @@ fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_default()
 }
 
+/// 一项历史改动：新增或替换了一条消息。
+pub fn upsert(message: &RawValue, after: Option<&str>) -> String {
+    let after = serde_json::to_string(&after).unwrap_or_default();
+    format!("{{\"upsert\":{},\"after\":{after}}}", message.get())
+}
+
+/// 一项历史改动：这些消息被删除。
+pub fn removal(ids: &[String]) -> String {
+    format!("{{\"remove\":{}}}", serde_json::to_string(ids).unwrap_or_default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -713,6 +753,49 @@ mod tests {
         frame(&views, &mut Cursor::new(Scope::Host));
         let board = views.board.lock();
         assert_eq!((board.queues.len(), board.purged.len()), (1, 0));
+    }
+
+    /// 回复存好的那一刻订阅的窗口：要么看到进行中的回复、随后在同一帧里拿到消息与结局，要么回复已结束、直接读历史。
+    /// 不会只拿到结局而拿不到消息。
+    #[tokio::test(start_paused = true)]
+    async fn the_saved_message_and_the_ending_reach_subscribers_in_one_step() {
+        let views = Views::default();
+        let message = RawValue::from_string(r#"{"id":"r1","role":"assistant","content":"好"}"#.into()).unwrap();
+        views.open("r1", &topic("t"), None);
+        views.apply("r1", vec![Event::Text("好".encode_utf16().collect())]);
+        let mut early = Cursor::new(Scope::Topics(vec![topic("t")]));
+        assert_eq!(frame(&views, &mut early)["turns"][0]["append"][0]["text"], "好");
+        let version = *views.subscribe().borrow();
+        views.finish("r1", &topic("t"), vec![upsert(&message, Some("u1"))], Some("{}".into()), Phase::Completed, None);
+        assert_eq!(*views.subscribe().borrow(), version + 1, "一步，中间没有别人能看到的状态");
+        let last = frame(&views, &mut early);
+        assert_eq!((&last["changes"][0]["upsert"]["id"], &last["turns"][0]["phase"]), (&serde_json::json!("r1"), &serde_json::json!("completed")));
+        // 此后才订阅的：回复已结束，改动也算在历史里，什么都不必给。
+        let late = frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])));
+        assert!(late.get("turns").is_none() && late.get("changes").is_none());
+        // 撤回同理：删掉提问与“已撤回”一起到。
+        views.open("r2", &topic("t"), None);
+        frame(&views, &mut early);
+        views.finish("r2", &topic("t"), vec![removal(&["u2".into()])], None, Phase::Retracted, None);
+        let last = frame(&views, &mut early);
+        assert_eq!((&last["changes"][0]["remove"][0], &last["turns"][0]["phase"]), (&serde_json::json!("u2"), &serde_json::json!("retracted")));
+    }
+
+    /// 没有任何订阅者来取帧，结束的回复与历史改动也会过期清掉。
+    #[tokio::test(start_paused = true)]
+    async fn nothing_piles_up_when_nobody_is_watching() {
+        let views = Views::default();
+        for n in 0..50 {
+            let id = format!("r{n}");
+            views.open(&id, &topic("t"), None);
+            views.apply(&id, vec![Event::Text("很长的正文".encode_utf16().collect())]);
+            views.finish(&id, &topic("t"), vec![removal(&[id.clone()])], None, Phase::Completed, None);
+        }
+        views.open("live", &topic("t"), None);
+        assert_eq!(views.held(), (51, 50));
+        tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
+        views.sweep();
+        assert_eq!(views.held(), (1, 0), "进行中的留着");
     }
 
     #[tokio::test(start_paused = true)]
