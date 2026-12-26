@@ -432,7 +432,7 @@ test('JSDOM 全栈集成: 主聊/群聊右键菜单、多轮重复FC卡单点与
             root: mixedBubble,
             textarea: null,
             getHistory: () => currentHistory,
-            saveHistory: async () => ({ success: true }),
+            mutateHistory: async () => ({ success: true }),
             removeMessage: async () => {},
             isBusy: () => false,
             editMessage: () => {},

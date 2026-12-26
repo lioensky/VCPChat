@@ -396,7 +396,6 @@ class SettingsManager extends EventEmitter {
                 providerKey: ''
             },
             enableDistributedServer: true,
-            ChatDataServiceEnabled: true,
             ChatDataServiceNotifyEnabled: true,
             ChatDataServiceTantivyEnabled: true,
             MobileSyncUseCentralIndex: true,

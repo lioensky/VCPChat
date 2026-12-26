@@ -17,9 +17,11 @@ async function fixture(t) {
     const dom = new JSDOM('<div id="mount"></div>');
     const doc = dom.window.document;
     let history = [], renderer, failNextSave = false, writeStarted = false, holdNext = null;
+    const saves = [];
     const repository = {
         getHistory: () => queue.read(target),
-        saveHistory: async (_item, _type, _topic, next) => {
+        saveHistory: async (_item, _type, _topic, next, options) => {
+            saves.push({ next, options });
             if (holdNext) {
                 const held = holdNext;
                 holdNext = null;
@@ -30,7 +32,7 @@ async function fixture(t) {
                 failNextSave = false;
                 throw new Error('controlled disk write failure');
             }
-            return queue.replace(target, next);
+            return queue.replace(target, next, { expectedHistory: options?.expectedHistory });
         },
     };
     const capabilities = {
@@ -82,7 +84,10 @@ async function fixture(t) {
         assert.ok(button, `User must be able to ${name} after generation ends`);
         button.click();
     };
-    return { doc, handle, action, read: () => queue.read(target), failSave() { failNextSave = true; },
+    return { doc, handle, action, saves, read: () => queue.read(target), failSave() { failNextSave = true; },
+        // 聊天核心在窗口不知情时把一条回复存进了子话题
+        coreSaves: message => queue.mutate(target, stored => [...stored, message]),
+        shown: () => history,
         get writeStarted() { return writeStarted; },
         // 卡住下一次仓库写入，模拟删除正在落盘
         holdNextWrite() {
@@ -138,4 +143,25 @@ test('a failed edit keeps its text and restores controls for a successful retry'
     f.doc.querySelector('[data-side-chat-edit="save"]').click();
     await waitFor(() => !editor.isConnected);
     assert.equal((await f.read())[1].content, 'keep this unsaved revision');
+});
+
+test('编辑时窗口手里的历史已经过期：只改这一条，核心其间存下的回复还在', async t => {
+    const f = await fixture(t);
+    const reply = { id: 'late-reply', role: 'assistant', content: '核心刚存下的回复' };
+    await f.coreSaves(reply);
+    assert.equal(f.shown().some(message => message.id === 'late-reply'), false, '窗口还没同步到这条回复');
+    f.action('question', 'edit');
+    const editor = f.doc.querySelector('.message-edit-textarea');
+    editor.value = 'edited question';
+    f.doc.querySelector('[data-side-chat-edit="save"]').click();
+    await waitFor(() => !editor.isConnected);
+    assert.deepEqual(await f.read(), [
+        { id: 'question', role: 'user', content: 'edited question' },
+        { id: 'answer', role: 'assistant', content: 'generated answer' },
+        reply,
+    ]);
+    // 每次保存都带着读到的那一份作基线，不是无基线的整份替换
+    assert.ok(f.saves.length >= 1);
+    assert.ok(f.saves.every(save => Array.isArray(save.options?.expectedHistory)));
+    assert.equal(f.shown().find(message => message.id === 'question').content, 'edited question');
 });

@@ -11,18 +11,47 @@ const { ChatDataServiceClient, ChatDataServiceError } = require('./client');
 const PROTOCOL_VERSION = 3;
 const SCHEMA_VERSION = 3;
 
+// 重启间隔：1 秒起每次翻倍，封顶 30 秒；稳定运行一分钟后从头算。
+const RESTART_BASE_MS = 1000;
+const RESTART_CAP_MS = 30_000;
+const STABLE_MS = 60_000;
+
+// 窗口上那一行说明。聊天离不开这个服务，停着的时候必须有人看得见原因。
+function describeState(status, code) {
+    if (status === 'ready') return '';
+    if (status === 'starting') return '聊天核心正在启动';
+    if (status === 'restarting') return '聊天核心未运行，正在重新启动';
+    if (status === 'stopped') return '聊天核心已停止';
+    if (code === 'PROTOCOL_MISMATCH' || code === 'SCHEMA_MISMATCH' || code === 'CDS_ARCHIVE_UNSUPPORTED') {
+        return '聊天核心程序与本应用的版本不一致，无法启动。请重新构建或更新聊天核心程序，然后重试。';
+    }
+    if (code === 'BINARY_NOT_FOUND') return '未找到聊天核心程序，无法启动。请重新构建或重新安装，然后重试。';
+    if (code === 'UNSUPPORTED_PLATFORM' || code === 'UNSUPPORTED_ARCHITECTURE') return '聊天核心不支持当前系统，无法启动。';
+    if (code === 'RECOVERY_TIMEOUT') return '聊天数据库恢复超时，聊天核心未能启动。请检查磁盘后重试。';
+    return `聊天核心无法启动（${code || 'UNKNOWN'}）。请排除故障后重试。`;
+}
+
+/**
+ * 聊天核心（VCP-CDS）进程的看护。这个服务是必需的：
+ * - 可重试的故障（崩溃、启动超时）一直重启下去，间隔按指数退避、封顶，不会悄悄放弃；
+ * - 重启必然复现的故障（程序版本不符、找不到程序、数据库恢复超时）停下并写明原因，等用户 retry()；
+ * - 现状随 'state' 事件给出：{ status, code, message, attempt, retryAt }，
+ *   status 为 starting | ready | restarting | blocked | stopped。
+ */
 class ChatDataServiceLifecycle extends EventEmitter {
     constructor(options = {}) {
         super();
         this.appDataPath = options.appDataPath;
         this.binaryPath = options.binaryPath || resolveDefaultBinaryPath();
-        this.enabled = options.enabled !== false;
         this.requireTopicArchive = options.requireTopicArchive === true;
         this.notifyEnabled = options.notifyEnabled !== false;
         this.tantivyEnabled = options.tantivyEnabled !== false;
         this.startupTimeoutMs = options.startupTimeoutMs || 30_000;
         this.recoveryTimeoutMs = options.recoveryTimeoutMs || 180_000;
-        this.maxRestarts = options.maxRestarts || 5;
+        this.restartBaseMs = options.restartBaseMs || RESTART_BASE_MS;
+        this.restartCapMs = options.restartCapMs || RESTART_CAP_MS;
+        this.stableMs = options.stableMs || STABLE_MS;
+        this.spawn = options.spawn || spawn;
         this.logger = options.logger || console;
 
         this.process = null;
@@ -34,58 +63,98 @@ class ChatDataServiceLifecycle extends EventEmitter {
         this.stabilityTimer = null;
         this.restartAttempts = 0;
         this.stopping = false;
-        this.circuitOpen = false;
-        // 最近一次 start() 的失败原因；用于区分瞬态故障（重启有意义）与
-        // 确定性失败（retryable=false，如版本不匹配——重启必然复现）。
+        this.stopped = false;
+        // 重启必然复现的失败原因（错误码）；非 null 时不再自动重启，等 retry()。
+        this.blocked = null;
+        // 最近一次启动失败的原因；用于区分瞬态故障（重启有意义）与确定性失败（retryable=false）。
         this.lastStartError = null;
+        this.state = { status: 'starting', code: null, message: describeState('starting'), attempt: 0, retryAt: null };
     }
 
     get isReady() {
         return Boolean(this.client && this.process && !this.process.killed);
     }
 
+    _setState(status, { code = null, retryAt = null } = {}) {
+        const next = { status, code, message: describeState(status, code), attempt: this.restartAttempts, retryAt };
+        const before = this.state;
+        this.state = next;
+        if (before.status === next.status && before.code === next.code && before.retryAt === next.retryAt) return;
+        this.emit('state', next);
+    }
+
+    /**
+     * 取得可用的客户端。已就绪直接返回；正在启动的等同一次启动；
+     * 在等下一次重启、或已停在不可重试的故障上时立即以上次的原因失败，不会绕过退避另起进程。
+     */
     async start() {
-        if (!this.enabled) return null;
+        if (this.stopped) return null;
         if (this.client) return this.client;
         if (this.startPromise) return this.startPromise;
-        if (this.circuitOpen) {
-            const error = new ChatDataServiceError('VCP-CDS restart circuit is open.', {
-                code: 'CIRCUIT_OPEN',
-                retryable: false
-            });
-            if (!this.lastStartError) this.lastStartError = error;
-            throw error;
+        if (this.blocked || this.restartTimer) {
+            throw this.lastStartError || new ChatDataServiceError('VCP-CDS is not running.', { code: 'NOT_RUNNING' });
         }
-        if (!this.appDataPath) {
-            const error = new ChatDataServiceError('Missing AppData path for VCP-CDS.', {
-                code: 'INVALID_CONFIGURATION'
-            });
-            this.lastStartError = error;
-            throw error;
-        }
-        if (!fs.existsSync(this.binaryPath)) {
-            const error = new ChatDataServiceError(
-                `VCP-CDS binary was not found at ${this.binaryPath}.`,
-                { code: 'BINARY_NOT_FOUND', retryable: false }
-            );
-            this.lastStartError = error;
-            throw error;
-        }
+        return this._attempt();
+    }
 
+    /** 用户排除故障后重试：解除停止状态，退避从头算，马上启动一次。 */
+    retry() {
+        if (this.stopped || this.client || this.startPromise) return this.start();
+        if (this.restartTimer) {
+            clearTimeout(this.restartTimer);
+            this.restartTimer = null;
+        }
+        this.blocked = null;
+        this.restartAttempts = 0;
+        return this._attempt();
+    }
+
+    async _attempt() {
         this.stopping = false;
-        this.startPromise = this._spawnAndWaitForReady();
+        this._setState(this.restartAttempts ? 'restarting' : 'starting');
+        this.startPromise = this._launch();
         try {
             this.client = await this.startPromise;
             this.lastStartError = null;
             this._scheduleStabilityReset();
+            this._setState('ready');
             this.emit('ready', this.handshake);
             return this.client;
         } catch (error) {
             this.lastStartError = error;
+            this._failed(error);
             throw error;
         } finally {
             this.startPromise = null;
         }
+    }
+
+    async _launch() {
+        if (!this.appDataPath) {
+            throw new ChatDataServiceError('Missing AppData path for VCP-CDS.', {
+                code: 'INVALID_CONFIGURATION', retryable: false
+            });
+        }
+        if (!fs.existsSync(this.binaryPath)) {
+            throw new ChatDataServiceError(
+                `VCP-CDS binary was not found at ${this.binaryPath}.`,
+                { code: 'BINARY_NOT_FOUND', retryable: false }
+            );
+        }
+        return this._spawnAndWaitForReady();
+    }
+
+    /** 一次启动失败或运行中退出之后：不可重试的停下并说明，其余的排下一次重启。 */
+    _failed(error) {
+        if (this.stopping || this.stopped) return;
+        if (error?.retryable === false) {
+            const code = error.code || 'UNKNOWN';
+            this.blocked = code;
+            this.logger.error?.(`[VCP-CDS] 启动失败且重启无法恢复（${code}）：${describeState('blocked', code)}`);
+            this._setState('blocked', { code });
+            return;
+        }
+        this._scheduleRestart(error?.code || null);
     }
 
     async _spawnAndWaitForReady() {
@@ -103,7 +172,7 @@ class ChatDataServiceLifecycle extends EventEmitter {
                 '--tantivy-enabled', String(this.tantivyEnabled)
             ];
             if (this.requireTopicArchive) args.push('--require-topic-archive-v1');
-            const child = spawn(this.binaryPath, args, {
+            const child = this.spawn(this.binaryPath, args, {
                 cwd: path.dirname(this.binaryPath),
                 windowsHide: true,
                 env: { ...process.env, VCP_CDS_STARTUP_PROGRESS: '1' },
@@ -221,9 +290,15 @@ class ChatDataServiceLifecycle extends EventEmitter {
                     ), false);
                 }
                 this.emit('exit', { code, signal, wasReady, stopping: this.stopping });
-                if (!this.stopping && this.enabled) {
-                    if (this._blockNonRetryableRestart(this.lastStartError)) return;
-                    this._scheduleRestart();
+                // 就绪之前退出的由这次启动的失败分支处理；这里只管运行中途退出的。
+                if (wasReady && !this.stopping) {
+                    const error = new ChatDataServiceError(
+                        `VCP-CDS exited while running (code=${code}, signal=${signal}).`,
+                        { code: 'EXITED', retryable: true }
+                    );
+                    // 等重启期间来问的调用方（start()）拿到的就是这个原因。
+                    this.lastStartError = error;
+                    this._failed(error);
                 }
             });
         });
@@ -233,55 +308,28 @@ class ChatDataServiceLifecycle extends EventEmitter {
         if (this.stabilityTimer) clearTimeout(this.stabilityTimer);
         this.stabilityTimer = setTimeout(() => {
             this.stabilityTimer = null;
-            if (this.isReady) {
-                this.restartAttempts = 0;
-            }
-        }, 60_000);
+            if (this.isReady) this.restartAttempts = 0;
+        }, this.stableMs);
+        this.stabilityTimer.unref?.();
     }
 
-    _blockNonRetryableRestart(error) {
-        if (!error || error.retryable !== false) return false;
-        this.circuitOpen = true;
-        const code = error.code || 'UNKNOWN';
-        const hint = code === 'PROTOCOL_MISMATCH' || code === 'SCHEMA_MISMATCH'
-            ? 'CDS 二进制与插件协议版本不匹配——请重建（cargo build --release）并替换 bin 目录内的 CDS 可执行文件。'
-            : code === 'RECOVERY_TIMEOUT'
-                ? '数据库恢复超出预算；保留数据库和 WAL，检查磁盘 I/O 与完整性检查耗时后再手动重试，避免重复终止恢复。'
-                : '请修复上述启动错误后重启应用。';
-        this.logger.error?.(`[VCP-CDS] 启动失败且不可重试（${code}），本会话不再自动重启。${hint}`);
-        this.emit('circuit-open', { attempts: this.restartAttempts, reason: code });
-        return true;
-    }
-
-    _scheduleRestart() {
-        if (this.restartTimer || this.circuitOpen) return;
+    _scheduleRestart(code = null) {
+        if (this.restartTimer || this.blocked || this.stopping || this.stopped) return;
         this.restartAttempts += 1;
-        if (this.restartAttempts > this.maxRestarts) {
-            this.circuitOpen = true;
-            this.emit('circuit-open', { attempts: this.restartAttempts - 1 });
-            this.logger.error?.('[VCP-CDS] Restart limit reached; shadow service disabled for this session.');
-            return;
-        }
-
-        const delayMs = Math.min(30_000, 1000 * (2 ** (this.restartAttempts - 1)));
+        const delayMs = Math.min(this.restartCapMs, this.restartBaseMs * (2 ** Math.min(this.restartAttempts - 1, 20)));
+        this._setState('restarting', { code, retryAt: Date.now() + delayMs });
         this.emit('restart-scheduled', { attempt: this.restartAttempts, delayMs });
-        this.restartTimer = setTimeout(async () => {
+        this.restartTimer = setTimeout(() => {
             this.restartTimer = null;
-            try {
-                await this.start();
-            } catch (error) {
-                this.logger.error?.('[VCP-CDS] Restart failed:', error);
-                // start() 在 spawn 之前抛出的确定性失败（如 BINARY_NOT_FOUND）
-                // 没有进程、不会触发 exit 事件，必须在这里同样熔断。
-                if (this._blockNonRetryableRestart(error)) return;
-                this._scheduleRestart();
-            }
+            // 失败后的去向（再排一次或停下）由 _attempt 自己定。
+            this._attempt().catch(error => this.logger.error?.('[VCP-CDS] Restart failed:', error?.message || error));
         }, delayMs);
     }
 
     async stop() {
         this.stopping = true;
-        this.enabled = false;
+        this.stopped = true;
+        this._setState('stopped');
         if (this.restartTimer) {
             clearTimeout(this.restartTimer);
             this.restartTimer = null;
@@ -322,12 +370,6 @@ class ChatDataServiceLifecycle extends EventEmitter {
         } finally {
             this.stopPromise = null;
         }
-    }
-
-    resetCircuit() {
-        this.circuitOpen = false;
-        this.restartAttempts = 0;
-        this.enabled = true;
     }
 }
 
@@ -406,6 +448,7 @@ module.exports = {
     PROTOCOL_VERSION,
     SCHEMA_VERSION,
     validateHandshake,
+    describeState,
     resolveRuntimeTarget,
     resolveDefaultBinaryPath
 };

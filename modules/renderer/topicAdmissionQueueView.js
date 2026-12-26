@@ -17,12 +17,15 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
 .topic-admission-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .topic-admission-status{color:var(--secondary-text);font-size:11px}
 .topic-admission-action{border:0;border-radius:6px;background:rgba(127,127,127,.12);color:inherit;cursor:pointer;padding:3px 7px}
-.topic-admission-action:disabled{opacity:.45;cursor:wait}`;
+.topic-admission-action:disabled{opacity:.45;cursor:wait}
+.topic-admission-notice{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}`;
     root.append(style);
     parent.insertBefore(root, before);
     const coreEntries = new Map(); // 话题 -> 排队
     let disposed = false;
     const pending = new Set();
+    let notice = null; // 聊天核心不在运行时的说明：{ text, action, onAction }
+    let noticeBusy = false;
     const labels = { queued: '等待入场', failed: '已暂停' };
 
     const act = async (entry, resume) => {
@@ -47,7 +50,35 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
         if (disposed) return;
         for (const child of [...root.children]) if (child !== style) child.remove();
         const visible = [...coreEntries.values()].flat().filter(entry => sameScope(entry.scope, getScope()));
-        root.hidden = !visible.length;
+        root.hidden = !visible.length && !notice;
+        if (notice) {
+            // 与排队行同一种行：整句显示、不截断，起不来的故障带一个“重试”。
+            const row = doc.createElement('div');
+            row.className = 'topic-admission-row';
+            row.dataset.coreNotice = 'true';
+            row.setAttribute('role', 'status');
+            const text = doc.createElement('span');
+            text.className = 'topic-admission-notice';
+            text.textContent = notice.text;
+            row.append(text);
+            if (notice.action && typeof notice.onAction === 'function') {
+                const retry = doc.createElement('button');
+                retry.type = 'button';
+                retry.className = 'topic-admission-action';
+                retry.textContent = notice.action;
+                retry.disabled = noticeBusy;
+                const shown = notice;
+                retry.addEventListener('click', async () => {
+                    if (noticeBusy) return;
+                    noticeBusy = true;
+                    render();
+                    try { await shown.onAction(); }
+                    finally { noticeBusy = false; render(); }
+                });
+                row.append(retry);
+            }
+            root.append(row);
+        }
         for (const entry of visible) {
             const row = doc.createElement('div');
             row.className = 'topic-admission-row';
@@ -95,6 +126,11 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
             const key = `${scope.itemType}/${scope.itemId}/${scope.topicId}`;
             if (list.length) coreEntries.set(key, list);
             else coreEntries.delete(key);
+            render();
+        },
+        /** 输入框上方的一行说明（聊天核心未运行等）；传 null 撤掉。不随话题切换。 */
+        setNotice(next) {
+            notice = next?.text ? next : null;
             render();
         },
         selectionChanged: render,

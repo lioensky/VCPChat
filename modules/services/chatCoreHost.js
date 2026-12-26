@@ -24,10 +24,18 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
     let controller = null;
     let stopped = false;
 
+    // 核心进程的现状（lifecycle 的 state）：窗口据此写明“未运行，正在重新启动”或起不来的原因。
+    const STARTING = { status: 'starting', code: null, message: '聊天核心正在启动', attempt: 0, retryAt: null };
+    const serviceStateNow = () => getService()?.state || STARTING;
+    const down = state => state.status === 'restarting' || state.status === 'blocked' || state.status === 'stopped';
     async function client() {
         const service = getService();
+        // start() 不会绕过退避：正在启动的等同一次启动，在等重启或已停下的立即失败。
         const ready = service && (service.client || await service.lifecycle.start().catch(() => null));
-        if (!ready) throw Object.assign(new Error('聊天核心未启动'), { code: 'CORE_UNAVAILABLE' });
+        if (!ready) {
+            const state = serviceStateNow();
+            throw Object.assign(new Error(down(state) && state.message ? state.message : '聊天核心未启动'), { code: 'CORE_UNAVAILABLE' });
+        }
         return service.client;
     }
     const liveContents = () => {
@@ -35,13 +43,24 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         return contents && !contents.isDestroyed() ? contents : null;
     };
     const toWindow = (channel, payload) => liveContents()?.send(channel, payload);
+    const toChatWindows = (channel, payload) => {
+        toWindow(channel, payload);
+        for (const window of getAuxWindows()) {
+            if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, payload);
+        }
+    };
     const effects = createChatCoreEffects({ hooks, send: toWindow });
     listeners.add(effects.accept);
     // 核心自己组装请求体要用的两样：推送的运行态、按需取的材料。都只在主进程，不经窗口。
     const runtime = runtimeSources ? createChatCoreRuntime({ client, sources: runtimeSources, logger }) : null;
     listeners.add(createChatCoreMaterials({ client, sources: materialSources, logger }).accept);
+    // 事件流断了（核心退出、连接中断）：手里的现状不再可信，全部清掉，
+    // 否则退出确认、isBusy、isAgentReplying 会一直以为还有回复在进行。重连后的第一帧（reset）会重建。
+    function lost() {
+        waiting.clear(); replying.clear(); pending.clear(); starting.clear();
+    }
     function accept(frame) {
-        if (frame.reset) { waiting.clear(); replying.clear(); pending.clear(); starting.clear(); }
+        if (frame.reset) lost();
         if (frame.reset) void runtime?.reset();
         if (frame.activity) {
             const before = new Map(replying);
@@ -89,6 +108,7 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
             } catch (error) {
                 if (!stopped && error?.code !== 'CORE_UNAVAILABLE') logger.warn('[ChatCore] event stream lost', error?.message || error);
             }
+            lost();
             if (!stopped) await new Promise(resolve => setTimeout(resolve, RECONNECT_MS));
         }
     }
@@ -132,6 +152,12 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
             return { success: true, url: `http://127.0.0.1:${port}/v1/chat/view`, token: viewToken };
         } catch (error) { return { success: false, error: error?.message || String(error) }; }
     }));
+    ipcMain.handle('chat-core:state', fromChatWindow(() => serviceStateNow()));
+    // 起不来的故障排除后由用户重试；只认主窗口。
+    ipcMain.handle('chat-core:retry', fromWindow(async () => {
+        await getService()?.retry?.();
+        return serviceStateNow();
+    }));
     void watch();
 
     return {
@@ -169,6 +195,12 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         /** 有回复正在进行：退出前据此提示。停着等用户处理的排队不算。 */
         hasActiveWork: () => replying.size > 0,
         onFrame(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+        /** 核心进程的现状变了（main.js 接 lifecycle 的 state 事件）：告诉各聊天窗口；不在运行时手里的现状作废。 */
+        serviceState(state) {
+            if (state.status !== 'ready') lost();
+            toChatWindows('chat-core:state', state);
+        },
+        state: serviceStateNow,
         stop() { stopped = true; controller?.abort(); runtime?.stop(); },
     };
 }

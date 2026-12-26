@@ -22,6 +22,7 @@ import { buildBranchNote } from './side-chat/note-exporter.js';
 import { createChatSurface } from '../chat/chatSurface.js';
 import { createSideChatCoreSession } from './side-chat/core-session.js';
 import { createOutgoingUserMessage, toComposerAttachments } from '../chat/outgoingUserMessage.js';
+import { createChatHistoryMutationAuthority } from '../chat/chatHistoryMutationAuthority.js';
 import { validateReferenceList } from '../ui-system/side-pane/selection-reference.js';
 import '../shared/brace-path-mentions.js';
 import '../shared/oversize-file-modal.js';
@@ -126,10 +127,24 @@ export async function mountSideChatSurface(container, {
     let isDeletingMessage = false;
     let isSavingMessageEdit = false;
     const pendingHistoryWrites = new Set();
-    function saveOwnedHistory(history) {
+    // 子话题的历史由聊天核心写，回复随时可能存进去。这里不交窗口手里的整份历史（它可能是旧的，
+    // 整份替换会删掉核心刚存下的回复）：每次在刚读到的最新历史上按消息标识改，并带着读到的那一份作基线提交；
+    // 读与写之间核心写过文件就以冲突拒绝，重读重算（transform 只按标识改，可以重放）。
+    const HISTORY_MUTATE_ATTEMPTS = 3;
+    let historyAuthority = null;
+    function mutateOwnedHistory(transform) {
         if (isDisposed) return Promise.reject(new Error('SIDE_CHAT_DISPOSED'));
-        const pending = Promise.resolve().then(() =>
-            repository.saveHistory(descriptor.child.itemId, 'agent', descriptor.child.topicId, history));
+        historyAuthority ||= createChatHistoryMutationAuthority({ repository });
+        const scope = { itemId: descriptor.child.itemId, itemType: 'agent', topicId: descriptor.child.topicId, category: 'side-chat' };
+        const pending = (async () => {
+            for (let attempt = 1; ; attempt++) {
+                try {
+                    return (await historyAuthority.mutate(scope, transform)).result || { success: true };
+                } catch (error) {
+                    if (error?.code !== 'HISTORY_CONFLICT' || attempt >= HISTORY_MUTATE_ATTEMPTS) throw error;
+                }
+            }
+        })();
         pendingHistoryWrites.add(pending);
         pending.then(() => pendingHistoryWrites.delete(pending), () => pendingHistoryWrites.delete(pending));
         return pending;
@@ -200,7 +215,7 @@ export async function mountSideChatSurface(container, {
         doc,
         getHistory: () => liveConversation?.historyRef?.get?.() || [],
         setHistory: (history) => liveConversation?.historyRef?.set?.(history),
-        saveHistory: saveOwnedHistory,
+        mutateHistory: mutateOwnedHistory,
         rerender: (messageId, text) => liveRenderer?.updateMessageContent?.(messageId, text),
         isBusy: () => isDisposed || isDeletingMessage || isSavingMessageEdit || form.hasAttribute('aria-busy'),
         onSavingChange: (pending) => { isSavingMessageEdit = pending; updateComposerState(); },
@@ -239,7 +254,7 @@ export async function mountSideChatSurface(container, {
         root,
         textarea,
         getHistory: () => liveConversation?.historyRef?.get?.() || [],
-        saveHistory: saveOwnedHistory,
+        mutateHistory: mutateOwnedHistory,
         removeMessage: (messageId) => liveRenderer?.removeMessageById?.(messageId, false),
         isBusy: () => isDisposed || isDeletingMessage || isSavingMessageEdit || form.hasAttribute('aria-busy'),
         onDeletingChange: (pending) => { isDeletingMessage = pending; updateComposerState(); },
@@ -443,9 +458,8 @@ export async function mountSideChatSurface(container, {
             if (mode === 'cow-cascade' && oldHash) {
                 attachmentsOwner.replaceByHash?.(oldHash, updatedAttachment);
                 const normalizedOldHash = String(oldHash).toLowerCase();
-                const historyNow = conversation.historyRef.get() || [];
                 const touchedIds = new Set();
-                const nextHistory = historyNow.map(msg => {
+                const cascade = (historyNow, touched = new Set()) => historyNow.map(msg => {
                     if (!Array.isArray(msg?.attachments) || msg.attachments.length === 0) return msg;
                     let changed = false;
                     const nextAtts = msg.attachments.map(att => {
@@ -474,12 +488,15 @@ export async function mountSideChatSurface(container, {
                         };
                     });
                     if (!changed) return msg;
-                    touchedIds.add(msg.id);
+                    touched.add(msg.id);
                     return { ...msg, attachments: nextAtts };
                 });
+                cascade(conversation.historyRef.get() || [], touchedIds);
                 if (touchedIds.size > 0) {
-                    await saveOwnedHistory(nextHistory);
+                    await mutateOwnedHistory(fresh => cascade(fresh));
                     if (!isDisposed) {
+                        // 画面上的那一份照同样的规则改：等保存期间到的新消息不丢
+                        const nextHistory = cascade(conversation.historyRef.get() || []);
                         conversation.historyRef.set(nextHistory);
                         for (const msg of nextHistory) {
                             if (touchedIds.has(msg.id)) await renderer.updateMessageUI?.(msg.id, msg);
@@ -496,9 +513,9 @@ export async function mountSideChatSurface(container, {
                     return;
                 }
                 if (target.clientEditUid || target.src) {
-                    const historyNow = conversation.historyRef.get() || [];
-                    let hitMsgId = null;
-                    const nextHistory = historyNow.map(msg => {
+                    const rebind = historyNow => {
+                      let hitMsgId = null;
+                      const nextHistory = historyNow.map(msg => {
                         if (hitMsgId || !Array.isArray(msg?.attachments)) return msg;
                         let matched = false;
                         const nextAtts = msg.attachments.map(att => {
@@ -528,10 +545,14 @@ export async function mountSideChatSurface(container, {
                             return att;
                         });
                         return matched ? { ...msg, attachments: nextAtts } : msg;
-                    });
+                      });
+                      return { hitMsgId, nextHistory };
+                    };
+                    const { hitMsgId } = rebind(conversation.historyRef.get() || []);
                     if (hitMsgId) {
-                        await saveOwnedHistory(nextHistory);
+                        await mutateOwnedHistory(fresh => rebind(fresh).nextHistory);
                         if (!isDisposed) {
+                            const { nextHistory } = rebind(conversation.historyRef.get() || []);
                             conversation.historyRef.set(nextHistory);
                             const updatedMsg = nextHistory.find(m => m.id === hitMsgId);
                             if (updatedMsg) await renderer.updateMessageUI?.(hitMsgId, updatedMsg);
@@ -542,9 +563,9 @@ export async function mountSideChatSurface(container, {
             }
 
             if (target.targetKind === 'message' && scopeMatchesSide && target.messageId) {
-                const historyNow = conversation.historyRef.get() || [];
-                let hit = false;
-                const nextHistory = historyNow.map(msg => {
+                const replaceInMessage = historyNow => {
+                  let hit = false;
+                  const nextHistory = historyNow.map(msg => {
                     if (msg.id !== target.messageId || !Array.isArray(msg.attachments)) return msg;
                     const nextAtts = msg.attachments.map((att, idx) => {
                         if (!hit && (
@@ -576,10 +597,14 @@ export async function mountSideChatSurface(container, {
                         return att;
                     });
                     return hit ? { ...msg, attachments: nextAtts } : msg;
-                });
+                  });
+                  return { hit, nextHistory };
+                };
+                const { hit } = replaceInMessage(conversation.historyRef.get() || []);
                 if (hit) {
-                    await saveOwnedHistory(nextHistory);
+                    await mutateOwnedHistory(fresh => replaceInMessage(fresh).nextHistory);
                     if (!isDisposed) {
+                        const { nextHistory } = replaceInMessage(conversation.historyRef.get() || []);
                         conversation.historyRef.set(nextHistory);
                         const updatedMsg = nextHistory.find(m => m.id === target.messageId);
                         if (updatedMsg) await renderer.updateMessageUI?.(target.messageId, updatedMsg);

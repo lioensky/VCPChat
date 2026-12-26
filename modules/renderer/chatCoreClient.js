@@ -286,6 +286,14 @@ export function createChatCoreClient({
                 if (signal.aborted) return;
                 reportError('[ChatCore] view lost', error);
             }
+            // 视图断了（核心退出、连接中断）：进行中的回复不再有人收尾，“正在回复”的名单也不再可信。
+            // 都放掉，否则发送键一直停在“中止”上；重连后的第一帧带着仍在进行的回复的全部内容，会重建。
+            if (live()) {
+                const had = turns.size || speaking.size;
+                forget();
+                applyActivity([]);
+                if (had) onChange?.();
+            }
             await new Promise(resolve => setTimeout(resolve, RETRY_MS[Math.min(attempt++, RETRY_MS.length - 1)]));
         }
     }

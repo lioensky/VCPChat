@@ -532,6 +532,35 @@ test('a failed durable save preserves the draft and retracts the optimistic mess
     fixture.dom.window.close();
 });
 
+test('聊天核心不在运行时：发送被拦下，不出气泡、不提交，草稿与附件原样留在输入框', async () => {
+    const notices = [];
+    const fixture = createFixture({ showToastNotification: (...args) => notices.push(args) });
+    const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
+    await new Promise(resolve => setImmediate(resolve));
+    fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
+    await selected;
+
+    let down = true;
+    fixture.chatManager.setSendGate(() => (down ? '聊天核心未运行' : null));
+    const input = fixture.window.document.getElementById('messageInput');
+    input.value = '核心停着时写的话';
+    await fixture.chatManager.handleSendMessage();
+    assert.equal(input.value, '核心停着时写的话');
+    assert.equal(fixture.submits.length, 0);
+    assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message']);
+    assert.deepEqual(notices.at(-1), ['聊天核心未运行，消息未发送，草稿已保留', 'warning']);
+    // 快捷消息同样被拦下，并把原因交还调用方
+    await assert.rejects(fixture.chatManager.handleSendMessage('[[点击按钮:继续]]'), /聊天核心未运行/);
+    assert.equal(fixture.submits.length, 0);
+
+    // 核心恢复：同一份草稿原样发出
+    down = false;
+    await fixture.chatManager.handleSendMessage();
+    assert.equal(fixture.submits.length, 1);
+    assert.equal(fixture.submits[0].message.content, '核心停着时写的话');
+    fixture.dom.window.close();
+});
+
 test('a programmatic quick-action string sends its own content without consuming the composer draft', async () => {
     const fixture = createFixture();
     const selected = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);

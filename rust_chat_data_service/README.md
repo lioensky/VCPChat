@@ -157,8 +157,6 @@ display_name = vcp小助手Nova
 默认值位于主程序设置管理器：
 
 ```text
-ChatDataServiceEnabled=True
-ChatDataServiceShadowMode=True
 ChatDataServiceNotifyEnabled=True
 ChatDataServiceTantivyEnabled=True
 MobileSyncUseCentralIndex=True
@@ -166,18 +164,11 @@ DeepMemoUseCentralSearch=False
 DeepMemoLegacyFallback=True
 ```
 
-关闭一期服务：
+本服务没有总开关：聊天的发送、收流与历史保存都在它里面，桌面端启动时必定启动它。
 
-```text
-ChatDataServiceEnabled=False
-```
-
-关闭后：
-
-- 现有聊天读写不受影响。
-- VCPMobileSync 继续使用旧同步数据库。
-- DeepMemo 继续使用旧 EXE。
-- 中央数据库保留供诊断或后续恢复。
+- 进程崩溃或启动超时：主程序按 1 秒起翻倍、封顶 30 秒的间隔一直重启，稳定运行一分钟后从头计。
+- 程序版本与主程序不一致（协议或 schema 不符）、找不到可执行文件、数据库恢复超时：不再自动重启，聊天窗口写明原因并给出“重试”。
+- 服务未运行期间，聊天窗口在输入框上方显示说明，发送被拒绝且草稿保留；服务恢复后窗口自行重新订阅，无需重新加载。
 
 ## HTTP API
 

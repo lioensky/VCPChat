@@ -169,13 +169,13 @@ async function registerRoutesInSync(app, pluginConfig, appDataPath, services, fe
   if (centralRequested) {
     let shadowFailure = null;
     // 中央模式存在两个配置入口：Electron 全局 settings.json 与插件 config.env。
-    // 若只有插件配置启用，插件显式等待同一个 shadow start promise。
+    // 聊天核心还在启动时，插件等同一次启动；它在等重启或起不来时立即得到原因。
     if (
       !services.chatDataService?.client &&
-      typeof services.chatDataService?.startShadowMode === "function"
+      typeof services.chatDataService?.start === "function"
     ) {
       try {
-        await services.chatDataService.startShadowMode();
+        await services.chatDataService.start();
       } catch (error) {
         shadowFailure = error;
       }

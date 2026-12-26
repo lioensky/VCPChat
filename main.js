@@ -364,7 +364,7 @@ let vcpLogReconnectInterval;
 let openChildWindows = [];
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
-let chatDataService = null; // Rust 数据服务，聊天核心在它里面。
+let chatDataService = null; // 聊天核心（VCP-CDS），必需
 let topicArchiveStartup = Promise.resolve();
 let historyMutationQueue = null;
 let topicSubmission = null;
@@ -1493,11 +1493,13 @@ if (!gotTheLock) {
             },
         });
 
-        // Phase 1: VCP-CDS runs only as an optional shadow mirror. Start it in
-        // the background so database reconciliation can never delay the window
-        // or the existing history.json chat path.
-        try {
-            const cdsSettings = await appSettingsManager.readSettings();
+        // 聊天核心（VCP-CDS）是必需的：发送、收流与历史保存都在它里面，没有关掉它的开关。
+        // 启动放在后台，数据库恢复不拖住窗口；停着、重启、起不来的现状经 chatCoreHost 告诉窗口。
+        {
+            const cdsSettings = await appSettingsManager.readSettings().catch(error => {
+                console.error('[Main] 读取设置失败，聊天核心按默认选项启动:', error);
+                return {};
+            });
             const recoverArchives = async () => {
                 if (!archiveMayMove()) return;
                 try {
@@ -1505,28 +1507,19 @@ if (!gotTheLock) {
                     if (failures.length) console.warn('[TopicArchive] Unresolved archive intents:', failures);
                 } catch (error) { console.error('[TopicArchive] Could not scan pending operations:', error); }
             };
-            if (cdsSettings.ChatDataServiceEnabled !== false) {
-                chatDataService = new ChatDataServiceFacade({
-                    appDataPath: APP_DATA_ROOT_IN_PROJECT,
-                    enabled: true,
-                    requireTopicArchive: true,
-                    notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
-                    tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
-                    mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
-                    logger: console
-                });
-                // CDS health must never delay the normal Chat window. The
-                // MobileSync plugin awaits this same idempotent start promise
-                // only when a new central-sync session is opened.
-                chatDataService.lifecycle.on('ready', () => {
-                    topicArchiveStartup = topicArchiveStartup.then(recoverArchives);
-                });
-                const starting = chatDataService.startShadowMode();
-                topicArchiveStartup = starting.then(() => undefined);
-            }
-        } catch (error) {
-            chatDataService = null;
-            console.error('[Main] VCP-CDS shadow initialization failed; continuing without it:', error);
+            chatDataService = new ChatDataServiceFacade({
+                appDataPath: APP_DATA_ROOT_IN_PROJECT,
+                requireTopicArchive: true,
+                notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
+                tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
+                mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
+                logger: console
+            });
+            chatDataService.lifecycle.on('ready', () => {
+                topicArchiveStartup = topicArchiveStartup.then(recoverArchives);
+            });
+            chatDataService.lifecycle.on('state', state => chatCoreHost?.serviceState(state));
+            topicArchiveStartup = chatDataService.start().then(() => undefined);
         }
 
         appSettingsManager.startCleanupTimer();
@@ -2033,7 +2026,7 @@ if (!gotTheLock) {
         });
         ipcMain.handle('chat-data-service-status', async () => {
             if (!chatDataService) {
-                return { status: 'disabled', searchAvailable: false, degraded: true };
+                return { status: 'unavailable', searchAvailable: false, degraded: true };
             }
             return chatDataService.status();
         });

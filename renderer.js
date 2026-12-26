@@ -27,6 +27,7 @@ import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
 import { compactForCore, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
+import { createChatCoreStatus, describeCoreNotice } from './modules/renderer/chatCoreStatus.js';
 import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
 import { isSideChatChildTopicId } from './modules/chat/sideChatSessionService.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
@@ -1584,6 +1585,16 @@ mainChatSettingsPresentationOwner.configureStartup({
                 await chatManager.syncHistoryFromFile(scope.itemId, scope.itemType, scope.topicId, syncOptions);
             }
         };
+        // 核心进程不在运行时：输入框上方写明现状，发送先拦下、草稿不动；恢复后这一行自行撤掉。
+        const chatCoreStatus = createChatCoreStatus({
+            api: chatAPI,
+            onChange: state => {
+                const notice = describeCoreNotice(state);
+                admissionQueueView.setNotice(notice && { ...notice, onAction: () => chatCoreStatus.retry() });
+            },
+        });
+        chatManager.setSendGate(chatCoreStatus.sendRefusal);
+        ownedRendererSubscriptions.add(chatCoreStatus);
         // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，核心要先压缩单聊上下文时由这里压缩。
         chatCoreClient = createChatCoreClient({
             api: chatAPI,

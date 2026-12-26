@@ -56,6 +56,8 @@ export const chatManager = (() => {
     function getSentDraft(messageId) {
         return sentDrafts.get(messageId) || null;
     }
+    // 发送前的总闸（聊天核心不在运行时由它拦下）：返回原因即拒绝，草稿留在输入框里。
+    let sendGate = null;
     // 按下发送先放出用户气泡，检查和存盘在后面做。存盘确认或撤回之前，这里记着它属于哪个话题。
     const optimisticSends = new Map(); // messageId -> { itemId, itemType, topicId }
     function isScopeVisible(scope) {
@@ -277,7 +279,8 @@ export const chatManager = (() => {
         return repository.getHistory(itemId, itemType, topicId);
     }
 
-    function saveHistory(itemId, itemType, topicId, history) {
+    // 整份写入只用于“刚建好的话题填入内容”这类调用方确知基线的场合：expectedHistory 是它读到的那一份。
+    function saveHistory(itemId, itemType, topicId, history, { expectedHistory } = {}) {
         if (Array.isArray(history) && topicId) {
             const manager = topicListManager || window.topicListManager;
             manager?.updateTopicMessageCount?.(topicId, history.length, {
@@ -292,10 +295,11 @@ export const chatManager = (() => {
                 itemType,
                 topicId,
                 category: 'chat-manager',
-            }, history).then(commit => commit.result || { success: true });
+            }, history, { expectedHistory }).then(commit => commit.result || { success: true });
         }
         const repository = requireHistoryRepository();
-        return repository.saveHistory(itemId, itemType, topicId, history);
+        return repository.saveHistory(itemId, itemType, topicId, history,
+            expectedHistory === undefined ? undefined : { expectedHistory });
     }
 
     // DOM Elements from renderer.js
@@ -2151,6 +2155,14 @@ export const chatManager = (() => {
             if (request?.propagateError) throw error;
             return;
         }
+        const refusal = sendGate?.();
+        if (refusal) {
+            // 不出气泡、不动输入框：核心恢复后原样再发即可。
+            const error = new Error(`${refusal}，消息未发送，草稿已保留`);
+            uiHelper.showToastNotification(error.message, 'warning');
+            if (request?.propagateError) throw error;
+            return;
+        }
 
         setNextUiEmptyStateActive(false);
 
@@ -2530,7 +2542,9 @@ export const chatManager = (() => {
 
             const newTopicId = createResult.topicId;
 
-            saveResult = await saveHistory(itemId, itemType, newTopicId, historyForNewBranch);
+            // 分支话题刚建好，历史是空的：以空历史为基线填入，其间若已有别的写入就拒绝，不会盖掉它
+            saveResult = await saveHistory(itemId, itemType, newTopicId, historyForNewBranch, { expectedHistory: [] })
+                .catch(error => ({ success: false, error: error?.message || String(error) }));
 
             if (!saveResult || !saveResult.success) {
                 uiHelper.showToastNotification(`无法将历史记录保存到新的分支话题: ${saveResult ? saveResult.error : '未知错误'}`, 'error');
@@ -2850,6 +2864,7 @@ export const chatManager = (() => {
         compactContext,
         getContextCompactionBlockReason,
         isContextCompacting,
+        setSendGate(gate) { sendGate = typeof gate === 'function' ? gate : null; },
         hasActiveWork,
         cancelContextCompaction,
         prepareFlowlockContext,
