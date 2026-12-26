@@ -201,7 +201,7 @@ tests/core-request-fixtures.test.mjs   每份夹具一个进程，逐字节比�
 核心 `build` 返回 `Failure::Missing(needs)` 时，在主进程事件流（`/v1/chat/host`）的帧里给出，写法同 `prepare`：
 
 ```json
-{ "materials": [ { "topic": { "ownerId": "agent_lin", "topicId": "topic_a" }, "id": "reply_1", "needs": [
+{ "materials": [ { "topic": { "ownerId": "agent_lin", "topicId": "topic_a" }, "id": "reply_1", "ask": "ask_5f0c…", "needs": [
   { "kind": "attachmentFrames", "source": "file:///H:/VCPChat/AppData/UserData/attachments/aaaa.png" },
   { "kind": "liveReference", "key": "D:\\Books\\书单.md", "attachment": { "name": "书单.md", "isLiveReference": true, "sourcePath": "D:\\Books\\书单.md" } },
   { "kind": "workspace", "text": "…{{VCPChatWorkSpace}}…" },
@@ -210,12 +210,16 @@ tests/core-request-fixtures.test.mjs   每份夹具一个进程，逐字节比�
 ] } ] }
 ```
 
-`id` 是回复标识。重连后仍在等的请求要再给一次（同 `prepare`）；主进程对正在算的 `id` 不重复算，算完只答一次。同一条回复补材料后还缺别的，可以用同一个 `id` 再问。
+`id` 是回复标识，`ask` 是这一次问的凭据。同一条回复补材料后还缺别的，会用同一个 `id` 再问（例如先要工作区，再要附件帧），每问一次换一个 `ask`；后一次问可能在前一次答复的 HTTP 响应写回之前就已经在事件流上。所以去重与对应都按 `ask`，不按 `id`：
+
+- 重连后仍在等的那一次问要再给一次（同 `prepare`），`ask` 不变；主进程对正在算的、已经交付的 `ask` 不重复算。交付失败的不算交付过，再给时重新取材。
+- 答复原样带回 `ask`。核心只收它正在等的那一次问的答复；`ask` 对不上的（迟到、重复、给早先那一次的）答 `{}` 并忽略，不会按下标填进别的 `needs`。不带 `ask` 的答复以 `INVALID_REQUEST` 拒绝。
+- 收下的答复引出组装的下一步（在核心的另一个线程上做），那一步有了结果 HTTP 响应才写回：这时请求已经发出，或下一次问已经在事件流上。
 
 答复：
 
 ```json
-{ "topic": { "ownerId": "agent_lin", "topicId": "topic_a" }, "id": "reply_1", "materials": [
+{ "topic": { "ownerId": "agent_lin", "topicId": "topic_a" }, "id": "reply_1", "ask": "ask_5f0c…", "materials": [
   { "frames": ["<base64>", "<base64>"] },
   { "snapshot": { "status": "live", "text": "…", "resolvedPath": "D:\\Books\\书单.md" } },
   { "expanded": "…目录树…" },
@@ -224,7 +228,7 @@ tests/core-request-fixtures.test.mjs   每份夹具一个进程，逐字节比�
 ] }
 ```
 
-或 `{ "topic", "id", "error": "原因" }`。核心答复 `{}`；`id` 已不在等待时同样答 `{}` 并忽略。`materials` 与 `needs` **按下标一一对应**，不回传键（净化与工作区的原文可能很长），核心用自己手里的 `needs` 填进 `Materials`：
+或 `{ "topic", "id", "ask", "error": "原因" }`。核心答复 `{}`；`id` 或 `ask` 已不在等待时同样答 `{}` 并忽略。`materials` 与 `needs` **按下标一一对应**，不回传键（净化与工作区的原文可能很长），核心用自己手里的 `needs` 填进 `Materials`：
 
 | `kind` | 请求里的键 | 答复 | 填进 `Materials` | 主进程用的代码 |
 |---|---|---|---|---|
@@ -303,7 +307,9 @@ tests/core-request-fixtures.test.mjs   每份夹具一个进程，逐字节比�
 
 ## 7. 接线后（第 8 步）
 
-一条单聊回复从开出来到发出，话题所有者反复走 `context::wire::Wire::step`，每一步都从文件重读，所以其间历史、配置的改动都算数：
+一条单聊回复从开出来到发出，话题所有者反复走 `context::wire::Wire::step`，每一步都从文件重读，所以其间历史、配置的改动都算数。每一步在另一个线程上做（普通线程，不在 tokio 的阻塞池里，进程退出不等它），所有者照常收命令：停止、丢弃、改历史、占住都不必等它。这条回复中途被停掉或丢弃时，那一步的结果直接不要；其间历史被 `history` 命令改过的，结果也不用，重走一步。一步最多做 60 秒，到时以“请求组装超时”暂停。
+
+用户写的正则规则（`stripRegexes`）由 `regress` 求值，它是回溯引擎，没有步数上限，`/(a+)+$/` 这类规则在不长的文本上就能跑上很久。所以每次求值（一条规则对一段文本）限时 1 秒：超时的这条规则对这段文本不生效（同模式不合法时一样跳过，记一条警告），请求照常组装。线程没法从外面停下：超时的那次求值留在后台跑完为止，其间占一个核；它跑完之前同一条规则对别的文本也直接跳过，所以后台至多每条规则一个这样的线程。
 
 1. `inputs::load` 读设置、Agent 配置、历史与规则；`submit.options` 在这里生效（`model`、`stream` 改配置，`sideChat` 读父话题快照）。
 2. `validate`：配置或历史读不出、没有服务器地址、密钥不是字符串等，直接失败。

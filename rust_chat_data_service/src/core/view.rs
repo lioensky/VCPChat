@@ -17,10 +17,12 @@ use super::{
     },
     store::topic_key,
 };
-use crate::domain::TopicKey;
+use crate::domain::{OwnerType, TopicKey};
 
 /// 已结束的回复与历史改动再保留这么久，让暂时落后的订阅者取到；之后以历史为准。
 const RETAIN: Duration = Duration::from_secs(30);
+/// “这个话题有改动已清除”的记号再留这么久：落后更多的订阅者早已断开，重连后第一帧本来就重读。
+const RETAIN_PURGED: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -61,8 +63,10 @@ struct Turn {
     facts: Option<String>,
     /// 请求发出后将被这条回复换掉的消息标识（JSON 数组）。
     replaces: Option<String>,
-    /// 请求发出时的事实（JSON 对象：署名与请求体），只给主进程；回复结束后不再保留。
+    /// 请求发出时的事实（JSON 对象：署名与请求体），只给主进程。请求体可能内嵌整份附件，而等工具可以等上半天：
+    /// 交给主进程之后只再留 `RETAIN`（这期间重连的还能再拿到），回复结束时也不再保留。
     sent: Option<String>,
+    sent_given: Option<Instant>,
     /// 群聊：发言的成员。
     speaker: Option<String>,
     settled_at: Option<Instant>,
@@ -80,6 +84,8 @@ struct Queue {
     topic: TopicKey,
     revision: u64,
     json: String,
+    /// 所有者空闲退出的时刻：这份（空的）排队再留 `RETAIN` 给落后的订阅者，然后清除。
+    retired: Option<Instant>,
 }
 
 struct Prepare {
@@ -98,7 +104,14 @@ struct Board {
     queues: HashMap<String, Queue>,
     prepares: Vec<Prepare>,
     /// 每个话题已清除的最后一项改动；落后于它的订阅者要重读历史。
-    purged: HashMap<String, (u64, String)>,
+    purged: HashMap<String, (u64, String, Instant)>,
+}
+
+struct SeenQueue {
+    revision: u64,
+    topic: TopicKey,
+    /// 看到的是空的那一份。
+    idle: bool,
 }
 
 #[derive(Default)]
@@ -119,10 +132,10 @@ pub enum Scope {
 pub struct Cursor {
     started: bool,
     host: bool,
-    topics: Vec<String>,
+    topics: Vec<(String, TopicKey)>,
     changes: u64,
     prepares: u64,
-    queues: HashMap<String, u64>,
+    queues: HashMap<String, SeenQueue>,
     seen: HashMap<String, Seen>,
     activity: Option<String>,
 }
@@ -130,7 +143,7 @@ pub struct Cursor {
 impl Cursor {
     pub fn new(scope: Scope) -> Self {
         let (host, topics) = match scope {
-            Scope::Topics(topics) => (false, topics.iter().map(topic_key).collect()),
+            Scope::Topics(topics) => (false, topics.into_iter().map(|topic| (topic_key(&topic), topic)).collect()),
             Scope::Host => (true, vec![]),
         };
         Self {
@@ -146,7 +159,7 @@ impl Cursor {
     }
 
     fn watches(&self, key: &str) -> bool {
-        self.host || self.topics.iter().any(|topic| topic == key)
+        self.host || self.topics.iter().any(|(topic, _)| topic == key)
     }
 }
 
@@ -191,6 +204,7 @@ impl Views {
                     facts: None,
                     replaces: None,
                     sent: None,
+                    sent_given: None,
                     speaker: speaker.map(str::to_owned),
                     settled_at: None,
                 },
@@ -274,10 +288,29 @@ impl Views {
                 topic: topic.clone(),
                 revision: 0,
                 json: String::new(),
+                retired: None,
             });
+            queue.retired = None;
             if queue.json != json {
-                queue.revision += 1;
+                // 用全局的序号：清除后重建的排队不会与订阅者记得的版本撞上。
+                board.serial += 1;
+                queue.revision = board.serial;
                 queue.json = json;
+            }
+        });
+    }
+
+    /// 话题的所有者空闲退出：它的排队（此时是空的）不必一直留着。
+    /// `forget`：话题已被丢弃（删除），它的改动记录与记号当场清掉。
+    pub fn retire(&self, topic: &TopicKey, forget: bool) {
+        let key = topic_key(topic);
+        self.update(|board| {
+            if forget {
+                board.queues.remove(&key);
+                board.purged.remove(&key);
+                board.changes.retain(|change| change.key != key);
+            } else if let Some(queue) = board.queues.get_mut(&key) {
+                queue.retired = Some(Instant::now());
             }
         });
     }
@@ -353,7 +386,7 @@ impl Views {
             fields.push(format!("\"changes\":[{}]", changes.join(",")));
         }
         let mut reread = vec![];
-        for (key, (serial, topic)) in &board.purged {
+        for (key, (serial, topic, _)) in &board.purged {
             if !first && *serial > cursor.changes && cursor.watches(key) {
                 reread.push(topic.as_str());
             }
@@ -364,11 +397,24 @@ impl Views {
         cursor.changes = board.serial;
 
         let mut queues = vec![];
+        let item = |topic: &TopicKey, json: &str| format!("{{\"topic\":{},{}", serde_json::to_string(topic).unwrap_or_default(), &json[1..]);
+        // 空闲已久的话题不留排队。还没看到它空了的订阅者（刚订阅的窗口、落后的连接）补一份空的。
+        if first {
+            let unlisted = cursor.topics.iter().filter(|(key, _)| !board.queues.contains_key(key));
+            queues.extend(unlisted.map(|(_, topic)| item(topic, idle_queue(topic))));
+        }
+        cursor.queues.retain(|key, seen| {
+            let listed = board.queues.contains_key(key);
+            if !listed && !seen.idle {
+                queues.push(item(&seen.topic, idle_queue(&seen.topic)));
+            }
+            listed
+        });
         for (key, queue) in &board.queues {
-            if cursor.watches(key) && cursor.queues.get(key) != Some(&queue.revision) {
-                cursor.queues.insert(key.clone(), queue.revision);
-                let topic = serde_json::to_string(&queue.topic).unwrap_or_default();
-                queues.push(format!("{{\"topic\":{topic},{}", &queue.json[1..]));
+            if cursor.watches(key) && cursor.queues.get(key).map(|seen| seen.revision) != Some(queue.revision) {
+                let idle = queue.json == idle_queue(&queue.topic);
+                cursor.queues.insert(key.clone(), SeenQueue { revision: queue.revision, topic: queue.topic.clone(), idle });
+                queues.push(item(&queue.topic, &queue.json));
             }
         }
         if !queues.is_empty() {
@@ -376,7 +422,7 @@ impl Views {
         }
 
         let mut turns = vec![];
-        for (id, turn) in &board.turns {
+        for (id, turn) in &mut board.turns {
             if !cursor.watches(&turn.key) {
                 continue;
             }
@@ -426,9 +472,16 @@ impl Views {
 impl Board {
     fn purge(&mut self) {
         self.turns.retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
+        for (_, turn) in &mut self.turns {
+            if turn.sent_given.is_some_and(|at| at.elapsed() >= RETAIN) {
+                turn.sent = None;
+            }
+        }
+        self.queues.retain(|_, queue| queue.retired.is_none_or(|at| at.elapsed() < RETAIN) || queue.json != idle_queue(&queue.topic));
+        self.purged.retain(|_, (_, _, at)| at.elapsed() < RETAIN_PURGED);
         let expired = self.changes.iter().take_while(|change| change.at.elapsed() >= RETAIN).count();
         for change in self.changes.drain(..expired) {
-            self.purged.insert(change.key, (change.serial, change.topic));
+            self.purged.insert(change.key, (change.serial, change.topic, Instant::now()));
         }
     }
 
@@ -453,7 +506,7 @@ impl Board {
 }
 
 impl Turn {
-    fn frame(&self, id: &str, seen: &mut Seen, host: bool) -> Option<String> {
+    fn frame(&mut self, id: &str, seen: &mut Seen, host: bool) -> Option<String> {
         let mut out = format!("{{\"id\":{}", quote(id));
         let empty = out.len();
         if seen.phase.is_none() {
@@ -473,6 +526,7 @@ impl Turn {
             seen.sent = true;
             out.push_str(",\"sent\":");
             out.push_str(sent);
+            self.sent_given.get_or_insert_with(Instant::now);
         }
         self.append(&mut out, seen);
         if seen.draft != self.draft_revision {
@@ -543,6 +597,98 @@ impl Turn {
     }
 }
 
+/// 没有排队、没有待退回、没有暂停（群话题另加：没有进行中的一轮）时的排队状态，写法同所有者给出的。
+fn idle_queue(topic: &TopicKey) -> &'static str {
+    match topic.owner_type {
+        OwnerType::Group => "{\"queue\":[],\"returned\":[],\"paused\":null,\"round\":null}",
+        _ => "{\"queue\":[],\"returned\":[],\"paused\":null}",
+    }
+}
+
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn topic(id: &str) -> TopicKey {
+        TopicKey { owner_type: OwnerType::Agent, owner_id: "a1".into(), topic_id: id.into() }
+    }
+
+    fn frame(views: &Views, cursor: &mut Cursor) -> serde_json::Value {
+        views.frame(cursor).map_or(serde_json::Value::Null, |frame| serde_json::from_str(&frame).unwrap())
+    }
+
+    const BUSY: &str = r#"{"queue":[{"id":"e1","continuation":false}],"returned":[],"paused":null}"#;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_idle_topics_queue_is_dropped_and_nobody_is_left_showing_it() {
+        let views = Views::default();
+        let (mut host, mut window) = (Cursor::new(Scope::Host), Cursor::new(Scope::Topics(vec![topic("t")])));
+        views.set_queue(&topic("t"), BUSY.into());
+        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"][0]["id"], "e1");
+        assert_eq!(frame(&views, &mut window)["queues"][0]["queue"][0]["id"], "e1");
+        // 排队空了、所有者退出；主进程看到了，窗口那条连接一直没来取。
+        views.set_queue(&topic("t"), idle_queue(&topic("t")).into());
+        views.retire(&topic("t"), false);
+        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"], serde_json::json!([]));
+        tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
+        assert!(frame(&views, &mut host).get("queues").is_none(), "看到过空排队的不必再说一遍");
+        assert_eq!(views.board.lock().queues.len(), 0);
+        let empty = serde_json::json!([{ "topic": topic("t"), "queue": [], "returned": [], "paused": null }]);
+        assert_eq!(frame(&views, &mut window)["queues"], empty);
+        assert!(frame(&views, &mut window).get("queues").is_none());
+        // 刚订阅的窗口也得知是空的；主进程的第一帧不为没记着的话题多说什么。
+        assert_eq!(frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["queues"], empty);
+        assert!(frame(&views, &mut Cursor::new(Scope::Host)).get("queues").is_none());
+        // 话题又有了排队：版本不与订阅者记得的撞上。
+        views.set_queue(&topic("t"), BUSY.into());
+        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"][0]["id"], "e1");
+        assert_eq!(frame(&views, &mut window)["queues"][0]["queue"][0]["id"], "e1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_discarded_topic_leaves_nothing_and_old_marks_expire() {
+        let views = Views::default();
+        views.set_queue(&topic("t"), idle_queue(&topic("t")).into());
+        views.set_queue(&topic("kept"), BUSY.into());
+        views.removed(&topic("t"), &["m1".into()]);
+        views.removed(&topic("old"), &["m2".into()]);
+        tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
+        views.removed(&topic("t"), &["m3".into()]);
+        frame(&views, &mut Cursor::new(Scope::Host));
+        assert_eq!(views.board.lock().purged.len(), 2);
+        views.retire(&topic("t"), true);
+        {
+            let board = views.board.lock();
+            assert_eq!((board.queues.len(), board.purged.len(), board.changes.len()), (1, 1, 0));
+        }
+        // 还有排队（暂停着）的话题不因所有者退出而清掉。
+        views.retire(&topic("kept"), false);
+        tokio::time::advance(RETAIN_PURGED + Duration::from_secs(1)).await;
+        frame(&views, &mut Cursor::new(Scope::Host));
+        let board = views.board.lock();
+        assert_eq!((board.queues.len(), board.purged.len()), (1, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_sent_request_body_is_not_kept_for_the_whole_reply() {
+        let views = Views::default();
+        views.open("r1", &topic("t"), None);
+        views.set_sent("r1", r#"{"name":"砚","body":{"messages":[]}}"#.into());
+        // 没有主进程来取之前一直留着。
+        tokio::time::advance(RETAIN * 4).await;
+        let mut host = Cursor::new(Scope::Host);
+        assert_eq!(frame(&views, &mut host)["turns"][0]["sent"]["name"], "砚");
+        // 取走之后短时间内重连的还能再拿到，窗口始终没有。
+        tokio::time::advance(RETAIN / 2).await;
+        assert_eq!(frame(&views, &mut Cursor::new(Scope::Host))["turns"][0]["sent"]["name"], "砚");
+        assert!(frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["turns"][0].get("sent").is_none());
+        tokio::time::advance(RETAIN).await;
+        let late = frame(&views, &mut Cursor::new(Scope::Host));
+        assert!(late["turns"][0]["id"] == "r1" && late["turns"][0].get("sent").is_none());
+        assert!(views.board.lock().turns[0].1.sent.is_none());
+    }
 }

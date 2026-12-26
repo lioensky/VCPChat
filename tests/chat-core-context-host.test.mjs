@@ -307,7 +307,7 @@ test('附件帧与实时引用：真实的 sharp 与文件读取', async t => {
     assert.deepEqual(Object.keys(answers[4].snapshot), Object.keys(stand));
 });
 
-test('materials 请求：答复与 needs 一一对应；正在算的不重复算；失败说明原因', async () => {
+test('materials 请求：答复与 needs 一一对应并带回 ask；正在算的不重复算；失败说明原因', async () => {
     const core = fakeCore();
     let release;
     const gate = new Promise(resolve => { release = resolve; });
@@ -319,7 +319,7 @@ test('materials 请求：答复与 needs 一一对应；正在算的不重复算
     };
     const materials = createChatCoreMaterials({ client: core.client, sources, logger: quiet });
     const topic = { ownerId: 'agent_lin', topicId: 'topic_a' };
-    const request = { topic, id: 'reply_1', needs: [
+    const request = { topic, id: 'reply_1', ask: 'ask_1', needs: [
         { kind: 'sanitize', text: '<b>x</b>', keepThoughtChains: false },
         { kind: 'canvas' },
         { kind: 'sanitize', text: '<i>y</i>', keepThoughtChains: true },
@@ -330,16 +330,55 @@ test('materials 请求：答复与 needs 一一对应；正在算的不重复算
     release();
     await settle();
     assert.equal(sanitized, 2);
-    assert.deepEqual(core.materials, [{ topic, id: 'reply_1', materials: [
+    assert.deepEqual(core.materials, [{ topic, id: 'reply_1', ask: 'ask_1', materials: [
         { markdown: '<b>x</b>|false' }, { canvas: { content: 'c', path: 'p', errors: '' } }, { markdown: '<i>y</i>|true' },
     ] }]);
-
-    materials.accept({ materials: [{ topic, id: 'reply_2', needs: [{ kind: 'unknown' }] }] });
+    // 已经交付的那一次问，重连后补给的旧帧不再算。
+    materials.accept({ reset: true, materials: [request] });
     await settle();
-    assert.deepEqual(core.materials[1], { topic, id: 'reply_2', error: '不认识的材料：unknown' });
+    assert.equal(sanitized, 2);
+
+    materials.accept({ materials: [{ topic, id: 'reply_2', ask: 'ask_2', needs: [{ kind: 'unknown' }] }] });
+    await settle();
+    assert.deepEqual(core.materials[1], { topic, id: 'reply_2', ask: 'ask_2', error: '不认识的材料：unknown' });
     materials.accept({ turns: [{ id: 'x' }] });
     await settle();
     assert.equal(core.materials.length, 2);
+});
+
+test('同一条回复的第二次问在第一次的答复还没返回时就到了：照样答复', async () => {
+    const topic = { ownerId: 'agent_lin', topicId: 'topic_a' };
+    const posted = [];
+    let materials;
+    const client = async () => ({
+        async chatMaterials(answer) {
+            posted.push(structuredClone(answer));
+            if (posted.length === 1) {
+                // 核心收下答复、走下一步、在事件流上发出下一次问，然后才写这次 POST 的响应。
+                materials.accept({ materials: [{ topic, id: 'reply_1', ask: 'ask_2', needs: [{ kind: 'canvas' }] }] });
+                await settle();
+            }
+            return {};
+        },
+    });
+    const sources = { ...mainSources(), sanitize: text => `${text}!`, canvas: async () => ({ content: 'c' }) };
+    materials = createChatCoreMaterials({ client, sources, logger: quiet });
+    materials.accept({ materials: [{ topic, id: 'reply_1', ask: 'ask_1', needs: [{ kind: 'sanitize', text: 'p' }] }] });
+    await settle();
+    await settle();
+    assert.deepEqual(posted, [
+        { topic, id: 'reply_1', ask: 'ask_1', materials: [{ markdown: 'p!' }] },
+        { topic, id: 'reply_1', ask: 'ask_2', materials: [{ canvas: { content: 'c' } }] },
+    ]);
+    // 交付失败的不算答复过：重连后核心再给同一次问，重新取材交付。
+    let failed = true;
+    const flaky = async () => ({ async chatMaterials(answer) { if (failed) throw new Error('断了'); posted.push(answer); return {}; } });
+    const again = createChatCoreMaterials({ client: flaky, sources, logger: quiet });
+    const request = { topic, id: 'reply_2', ask: 'ask_3', needs: [{ kind: 'sanitize', text: 'q' }] };
+    await again.answer(request);
+    failed = false;
+    await again.answer(request);
+    assert.deepEqual(posted.at(-1), { topic, id: 'reply_2', ask: 'ask_3', materials: [{ markdown: 'q!' }] });
 });
 
 test('核心还没有 materials 接口（404）：只记一次', async () => {
@@ -347,8 +386,8 @@ test('核心还没有 materials 接口（404）：只记一次', async () => {
     const warnings = [];
     core.fail = notFound;
     const materials = createChatCoreMaterials({ client: core.client, logger: { warn: (...args) => warnings.push(args.join(' ')) } });
-    await materials.answer({ topic: {}, id: 'a', needs: [] });
-    await materials.answer({ topic: {}, id: 'b', needs: [] });
+    await materials.answer({ topic: {}, id: 'a', ask: 'ask_a', needs: [] });
+    await materials.answer({ topic: {}, id: 'b', ask: 'ask_b', needs: [] });
     assert.equal(warnings.length, 1);
 });
 
@@ -406,9 +445,9 @@ test('chatCoreHost：重连后推运行态，提交前推话题首页，material
     await host.command('stop', { topic });
     assert.equal(posts.length, 5, 'stop 不触发推送');
 
-    push({ materials: [{ topic, id: 'reply_1', needs: [{ kind: 'sanitize', text: '<p>a</p>', keepThoughtChains: false }] }] });
+    push({ materials: [{ topic, id: 'reply_1', ask: 'ask_1', needs: [{ kind: 'sanitize', text: '<p>a</p>', keepThoughtChains: false }] }] });
     await settle();
-    assert.deepEqual(posts.at(-1), ['materials', { topic, id: 'reply_1', materials: [{ markdown: 'md:<p>a</p>' }] }]);
+    assert.deepEqual(posts.at(-1), ['materials', { topic, id: 'reply_1', ask: 'ask_1', materials: [{ markdown: 'md:<p>a</p>' }] }]);
     assert.deepEqual(toWindow, [], '不经过窗口');
 
     push({ reset: true });

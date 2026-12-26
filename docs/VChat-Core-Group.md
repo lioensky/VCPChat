@@ -141,7 +141,10 @@ pub struct Round {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Speaker { pub agent_id: String, pub invited: bool }
+pub struct Speaker { pub agent_id: String, pub invited: bool, pub invite: Option<Invite> }
+// 受邀的这一次带的东西（重做要换掉的消息、只给这一位的提示）跟着计划里的位置走：
+// 同一位成员可以有几项重做在等，各换各的消息。
+pub struct Invite { pub replaces: Option<String>, pub prompt: Option<String> }
 
 pub struct Record   { /* 现有 */ #[serde(default)] pub round: Option<Round> }
 pub struct ReplyRecord { /* 现有 */ #[serde(default)] pub speaker: Option<String> }

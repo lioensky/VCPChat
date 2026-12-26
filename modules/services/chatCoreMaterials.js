@@ -3,6 +3,9 @@
 // 聊天核心组装请求体时按需向主进程取的材料：附件帧、实时引用、工作区占位符、Canvas、HTML → Markdown。
 // 都是大的、易变的，或只有 JS 能算的；核心在事件流上发 materials 请求，这里用主进程现成的代码算出来，
 // 以 POST /v1/chat/materials 答复。不经过任何窗口。约定见 docs/VChat-Core-Context.md §4。
+// 同一条回复可能先后问几次（先要工作区，再要附件帧）：每次问有自己的凭据 ask，答复原样带回，去重也按它，不按回复标识。
+
+const ANSWERED_LIMIT = 256;
 
 /** 主进程里今天给窗口用的那几份实现。用到时才加载，测试可以换掉其中任意一项。 */
 function mainSources() {
@@ -76,13 +79,15 @@ async function gatherAll(request, { sources = mainSources(), logger = console } 
  * @param {ReturnType<typeof mainSources>} [options.sources]
  */
 function createChatCoreMaterials({ client, sources = mainSources(), logger = console }) {
-    const working = new Set(); // 正在取材的请求：重连后核心会再问一遍，不重复算
+    const working = new Set(); // 正在取材的那一次问：重连后核心会再给一遍，不重复算
+    const answered = new Set(); // 已经交付的：重连后补给的旧帧不必再算，核心也不会再收
     let warned = false;
 
     async function answer(request) {
-        if (!request?.id || working.has(request.id)) return;
-        working.add(request.id);
-        const reply = { topic: request.topic, id: request.id };
+        const ask = request?.ask;
+        if (!request?.id || !ask || working.has(ask) || answered.has(ask)) return;
+        working.add(ask);
+        const reply = { topic: request.topic, id: request.id, ask };
         try {
             reply.materials = await gatherAll(request, { sources, logger });
         } catch (error) {
@@ -90,6 +95,8 @@ function createChatCoreMaterials({ client, sources = mainSources(), logger = con
         }
         try {
             await (await client()).chatMaterials(reply);
+            answered.add(ask);
+            if (answered.size > ANSWERED_LIMIT) answered.delete(answered.values().next().value);
         } catch (error) {
             // 不重试：核心等不到答复会按超时处理，重连后还在等的会再问。
             if (error?.status === 404) {
@@ -99,7 +106,7 @@ function createChatCoreMaterials({ client, sources = mainSources(), logger = con
                 logger.warn('[ChatCore] materials answer failed', error?.message || error);
             }
         } finally {
-            working.delete(request.id);
+            working.delete(ask);
         }
     }
 

@@ -6,7 +6,10 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     panic::AssertUnwindSafe,
     path::PathBuf,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -26,7 +29,7 @@ mod assembly;
 pub use assembly::MaterialsAnswer;
 
 use super::{
-    context::wire::{Pending, Wire},
+    context::wire::{Pending, Step, Wire},
     group::{self, Line, Mode, Roster, Speaker},
     history::{keep_timestamp, message_id, message_role, next_timestamp, position, with_timestamp, History, Messages},
     reply::{js, Outcome, Reply},
@@ -266,6 +269,11 @@ enum Command {
     Materials(MaterialsAnswer, Answer<()>),
 }
 
+/// 话题被占住时不能做的事：它们会写历史，或让话题开始回复。
+fn writes(command: &Command) -> bool {
+    matches!(command, Command::Submit(..) | Command::Import(..) | Command::Edit(..))
+}
+
 struct Shared {
     views: Views,
     history: History,
@@ -273,6 +281,8 @@ struct Shared {
     upstream: Upstream,
     wire: Wire,
     owners: Mutex<HashMap<String, mpsc::UnboundedSender<Command>>>,
+    /// 所有者退出的次数，在 `owners` 的锁里加：锁外读到的记录是否还作数，看它变没变。
+    retired: AtomicU64,
     /// 各话题已连续自动回复的轮数；所有者空闲退出后仍要记得。
     rounds: Mutex<HashMap<String, u32>>,
     /// 所有者接连两次意外终止的话题：下次有命令时再从记录接管。
@@ -308,6 +318,7 @@ impl Topics {
             upstream: Upstream::new()?,
             wire,
             owners: Mutex::default(),
+            retired: AtomicU64::new(0),
             rounds: Mutex::default(),
             crashed: Mutex::default(),
             tasks: TaskTracker::new(),
@@ -337,25 +348,39 @@ impl Topics {
     async fn ask<T>(&self, topic: &TopicKey, command: impl FnOnce(Answer<T>) -> Command) -> ServiceResult<T> {
         History::check(topic)?;
         let (send, receive) = oneshot::channel();
-        {
-            let mut owners = self.0.owners.lock();
-            if self.0.closing.is_cancelled() {
-                return Err(ServiceError::Busy);
-            }
-            let key = topic_key(topic);
-            let owner = owners.entry(key.clone()).or_insert_with(|| {
-                let (send, receive) = mpsc::unbounded_channel();
-                // 空闲的话题没有所有者，记录文件里至多留着回执。
-                let record = self.0.store.load(topic).unwrap_or_else(|| Record::new(topic.clone()));
-                let crashed = self.0.crashed.lock().remove(&key);
-                if crashed || !record.is_empty() {
-                    launch(&self.0, Owner::recovered(self.0.clone(), key, record, receive), crashed);
-                } else {
-                    launch(&self.0, Owner::new(self.0.clone(), key, record, receive), false);
+        let (key, mut command) = (topic_key(topic), Some(command(send)));
+        // 空闲的话题没有所有者，记录文件里至多留着回执。文件在锁外读：这把锁所有话题共用。
+        let mut loaded: Option<(u64, Record)> = None;
+        while let Some(pending) = command.take() {
+            let retired = {
+                let mut owners = self.0.owners.lock();
+                if self.0.closing.is_cancelled() {
+                    return Err(ServiceError::Busy);
                 }
-                send
-            });
-            owner.send(command(send)).map_err(|_| ServiceError::Busy)?;
+                if let Some(owner) = owners.get(&key) {
+                    owner.send(pending).map_err(|_| ServiceError::Busy)?;
+                    break;
+                }
+                let retired = self.0.retired.load(Ordering::Relaxed);
+                // 读的时候没有所有者，此后也没有哪个所有者退出过：记录没人动过。
+                if let Some((_, record)) = loaded.take().filter(|(seen, _)| *seen == retired) {
+                    let (send, receive) = mpsc::unbounded_channel();
+                    let crashed = self.0.crashed.lock().remove(&key);
+                    if crashed || !record.is_empty() {
+                        launch(&self.0, Owner::recovered(self.0.clone(), key.clone(), record, receive), crashed);
+                    } else {
+                        launch(&self.0, Owner::new(self.0.clone(), key.clone(), record, receive), false);
+                    }
+                    send.send(pending).map_err(|_| ServiceError::Busy)?;
+                    owners.insert(key, send);
+                    break;
+                }
+                command = Some(pending);
+                retired
+            };
+            let (store, topic) = (self.0.store.clone(), topic.clone());
+            let read = tokio::task::spawn_blocking(move || store.load(&topic).unwrap_or_else(|| Record::new(topic)));
+            loaded = Some((retired, read.await.map_err(ServiceError::internal)?));
         }
         receive.await.map_err(|_| ServiceError::Busy)?
     }
@@ -517,6 +542,7 @@ fn launch(shared: &Arc<Shared>, owner: Owner, respawned: bool) {
         tracing::error!(topic = %key, "topic owner panicked");
         let mut owners = shared.owners.lock();
         owners.remove(&key);
+        shared.retired.fetch_add(1, Ordering::Relaxed);
         // 接管后又终止的不再立刻重来，免得原地打转；等下一条命令。
         if respawned || shared.closing.is_cancelled() {
             shared.crashed.lock().insert(key);
@@ -589,6 +615,10 @@ struct Owner {
     prepare_until: Option<Instant>,
     /// 单聊话题正在组装的请求：已取到的材料、在等什么。
     assembly: Option<Pending>,
+    /// 组装的一步正在别的线程上做；这里照常收命令。
+    building: Option<assembly::Build>,
+    /// 话题刚被丢弃（删除）：空闲退出时连视图里的痕迹一并清掉。
+    discarded: bool,
     /// 上次运行留下的排队：消息可能已经入场，仍要回复。
     redo: HashSet<String>,
     /// 记录与磁盘不一致，等待重试。
@@ -596,12 +626,13 @@ struct Owner {
     retry: Option<(Instant, Duration)>,
     /// 话题被占住（归档、搬移）：凭据与到期时间。
     held: Option<(String, Instant)>,
-    /// 占住期间到达的提交，放开后依次处理。
-    parked: Vec<(Submit, Answer<Submitted>)>,
+    /// 占住期间到达的提交、接收与历史改动，放开后依次处理。
+    parked: Vec<Command>,
 }
 
 enum Wake {
     Command(Option<Command>),
+    Built(Option<(Pending, Step)>),
     Incoming(Option<Incoming>),
     Timer,
     Closing,
@@ -623,6 +654,8 @@ impl Owner {
             asked_at: None,
             prepare_until: None,
             assembly: None,
+            building: None,
+            discarded: false,
             redo: HashSet::new(),
             dirty: false,
             retry: None,
@@ -677,11 +710,13 @@ impl Owner {
     fn put_back(&mut self, reply: ReplyRecord) {
         match (reply.speaker, &mut self.record.round) {
             (Some(speaker), Some(round)) => {
-                round.plan.retain(|waiting| waiting.agent_id != speaker);
-                round.plan.insert(0, Speaker { agent_id: speaker.clone(), invited: reply.invite.is_some() });
                 round.invited.retain(|invited| *invited != speaker);
-                if let Some(invite) = reply.invite {
-                    round.invites.insert(speaker, invite);
+                match reply.invite {
+                    Some(invite) => group::schedule::invite(&mut round.plan, &speaker, invite),
+                    None => {
+                        round.plan.retain(|waiting| waiting.agent_id != speaker || waiting.invited);
+                        round.plan.insert(0, Speaker { agent_id: speaker, invited: false, invite: None });
+                    }
                 }
             }
             // 这一轮已经被停掉。
@@ -737,6 +772,8 @@ impl Owner {
                         spent => rounds.insert(self.key.clone(), spent),
                     };
                     owners.remove(&self.key);
+                    shared.retired.fetch_add(1, Ordering::Relaxed);
+                    shared.views.retire(&self.record.topic, self.discarded);
                     return;
                 }
             }
@@ -746,6 +783,7 @@ impl Owner {
             match wake {
                 Wake::Command(Some(command)) => self.command(command).await,
                 Wake::Command(None) => return,
+                Wake::Built(built) => self.built(built).await,
                 Wake::Incoming(incoming) => self.incoming(incoming).await,
                 Wake::Timer => self.timer().await,
                 Wake::Closing => return self.close().await,
@@ -760,12 +798,13 @@ impl Owner {
 
     async fn next(&mut self) -> Wake {
         let deadline = self.deadline();
-        let receiving = self.live.is_some();
-        let live = self.live.as_mut();
+        let (receiving, building) = (self.live.is_some(), self.building.is_some());
+        let (live, build) = (self.live.as_mut(), self.building.as_mut());
         tokio::select! {
             biased;
             () = self.shared.closing.cancelled() => Wake::Closing,
             command = self.commands.recv() => Wake::Command(command),
+            built = async { (&mut build.expect("guarded").result).await }, if building => Wake::Built(built.ok()),
             incoming = async { live.expect("guarded").incoming.recv().await }, if receiving => Wake::Incoming(incoming),
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => Wake::Timer,
         }
@@ -868,13 +907,11 @@ impl Owner {
     /// 先更新视图再答复：调用方收到答复时，已能看到自己那一步的结果。
     async fn command(&mut self, command: Command) {
         match command {
-            // 话题被占住：先等着，不拒绝也不丢。
-            Command::Submit(submit, answer) if self.held.is_some() => self.parked.push((submit, answer)),
-            Command::Submit(submit, answer) => {
-                let result = self.submit(submit).await;
-                self.project();
-                let _ = answer.send(result);
-            }
+            // 话题被占住（归档、搬移、删除）：会写历史或引出回复的命令先等着，不拒绝也不丢。
+            command if writes(&command) && self.held.is_some() => self.parked.push(command),
+            command if writes(&command) => self.write(command).await,
+            // 上面两条已经接走。
+            Command::Submit(..) | Command::Import(..) | Command::Edit(..) => {}
             Command::Hold(answer) => {
                 let free = self.idle();
                 let _ = answer.send(if free {
@@ -891,11 +928,6 @@ impl Owner {
                 }
                 let _ = answer.send(Ok(()));
             }
-            Command::Import(import, answer) => {
-                let result = self.import(import).await;
-                self.project();
-                let _ = answer.send(result);
-            }
             Command::Stop(scope, retract_within, answer) => {
                 let result = self.stop(scope, retract_within).await;
                 self.project();
@@ -903,11 +935,6 @@ impl Owner {
             }
             Command::Discard(answer) => {
                 let result = self.discard().await;
-                self.project();
-                let _ = answer.send(result);
-            }
-            Command::Edit(edit, answer) => {
-                let result = self.edit(edit).await;
                 self.project();
                 let _ = answer.send(result);
             }
@@ -948,34 +975,55 @@ impl Owner {
                 self.project();
                 let _ = answer.send(result);
             }
+            // 单聊话题：答复引出组装的下一步，那一步有了结果才回（见 `assembly`）。
+            Command::Prepared(prepared, answer) if self.assembles() => self.compacted(prepared, answer).await,
             Command::Prepared(prepared, answer) => {
                 let result = self.prepared(prepared).await;
                 self.project();
                 let _ = answer.send(result);
             }
-            Command::Materials(materials, answer) => {
-                let result = self.materials(materials).await;
-                self.project();
-                let _ = answer.send(result);
-            }
+            Command::Materials(materials, answer) => self.materials(materials, answer).await,
         }
     }
 
-    /// 放开占用：期间等着的提交依次处理。话题若在这期间被删除或归档，它们不被接受，原文留在调用方。
+    /// 提交、接收与历史改动。`gone`：话题在被占住期间没了，不做，原文留在调用方。
+    async fn write(&mut self, command: Command) {
+        self.write_unless(command, false).await;
+    }
+
+    async fn write_unless(&mut self, command: Command, gone: bool) {
+        self.discarded &= gone;
+        let lost = || ServiceError::NotFound(TOPIC_GONE.into());
+        match command {
+            Command::Submit(submit, answer) => {
+                let result = if gone { Err(lost()) } else { self.submit(submit).await };
+                self.project();
+                let _ = answer.send(result);
+            }
+            Command::Import(import, answer) => {
+                let result = if gone { Err(lost()) } else { self.import(import).await };
+                self.project();
+                let _ = answer.send(result);
+            }
+            Command::Edit(edit, answer) => {
+                let result = if gone { Err(lost()) } else { self.edit(edit).await };
+                self.project();
+                let _ = answer.send(result);
+            }
+            _ => {}
+        }
+    }
+
+    /// 放开占用：期间等着的命令依次处理。话题若在这期间被删除或归档，它们不被接受，原文留在调用方。
     async fn release(&mut self) {
         self.held = None;
         let parked = std::mem::take(&mut self.parked);
         if parked.is_empty() {
             return;
         }
-        let exists = self.shared.history.exists(&self.record.topic).await;
-        for (submit, answer) in parked {
-            let result = match &exists {
-                Ok(true) => self.submit(submit).await,
-                _ => Err(ServiceError::NotFound(TOPIC_GONE.into())),
-            };
-            self.project();
-            let _ = answer.send(result);
+        let gone = !matches!(self.shared.history.exists(&self.record.topic).await, Ok(true));
+        for command in parked {
+            self.write_unless(command, gone).await;
         }
     }
 
@@ -1195,7 +1243,6 @@ impl Owner {
         if let (StopScope::Round, true, Some(round)) = (scope, in_flight, &mut self.record.round) {
             // 当前这位说完就收场。
             round.plan.clear();
-            round.invites.clear();
             round.closing = true;
             let _ = self.persist().await;
             return Ok(());
@@ -1246,7 +1293,7 @@ impl Owner {
     fn drop_reply(&mut self, phase: Phase) {
         let id = self.reply_id();
         self.prepare_until = None;
-        self.assembly = None;
+        self.end_assembly();
         self.shared.views.close_prepare(&id);
         self.live = None;
         self.unsaved = None;
@@ -1268,7 +1315,7 @@ impl Owner {
         self.record.returned.clear();
         self.record.receipts.clear();
         self.redo.clear();
-        (self.paused, self.rounds, self.retry) = (None, 0, None);
+        (self.paused, self.rounds, self.retry, self.discarded) = (None, 0, None, true);
         // 记录没删掉时留下来重试，否则重启后它会回来。
         self.persist().await
     }
@@ -1277,7 +1324,7 @@ impl Owner {
     async fn retract(&mut self, question: Entry) -> ServiceResult<()> {
         let id = self.reply_id();
         self.prepare_until = None;
-        self.assembly = None;
+        self.end_assembly();
         self.shared.views.close_prepare(&id);
         self.live = None;
         self.record.reply = None;
@@ -1328,26 +1375,37 @@ impl Owner {
                 return Err(ServiceError::Conflict("这条消息正在回复中，请先停止".into()));
             }
         }
-        // 还没进历史的消息就地更新。
-        let mut updated = false;
+        let topic = self.record.topic.clone();
+        // 版本不符的改动什么都不做：先核对，再动排队里的消息。
+        if expect.is_some() {
+            self.shared.history.mutate_if(&topic, expect.clone(), |_| Ok(())).await?;
+        }
+        // 还没进历史的消息就地更新；后面没做成时照 `before` 改回去。
+        let mut before = vec![];
         let waiting = self.record.queue.iter_mut().chain(&mut self.record.returned);
         for entry in waiting {
             let id = entry.message.as_deref().and_then(message_id);
             for (_, upsert) in &mut runs {
                 if let Some(at) = upsert.iter().position(|message| id.is_some() && message_id(message) == id) {
                     let message = upsert.remove(at);
-                    entry.preview = preview(&message);
-                    entry.message = Some(message);
-                    updated = true;
+                    before.push((entry.id.clone(), entry.message.replace(message), entry.preview.take()));
+                    entry.preview = entry.message.as_deref().and_then(preview);
                 }
             }
         }
-        if updated {
-            self.persist().await?;
+        if !before.is_empty() {
+            if let Err(error) = self.persist().await {
+                self.restore(before);
+                return Err(error);
+            }
         }
-        let topic = &self.record.topic;
+        let topic = &topic;
         if replace.is_none() && runs.iter().all(|(_, list)| list.is_empty()) && remove.is_empty() {
             return self.shared.history.revision(topic).await;
+        }
+        // 正在别的线程上组装的那一步读的是改动之前的历史：它的结果不用，重来一步。
+        if let Some(build) = &mut self.building {
+            build.stale = true;
         }
         let change = move |messages: &mut Messages| {
             let mut changed = false;
@@ -1387,7 +1445,17 @@ impl Owner {
             }
             Ok((changed | head, gone, if head { vec![] } else { put }))
         };
-        let ((changed, gone, put), revision) = self.shared.history.mutate_if(topic, expect, change).await?;
+        let ((changed, gone, put), revision) = match self.shared.history.mutate_if(topic, expect, change).await {
+            Ok(done) => done,
+            Err(error) => {
+                // 历史没改成（核对之后又被别的程序改了，或写不进去）：排队里的那一半也不留。
+                if !before.is_empty() {
+                    self.restore(before);
+                    let _ = self.persist().await;
+                }
+                return Err(error);
+            }
+        };
         if changed {
             self.shared.views.replaced(topic);
         }
@@ -1398,6 +1466,16 @@ impl Owner {
             self.shared.views.upserted(topic, &message, after.as_deref());
         }
         Ok(revision)
+    }
+
+    /// 把就地更新过的排队消息改回原样（最早的那一份在前，倒着还原）。
+    fn restore(&mut self, before: Vec<(String, Option<Box<RawValue>>, Option<String>)>) {
+        for (id, message, preview) in before.into_iter().rev() {
+            let waiting = self.record.queue.iter_mut().chain(&mut self.record.returned);
+            if let Some(entry) = { waiting }.find(|entry| entry.id == id) {
+                (entry.message, entry.preview) = (message, preview);
+            }
+        }
     }
 
     fn waiting(&self) -> Vec<Box<RawValue>> {
@@ -1509,7 +1587,7 @@ impl Owner {
             let _ = self.persist().await;
             if self.record.reply.is_some() {
                 if self.assembles() {
-                    self.begin_assembly(automatic).await;
+                    self.begin_assembly(automatic);
                 } else {
                     self.ask_prepare(automatic);
                 }
@@ -1549,7 +1627,6 @@ impl Owner {
             deciding: None,
             automatic,
             options: entry.options.clone(),
-            invites: BTreeMap::new(),
             invited: vec![],
         };
         if let Some(opening) = entry.opening {
@@ -1562,7 +1639,7 @@ impl Owner {
                 (Opening::Continue, None) => self.record.round = Some(Round { force_continue: true, ..fresh(vec![], None) }),
                 (Opening::Random, _) => {
                     let first = group::schedule::opening(&roster, &mut *self.shared.groups.chance.lock());
-                    self.record.round = first.map(|agent_id| fresh(vec![Speaker { agent_id, invited: false }], None));
+                    self.record.round = first.map(|agent_id| fresh(vec![Speaker { agent_id, invited: false, invite: None }], None));
                 }
             }
             return;
@@ -1571,8 +1648,7 @@ impl Owner {
             let round = self.record.round.get_or_insert_with(|| fresh(vec![], None));
             let member = |id: &&String| roster.members.iter().any(|member| member.id == **id);
             for id in speakers.iter().rev().filter(member) {
-                group::schedule::invite(&mut round.plan, id);
-                round.invites.insert(id.clone(), Invite { replaces: entry.remove.clone(), prompt: entry.prompt.clone() });
+                group::schedule::invite(&mut round.plan, id, Invite { replaces: entry.remove.clone(), prompt: entry.prompt.clone() });
             }
             return;
         }
@@ -1583,10 +1659,9 @@ impl Owner {
         if let Some(old) = self.record.round.take() {
             // 邀请是用户明说的，不随旧计划一起丢。
             round.plan = old.plan.into_iter().filter(|speaker| speaker.invited).collect();
-            round.invites = old.invites;
         }
         let invited = |id: &String| round.plan.iter().any(|speaker| speaker.agent_id == *id);
-        let rest: Vec<Speaker> = chosen.into_iter().filter(|id| !invited(id)).map(|agent_id| Speaker { agent_id, invited: false }).collect();
+        let rest: Vec<Speaker> = chosen.into_iter().filter(|id| !invited(id)).map(|agent_id| Speaker { agent_id, invited: false, invite: None }).collect();
         round.plan.extend(rest);
         // 没有人要说：不开这一轮。JEV 群交给裁决。
         if !round.plan.is_empty() || round.mode == Mode::Jev {
@@ -1626,8 +1701,8 @@ impl Owner {
             }
         };
         let round = self.record.round.as_mut().expect("checked above");
-        let speaker = round.plan.remove(0);
-        let invite = speaker.invited.then(|| round.invites.remove(&speaker.agent_id).unwrap_or_default());
+        let mut speaker = round.plan.remove(0);
+        let invite = speaker.invited.then(|| speaker.invite.take().unwrap_or_default());
         if invite.is_some() {
             round.invited.push(speaker.agent_id.clone());
         }
@@ -1778,7 +1853,7 @@ impl Owner {
     /// 群聊：成员回到计划最前；等着的裁决作废，计划原样保留。都暂停，用户继续时重来。
     fn requeue(&mut self, reason: String) {
         self.prepare_until = None;
-        self.assembly = None;
+        self.end_assembly();
         let deciding = self.record.round.as_ref().is_some_and(|round| round.deciding.is_some());
         let Some(reply) = self.record.reply.take() else {
             if deciding {
@@ -1800,7 +1875,7 @@ impl Owner {
         let round = self.record.round.as_mut().expect("checked by the caller");
         match (prepared.plan, prepared.error) {
             (Some(plan), None) if plan.stop.is_none() && !plan.speakers.is_empty() => {
-                round.plan = plan.speakers.into_iter().map(|agent_id| Speaker { agent_id, invited: false }).collect();
+                round.plan = plan.speakers.into_iter().map(|agent_id| Speaker { agent_id, invited: false, invite: None }).collect();
                 round.autonomous += 1;
                 round.force_continue = false;
                 round.invited.clear();
@@ -1813,9 +1888,6 @@ impl Owner {
     }
 
     async fn prepared(&mut self, prepared: Prepared) -> ServiceResult<()> {
-        if self.assembles() {
-            return self.compacted(prepared).await;
-        }
         let stale = || ServiceError::Conflict("这条回复不再需要请求".into());
         if self.record.round.as_ref().is_some_and(|round| round.deciding.as_deref() == Some(prepared.id.as_str())) {
             return self.planned(prepared).await;
@@ -2023,7 +2095,7 @@ impl Owner {
     async fn settle(&mut self, phase: Phase, error: Option<String>) {
         let id = self.reply_id();
         self.prepare_until = None;
-        self.assembly = None;
+        self.end_assembly();
         self.shared.views.close_prepare(&id);
         let live = self.live.take();
         let mut reply = Reply::default();

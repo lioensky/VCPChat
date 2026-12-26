@@ -57,6 +57,8 @@ pub struct Pending {
     pub materials: Materials,
     /// 正在等主进程答复的材料。
     pub asked: Needs,
+    /// 这一次问的凭据，每问一次换一个；答复须带回它，迟到或重复的答复对不上，不会被按下标填进别的需求。
+    pub ask: String,
     /// 已经要到过的材料：答复之后还缺同样的，说明答复用不上，不再反复要。
     answered: Needs,
     /// 正在等窗口压缩。
@@ -68,7 +70,16 @@ pub struct Pending {
 impl Pending {
     pub fn new(plan: Plan) -> Self {
         let id = plan.request.id.clone();
-        Self { id, plan, materials: Materials::default(), asked: Needs::new(), answered: Needs::new(), compacting: false, compacted: false }
+        Self {
+            id,
+            plan,
+            materials: Materials::default(),
+            asked: Needs::new(),
+            ask: String::new(),
+            answered: Needs::new(),
+            compacting: false,
+            compacted: false,
+        }
     }
 
     /// 压缩做完：历史变了，先前取的材料未必还对得上。
