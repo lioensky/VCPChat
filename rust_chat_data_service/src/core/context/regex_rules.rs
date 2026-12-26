@@ -4,8 +4,85 @@
 //!
 //! `regress` 与 V8 仍有的已知差别：带 `i` 不带 `u` 时，少数特殊字母（`ſ`、`ı`、开尔文号、
 //! `ẞ` 等）会多匹配到对应的普通字母；带 `u` 时空匹配不会落在代理对中间。
+//!
+//! `regress` 是回溯引擎，没有步数或时间上限：`/(a+)+$/` 这类规则在不长的文本上就能跑到天荒地老。
+//! 所以每次求值都交给一个辅助线程，调用方最多等 [`BUDGET`]；超时的这条规则对这段文本不生效
+//! （同模式不合法时一样跳过），并记一条警告。线程没法从外面停下：那次求值留在后台跑完为止，
+//! 其间占一个核；它跑完之前同一条规则对别的文本也直接跳过，所以后台至多每条规则一个这样的线程。
+//! 它们是普通线程，不在 tokio 的阻塞池里，进程退出不等它们。
 
+use std::{
+    cell::RefCell,
+    sync::mpsc::{channel, RecvTimeoutError, Sender},
+    time::Duration,
+};
+
+use parking_lot::Mutex;
 use regress::{Flags, Match, Regex};
+
+/// 一次求值（一条规则对一段文本）的时限。正常的规则在几十万字上也只要毫秒。
+const BUDGET: Duration = Duration::from_secs(1);
+
+type Job = Box<dyn FnOnce() + Send>;
+
+thread_local! {
+    /// 这个线程用的辅助线程；超时后丢下它另起一个。
+    static WORKER: RefCell<Option<Sender<Job>>> = const { RefCell::new(None) };
+}
+
+/// 超时后还在后台跑的求值：模式与标志。
+static RUNAWAY: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// 在辅助线程上求值，最多等 `BUDGET`。`None`：超时，或这条规则上一次超时的求值还没跑完。
+fn bounded<T: Send + 'static>(rule: &Rule, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let key = (rule.find.clone(), rule.flags.clone());
+    if RUNAWAY.lock().contains(&key) {
+        return None;
+    }
+    let (done, result) = channel();
+    let finished = key.clone();
+    let task: Job = Box::new(move || {
+        let value = job();
+        // 与调用方的超时处理互斥：要么它拿到结果，要么它登记的超时在这里注销。
+        let mut runaway = RUNAWAY.lock();
+        let _ = done.send(value);
+        runaway.retain(|known| *known != finished);
+    });
+    let queued = WORKER.with(|worker| {
+        let mut worker = worker.borrow_mut();
+        let task = match worker.as_ref() {
+            Some(jobs) => match jobs.send(task) {
+                Ok(()) => return true,
+                // 辅助线程没了（上一项任务里出了意外）：换一个。
+                Err(lost) => lost.0,
+            },
+            None => task,
+        };
+        let (jobs, waiting) = channel::<Job>();
+        let spawned = std::thread::Builder::new().name("chat-core-regex".into()).spawn(move || waiting.into_iter().for_each(|job| job()));
+        *worker = spawned.is_ok().then_some(jobs);
+        worker.as_ref().is_some_and(|jobs| jobs.send(task).is_ok())
+    });
+    if !queued {
+        return None;
+    }
+    match result.recv_timeout(BUDGET) {
+        Ok(value) => Some(value),
+        Err(RecvTimeoutError::Disconnected) => None,
+        Err(RecvTimeoutError::Timeout) => {
+            let mut runaway = RUNAWAY.lock();
+            if let Ok(value) = result.try_recv() {
+                return Some(value);
+            }
+            runaway.push(key);
+            drop(runaway);
+            // 辅助线程跑完手上这一项就退出。
+            WORKER.with(|worker| *worker.borrow_mut() = None);
+            tracing::warn!(pattern = %rule.find, flags = %rule.flags, "regex rule exceeded its time budget, skipped for this text");
+            None
+        }
+    }
+}
 
 pub struct Rule {
     pub find: String,
@@ -150,22 +227,29 @@ impl Compiled {
 }
 
 /// `new RegExp(source, flags).test(text)`，从头找一次；`None` 表示模式或标志不合法。
+/// 求值超时的也是 `None`。
 pub fn test(text: &[u16], source: &str, flags: &str) -> Option<bool> {
     let rule = Rule { find: source.to_owned(), flags: flags.to_owned(), replace: String::new() };
-    Some(compile(&rule)?.exec(text, 0).is_some())
+    let (compiled, text) = (compile(&rule)?, text.to_vec());
+    bounded(&rule, move || compiled.exec(&text, 0).is_some())
 }
 
-/// `None` 表示模式或标志不合法，调用方保留原文（JS 端捕获异常后也是跳过这条规则）。
+/// `None` 表示模式或标志不合法，调用方保留原文（JS 端捕获异常后也是跳过这条规则）；求值超时的同样跳过。
 pub fn apply(text: &[u16], rule: &Rule) -> Option<Vec<u16>> {
     let compiled = compile(rule)?;
     let replacement: Vec<u16> = rule.replace.encode_utf16().collect();
+    let text = text.to_vec();
+    bounded(rule, move || replace(&text, &compiled, &replacement))
+}
+
+fn replace(text: &[u16], compiled: &Compiled, replacement: &[u16]) -> Vec<u16> {
     let mut out = Vec::with_capacity(text.len());
     let mut copied = 0;
     let mut last_index = 0;
     while let Some(found) = compiled.exec(text, last_index) {
         if found.start() >= copied {
             out.extend_from_slice(&text[copied..found.start()]);
-            substitute(&mut out, text, &found, &replacement);
+            substitute(&mut out, text, &found, replacement);
             copied = found.end();
         }
         if !compiled.global {
@@ -178,7 +262,7 @@ pub fn apply(text: &[u16], rule: &Rule) -> Option<Vec<u16>> {
         };
     }
     out.extend_from_slice(&text[copied..]);
-    Some(out)
+    out
 }
 
 /// ECMAScript 的 GetSubstitution。
@@ -290,5 +374,19 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_runaway_rule_is_skipped_within_the_budget() {
+        let rule = Rule::from_find_pattern("/(b+)+$/", "").unwrap();
+        let hostile: Vec<u16> = format!("{}!", "b".repeat(40)).encode_utf16().collect();
+        let began = std::time::Instant::now();
+        assert_eq!(apply(&hostile, &rule), None);
+        // 那次求值还在后台跑：这条规则对别的文本也先跳过，不再占一个线程。
+        assert_eq!(apply(&[98], &rule), None);
+        assert!(began.elapsed() < BUDGET * 3, "took {:?}", began.elapsed());
+        // 别的规则照常。
+        let other = Rule::from_find_pattern("/b/g", "c").unwrap();
+        assert_eq!(apply(&[98, 98], &other), Some(vec![99, 99]));
     }
 }

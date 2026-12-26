@@ -1,6 +1,6 @@
 //! 选人：顺序、自然随机、点名、邀请插队、JEV 随机开场。不读盘、不依赖 tokio。
 
-use super::{Chance, Line, Member, Mode, Roster, Speaker};
+use super::{Chance, Invite, Line, Member, Mode, Roster, Speaker};
 
 /// 自然随机模式回看的历史条数。
 const CONTEXT_WINDOW: usize = 8;
@@ -35,9 +35,11 @@ pub fn mentioned(members: &[Member], text: &str) -> Vec<String> {
 }
 
 /// 邀请的成员插到计划最前，原有的同一位去掉。
-pub fn invite(plan: &mut Vec<Speaker>, agent_id: &str) {
-    plan.retain(|speaker| speaker.agent_id != agent_id);
-    plan.insert(0, Speaker { agent_id: agent_id.to_owned(), invited: true });
+/// 他还没做的重做留着：每项重做换的是不同的消息，去掉就是悄悄丢了一项。同一条消息的重做只留这一次。
+pub fn invite(plan: &mut Vec<Speaker>, agent_id: &str, invite: Invite) {
+    let another_redo = |waiting: &Speaker| waiting.invite.as_ref().is_some_and(|kept| kept.replaces.is_some() && kept.replaces != invite.replaces);
+    plan.retain(|waiting| waiting.agent_id != agent_id || another_redo(waiting));
+    plan.insert(0, Speaker { agent_id: agent_id.to_owned(), invited: true, invite: Some(invite) });
 }
 
 /// JEV 随机开场：任选一位。没有活跃成员时不抽签。
@@ -302,9 +304,25 @@ mod tests {
 
     #[test]
     fn invite_moves_to_the_front_once() {
-        let mut plan = vec![Speaker { agent_id: "a1".into(), invited: false }, Speaker { agent_id: "a2".into(), invited: false }];
-        invite(&mut plan, "a2");
-        invite(&mut plan, "a2");
-        assert_eq!(plan, [Speaker { agent_id: "a2".into(), invited: true }, Speaker { agent_id: "a1".into(), invited: false }]);
+        let waiting = |id: &str| Speaker { agent_id: id.into(), invited: false, invite: None };
+        let invited = |id: &str, invite: &Invite| Speaker { agent_id: id.into(), invited: true, invite: Some(invite.clone()) };
+        let mut plan = vec![waiting("a1"), waiting("a2")];
+        let plain = Invite::default();
+        invite(&mut plan, "a2", plain.clone());
+        invite(&mut plan, "a2", plain.clone());
+        assert_eq!(plan, [invited("a2", &plain), waiting("a1")]);
+    }
+
+    #[test]
+    fn redos_of_different_messages_each_keep_their_place() {
+        let redo = |id: &str| Invite { replaces: Some(id.into()), prompt: None };
+        let slot = |invite: Invite| Speaker { agent_id: "a2".into(), invited: true, invite: Some(invite) };
+        let mut plan = vec![];
+        invite(&mut plan, "a2", redo("m1"));
+        invite(&mut plan, "a2", redo("m2"));
+        // 同一条消息再重做一次不多占一位；随后的普通邀请也不挤掉重做。
+        invite(&mut plan, "a2", redo("m2"));
+        invite(&mut plan, "a2", Invite::default());
+        assert_eq!(plan, [slot(Invite::default()), slot(redo("m2")), slot(redo("m1"))]);
     }
 }

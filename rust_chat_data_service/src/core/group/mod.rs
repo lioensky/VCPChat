@@ -22,6 +22,20 @@ pub enum Mode {
 pub struct Speaker {
     pub agent_id: String,
     pub invited: bool,
+    /// 受邀的这一次带的东西。跟着计划里的位置走：同一位成员可以有几项重做在等，各换各的消息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<Invite>,
+}
+
+/// 邀请或重做带来的、只属于这一次发言的东西。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    /// 重做：要换掉的那条消息。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
 }
 
 #[derive(Clone, Debug)]

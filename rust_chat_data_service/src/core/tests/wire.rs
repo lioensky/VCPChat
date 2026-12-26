@@ -87,7 +87,8 @@ async fn missing_materials_are_asked_for_on_the_host_stream_and_the_request_foll
     let ask = rig.asked("t").await;
     let id = ask["id"].as_str().unwrap();
     let prompt = format!("当前聊天记录文件路径: /d/a1/topics/t/history.json\n\n{PROMPT}");
-    let expected = json!([{ "topic": topic("t"), "id": id, "needs": [{ "kind": "workspace", "text": prompt }] }]);
+    let expected = json!([{ "topic": topic("t"), "id": id, "ask": ask["ask"], "needs": [{ "kind": "workspace", "text": prompt }] }]);
+    assert!(ask["ask"].as_str().is_some_and(|token| token.starts_with("ask_")));
     assert_eq!(rig.frame(&mut host)["materials"], expected);
     // 同一条连接不重复给；重连后还在等的再给一次。
     assert!(rig.frame(&mut host).get("materials").is_none());
@@ -261,9 +262,14 @@ async fn the_pushed_runtime_decides_what_is_appended_to_the_system_prompt() {
     });
     assert_eq!(post("runtime", runtime).await.unwrap().status(), 200);
     // 不在等的材料答复照样收下。
-    let stray = json!({ "topic": topic, "id": "reply_none", "materials": [] });
+    let stray = json!({ "topic": topic, "id": "reply_none", "ask": "ask_none", "materials": [] });
     assert_eq!(post("materials", stray).await.unwrap().status(), 200);
     assert_eq!(post("materials", json!({ "id": "x" })).await.unwrap().status(), 400);
+    // 答复须带回 `ask`。
+    assert_eq!(post("materials", json!({ "topic": topic, "id": "reply_none", "materials": [] })).await.unwrap().status(), 400);
+    // 只带短字段的命令不收大请求体。
+    let padded = json!({ "topic": topic, "pad": "x".repeat(2 * 1024 * 1024) });
+    assert_eq!(post("stop", padded).await.unwrap().status(), 413);
 
     let feed = rig.feed();
     rig.tell(&topic, json!({ "message": message("u1", "user") })).await;

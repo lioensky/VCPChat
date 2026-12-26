@@ -33,6 +33,7 @@ use crate::{
 };
 use clap::Parser;
 
+mod review;
 mod wire;
 
 type Feed = mpsc::Receiver<Result<Vec<u8>, std::io::Error>>;
@@ -225,6 +226,7 @@ impl Rig {
         let answer = MaterialsAnswer {
             topic: serde_json::from_value(ask["topic"].clone()).unwrap(),
             id: ask["id"].as_str().unwrap().to_owned(),
+            ask: ask["ask"].as_str().unwrap_or_default().to_owned(),
             materials: fields.get("materials").map(|list| parse_json(&list.to_string()).unwrap().as_arr().unwrap().to_vec()),
             error: fields["error"].as_str().map(str::to_owned),
         };
@@ -1116,7 +1118,8 @@ async fn discarding_a_topic_stops_its_reply_and_forgets_everything() {
     rig.restart();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!((rig.ids("t2"), rig.backend.requests.lock().len()), (vec!["u5".to_owned()], 1));
-    assert!(rig.queue("t2").is_null() && !rig.path("t").parent().unwrap().exists());
+    let idle = json!({ "topic": topic("t2"), "queue": [], "returned": [], "paused": null });
+    assert!(rig.queue("t2") == idle && !rig.path("t").parent().unwrap().exists());
     // 没有删除的话题照常可用。
     rig.send("t2", "u6").await;
     assert_eq!(rig.asked("t2").await["answers"], "u6");
@@ -1779,7 +1782,8 @@ async fn a_group_round_lets_each_member_speak_in_turn() {
     rig.group("sequential", sequential());
     rig.gwrite("t", "[]");
     let mut window = Cursor::new(Scope::Topics(vec![gtopic("t")]));
-    assert_eq!(rig.frame(&mut window)["queues"], Value::Null);
+    // 刚订阅的窗口先得知：没有排队，也没有进行中的一轮。
+    assert_eq!(rig.frame(&mut window)["queues"], json!([{ "topic": gtopic("t"), "queue": [], "returned": [], "paused": null, "round": null }]));
     rig.say("t", "u1", "大家好").await;
     let first = rig.asked("t").await;
     assert_eq!((&first["speaker"], &first["answers"], &first["invited"], &first["automatic"]), (&json!("a3"), &json!("u1"), &json!(false), &json!(false)));

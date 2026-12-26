@@ -43,8 +43,12 @@ use crate::{
 use topic::{Edit, Import, Prepared, StopScope, Submit, Topics};
 use view::{Cursor, Scope};
 
-/// 请求体含图片等附件的内联数据。
+/// 带消息的请求体含图片等附件的内联数据。
 const MAX_SUBMIT_BYTES: usize = 256 * 1024 * 1024;
+/// 运行态：追加的提示词、话题首页、时区表。
+const MAX_RUNTIME_BYTES: usize = 16 * 1024 * 1024;
+/// 只有话题、标识这类短字段的命令。
+const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 const MAX_WATCHED_TOPICS: usize = 64;
 
 #[derive(Clone)]
@@ -87,24 +91,28 @@ impl ChatCore {
 
 /// 改动聊天的命令。鉴权由调用方加上（服务令牌，只在 Electron 主进程）。
 pub fn command_routes() -> Router<ChatCore> {
-    Router::new()
+    // 各按自己真实的大小设上限：带消息的（提交、接收、改历史、群聊组装好的请求体、材料里的图片帧）才放到最大。
+    let large = Router::new()
         .route("/v1/chat/submit", post(submit))
+        .route("/v1/chat/import", post(import))
+        .route("/v1/chat/prepared", post(prepared))
+        .route("/v1/chat/materials", post(materials))
+        .route("/v1/chat/history", post(edit))
+        .layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES));
+    let runtime = Router::new().route("/v1/chat/runtime", post(runtime)).layer(DefaultBodyLimit::max(MAX_RUNTIME_BYTES));
+    let small = Router::new()
         .route("/v1/chat/stop", post(stop))
         .route("/v1/chat/discard", post(discard))
         .route("/v1/chat/hold", post(hold))
         .route("/v1/chat/release", post(release))
-        .route("/v1/chat/import", post(import))
         .route("/v1/chat/withdraw", post(withdraw))
         .route("/v1/chat/resume", post(resume))
         .route("/v1/chat/preparing", post(preparing))
         .route("/v1/chat/confirm-returned", post(confirm_returned))
-        .route("/v1/chat/prepared", post(prepared))
-        .route("/v1/chat/runtime", post(runtime))
-        .route("/v1/chat/materials", post(materials))
-        .route("/v1/chat/history", post(edit))
         .route("/v1/chat/waiting", post(waiting))
         .route("/v1/chat/host", post(host))
-        .layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES))
+        .layer(DefaultBodyLimit::max(MAX_COMMAND_BYTES));
+    large.merge(runtime).merge(small)
 }
 
 /// 窗口直连的只读视图。
@@ -269,6 +277,7 @@ async fn materials(State(core): State<ChatCore>, body: String) -> Answer {
     let answer = topic::MaterialsAnswer {
         topic: serde_json::from_str(&topic).map_err(|_| invalid("无效的 topic"))?,
         id: text(answer.get("id")).ok_or_else(|| invalid("缺少 id"))?,
+        ask: text(answer.get("ask")).ok_or_else(|| invalid("缺少 ask"))?,
         materials: answer.get("materials").and_then(|list| list.as_arr()).map(<[_]>::to_vec),
         error: text(answer.get("error")),
     };

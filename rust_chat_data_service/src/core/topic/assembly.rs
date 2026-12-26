@@ -1,10 +1,17 @@
 //! 单聊话题的请求由核心自己组装并发出：读文件、核对预算、组装（`context::wire`）。
 //! 只有两件事还要别人帮忙，都在主进程事件流上问：缺材料（`materials` 帧）与先压缩上下文
 //! （`prepare` 帧，`kind: "compact"`）。等待的时限、超时与重连后的补问沿用 `prepare` 的规则。
+//!
+//! 组装的每一步（读文件、套用户写的正则、拼请求体）都在另一个线程上做，所有者照常收命令：
+//! 停止、丢弃、改历史都不必等它，也可以直接不要它的结果。那是个普通线程，不在 tokio 的阻塞池里，
+//! 所以进程退出也不等它；它自己的耗时由正则的时限（`context::regex_rules`）和 [`BUILD_WAIT`] 管着。
 
-use tokio::time::Instant;
+use std::time::Duration;
 
-use super::{check_body, Budget, Owner, Prepared, PreparedRequest, COMPRESS_WAIT, PREPARE_WAIT};
+use tokio::{sync::oneshot, time::Instant};
+use uuid::Uuid;
+
+use super::{check_body, Answer, Budget, Owner, Prepared, PreparedRequest, COMPRESS_WAIT, PREPARE_WAIT};
 use crate::{
     core::{
         context::{
@@ -14,15 +21,29 @@ use crate::{
         reply::js::Value,
     },
     domain::{OwnerType, TopicKey},
-    error::{ServiceError, ServiceResult},
+    error::ServiceError,
 };
+
+/// 组装的一步最多做这么久；到时这条请求按超时处理，那个线程的结果不要了。
+const BUILD_WAIT: Duration = Duration::from_secs(60);
 
 /// 主进程对 `materials` 帧的答复，`materials` 与帧里的 `needs` 按下标一一对应。
 pub struct MaterialsAnswer {
     pub topic: TopicKey,
     pub id: String,
+    /// 帧里的 `ask`，原样带回：只有正在等的那一次问才收。
+    pub ask: String,
     pub materials: Option<Vec<Value>>,
     pub error: Option<String>,
+}
+
+/// 正在另一个线程上做的一步。
+pub(super) struct Build {
+    pub(super) result: oneshot::Receiver<(Pending, Step)>,
+    /// 引出这一步的答复（材料、压缩完成）：这一步有了结果才回，调用方收到时请求已经发出，或核心已在等下一件事。
+    waiter: Option<Answer<()>>,
+    /// 这一步开始后历史被改过：结果不用，重来一步。
+    pub(super) stale: bool,
 }
 
 impl Owner {
@@ -32,7 +53,7 @@ impl Owner {
     }
 
     /// 一条回复刚开出来：从头组装。
-    pub(super) async fn begin_assembly(&mut self, automatic: bool) {
+    pub(super) fn begin_assembly(&mut self, automatic: bool) {
         let reply = self.record.reply.as_ref().expect("a reply was just opened");
         self.shared.views.open(&reply.id, &self.record.topic, None);
         self.shared.views.set_replaces(&reply.id, &reply.replaced);
@@ -49,34 +70,57 @@ impl Owner {
             options: reply.entry.options.as_ref().and_then(|options| parse_json(options.get()).ok()).map(|options| Options::parse(&options)).unwrap_or_default(),
         };
         self.assembly = Some(Pending::new(Plan { request, compress: reply.entry.compress }));
-        self.assemble().await;
+        self.assemble(None);
     }
 
-    /// 走到下一处要等的地方：发出、等材料、等压缩，或失败。
-    async fn assemble(&mut self) {
-        let Some(pending) = self.assembly.take().filter(|pending| pending.id == self.reply_id()) else { return };
-        let id = pending.id.clone();
-        self.prepare_until = None;
-        self.shared.views.close_prepare(&id);
-        let shared = self.shared.clone();
-        // 读文件与组装是同步的，放在阻塞线程上；出了意外也只是这条请求发不出去。
-        let stepped = tokio::task::spawn_blocking(move || {
-            let step = shared.wire.step(&pending);
-            (pending, step)
-        });
-        let Ok((mut pending, step)) = stepped.await else {
-            self.requeue("请求组装失败".into());
-            let _ = self.persist().await;
+    /// 开始下一步，在另一个线程上；结果经 [`Owner::built`] 回来。
+    fn assemble(&mut self, waiter: Option<Answer<()>>) {
+        let Some(pending) = self.assembly.take().filter(|pending| pending.id == self.reply_id()) else {
+            answer(waiter);
             return;
         };
+        self.shared.views.close_prepare(&pending.id);
+        let (done, result) = oneshot::channel();
+        let shared = self.shared.clone();
+        // 线程起不来或中途出了意外：`done` 被丢下，按组装失败处理，只是这条请求发不出去。
+        let _ = std::thread::Builder::new().name("chat-core-assemble".into()).spawn(move || {
+            let step = shared.wire.step(&pending);
+            let _ = done.send((pending, step));
+        });
+        self.prepare_until = Some(Instant::now() + BUILD_WAIT);
+        self.building = Some(Build { result, waiter, stale: false });
+    }
+
+    /// 这条回复不再组装：进度作废。还在另一个线程上做的那一步随它做完，结果没人要。
+    pub(super) fn end_assembly(&mut self) {
+        self.assembly = None;
+        answer(self.building.take().and_then(|build| build.waiter));
+    }
+
+    /// 一步做完了：发出、等材料、等压缩，或失败。
+    pub(super) async fn built(&mut self, built: Option<(Pending, Step)>) {
+        let Some(Build { waiter, stale, .. }) = self.building.take() else { return };
+        self.prepare_until = None;
+        let Some((mut pending, step)) = built else {
+            self.requeue("请求组装失败".into());
+            let _ = self.persist().await;
+            self.project();
+            return answer(waiter);
+        };
+        let id = pending.id.clone();
+        if stale {
+            self.assembly = Some(pending);
+            return self.assemble(waiter);
+        }
         let topic = serde_json::to_string(&self.record.topic).unwrap_or_default();
         let quoted = serde_json::to_string(&id).unwrap_or_default();
         match step {
             Step::Send(ready) => self.dispatch(&id, ready).await,
             Step::Materials(needs) => {
-                let json = format!("{{\"topic\":{topic},\"id\":{quoted},\"needs\":{}}}", needs_json(&needs));
+                let ask = format!("ask_{}", Uuid::new_v4().simple());
+                let json = format!("{{\"topic\":{topic},\"id\":{quoted},\"ask\":\"{ask}\",\"needs\":{}}}", needs_json(&needs));
                 self.shared.views.ask_materials(&id, json);
-                pending.asked = needs;
+                (pending.asked, pending.ask) = (needs, ask);
                 self.prepare_until = Some(Instant::now() + PREPARE_WAIT);
                 self.assembly = Some(pending);
             }
@@ -98,6 +142,9 @@ impl Owner {
                 let _ = self.persist().await;
             }
         }
+        // 先更新视图再答复。
+        self.project();
+        answer(waiter);
     }
 
     /// 组装好的请求照 `prepared` 的规矩核对后发出。
@@ -127,55 +174,63 @@ impl Owner {
         }
     }
 
-    pub(super) async fn materials(&mut self, answer: MaterialsAnswer) -> ServiceResult<()> {
+    /// 主进程对 `materials` 帧的答复。只收正在等的那一次问（`ask` 对得上）的：同一条回复可能先后问几次，
+    /// 迟到或重复的答复是给早先那一次的，照样收下、不理会，主进程不必分辨。
+    pub(super) async fn materials(&mut self, given: MaterialsAnswer, reply: Answer<()>) {
         let id = self.reply_id();
-        let waiting = self.live.is_none() && self.unsaved.is_none() && !id.is_empty() && id == answer.id;
-        // 已经不在等的答复照样收下、不理会：主进程不必分辨。
-        let Some(pending) = self.assembly.as_mut().filter(|pending| waiting && pending.id == id && !pending.asked.is_empty()) else {
-            return Ok(());
-        };
-        let filled = match (answer.materials, answer.error) {
+        let waiting = self.live.is_none() && self.unsaved.is_none() && !id.is_empty() && id == given.id;
+        let ours = |pending: &&mut Pending| waiting && pending.id == id && !pending.asked.is_empty() && pending.ask == given.ask;
+        let Some(pending) = self.assembly.as_mut().filter(ours) else { return answer(Some(reply)) };
+        let filled = match (given.materials, given.error) {
             (Some(materials), None) => pending.answer(&materials),
             (_, error) => Err(error.unwrap_or_else(|| "主进程没有给出材料".into())),
         };
         match filled {
-            Ok(()) => self.assemble().await,
+            Ok(()) => self.assemble(Some(reply)),
             Err(error) => {
                 self.requeue(error);
                 let _ = self.persist().await;
+                self.project();
+                answer(Some(reply));
             }
         }
-        Ok(())
     }
 
     /// 窗口对 `kind: "compact"` 的答复：压缩做完了，或做不了。
-    pub(super) async fn compacted(&mut self, prepared: Prepared) -> ServiceResult<()> {
+    pub(super) async fn compacted(&mut self, prepared: Prepared, reply: Answer<()>) {
         let stale = || ServiceError::Conflict("这条回复不再需要请求".into());
-        if self.live.is_some() || self.unsaved.is_some() || self.reply_id() != prepared.id || prepared.id.is_empty() {
-            return Err(stale());
-        }
-        let Some(pending) = self.assembly.as_mut().filter(|pending| pending.id == prepared.id && pending.compacting) else {
-            return Err(stale());
+        let current = self.live.is_none() && self.unsaved.is_none() && self.reply_id() == prepared.id && !prepared.id.is_empty();
+        let Some(pending) = self.assembly.as_mut().filter(|pending| current && pending.id == prepared.id && pending.compacting) else {
+            let _ = reply.send(Err(stale()));
+            return;
         };
         match (prepared.compacted, prepared.error, prepared.request) {
             (Some(true), None, None) => {
                 pending.compacted();
-                self.assemble().await;
+                self.assemble(Some(reply));
             }
             (_, error, _) => {
                 self.requeue(error.unwrap_or_else(|| "上下文压缩没有完成".into()));
-                self.persist().await?;
+                let result = self.persist().await;
+                self.project();
+                let _ = reply.send(result);
             }
         }
-        Ok(())
     }
 
-    /// 等别人答复超时的原因，给用户看。
+    /// 等别人答复、或组装的一步超时的原因，给用户看。
     pub(super) fn timeout_reason(&self) -> String {
         match self.assembly.as_ref().filter(|pending| pending.id == self.reply_id()) {
             Some(pending) if pending.compacting => "上下文压缩超时".into(),
             Some(_) => "请求组装超时：主进程没有给出所需的材料".into(),
             None => "请求组装超时".into(),
         }
+    }
+}
+
+/// 答复引出这一步的那次调用：收下了。
+fn answer(waiter: Option<Answer<()>>) {
+    if let Some(waiter) = waiter {
+        let _ = waiter.send(Ok(()));
     }
 }

@@ -11,6 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+pub use super::group::Invite;
 use super::group::{Mode, Speaker};
 use crate::{domain::TopicKey, ingest::sha256_hex};
 
@@ -73,17 +74,6 @@ pub enum Opening {
     Continue,
 }
 
-/// 邀请或重做带来的、只属于这一位发言者的东西。
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Invite {
-    /// 重做：要换掉的那条消息。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaces: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prompt: Option<String>,
-}
-
 /// 一轮群聊：谁还要发言。只在群话题里出现。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,9 +107,6 @@ pub struct Round {
     /// 触发本轮的意图带的组装参数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<Box<RawValue>>,
-    /// 计划里受邀成员各自的附带项，按成员标识。
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub invites: BTreeMap<String, Invite>,
     /// 上一次裁决之后受邀发过言的成员，告诉裁决方这一次由邀请引起。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invited: Vec<String>,
