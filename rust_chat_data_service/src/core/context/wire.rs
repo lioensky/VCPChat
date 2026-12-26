@@ -221,8 +221,8 @@ impl Wire {
             user_data_root: str_of(state.and_then(|state| state.get("userDataRoot")))
                 .map_or_else(|| u(&plain_path(&self.user_data)), <[u16]>::to_vec),
             song: state.and_then(|state| state.get("music")).and_then(|music| music.get("song")).filter(|song| song.truthy()).cloned(),
-            // 提交方自己给了追加文字（语音、划词窗口）：用它，运行态里的段落不再加。
-            system_append: request.options.system_append.clone(),
+            // 追加段落按下面的规则在组装时定；提交方给的追加文字是提示词的一段，不在这里。
+            system_append: None,
             append_rules: append.as_ref().and_then(Value::as_arr).unwrap_or_default().iter().filter_map(rule).collect(),
             project_home: keyed("projectHome", &request.topic_id),
             utc_offset_minutes: Arc::new(move |time| offset_at(&offsets, time)),

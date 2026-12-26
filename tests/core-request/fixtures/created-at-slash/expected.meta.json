@@ -1,0 +1,14 @@
+{
+  "topic": {
+    "ownerType": "agent",
+    "ownerId": "agent_lin",
+    "topicId": "topic_1790000000000"
+  },
+  "id": "reply_0123456789abcdef0123456789abcdef",
+  "transport": {
+    "url": "http://127.0.0.1:6005/v1/chat/completions",
+    "interruptUrl": "http://127.0.0.1:6005/v1/interrupt",
+    "apiKey": "fixture-key"
+  },
+  "name": "林"
+}

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::jsx::{is, is_true, obj, str_of, text};
-use super::{build, inputs, Failure, Materials, Need, Request, Runtime};
+use super::{build, inputs, Failure, Materials, Need, Options, Request, Runtime};
 use crate::core::reply::js::{eq, parse, u, JsStr, Value};
 
 /// 等 `regex_rules.rs`（ECMAScript 正则）合入后才能通过的夹具：规则里有后行断言、`$1`、`$&`、i 标志。
@@ -89,7 +89,8 @@ fn run(dir: &Path) -> Result<(), String> {
         continuation: is_true(asked.get("continuation")),
         prompt: string(asked.get("prompt")),
         replaces: Vec::new(),
-        options: Default::default(),
+        // 提交方随 `submit.options` 带来的参数（语音窗口的追加文字、流式）。
+        options: asked.get("options").map(Options::parse).unwrap_or_default(),
     };
     // 话题创建时间按本机时区写进系统提示词；夹具钉住了时区。
     let utc_offset_minutes: std::sync::Arc<dyn Fn(f64) -> i32 + Send + Sync> = match string(fixture.get("tz")).as_deref() {

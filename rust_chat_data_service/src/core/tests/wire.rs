@@ -330,7 +330,7 @@ async fn the_bytes_that_reach_the_backend_are_the_recorded_request_body() {
     assert_eq!((&saved["name"], &saved["contextUsage"]["prefixEstimate"]), (&meta["name"], &meta["prefixEstimate"]));
 }
 
-/// 提交方随 submit 带来的参数：换模型、换掉系统提示词的追加段落、一律流式。类型不对的不认。
+/// 提交方随 submit 带来的参数：换模型、在提示词后接一段文字（运行态的追加段落照常再加）、一律流式。类型不对的不认。
 #[tokio::test(flavor = "multi_thread")]
 async fn options_given_with_the_submit_reach_the_request() {
     let rig = rig().await;
@@ -345,12 +345,12 @@ async fn options_given_with_the_submit_reach_the_request() {
     rig.tell(&topic, json!({ "message": message("u1", "user"), "options": options })).await;
     let request = rig.request(1).await;
     assert_eq!((&request["model"], &request["stream"], &request["temperature"]), (&json!("side-model"), &json!(true), &json!(0.3)));
-    assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。\n\n当前处于语音模式中");
+    assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。\n\n当前处于语音模式中\n\n【情绪说明】");
     assert_eq!(request["messages"].as_array().unwrap().len(), 2);
     feed.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(request["requestId"].as_str().unwrap(), Phase::Completed).await;
 
-    // 类型不对的当作没给：模型、是否流式、追加段落都照 Agent 的。
+    // 类型不对的当作没给：模型、是否流式都照 Agent 的，提示词后不接文字。
     let feed = rig.feed();
     let options = json!({ "model": "", "systemPromptAppend": 3, "stream": "yes" });
     rig.tell(&topic, json!({ "message": message("u2", "user"), "options": options })).await;

@@ -1,0 +1,45 @@
+{
+  "description": "语音窗口：提交方给的追加文字是提示词的最后一段，两端去空白，排在系统后缀规则之前，其中的工作区占位符一并展开；不论 Agent 设置都流式。",
+  "covers": [
+    "voice system prompt append"
+  ],
+  "tz": "Asia/Shanghai",
+  "surface": "voice",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null,
+    "options": {
+      "systemPromptAppend": "\n  当前处于语音模式中，你的回复应当口语化，内容简短直白。由于用户输入同样是语音识别模型构成，注意自主判断、理解其中的同音错别字或者错误语义识别。\n可查的目录：{{VCPChatWorkSpace}}  \n",
+      "stream": true
+    }
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "workspaces": [
+      {
+        "id": "ws_books",
+        "alias": "Books",
+        "path": "D:\\Books",
+        "enabled": true,
+        "tree": {
+          "text": "书单.md\n目录/\n  A 区.txt",
+          "fileCount": 2,
+          "truncated": false,
+          "depth": 2,
+          "requestedDepth": 3,
+          "collapsedDirs": 0,
+          "omittedLines": 0
+        }
+      }
+    ]
+  }
+}

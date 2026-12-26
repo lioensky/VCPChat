@@ -15,11 +15,13 @@ tests/core-request/
     expected.body.json      请求体的全部字节（单行，无换行）
     expected.meta.json      随请求体使用的其余字段：地址、密钥、name、prefixEstimate、budget
     recorded.materials.json 主进程一侧给出的材料（见 §4），Rust 测试直接当作主进程的答复
+  record-base.mjs     在一份旧 JS 链路的检出上按某个入口的写法录下期望（见下）
+  make-date-corpus.mjs、date-parse.json   日期字符串与 V8 `new Date()` 结果的对照表
 ```
 
 - `core/context/tests.rs` 的 `request_bodies_match_the_recorded_fixtures_byte_for_byte` 逐字节比对，是请求体的唯一依据（`npm run test:cds`）。
 - `tests/core-request-fixtures.test.mjs` 只检查夹具本身：覆盖项齐全、`expected.body.json` 是单行的规范 JSON。
-- `expected.*` 与 `recorded.*` 是移植时用旧 JS 链路录下的，该链路与录制器已删除。修改夹具输入后，期望值须对照核心的输出人工核定。
+- `expected.*` 与 `recorded.*` 是用旧 JS 链路录下的，该链路已从仓库删除。要重录或新增夹具：检出请求体移入核心之前的提交（`17d54fc1`，带 `node_modules`），运行 `node tests/core-request/record-base.mjs <旧检出> <夹具目录> --write`（`--check` 只比对）。`fixture.json` 的 `surface` 指明按旧链路的哪个入口录：缺省是主窗口发送，另有 `voice`、`assistant`、`continue`（续写与心流锁心跳）；各入口自己拼参数的几行抄录在录制器里。旧链路表达不了的夹具（`automatic-invite`、`continuation`，以及带 `prefixEstimate`/`budget` 的估算）对照核心的输出人工核定。
 - 请求体是 `JSON.stringify` 的结果，核心以 `RawValue` 原样转发。
 
 夹具里下列内容是固定替身，不来自真实实现：
@@ -48,8 +50,8 @@ tests/core-request/
 | 6 | 逐条生成正文：剥掉隐藏的工具结果块，附件写成文字说明，图片与音视频用帧 | `content` |
 | 7 | 用户正则规则（按回合深度与角色筛选，当前用户消息不处理） | `regex_rules` |
 | 8 | 用户后缀规则；当前用户消息里的 `{{VCPChatCanvas}}` 换成 Canvas 内容 | `rules`、`mod` |
-| 9 | 系统提示词：话题前缀与 `{{AgentName}}` 替换；系统后缀规则；展开工作区占位符；按深度注入规则 | `system`、`rules` |
-| 10 | 规范化消息；追加运行态段落或 `systemPromptAppend` | `body` |
+| 9 | 系统提示词：话题前缀、`{{AgentName}}` 替换后的提示词、`systemPromptAppend`（三段各去两端空白，空行相连）；系统后缀规则；展开工作区占位符；按深度注入规则 | `system`、`mod`、`rules` |
+| 10 | 规范化消息；追加运行态段落（桌宠等） | `body` |
 | 11 | 定接口地址（`enableVcpToolInjection` 决定路径） | `body` |
 | 12 | 音乐：播放列表放在系统提示词前，当前曲目与点歌台放在后 | `system`、`body` |
 | 13 | 剥思维链（设置打开时除外）、再剥一遍隐藏块、较早的助手消息 HTML 转 Markdown（开启净化时）；快照消息跳过这三项 | `content`、`body` |
@@ -65,7 +67,7 @@ tests/core-request/
 - **字符串**：下标、长度、切片按 UTF-16；`trim()` 与 `\s` 的空白集合按 JS。
 - **用户正则**：ECMAScript 语法（后行断言、反向引用、`$1`、`$&`、标志），用 `regress` 求值。
 - **数值转换**：`parseFloat`、`parseInt`、`Number()` 对字符串配置值的行为照搬（`context/jsx.rs`）。
-- **时间**：话题创建时间按本机时区格式化（见 §4.1 的偏移表）；`timestampIso` 是 UTC。
+- **时间**：话题创建时间按本机时区格式化（见 §4.1 的偏移表）；`timestampIso` 是 UTC。创建时间是字符串时照 V8 的 `new Date(字符串)` 解析（`jsx::parse_iso`：先 ISO 8601，再旧式写法，如 `2026/09/21 22:15:00`、`2026-09-21 22:15:00`、RFC 2822、`toString()` 的输出），`date-parse.json` 的一千多条逐条相同；纯数字的毫秒串在 JS 里同样无效，不写这一行。
 - **路径**：`agentDataPath` 是主进程 `path.join` 的结果，分隔符随平台。
 
 ## 4. 主进程给出的运行态与材料
@@ -195,7 +197,14 @@ tests/core-request/
 
 ## 6. 与旧 JS 链路的差异
 
+旧链路里各入口各拼各的请求（主窗口发送走完整管线；语音、划词、续写、心流锁心跳、重新回复各有自己的写法），核心只有一条组装路径。下面是并到这一条之后与旧入口不同的地方。
+
 - `systemPromptAppend` 在预算核对时同样生效（旧链路只在正式组装时使用）。
+- **Agent 的正则规则对所有入口生效**。旧链路只有主窗口发送应用 `stripRegexes`，重新回复、续写、心跳、语音、划词都不应用：同一段历史在发送与随后的续写、重新回复里写法不同，规则要去掉的内容又回到上下文。规则属于 Agent，不属于某个窗口。
+- **当前用户消息里的 `{{VCPChatCanvas}}` 在所有入口都替换**（旧链路只有主窗口发送替换，其余入口把占位符原样发给模型）。
+- **模型参数统一按 `buildModelConfig`**：未设置的可选项不带。旧的续写与心跳在没有设置温度时带 `temperature: 0.7`，不带 `top_p`、`top_k`，`streamOutput` 只要不是 `false` 就流式；旧的重新回复把值为 0 的 `top_p`、`top_k` 当作没设。同一个 Agent 的参数不应随入口变化。
+- **重新回复与发送用同一套正文组装**。旧的重新回复自带一份附件说明的写法（空消息的说明是“(用户发送了附件，但无文本或图片内容)”，图片不写“附加图片”，附件全部隐藏时没有专门的说明，路径取值顺序不同），并在发送前重新提取文档附件的文字；现在与当初发送时的请求逐字节相同，文档文字用历史里存的那份。
+- 话题创建时间的解析与 V8 还有三处边界不同：没写时区的本机时间落在夏令时切换的那一小时内时，换算是“先按该时刻的偏移估一次再取偏移”，与 ICU 的取法可能差一小时；时区偏移的小时数大到溢出的写法，判无效的界限取 `2^31-1` 秒，可能与 Electron 的构建不同；`createdAt` 是数组或对象时不解析（JS 会先转成字符串）。
 - 辅助对话的父话题快照文件存在但读不出，或条目不是消息时，请求失败（旧链路当作空快照发出）。没有快照文件时照常发出。
 - 用户正则每条规则对每段文本限时 1 秒：超时则该规则对这段文本不生效并记警告；超时的求值在后台跑完之前，同一规则直接跳过。
 

@@ -451,65 +451,468 @@ pub fn iso_string(ms: f64) -> Option<String> {
     Some(format!("{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", f.month, f.day, f.hour, f.minute, f.second, f.milli))
 }
 
-/// `new Date(text)` 的时间值，只认 ISO 8601 的写法；V8 另外接受的旧式写法（如 `Sep 21 2026`）这里当作无效。
-/// 不带时区的日期时间按本机时间解释，`offset` 给出某一时刻本机时间比 UTC 快的分钟数。
-pub fn parse_iso(text: &[u16], offset: &dyn Fn(f64) -> i32) -> Option<f64> {
-    let text = ascii(text)?;
-    let bytes = text.as_bytes();
-    let number = |from: usize, size: usize| -> Option<i64> {
-        let part = text.get(from..from + size)?;
-        part.bytes().all(|c| c.is_ascii_digit()).then(|| part.parse().ok())?
-    };
-    let year = number(0, 4)?;
-    let (mut month, mut day, mut at) = (1, 1, 4);
-    if bytes.get(at) == Some(&b'-') {
-        month = number(at + 1, 2)?;
-        at += 3;
-        if bytes.get(at) == Some(&b'-') {
-            day = number(at + 1, 2)?;
-            at += 3;
+/// 日期字符串里的一个词：月份名、上下午、时区名、`T` 分隔符，其余都是无关的词。
+#[derive(Clone, Copy, PartialEq)]
+enum DateWord {
+    Other,
+    Month,
+    AmPm,
+    Zone,
+    Separator,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DateToken {
+    End,
+    /// 数值（只记前 9 位有效数字）与连同前导零在内的位数。
+    Number(i64, usize),
+    Symbol(u8),
+    Word(DateWord, i64, usize),
+    Space,
+    Unknown,
+}
+
+/// V8 `DateStringTokenizer`：带一个预读的词法扫描。
+struct DateScanner<'a> {
+    text: &'a [u16],
+    at: usize,
+    ahead: DateToken,
+}
+
+impl DateScanner<'_> {
+    fn ch(&self) -> u16 {
+        self.text.get(self.at).copied().unwrap_or(0)
+    }
+
+    fn scan(&mut self) -> DateToken {
+        let c = self.ch();
+        if c == 0 {
+            return DateToken::End;
+        }
+        let start = self.at;
+        if (48..=57).contains(&c) {
+            while self.ch() == 48 {
+                self.at += 1;
+            }
+            let (mut n, mut digits) = (0i64, 0);
+            while (48..=57).contains(&self.ch()) {
+                if digits < 9 {
+                    n = n * 10 + i64::from(self.ch() - 48);
+                }
+                digits += 1;
+                self.at += 1;
+            }
+            return DateToken::Number(n, self.at - start);
+        }
+        if let Some(&symbol) = b":-+.)".iter().find(|&&symbol| u16::from(symbol) == c) {
+            self.at += 1;
+            return DateToken::Symbol(symbol);
+        }
+        if c >= 65 && !is_ws(c) {
+            // 字母及其后的全部字符（含非 ASCII）都算词；只看小写后的前三个。
+            let mut prefix = [0u16; 3];
+            while self.ch() >= 65 && !is_ws(self.ch()) {
+                if self.at - start < 3 {
+                    prefix[self.at - start] = self.ch() | 0x20;
+                }
+                self.at += 1;
+            }
+            let size = self.at - start;
+            let (word, value) = date_keyword(prefix, size);
+            return DateToken::Word(word, value, size);
+        }
+        if is_ws(c) {
+            self.at += 1;
+            return DateToken::Space;
+        }
+        if c == 40 {
+            // 括号里的文字整段跳过。
+            let mut balance = 0;
+            loop {
+                match self.ch() {
+                    41 => balance -= 1,
+                    40 => balance += 1,
+                    _ => {}
+                }
+                self.at += 1;
+                if balance <= 0 || self.ch() == 0 {
+                    break;
+                }
+            }
+            return DateToken::Unknown;
+        }
+        self.at += 1;
+        DateToken::Unknown
+    }
+
+    fn peek(&self) -> DateToken {
+        self.ahead
+    }
+
+    fn next(&mut self) -> DateToken {
+        let token = self.ahead;
+        self.ahead = self.scan();
+        token
+    }
+
+    fn skip(&mut self, symbol: u8) -> bool {
+        let found = self.ahead == DateToken::Symbol(symbol);
+        if found {
+            self.ahead = self.scan();
+        }
+        found
+    }
+}
+
+/// V8 `KeywordTable::Lookup`：比前三个字符；比关键字长的词只有月份名算数。
+fn date_keyword(prefix: [u16; 3], size: usize) -> (DateWord, i64) {
+    use DateWord::{AmPm, Month, Separator, Zone};
+    const TABLE: [(&[u8; 3], DateWord, i64); 27] = [
+        (b"jan", Month, 1),
+        (b"feb", Month, 2),
+        (b"mar", Month, 3),
+        (b"apr", Month, 4),
+        (b"may", Month, 5),
+        (b"jun", Month, 6),
+        (b"jul", Month, 7),
+        (b"aug", Month, 8),
+        (b"sep", Month, 9),
+        (b"oct", Month, 10),
+        (b"nov", Month, 11),
+        (b"dec", Month, 12),
+        (b"am\0", AmPm, 0),
+        (b"pm\0", AmPm, 12),
+        (b"ut\0", Zone, 0),
+        (b"utc", Zone, 0),
+        (b"z\0\0", Zone, 0),
+        (b"gmt", Zone, 0),
+        (b"cdt", Zone, -5),
+        (b"cst", Zone, -6),
+        (b"edt", Zone, -4),
+        (b"est", Zone, -5),
+        (b"mdt", Zone, -6),
+        (b"mst", Zone, -7),
+        (b"pdt", Zone, -7),
+        (b"pst", Zone, -8),
+        (b"t\0\0", Separator, 0),
+    ];
+    TABLE
+        .iter()
+        .find(|(key, word, _)| (0..3).all(|i| u16::from(key[i]) == prefix[i]) && (size <= 3 || *word == Month))
+        .map_or((DateWord::Other, 0), |&(_, word, value)| (word, value))
+}
+
+/// V8 的 `DayComposer`、`TimeComposer`、`TimeZoneComposer` 合在一处。
+#[derive(Default)]
+struct DateParts {
+    day: Vec<i64>,
+    named_month: Option<i64>,
+    /// 完整按 ISO 8601 读完：年月日不再猜顺序，两位数的年份不补世纪。
+    iso: bool,
+    time: Vec<i64>,
+    hour_offset: Option<i64>,
+    sign: Option<i64>,
+    zone_hour: Option<i64>,
+    zone_minute: Option<i64>,
+}
+
+impl DateParts {
+    fn add_day(&mut self, n: i64) -> bool {
+        let room = self.day.len() < 3;
+        if room {
+            self.day.push(n);
+        }
+        room
+    }
+
+    fn add_time(&mut self, n: i64) -> bool {
+        let room = self.time.len() < 4;
+        if room {
+            self.time.push(n);
+        }
+        room
+    }
+
+    fn add_last_time(&mut self, n: i64) -> bool {
+        let added = self.add_time(n);
+        if added {
+            self.time.resize(4, 0);
+        }
+        added
+    }
+
+    fn time_expects(&self, n: i64) -> bool {
+        match self.time.len() {
+            1 | 2 => (0..=59).contains(&n),
+            3 => (0..=999).contains(&n),
+            _ => false,
         }
     }
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+
+    fn zone_expects(&self, n: i64) -> bool {
+        self.zone_hour.is_some() && self.zone_minute.is_none() && (0..=59).contains(&n)
+    }
+
+    fn set_zone(&mut self, hours: i64) {
+        self.sign = Some(if hours < 0 { -1 } else { 1 });
+        self.zone_hour = Some(hours.abs());
+        self.zone_minute = Some(0);
+    }
+
+    fn is_utc(&self) -> bool {
+        self.zone_hour == Some(0) && self.zone_minute == Some(0)
+    }
+}
+
+fn is_zulu(token: DateToken) -> bool {
+    token == DateToken::Word(DateWord::Zone, 0, 1)
+}
+
+/// 秒的小数部分只取前三位。
+fn date_millis(number: i64, size: usize) -> i64 {
+    match size {
+        1 => number * 100,
+        2 => number * 10,
+        3 => number,
+        size => number / 10i64.pow(size.min(9) as u32 - 3),
+    }
+}
+
+/// V8 `ParseES5DateTime`：先按 ISO 8601 读。读完返回 `End`；读到一半不像 ISO 时返回下一个还没处理的词，
+/// 已经读到的年月日留着，交给旧式写法的规则接着读；时间部分写错则整个无效（None）。
+fn parse_es5_date(scan: &mut DateScanner, parts: &mut DateParts) -> Option<DateToken> {
+    let fixed = |token: DateToken, size: usize| match token {
+        DateToken::Number(n, length) if length == size => Some(n),
+        _ => None,
+    };
+    if let DateToken::Symbol(sign @ (b'+' | b'-')) = scan.peek() {
+        let sign_token = scan.next();
+        let Some(year) = fixed(scan.peek(), 6) else { return Some(sign_token) };
+        scan.next();
+        if sign == b'-' && year == 0 {
+            return Some(sign_token);
+        }
+        parts.add_day(if sign == b'-' { -year } else { year });
+    } else if let Some(year) = fixed(scan.peek(), 4) {
+        scan.next();
+        parts.add_day(year);
+    } else {
+        return Some(scan.next());
+    }
+    if scan.skip(b'-') {
+        let Some(month) = fixed(scan.peek(), 2).filter(|month| (1..=12).contains(month)) else { return Some(scan.next()) };
+        scan.next();
+        parts.add_day(month);
+        if scan.skip(b'-') {
+            let Some(day) = fixed(scan.peek(), 2).filter(|day| (1..=31).contains(day)) else { return Some(scan.next()) };
+            scan.next();
+            parts.add_day(day);
+        }
+    }
+    if !matches!(scan.peek(), DateToken::Word(DateWord::Separator, ..)) {
+        if scan.peek() != DateToken::End {
+            return Some(scan.next());
+        }
+    } else {
+        scan.next();
+        let hour = fixed(scan.peek(), 2).filter(|hour| (0..=24).contains(hour))?;
+        // 24:00[:00[.000]] 之外不接受 24 点。
+        let sixty = |n: &i64| (0..=59).contains(n) && !(hour == 24 && *n > 0);
+        scan.next();
+        parts.add_time(hour);
+        if !scan.skip(b':') {
+            return None;
+        }
+        let minute = fixed(scan.peek(), 2).filter(sixty)?;
+        scan.next();
+        parts.add_time(minute);
+        if scan.skip(b':') {
+            let second = fixed(scan.peek(), 2).filter(sixty)?;
+            scan.next();
+            parts.add_time(second);
+            if scan.skip(b'.') {
+                let DateToken::Number(fraction, size) = scan.peek() else { return None };
+                if hour == 24 && fraction > 0 {
+                    return None;
+                }
+                scan.next();
+                parts.add_time(date_millis(fraction, size));
+            }
+        }
+        if is_zulu(scan.peek()) {
+            scan.next();
+            parts.set_zone(0);
+        } else if let DateToken::Symbol(sign @ (b'+' | b'-')) = scan.peek() {
+            scan.next();
+            parts.sign = Some(if sign == b'+' { 1 } else { -1 });
+            if let Some(packed) = fixed(scan.peek(), 4) {
+                scan.next();
+                if packed / 100 > 23 || packed % 100 > 59 {
+                    return None;
+                }
+                (parts.zone_hour, parts.zone_minute) = (Some(packed / 100), Some(packed % 100));
+            } else {
+                let hours = fixed(scan.peek(), 2).filter(|hours| (0..=23).contains(hours))?;
+                scan.next();
+                parts.zone_hour = Some(hours);
+                if !scan.skip(b':') {
+                    return None;
+                }
+                let minutes = fixed(scan.peek(), 2).filter(|minutes| (0..=59).contains(minutes))?;
+                scan.next();
+                parts.zone_minute = Some(minutes);
+            }
+        }
+        if scan.peek() != DateToken::End {
+            return None;
+        }
+    }
+    // 只有日期的写法按 UTC，带时间而没写时区的按本机时间。
+    if parts.zone_hour.is_none() && parts.time.is_empty() {
+        parts.set_zone(0);
+    }
+    parts.iso = true;
+    Some(DateToken::End)
+}
+
+/// `new Date(text)` 的时间值，照 V8 的 `DateParser::Parse`：先按 ISO 8601，读不完的按旧式写法接着读
+/// （`2026/09/21 22:15:00`、`2026-09-21 22:15:00`、`Mon, 21 Sep 2026 14:15:00 GMT`、`9/21/2026, 10:15:00 PM`、
+/// `Date.prototype.toString()` 的输出等）。纯数字的毫秒串在 JS 里同样无效。
+/// 没写时区的按本机时间解释，`offset` 给出某一时刻本机时间比 UTC 快的分钟数。
+pub fn parse_iso(text: &[u16], offset: &dyn Fn(f64) -> i32) -> Option<f64> {
+    let mut scan = DateScanner { text, at: 0, ahead: DateToken::End };
+    scan.ahead = scan.scan();
+    let mut parts = DateParts::default();
+    let mut token = parse_es5_date(&mut scan, &mut parts)?;
+    let mut read_number = !parts.day.is_empty();
+    while token != DateToken::End {
+        match token {
+            DateToken::Number(n, _) => {
+                read_number = true;
+                if scan.skip(b':') {
+                    if scan.skip(b':') {
+                        // `n::` 是时与零分。
+                        if !parts.time.is_empty() {
+                            return None;
+                        }
+                        parts.add_time(n);
+                        parts.add_time(0);
+                    } else {
+                        if !parts.add_time(n) {
+                            return None;
+                        }
+                        if scan.peek() == DateToken::Symbol(b'.') {
+                            scan.next();
+                        }
+                    }
+                } else if scan.skip(b'.') && parts.time_expects(n) {
+                    parts.add_time(n);
+                    let DateToken::Number(fraction, size) = scan.peek() else { return None };
+                    scan.next();
+                    parts.add_last_time(date_millis(fraction, size));
+                } else if parts.zone_expects(n) {
+                    parts.zone_minute = Some(n);
+                } else if parts.time_expects(n) {
+                    parts.add_last_time(n);
+                    // 时间读完后只能是结尾、空白、Z 或正负号。
+                    let after = scan.peek();
+                    if !matches!(after, DateToken::End | DateToken::Space | DateToken::Symbol(b'+' | b'-')) && !is_zulu(after) {
+                        return None;
+                    }
+                } else {
+                    if !parts.add_day(n) {
+                        return None;
+                    }
+                    scan.skip(b'-');
+                }
+            }
+            DateToken::Word(word, value, _) => match word {
+                DateWord::AmPm if !parts.time.is_empty() => parts.hour_offset = Some(value),
+                DateWord::Month => {
+                    parts.named_month = Some(value);
+                    scan.skip(b'-');
+                }
+                DateWord::Zone if read_number => parts.set_zone(value),
+                // 无关的词只能出现在第一个数字之前，且不能紧贴着数字。
+                _ => {
+                    if read_number || matches!(scan.peek(), DateToken::Number(..)) {
+                        return None;
+                    }
+                }
+            },
+            DateToken::Symbol(sign @ (b'+' | b'-')) if parts.is_utc() || !parts.time.is_empty() => {
+                // UTC 或时间之后的正负号开始一段时区偏移。
+                parts.sign = Some(if sign == b'-' { -1 } else { 1 });
+                let (mut n, mut size) = (0, 0);
+                if let DateToken::Number(number, length) = scan.peek() {
+                    scan.next();
+                    (n, size) = (number, length);
+                }
+                read_number = true;
+                (parts.zone_hour, parts.zone_minute) = match size {
+                    _ if scan.peek() == DateToken::Symbol(b':') => (Some(n), None),
+                    1 | 2 => (Some(n), Some(0)),
+                    3 | 4 => (Some(n / 100), Some(n % 100)),
+                    _ => return None,
+                };
+            }
+            DateToken::Symbol(b'+' | b'-' | b')') if read_number => return None,
+            _ => {}
+        }
+        token = scan.next();
+    }
+
+    // 年月日：缺的补 1；没有月份名时首个数不是日就按年月日，否则按月日年；有月份名时另一个数是年。
+    if parts.day.is_empty() {
         return None;
     }
-    let date = days_from_civil(year, month, day) as f64 * DAY;
-    if at == bytes.len() {
-        return time_clip(date);
+    parts.day.resize(3, 1);
+    let is_day = |n: i64| (1..=31).contains(&n);
+    let (first, second, third) = (parts.day[0], parts.day[1], parts.day[2]);
+    let (mut year, month, day) = match parts.named_month {
+        None if parts.iso || !is_day(first) => (first, second, third),
+        None => (third, first, second),
+        Some(month) if !is_day(first) => (first, month, second),
+        Some(month) => (second, month, first),
+    };
+    if !parts.iso {
+        year += match year {
+            0..=49 => 2000,
+            50..=99 => 1900,
+            _ => 0,
+        };
     }
-    if bytes[at] != b'T' {
+    if !(1..=12).contains(&month) || !is_day(day) {
         return None;
     }
-    let (hour, minute) = (number(at + 1, 2)?, number(at + 4, 2)?);
-    if bytes.get(at + 3) != Some(&b':') {
+
+    parts.time.resize(4, 0);
+    let (mut hour, minute, second, milli) = (parts.time[0], parts.time[1], parts.time[2], parts.time[3]);
+    if let Some(shift) = parts.hour_offset {
+        if !(0..=12).contains(&hour) {
+            return None;
+        }
+        hour = hour % 12 + shift;
+    }
+    let in_range = (0..=23).contains(&hour) && (0..=59).contains(&minute) && (0..=59).contains(&second) && (0..=999).contains(&milli);
+    if !in_range && (hour, minute, second, milli) != (24, 0, 0, 0) {
         return None;
     }
-    at += 6;
-    let (mut second, mut milli) = (0, 0.0);
-    if bytes.get(at) == Some(&b':') {
-        second = number(at + 1, 2)?;
-        at += 3;
-        if bytes.get(at) == Some(&b'.') {
-            let size = bytes[at + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
-            if size == 0 {
+
+    // 日超出当月天数时顺延到下个月（`MakeDay`）。
+    let days = days_from_civil(year, month, 1) + day - 1;
+    let local = days as f64 * DAY + (hour * 3_600_000 + minute * 60_000 + second * 1000 + milli) as f64;
+    let time = match parts.sign {
+        Some(sign) => {
+            let seconds = parts.zone_hour.unwrap_or(0) * 3600 + parts.zone_minute.unwrap_or(0) * 60;
+            if seconds > i64::from(i32::MAX) {
                 return None;
             }
-            milli = format!("0.{}", &text[at + 1..at + 1 + size]).parse::<f64>().ok()? * 1000.0;
-            at += 1 + size;
+            local - (sign * seconds) as f64 * 1000.0
         }
-    }
-    if hour > 24 || minute > 59 || second > 59 || (hour == 24 && (minute > 0 || second > 0 || milli > 0.0)) {
-        return None;
-    }
-    let local = date + (hour * 3_600_000 + minute * 60_000 + second * 1000) as f64 + milli.floor();
-    let time = match bytes.get(at) {
+        // 本机时间离有效范围超过一个月的不再换算。
+        None if local.abs() > 8.64e15 + 30.0 * DAY => return None,
         None => local - f64::from(offset(local - f64::from(offset(local)) * 60_000.0)) * 60_000.0,
-        Some(b'Z') if at + 1 == bytes.len() => local,
-        Some(sign @ (b'+' | b'-')) if at + 6 == bytes.len() && bytes[at + 3] == b':' => {
-            let minutes = (number(at + 1, 2)? * 60 + number(at + 4, 2)?) as f64;
-            local - if *sign == b'+' { minutes } else { -minutes } * 60_000.0
-        }
-        _ => return None,
     };
     time_clip(time)
 }
@@ -566,5 +969,25 @@ mod tests {
         assert_eq!(parse_iso(&u("2026-09-21T22:15:00+08:00"), &utc), Some(1790000100000.0));
         assert_eq!(parse_iso(&u("2026-09-21T22:15"), &|_| 480), Some(1790000100000.0));
         assert_eq!(parse_iso(&u("1790000000000"), &utc), None);
+    }
+
+    /// `tests/core-request/date-parse.json` 是 Node（V8）对一千多种写法给出的时间值，逐条相同才算数。
+    #[test]
+    fn dates_parse_as_in_v8() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/core-request/date-parse.json");
+        let corpus = crate::core::reply::js::parse(&u(&std::fs::read_to_string(path).unwrap())).unwrap();
+        let minutes = corpus.get("utcOffsetMinutes").and_then(Value::as_num).unwrap() as i32;
+        let cases = corpus.get("cases").and_then(Value::as_arr).unwrap();
+        assert!(cases.len() > 1000);
+        let mut wrong = Vec::new();
+        for case in cases {
+            let pair = case.as_arr().unwrap();
+            let (text, expected) = (pair[0].as_str().unwrap(), pair[1].as_num());
+            let actual = parse_iso(text, &|_| minutes);
+            if actual != expected {
+                wrong.push(format!("{:?}: V8 {expected:?}，这里 {actual:?}", String::from_utf16_lossy(text)));
+            }
+        }
+        assert!(wrong.is_empty(), "{} 条与 V8 不同：\n{}", wrong.len(), wrong.join("\n"));
     }
 }

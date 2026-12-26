@@ -1,0 +1,50 @@
+{
+  "description": "语音窗口而这个 Agent 的桌宠开着：追加文字之后，主进程的挂钩照常再加桌宠的几段说明。",
+  "covers": [
+    "voice system prompt append with desk pet"
+  ],
+  "tz": "Asia/Shanghai",
+  "surface": "voice",
+  "request": {
+    "topic": {
+      "ownerType": "agent",
+      "ownerId": "agent_lin",
+      "topicId": "topic_1790000000000"
+    },
+    "id": "reply_0123456789abcdef0123456789abcdef",
+    "answers": "msg_u2",
+    "automatic": false,
+    "continuation": false,
+    "compress": false,
+    "prompt": null,
+    "options": {
+      "systemPromptAppend": "当前处于语音模式中，你的回复应当口语化，内容简短直白。由于用户输入同样是语音识别模型构成，注意自主判断、理解其中的同音错别字或者错误语义识别。",
+      "stream": true
+    }
+  },
+  "runtime": {
+    "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+    "deskPet": {
+      "agent_lin": {
+        "ready": true,
+        "backendKind": "live2d",
+        "outfit": "default",
+        "capabilitiesOutfit": "default",
+        "capabilities": {
+          "items": [
+            {
+              "kind": "expression",
+              "name": "exp_smile.exp3.json",
+              "controlName": "微笑"
+            },
+            {
+              "kind": "motion",
+              "name": "wave.motion3.json",
+              "controlName": "挥手"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
