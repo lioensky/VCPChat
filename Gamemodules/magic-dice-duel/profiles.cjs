@@ -8,6 +8,11 @@ function field(v,max){
 }
 function agentKey(name){const id=field(name,80);if(!id)throw Error('需要 maid');return 'agent:'+id}
 const humanKey='human:local';
+function cleanHumanName(v){
+ if(typeof v!=='string')return '玩家';
+ const s=v.replace(/[\p{Cc}\u2028\u2029]+/gu,' ').replace(/^[\s\u200B\u2060\uFEFF]+|[\s\u200B\u2060\uFEFF]+$/gu,'').slice(0,80);
+ return /[^\s\p{Cf}]/u.test(s)?s:'玩家';
+}
 function createStore(file){
  function read(){
   if(!fs.existsSync(file))return {version:1,players:{},rated:{}};
@@ -63,11 +68,11 @@ function createStore(file){
   w.rating+=delta;l.rating-=delta;db.rated[id]={...meta,winner,loser,delta,season:db.season||1,time:Date.now()};save(db);return true;
  }
  function workshop(){return {...player(read(),humanKey),presets:require('./presets.json'),catalog:require('./catalog.cjs').catalog}}
- function board(key,season){
+ function board(key,season,humanName){
   const db=read(),current=db.season||1,n=Number(season??current);
   if(!Number.isInteger(n)||n<1||n>current)throw Error('赛季不存在');
-  const rows=new Map(),history=[];
-  const name=k=>k===humanKey?'莱恩（本地）':k.slice(6);
+  const rows=new Map(),history=[],local=`${cleanHumanName(humanName)}（本地）`;
+  const name=k=>k===humanKey?local:k.slice(6);
   function update(k,win,e){
    const p=rows.get(k)||{name:name(k),rating:1500,w:0,l:0,streak:0,best:0,builds:{}};
    p.rating+=win?e.delta:-e.delta;p[win?'w':'l']++;p.streak=win?p.streak+1:0;p.best=Math.max(p.best,p.streak);
@@ -85,4 +90,4 @@ function createStore(file){
  function advance(expected){const db=read();if(expected!==(db.season||1))throw Error('请刷新赛季');db.season=expected+1;for(const p of Object.values(db.players))p.rating=1500;save(db)}
  return {execute,snapshot,settleRating,workshop,board,advance};
 }
-module.exports={createStore,humanKey,agentKey,commands};
+module.exports={createStore,humanKey,agentKey,commands,cleanHumanName};

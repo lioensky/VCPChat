@@ -4,6 +4,8 @@ import { identifyToolCard, removeToolCard, toolCardRevision } from './toolCardHi
 import { effectiveContextHistory, isContextCheckpoint } from '../chat/contextCompactionState.js';
 import { joinAgentTopicHistoryPath } from '../chat/chatContextPipeline.js';
 import { extractCopyableMessageText } from '../shared/messagePlainText.mjs';
+import { createMessageEditAttachmentSession } from './messageEditAttachmentBar.js';
+import { ingestPickedFiles, ingestSystemClipboardAsAttachment } from './attachmentIngestPipeline.js';
 
 /** Creates one context-menu state owner for one MessageRenderer instance. */
 export function createMessageContextMenu() {
@@ -221,7 +223,70 @@ function showContextMenu(event, messageItem, message) {
                 ? currentChatHistoryArray.find(entry => entry?.id === message.id)
                 : null) || messageItem._vcpMessageModel || message;
             const isMutatingLocked = messageItem.dataset?.vcpAttachmentSorting === 'true'
-                || Boolean(contextMenuDependencies.isMessageActive?.(message.id));
+                || Boolean(contextMenuDependencies.isMessageActive?.(message.id))
+                || Boolean(mainRefs.messageCommands?.isMessageAttachmentLocked?.(message.id)?.locked);
+            const insertAttachmentsCmd = mainRefs.messageCommands?.insertAttachmentsToMessage;
+            if (liveMessage?.role === 'user'
+                && !isMutatingLocked
+                && !isContextCheckpoint(liveMessage)
+                && message.id
+                && typeof insertAttachmentsCmd === 'function') {
+                const addAttOption = ownerDocument.createElement('div');
+                addAttOption.classList.add('context-menu-item');
+                addAttOption.dataset.contextAction = 'add-message-attachments';
+                addAttOption.title = '为本条消息增添新附件（按住 Alt 或 Shift 点击可以源文件实时链路引用）';
+                addAttOption.innerHTML = '<i class="fas fa-paperclip" aria-hidden="true"></i> 添加附件';
+                addAttOption.onclick = async (clickEvt) => {
+                    const linkMode = (clickEvt?.altKey || clickEvt?.shiftKey) ? 'source' : 'default';
+                    closeContextMenu();
+                    const picked = await ingestPickedFiles({
+                        linkMode,
+                        chatAPI: electronAPI,
+                        agentId: currentSelectedItemVal?.id,
+                        topicId: currentTopicIdVal,
+                        itemType: currentSelectedItemVal?.type || 'agent',
+                        doc: ownerDocument,
+                        onItemError: err => uiHelper?.showToastNotification?.(
+                            `处理文件 ${err?.name || ''} 失败: ${err?.error || '未知错误'}`,
+                            'error'
+                        ),
+                    });
+                    if (picked?.error) {
+                        uiHelper?.showToastNotification?.(`选择文件失败: ${picked.error}`, 'error');
+                        return;
+                    }
+                    if (Array.isArray(picked?.attachments) && picked.attachments.length > 0) {
+                        await insertAttachmentsCmd(message.id, picked.attachments, { preserveUid: false });
+                    }
+                };
+                menu.appendChild(addAttOption);
+
+                const pasteAttOption = ownerDocument.createElement('div');
+                pasteAttOption.classList.add('context-menu-item');
+                pasteAttOption.dataset.contextAction = 'paste-clipboard-attachment';
+                pasteAttOption.title = '将系统剪贴板中的图片或文本直接作为附件追加到本条消息';
+                pasteAttOption.innerHTML = '<i class="fas fa-paste" aria-hidden="true"></i> 剪贴板粘贴';
+                pasteAttOption.onclick = async () => {
+                    closeContextMenu();
+                    const pasted = await ingestSystemClipboardAsAttachment({
+                        chatAPI: electronAPI,
+                        agentId: currentSelectedItemVal?.id,
+                        topicId: currentTopicIdVal,
+                    });
+                    if (pasted?.empty) {
+                        uiHelper?.showToastNotification?.('剪贴板中没有可转为附件的图片或文本', 'info');
+                        return;
+                    }
+                    if (pasted?.error) {
+                        uiHelper?.showToastNotification?.(`读取剪贴板失败: ${pasted.error}`, 'error');
+                        return;
+                    }
+                    if (Array.isArray(pasted?.attachments) && pasted.attachments.length > 0) {
+                        await insertAttachmentsCmd(message.id, pasted.attachments, { preserveUid: false });
+                    }
+                };
+                menu.appendChild(pasteAttOption);
+            }
             const visibilityInspection = (!isMutatingLocked && message.id && typeof contextMenuDependencies.inspectMessageContextVisibility === 'function')
                 ? contextMenuDependencies.inspectMessageContextVisibility(liveMessage)
                 : null;
@@ -602,6 +667,10 @@ function toggleEditMode(messageItem, message) {
     const existingControls = messageItem.querySelector('.message-edit-controls');
 
     if (existingTextarea) { // Revert to display mode
+        if (messageItem._vcpEditAttachmentSession) {
+            try { messageItem._vcpEditAttachmentSession.dispose(); } catch { /* ignore */ }
+            delete messageItem._vcpEditAttachmentSession;
+        }
         let textToDisplay = "";
         if (typeof message.content === 'string') {
             textToDisplay = message.content;
@@ -660,6 +729,32 @@ function toggleEditMode(messageItem, message) {
         textarea.style.minHeight = `${Math.max(originalContentHeight, 50)}px`;
         textarea.style.width = '100%';
 
+        const latestHistoryForSeed = mainRefs.currentChatHistoryRef?.get?.();
+        const editSeedMessage = (Array.isArray(latestHistoryForSeed)
+            ? latestHistoryForSeed.find(entry => entry?.id === message?.id)
+            : null) || messageItem._vcpMessageModel || message;
+        let attachmentSession = null;
+        if (editSeedMessage?.role === 'user' && !isContextCheckpoint(editSeedMessage)) {
+            attachmentSession = createMessageEditAttachmentSession({
+                doc: ownerDocument,
+                messageItem,
+                textarea,
+                initialAttachments: Array.isArray(editSeedMessage.attachments) ? editSeedMessage.attachments : [],
+                chatAPI: electronAPI,
+                uiHelper,
+                getScope: () => ({
+                    itemId: currentSelectedItemVal?.id || null,
+                    itemType: currentSelectedItemVal?.type || 'agent',
+                    topicId: currentTopicIdVal || null,
+                }),
+                getConversationOwner: () => ({
+                    type: currentSelectedItemVal?.type || 'agent',
+                    id: currentSelectedItemVal?.id || null,
+                }),
+            });
+            messageItem._vcpEditAttachmentSession = attachmentSession;
+        }
+
         const controlsDiv = ownerDocument.createElement('div');
         controlsDiv.classList.add('message-edit-controls');
 
@@ -676,7 +771,22 @@ function toggleEditMode(messageItem, message) {
             return saving;
         };
         const saveEdit = async () => {
-            const newContent = textarea.value;
+            const rawDraftContent = textarea.value;
+            let newContent = rawDraftContent;
+            let nextAttachments = null;
+            let attachmentsChanged = false;
+            if (attachmentSession) {
+                const syncPrepared = attachmentSession.tryPrepareCommitSync(rawDraftContent);
+                const prepared = syncPrepared !== null
+                    ? syncPrepared
+                    : await attachmentSession.prepareCommit(rawDraftContent);
+                if (prepared?.aborted) {
+                    return false;
+                }
+                newContent = prepared.cleanedText;
+                nextAttachments = prepared.attachments;
+                attachmentsChanged = Boolean(prepared.attachmentsChanged);
+            }
 
             // 编辑器打开后，删除操作、JEV 投影或文件同步都可能原子替换历史数组。
             // 只要原气泡仍连接在当前 Surface，它就继续拥有编辑权；历史暂时缺少
@@ -709,8 +819,8 @@ function toggleEditMode(messageItem, message) {
                 originalTextContent = liveMessage.content.text;
             }
 
-            // If content hasn't changed, just exit edit mode without saving.
-            if (newContent === originalTextContent) {
+            // If neither text nor attachments changed, just exit edit mode without saving.
+            if (newContent === originalTextContent && !attachmentsChanged) {
                 toggleEditMode(messageItem, liveMessage);
                 return;
             }
@@ -719,6 +829,7 @@ function toggleEditMode(messageItem, message) {
             const shownMessage = {
                 ...liveMessage,
                 content: newContent,
+                ...(attachmentsChanged && Array.isArray(nextAttachments) ? { attachments: nextAttachments } : {}),
                 ...(Array.isArray(liveMessage.assistantSegments) ? {
                     assistantSegments: reconcileEditedAssistantSegments(liveMessage.assistantSegments, newContent),
                 } : {}),
@@ -731,7 +842,12 @@ function toggleEditMode(messageItem, message) {
             };
             const showEntry = entry => {
                 // 存过盘的历史是冻结的，只能换引用
-                if (!Object.isFrozen(message)) message.content = entry.content;
+                if (!Object.isFrozen(message)) {
+                    message.content = entry.content;
+                    if (entry.attachments !== undefined) {
+                        message.attachments = entry.attachments;
+                    }
+                }
                 messageItem._vcpMessageModel = entry;
                 if (isTopicCurrent()) {
                     mainRefs.currentChatHistoryRef.set(mainRefs.currentChatHistoryRef.get()
@@ -748,9 +864,9 @@ function toggleEditMode(messageItem, message) {
                     : [...(mainRefs.chatMessagesDiv?.children || [])].find(node => node.dataset?.messageId === message.id);
                 if (!item?.isConnected) {
                     // 已经切走，编辑框开不回来：把改过的文字交给剪贴板，不丢
-                    Promise.resolve().then(() => ownerWindow.navigator.clipboard.writeText(newContent))
+                    Promise.resolve().then(() => ownerWindow.navigator.clipboard.writeText(rawDraftContent))
                         .then(() => uiHelper.showToastNotification('改过的文字已复制到剪贴板', 'warning'))
-                        .catch(() => electronAPI.openTextInNewWindow?.(newContent, '未保存的编辑内容',
+                        .catch(() => electronAPI.openTextInNewWindow?.(rawDraftContent, '未保存的编辑内容',
                             ownerDocument.body.classList.contains('light-theme') ? 'light' : 'dark'));
                     return;
                 }
@@ -758,8 +874,11 @@ function toggleEditMode(messageItem, message) {
                 toggleEditMode(item, originalMessage);
                 const editor = item.querySelector('.message-edit-textarea');
                 if (!editor) return;
-                editor.value = newContent;
+                editor.value = rawDraftContent;
                 uiHelper.autoResizeTextarea?.(editor);
+                if (attachmentsChanged && Array.isArray(nextAttachments)) {
+                    item._vcpEditAttachmentSession?.restoreDraftFromMessageAttachments?.(nextAttachments);
+                }
             };
 
             let watcherLeaseToken = null;
@@ -834,6 +953,9 @@ function toggleEditMode(messageItem, message) {
                         nextHistory[liveIndex] = {
                             ...previous,
                             content: newContent,
+                            ...(attachmentsChanged && Array.isArray(nextAttachments) ? {
+                                attachments: nextAttachments,
+                            } : {}),
                             ...(Array.isArray(previous.assistantSegments) ? {
                                 assistantSegments: reconcileEditedAssistantSegments(previous.assistantSegments, newContent),
                             } : {}),
@@ -877,7 +999,9 @@ function toggleEditMode(messageItem, message) {
                     } else if (shownText === newContent || shownText === originalTextContent) {
                         mainRefs.currentChatHistoryRef.set(shownHistory.map(entry => (entry === shownEntry ? committedMessage : entry)));
                         // 期间重新载入或同步过，显示的还是存盘前的旧内容
-                        if (shownText !== newContent) contextMenuDependencies.updateMessageContent?.(message.id, newContent);
+                        if (shownText !== newContent || (attachmentsChanged && shownEntry?.attachments !== committedMessage?.attachments)) {
+                            contextMenuDependencies.updateMessageContent?.(message.id, newContent);
+                        }
                     }
                 }
             }
@@ -915,6 +1039,9 @@ function toggleEditMode(messageItem, message) {
         controlsDiv.appendChild(cancelButton);
 
         messageItem.appendChild(textarea);
+        if (attachmentSession?.element) {
+            messageItem.appendChild(attachmentSession.element);
+        }
         messageItem.appendChild(controlsDiv);
 
         if (uiHelper.autoResizeTextarea) uiHelper.autoResizeTextarea(textarea);

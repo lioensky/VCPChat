@@ -136,3 +136,30 @@ test('a thousand topics keep default outline I/O page-bound; body search scans o
     assert.ok(peak <= 4);
     t.diagnostic(`body search across two pages: 200 history reads + 50 outline inspections in ${(performance.now() - started).toFixed(1)} ms, peak outline concurrency ${peak}`);
 });
+
+test('query projects jevUnmatched only for unclassified topics carrying a JEV categoryJobId', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'topic-library-jev-badge-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const agentDir = path.join(root, 'Agents');
+    const groupDir = path.join(root, 'AgentGroups');
+    await fs.mkdir(path.join(agentDir, 'owner'), { recursive: true });
+    await fs.writeFile(path.join(agentDir, 'owner', 'config.json'), JSON.stringify({
+        topicCategories: [{ id: 'c1', name: '工程', color: '#123456' }],
+        topics: [
+            { id: 'matched', name: '已归类', createdAt: 3, categoryId: 'c1', categoryJobId: 'job-1' },
+            { id: 'unmatched', name: '无匹配', createdAt: 2, categoryId: null, categoryJobId: 'job-1' },
+            { id: 'untouched', name: '未触碰', createdAt: 1, categoryId: null },
+        ],
+    }));
+    const service = createTopicLibraryQuery({
+        agentDir,
+        groupDir,
+        historyQueue: { getHistoryPath: (_o, id) => path.join(root, id, 'history.json') },
+        inspect: async () => ({ status: 'ready', doc: { rows: [row('user', 0)] } }),
+    });
+    const res = await service.query({ itemType: 'agent', itemId: 'owner', pageSize: 25 });
+    assert.deepEqual(
+        res.items.map(item => [item.id, item.categoryId, item.jevUnmatched]),
+        [['matched', 'c1', false], ['unmatched', null, true], ['untouched', null, false]],
+    );
+});

@@ -8,7 +8,7 @@ const coreTopic = scope => ({
 
 function createTopicSubmission({ getChatCore }) {
     if (typeof getChatCore !== 'function') throw new TypeError('话题投递缺少聊天核心');
-    async function submitToCore({ scope, message, triggerPolicy = 'none', invitePrompt = '', dispatch = null }) {
+    async function submitToCore({ scope, message, triggerPolicy = 'none', invitePrompt = '', pinnedSpeakerId, turnInstruction, dispatch = null }) {
         if (!scope?.itemId || !scope.topicId) throw new TypeError('投递目标无效');
         if (!message?.id || !['user', 'assistant'].includes(message.role)) {
             throw new TypeError('Message id and role required');
@@ -20,7 +20,7 @@ function createTopicSubmission({ getChatCore }) {
         const group = scope.itemType === 'group';
         const receipt = await core.command('submit', {
             topic: coreTopic(scope), message, trigger: reply ? 'reply' : 'none',
-            // 群聊的邀请指令取群配置（旧排队也不把投递方的指令带给成员）。
+            ...(reply && group && pinnedSpeakerId ? { options: { pinnedSpeakerId, turnInstruction, invitePrompt } } : {}),
             ...(reply && invitePrompt && !group ? { prompt: String(invitePrompt) } : {}),
             // 派工的幂等凭据：同一个键再来时，核心给出第一次的答复；内容不同则拒绝。
             ...(dispatch ? { receipt: { key: dispatch.key, fingerprint: dispatch.fingerprint } } : {}),

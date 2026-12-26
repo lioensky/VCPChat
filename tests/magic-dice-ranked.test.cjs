@@ -42,3 +42,14 @@ test('Kronos maps all six faces from first roll and caps bonus at 600',()=>{
   if(raw===4)a.equal(g.score(s.table,'mirror_mist',s).damage,50+Math.min(600,120*roll));
  }
 });
+test('humanName dynamic rendering and human:local archive compatibility',t=>{
+ const db=fresh(t);for(const k of [profiles.humanKey,key])db.execute(k,{command:'SaveDeck',slot:1,title:'A',dice});
+ a.equal(m.create(null,key,{}).players[0].name,'玩家');
+ let s=m.create(db,key,{mode:'ladder'},null,'  测试玩家  ');a.equal(s.players[0].name,'测试玩家');
+ s=send(db,s,profiles.humanKey,'Accept');s=send(db,s,key,'Resign');m.settle(db,s);
+ const b1=db.board(profiles.humanKey,undefined,'测试玩家');
+ a.equal(b1.me.name,'测试玩家（本地）');a.equal(b1.history[0].winner,'测试玩家（本地）');
+ const b2=db.board(profiles.humanKey,undefined,'新昵称');
+ a.equal(b2.me.name,'新昵称（本地）');a.equal(b2.me.rating,1516);a.equal(b2.history[0].winner,'新昵称（本地）');
+ a.equal(db.board(profiles.humanKey,undefined,'\u200B  ').me.name,'玩家（本地）');
+});

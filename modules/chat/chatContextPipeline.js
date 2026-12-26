@@ -320,9 +320,11 @@ async function buildDefaultMessageContent({ message, electronAPI, includeAttachm
     if (parts.length === 0 && message?.role === 'user') {
         parts.push({
             type: 'text',
-            text: allAttachmentsHidden
-                ? '(用户消息中的附件已从上下文隐藏)'
-                : '(用户发送了附件，但无文本或可内联内容)',
+            text: attachments.length === 0
+                ? '(空消息)'
+                : (allAttachmentsHidden
+                    ? '(用户消息中的附件已从上下文隐藏)'
+                    : '(用户发送了附件，但无文本或可内联内容)'),
         });
     }
     return parts;

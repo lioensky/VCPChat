@@ -69,7 +69,7 @@
       },
       {
         "commandIdentifier": "GetReport",
-        "description": "通过文件路径查询 VirusTotal 报告。插件会自动计算文件 Hash 并查询。\n参数:\n- filePath (字符串, 必需): 要查询的文件路径（支持 file:// 协议）。\n调用格式:",
+        "description": "通过文件路径查询 VirusTotal 报告。插件会自动计算文件 Hash 并查询。\n参数:\n- filePath (字符串, 必需): 要查询的文件路径（支持 file:// 协议）。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」VirusTotalAnalyzer「末」,\ncommand:「始」GetReport「末」,\nfilePath:「始」C:/path/to/file.exe「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",

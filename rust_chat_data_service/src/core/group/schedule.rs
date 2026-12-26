@@ -21,17 +21,82 @@ pub fn plan(roster: &Roster, tail: &[Line], last_assistant: Option<&str>, trigge
     }
 }
 
-/// 正文里 `@成员名` 点到的成员，按成员表次序。
+/// 只提升活跃成员，已有的重做仍各换各的消息。
+pub fn pin(plan: &mut Vec<Speaker>, members: &[Member], options: &serde_json::value::RawValue) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(options.get()) else { return };
+    let field = |key: &str| value.get(key).and_then(|s| s.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let Some(id) = field("pinnedSpeakerId").filter(|id| members.iter().any(|m| m.id == *id)) else { return };
+    let instruction = field("turnInstruction").or_else(|| field("invitePrompt")).map(str::to_owned);
+    plan.retain(|s| s.agent_id != id || s.invite.as_ref().is_some_and(|i| i.replaces.is_some()));
+    let invite = Some(Invite { instruction, ..Invite::default() });
+    plan.insert(0, Speaker { agent_id: id.to_owned(), invited: true, invite });
+}
+
+/// JEV 的点名只看普通正文。围栏允许缩进三格、加长结束标记和未闭合的末段。
+fn mention_text(text: &str) -> String {
+    use std::sync::LazyLock;
+    use regex::Regex;
+    static BLOCKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+        r"(?s)<<<\[TOOL_REQUEST\]>>>.*?<<<\[END_TOOL_REQUEST\]>>>|【工具返回批次开始.*?【工具返回批次结束[^】\n]*】|<!--.*?-->|/\*.*?\*/"
+    ).unwrap());
+    let mut body = String::new();
+    let mut fence = None;
+    for line in text.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        let ch = trimmed.as_bytes().first().copied();
+        let width = trimmed.bytes().take_while(|&b| Some(b) == ch).count();
+        let marker = indent <= 3 && matches!(ch, Some(b'`' | b'~')) && width >= 3;
+        if let Some((open, size)) = fence {
+            if marker && ch == open && width >= size && trimmed[width..].trim_matches([' ', '\t']).is_empty() {
+                fence = None;
+            }
+        } else if marker && (ch != Some(b'`') || !trimmed[width..].contains('`')) {
+            fence = Some((ch, width));
+        } else {
+            body.push_str(line);
+        }
+        body.push('\n');
+    }
+    let mut plain = String::new();
+    for mut line in BLOCKS.replace_all(&body, " ").lines() {
+        while let Some(start) = line.find('`') {
+            plain.push_str(&line[..start]);
+            line = &line[start..];
+            let ticks = line.len() - line.trim_start_matches('`').len();
+            let (delimiter, rest) = line.split_at(ticks);
+            if let Some((_, tail)) = rest.split_once(delimiter) {
+                plain.push(' ');
+                line = tail;
+            } else {
+                plain.push_str(delimiter);
+                line = rest;
+            }
+        }
+        plain.push_str(line);
+        plain.push('\n');
+    }
+    plain.to_lowercase()
+}
+
 pub fn mentioned(members: &[Member], text: &str) -> Vec<String> {
-    let text = text.to_lowercase();
-    members
-        .iter()
-        .filter(|member| {
-            let name = member.name.trim().to_lowercase();
-            !name.is_empty() && text.contains(&format!("@{name}"))
-        })
-        .map(|member| member.id.clone())
-        .collect()
+    let text = mention_text(text);
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || ('\u{4e00}'..='\u{9fa5}').contains(&c);
+    let mut ids = vec![];
+    let names: Vec<_> = members.iter().map(|m| [m.name.trim().to_lowercase(), m.id.trim().to_lowercase()]).collect();
+    for (at, _) in text.match_indices('@') {
+        if text[..at].chars().next_back().is_some_and(word) {
+            continue;
+        }
+        let tail = &text[at + 1..];
+        for (member, aliases) in members.iter().zip(&names) {
+            if aliases.iter().any(|name| !name.is_empty() && tail.strip_prefix(name).is_some_and(|rest| !rest.chars().next().is_some_and(word)))
+                && !ids.contains(&member.id) {
+                ids.push(member.id.clone());
+            }
+        }
+    }
+    ids
 }
 
 /// 邀请的成员排在没受邀的人之前、已受邀的人之后（先点的先说），原有的同一位去掉。
@@ -286,10 +351,32 @@ mod tests {
     }
 
     #[test]
+    fn jev_mentions_skip_literals_and_match_complete_names_or_ids_in_order() {
+        let group = roster(Mode::Jev, &["Nova", "Alice", "小博"]);
+        let text = r#"这里有一段代码示例：
+```js
+@Nova
+```
+~~~md
+@Alice
+~~~
+行内 `@Nova` 和 ``@Alice``
+<!-- @Alice --> /* @Nova */
+<<<[TOOL_REQUEST]>>> @Alice <<<[END_TOOL_REQUEST]>>>
+【工具返回批次开始】 @Nova 【工具返回批次结束】
+user@alice.com @AliceChen @小博文
+请 @小博 先复核，然后 @NOVA 总结，@a2 @Alice
+```txt
+@Nova"#;
+        assert_eq!(mentioned(&group.members, text), ["a3", "a1", "a2"]);
+        assert!(mentioned(&group.members, "请看日志：\n```txt\nERROR from @Nova").is_empty());
+    }
+
+    #[test]
     fn jev_and_invite_only_do_not_draw() {
         let none = &mut || -> f64 { panic!("不应抽签") };
         let jev = roster(Mode::Jev, &["小克", "Nova"]);
-        assert_eq!(plan(&jev, &[], None, "@NOVA @小克 在吗", none), ["a1", "a2"]);
+        assert_eq!(plan(&jev, &[], None, "@NOVA @小克 在吗", none), ["a2", "a1"]);
         assert_eq!(plan(&jev, &[], None, "在吗", none), Vec::<String>::new());
         assert_eq!(plan(&roster(Mode::InviteOnly, &["甲"]), &[], None, "@甲", none), Vec::<String>::new());
         assert_eq!(opening(&roster(Mode::Jev, &[]), none), None);
@@ -321,7 +408,7 @@ mod tests {
 
     #[test]
     fn redos_of_different_messages_each_keep_their_place() {
-        let redo = |id: &str| Invite { replaces: Some(id.into()), prompt: None };
+        let redo = |id: &str| Invite { replaces: Some(id.into()), ..Invite::default() };
         let slot = |invite: Invite| Speaker { agent_id: "a2".into(), invited: true, invite: Some(invite) };
         let mut plan = vec![];
         invite(&mut plan, "a2", redo("m1"));

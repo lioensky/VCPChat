@@ -13,6 +13,9 @@ test('完整状态隔离，30件遗物，初始三剑与零破碎率', () => {
     assert.equal(s.swords[0].probabilities[0], 0);
     s.swords[0].value = 999;
     assert.equal(e.s.swords[0].value, 100);
+    assert.equal(new Engine().getState().player, '玩家');
+    assert.equal(new Engine({ player: ' \u200B\n ' }).getState().player, '玩家');
+    assert.equal(new Engine({ player: '  测试玩家  ' }).getState().player, '测试玩家');
 });
 test('相同存档和动作得到相同事件与状态', () => {
     const a = make(), b = new Engine({ save: a.exportSave() });

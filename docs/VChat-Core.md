@@ -51,6 +51,8 @@
 | 名称 | 含义 |
 |---|---|
 | `view` | 视图与主进程事件流 |
+| `withdraw.returned` | 撤回未入场的用户消息时，移出队列和退回全文及附件同时落盘。已入场的消息仍留在历史里 |
+| `group.pin` | JEV 群聊支持指定下一位发言者和一次性指令 |
 | `view.origin` | 回复首帧给出排队项标识，可撤回的提问另带标识与入场时长 |
 | `attachments` | 附件库的上传与下载 |
 | `attachments.text` | 文档附件的正文在组装时向主进程取（`materials` 的 `attachmentText`），单聊与群聊都是 |
@@ -73,7 +75,7 @@
 | `POST /v1/chat/import` | `topic`，以及 `queue: [{ message, trigger?, prompt? }]`、`returned: [{ message }]`、`paused`（原因）。接收旧版本留在主进程日志里的排队 |
 | `POST /v1/chat/history` | `topic`，以及 `expect`、`replace`、`upsert`、`after`、`insert`、`remove`；返回 `revision` |
 | `POST /v1/chat/waiting` | `topic` 可省略（全部话题）；返回 `waiting: [{ topic, id, state, message }]`，`state` 为 `queued` 或 `returned` |
-| `POST /v1/chat/withdraw` | `topic`、`id`。撤回一条排队 |
+| `POST /v1/chat/withdraw` | `topic`、`id`。撤回一条排队。未入场的用户消息走与停止相同的退回和签收流程，写入失败时仍留在队列中 |
 | `POST /v1/chat/resume` | `topic`。继续暂停的排队 |
 | `POST /v1/chat/confirm-returned` | `topic`、`ids`。退回的消息已放回输入框 |
 | `POST /v1/chat/host` | 主进程的事件流：全部话题的视图，另加 `prepare`、`materials`，以及回复发出时的 `sent` |

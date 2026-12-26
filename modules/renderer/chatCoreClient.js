@@ -179,7 +179,7 @@ export function createChatCoreClient({
                     entryId: entry.id, core: true, scope, topic: item.topic, committed: false, deferred: true,
                     state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
                     message: invited ? { id: entry.messageId, name: invited.name || '成员', avatarUrl: invited.avatarUrl, content: invited.content }
-                        : { id: entry.messageId, content: entry.preview || (entry.continuation ? '继续未完成的任务' : '') },
+                        : { id: entry.messageId, role: entry.role, content: entry.preview || (entry.continuation ? '继续未完成的任务' : '') },
                 };
             });
             // 群聊的一轮停着而没有排队（成员的请求没组装成、裁决失败、重启后）：原因与“继续”也要有一行可看可点。

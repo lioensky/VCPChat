@@ -48,6 +48,9 @@ export function createRenderDependencies(input = {}) {
     const messageCommands = Object.freeze({
         processFilesData: providedMessageCommands.processFilesData || null,
         addAttachmentsToMessage: providedMessageCommands.addAttachmentsToMessage || null,
+        insertAttachmentsToMessage: providedMessageCommands.insertAttachmentsToMessage || null,
+        transferAttachmentBetweenMessages: providedMessageCommands.transferAttachmentBetweenMessages || null,
+        isMessageAttachmentLocked: providedMessageCommands.isMessageAttachmentLocked || null,
         removeAttachmentFromMessage: providedMessageCommands.removeAttachmentFromMessage || null,
         toggleAttachmentVisibilityInMessage: providedMessageCommands.toggleAttachmentVisibilityInMessage || null,
         replaceAttachmentInMessage: providedMessageCommands.replaceAttachmentInMessage || null,

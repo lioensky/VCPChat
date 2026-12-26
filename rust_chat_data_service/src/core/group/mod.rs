@@ -36,6 +36,9 @@ pub struct Invite {
     pub replaces: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    /// JEV 点名附加指令，随该次发言消费。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
 }
 
 #[derive(Clone, Debug)]

@@ -1097,8 +1097,8 @@ body[data-vcp-theme="light"] .md-content .highlighted-alert-tag {
     /* Allow breaking within the quote to prevent overflow and layout issues */
 }
 
-/* AI 发送的链接样式 */
-.md-content a {
+/* AI 发送的链接样式（排除附件文件卡片 <a>） */
+.md-content a:not(.message-attachment-file) {
     color: var(--link-color, #87CEEB);
     --vcp-inline-code-text: currentColor;
     text-decoration: underline;
@@ -1108,18 +1108,18 @@ body[data-vcp-theme="light"] .md-content .highlighted-alert-tag {
     transition: color 0.15s ease, text-decoration-color 0.15s ease;
 }
 
-.md-content a:hover {
+.md-content a:not(.message-attachment-file):hover {
     color: var(--link-hover-color, color-mix(in srgb, currentColor 82%, var(--primary-text)));
     text-decoration-color: currentColor;
 }
 
-body[data-vcp-theme="light"] .md-content a,
-body.light-theme .md-content a {
+body[data-vcp-theme="light"] .md-content a:not(.message-attachment-file),
+body.light-theme .md-content a:not(.message-attachment-file) {
     color: var(--link-color, #1B5E91);
 }
 
-body[data-vcp-theme="light"] .md-content a:hover,
-body.light-theme .md-content a:hover {
+body[data-vcp-theme="light"] .md-content a:not(.message-attachment-file):hover,
+body.light-theme .md-content a:not(.message-attachment-file):hover {
     color: var(--link-hover-color, #12436B);
 }
 

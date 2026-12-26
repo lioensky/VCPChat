@@ -36,7 +36,15 @@ import { createRenderDependencies } from './renderer/renderDependencies.js';
 import {
     mountAttachmentSortable,
     ensureAttachmentClientEditUid,
+    toMessageAttachment,
+    cloneAttachmentForCopy,
 } from './renderer/attachmentSortable.js';
+import { getSharedAttachmentTransferCoordinator } from './renderer/attachmentTransferCoordinator.js';
+import {
+    carriesExternalFiles,
+    ingestDroppedFiles,
+    ingestPastedClipboard,
+} from './renderer/attachmentIngestPipeline.js';
 import { createRenderSessionAuthority } from './renderer/renderSessionAuthority.js';
 import { createSurfaceTaskOwner } from './renderer/surfaceTaskOwner.js';
 import {
@@ -2760,7 +2768,10 @@ let rendererListenerDisposers = [];
 let toolPresentation = null;
 let chartEmbedHost = null;
 let summaryViewer = null;
+let unregisterTransferDropZone = null;
 function disposeRendererListeners() {
+    unregisterTransferDropZone?.();
+    unregisterTransferDropZone = null;
     summaryViewer?.closeMicrocard?.();
     chartEmbedHost?.dispose();
     chartEmbedHost = null;
@@ -3366,34 +3377,241 @@ function initializeMessageRenderer(refs) {
         extractSpeakableTextFromContentElement,
     });
 
-    // --- 用户气泡文件拖拽支持 ---
+    // --- 跨容器附件卡片投递 DropZone（支持所有 user 块含 0 附件空泡、近邻磁吸热区、离屏冷壳唤醒与同会话单事务/跨端先增后删） ---
+    function resolveNearestUserMessageByProximity(root, hitEl, clientX, clientY, excludedEndpointKey = '') {
+        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+        if (hitEl?.closest?.('.message-item.assistant, .message-item.system')) return null;
+        const candidates = typeof root.querySelectorAll === 'function'
+            ? root.querySelectorAll(':scope > .message-item.user')
+            : [...(root.children || [])].filter(el => el?.classList?.contains?.('message-item') && el.classList.contains('user'));
+        let bestItem = null;
+        let bestScore = Infinity;
+        for (const cand of candidates) {
+            const candId = cand?.dataset?.messageId || '';
+            if (!candId) continue;
+            if (`${surfaceId}:msg:${candId}` === excludedEndpointKey) continue;
+            const bubbleEl = cand.querySelector?.('.md-content') || cand;
+            const rect = bubbleEl?.getBoundingClientRect?.();
+            if (!rect || (rect.width <= 0 && rect.height <= 0)) continue;
+            const dx = clientX < rect.left ? (rect.left - clientX) : (clientX > rect.right ? (clientX - rect.right) : 0);
+            const dy = clientY < rect.top ? (rect.top - clientY) : (clientY > rect.bottom ? (clientY - rect.bottom) : 0);
+            if (dy > 22) continue;
+            const rowRect = cand.getBoundingClientRect?.();
+            const inRowBand = Boolean(
+                rowRect
+                && clientX >= rowRect.left - 8
+                && clientX <= rowRect.right + 8
+                && dy <= 16
+            );
+            if (dx > 44 && !inRowBand) continue;
+            const score = dy * 1.4 + Math.min(dx, 60) * 0.5;
+            if (score < bestScore) {
+                bestScore = score;
+                bestItem = cand;
+            }
+        }
+        return bestItem;
+    }
+
+    unregisterTransferDropZone?.();
+    unregisterTransferDropZone = getSharedAttachmentTransferCoordinator().registerDropZone({
+        resolveHit(hitEl, { clientX, clientY, sourceEndpoint } = {}) {
+            const root = mainRendererReferences?.chatMessagesDiv;
+            if (!root || !hitEl || !root.contains(hitEl)) return null;
+            const excludedKey = sourceEndpoint?.endpointKey || '';
+            let messageItem = hitEl.closest?.('.message-item.user');
+            if (messageItem && root.contains(messageItem)) {
+                const directId = messageItem.dataset?.messageId || '';
+                if (!directId || `${surfaceId}:msg:${directId}` === excludedKey) {
+                    return null;
+                }
+            } else {
+                messageItem = resolveNearestUserMessageByProximity(root, hitEl, clientX, clientY, excludedKey);
+            }
+            if (!messageItem || !root.contains(messageItem)) return null;
+            const targetMessageId = messageItem.dataset?.messageId || '';
+            if (!targetMessageId) return null;
+            const endpointKey = `${surfaceId}:msg:${targetMessageId}`;
+            if (endpointKey === excludedKey) return null;
+            const history = mainRendererReferences.currentChatHistoryRef?.get?.() || [];
+            const liveTargetMsg = history.find(m => m?.id === targetMessageId) || messageItem._vcpMessageModel || null;
+            const cmdLock = mainRendererReferences.messageCommands?.isMessageAttachmentLocked?.(targetMessageId);
+            const isEditingOrStreaming = Boolean(
+                messageItem.classList?.contains('streaming')
+                || messageItem.classList?.contains('thinking')
+                || messageItem.classList?.contains('editing')
+                || messageItem.classList?.contains('message-item-editing')
+                || messageItem.classList?.contains('side-chat-editing')
+                || streamManager?.isMessageActive?.(targetMessageId)
+            );
+            const isCheckpoint = isContextCheckpoint(liveTargetMsg);
+            const hasInsertCapability = typeof mainRendererReferences.messageCommands?.insertAttachmentsToMessage === 'function';
+            const locked = Boolean(!hasInsertCapability || isEditingOrStreaming || isCheckpoint || cmdLock?.locked);
+            const lockReason = !hasInsertCapability
+                ? '当前视图不支持向消息投递附件'
+                : (isCheckpoint
+                    ? '上下文压缩锚点不支持拖入附件'
+                    : (isEditingOrStreaming
+                        ? '该消息处于编辑或生成状态，请先保存或退出编辑后再拖入附件卡片'
+                        : (cmdLock?.reason || '')));
+
+            const mdContent = messageItem.querySelector('.md-content');
+            const attachmentsEl = mdContent?.querySelector?.(':scope > .message-attachments')
+                || messageItem.querySelector('.message-attachments')
+                || null;
+            const isColdShell = messageItem.dataset?.vcpDomEvicted === 'true';
+
+            return {
+                endpointKey,
+                surface: surfaceId,
+                kind: 'message',
+                messageId: targetMessageId,
+                scope: {
+                    itemType: mainRendererReferences.currentSelectedItemRef?.get?.()?.type || 'agent',
+                    itemId: mainRendererReferences.currentSelectedItemRef?.get?.()?.id || null,
+                    topicId: mainRendererReferences.currentTopicIdRef?.get?.() || null,
+                },
+                highlightElement: mdContent || messageItem,
+                itemsContainer: attachmentsEl,
+                itemSelector: '.message-attachment-wrapper',
+                locked,
+                lockReason,
+                offscreenHoldKey: isColdShell ? endpointKey : '',
+                acquireOffscreenHold: (isColdShell && offscreenWindow?.hold)
+                    ? () => {
+                        let releaseFn = null;
+                        let cancelled = false;
+                        Promise.resolve(offscreenWindow.hold([messageItem]))
+                            .then((rel) => {
+                                if (cancelled) rel?.();
+                                else releaseFn = rel;
+                            })
+                            .catch(() => {});
+                        return () => {
+                            cancelled = true;
+                            releaseFn?.();
+                            releaseFn = null;
+                        };
+                    }
+                    : null,
+                onBlockedToast: msg => mainRendererReferences.uiHelper?.showToastNotification?.(msg, 'warning'),
+                onErrorToast: msg => mainRendererReferences.uiHelper?.showToastNotification?.(msg, 'error'),
+                async acceptTransfer({ mode, attachment, sourceIndex, sourceUid, sourceEndpoint: srcEp, insertIndex }) {
+                    const myScope = {
+                        itemType: mainRendererReferences.currentSelectedItemRef?.get?.()?.type || 'agent',
+                        itemId: mainRendererReferences.currentSelectedItemRef?.get?.()?.id || null,
+                        topicId: mainRendererReferences.currentTopicIdRef?.get?.() || null,
+                    };
+                    const srcScope = srcEp?.getScope?.() || {};
+                    const sameConversation = Boolean(
+                        srcEp?.kind === 'message'
+                        && srcEp?.surface === surfaceId
+                        && srcEp?.messageId
+                        && myScope.itemId
+                        && myScope.topicId
+                        && srcScope.itemId === myScope.itemId
+                        && srcScope.topicId === myScope.topicId
+                        && (srcScope.itemType || 'agent') === (myScope.itemType || 'agent')
+                    );
+                    const transferBetweenCmd = mainRendererReferences.messageCommands?.transferAttachmentBetweenMessages;
+                    if (sameConversation && typeof transferBetweenCmd === 'function') {
+                        const res = await transferBetweenCmd({
+                            sourceMessageId: srcEp.messageId,
+                            targetMessageId,
+                            sourceIndex,
+                            sourceUid,
+                            attachment,
+                            insertIndex,
+                            mode,
+                        });
+                        return Boolean(res?.success);
+                    }
+
+                    const prepared = mode === 'copy'
+                        ? cloneAttachmentForCopy(attachment, { targetShape: 'message', preserveHidden: true })
+                        : toMessageAttachment(attachment, { preserveUid: true, preserveHidden: true });
+                    if (!prepared) return false;
+                    const insertCmd = mainRendererReferences.messageCommands?.insertAttachmentsToMessage;
+                    if (typeof insertCmd !== 'function') return false;
+                    const addRes = await insertCmd(targetMessageId, [prepared], {
+                        insertIndex,
+                        preserveUid: true,
+                        preserveHidden: true,
+                        toastMessage: mode === 'copy'
+                            ? '已复制附件到该消息'
+                            : (srcEp?.kind === 'composer' ? '已从输入区移入附件' : '已跨会话转移附件'),
+                    });
+                    if (!addRes?.success) return false;
+                    if (mode === 'move' && typeof srcEp?.removeSource === 'function') {
+                        const removed = await srcEp.removeSource({ sourceIndex, sourceUid });
+                        if (removed === false) {
+                            await mainRendererReferences.messageCommands?.removeAttachmentFromMessage?.(
+                                targetMessageId,
+                                insertIndex,
+                                prepared._clientEditUid
+                            );
+                            return false;
+                        }
+                    }
+                    return true;
+                },
+            };
+        },
+    });
+
+    // --- 用户气泡外部系统文件拖拽支持（阅读态直拖乐观占位落盘 + 编辑态转交事务缓冲） ---
     ownRendererListener(mainRendererReferences.chatMessagesDiv, 'dragover', (e) => {
-        const messageItem = e.target.closest('.message-item.user');
+        if (!carriesExternalFiles(e.dataTransfer)) return;
+        const messageItem = e.target?.closest?.('.message-item.user');
         if (!messageItem) return;
+
+        if (typeof messageItem._vcpActiveEditAttachmentSink === 'function') {
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'copy';
+            const editBar = messageItem.querySelector('.message-edit-attachments-bar') || messageItem;
+            editBar.classList.add('drag-over');
+            return;
+        }
 
         const mdContent = messageItem.querySelector('.md-content');
         if (!mdContent) return;
 
+        const messageId = messageItem.dataset.messageId;
+        const history = mainRendererReferences.currentChatHistoryRef?.get?.() || [];
+        const liveMsg = history.find(m => m?.id === messageId) || messageItem._vcpMessageModel;
+        const cmdLock = mainRendererReferences.messageCommands?.isMessageAttachmentLocked?.(messageId);
+        if (isContextCheckpoint(liveMsg) || cmdLock?.locked) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'none';
+            return;
+        }
+
         e.preventDefault();
         e.stopPropagation();
-
-        // 关键修复：显式设置 dropEffect 允许外部文件放置
         e.dataTransfer.dropEffect = 'copy';
 
         if (!mdContent.classList.contains('drag-over')) {
-            console.debug(`[MessageRenderer] Dragover detected on message ${messageItem.dataset.messageId}`);
             mdContent.classList.add('drag-over');
         }
     });
 
     ownRendererListener(mainRendererReferences.chatMessagesDiv, 'dragleave', (e) => {
-        const messageItem = e.target.closest('.message-item.user');
+        const messageItem = e.target?.closest?.('.message-item.user');
         if (!messageItem) return;
+
+        const editBar = messageItem.querySelector('.message-edit-attachments-bar');
+        if (editBar?.classList.contains('drag-over')) {
+            const barRect = editBar.getBoundingClientRect();
+            if (e.clientX <= barRect.left || e.clientX >= barRect.right || e.clientY <= barRect.top || e.clientY >= barRect.bottom) {
+                editBar.classList.remove('drag-over');
+            }
+        }
 
         const mdContent = messageItem.querySelector('.md-content');
         if (!mdContent) return;
 
-        // 仅当鼠标真正离开该容器（而不是进入了它的子元素）时才移除类
         const rect = mdContent.getBoundingClientRect();
         if (e.clientX <= rect.left || e.clientX >= rect.right || e.clientY <= rect.top || e.clientY >= rect.bottom) {
             mdContent.classList.remove('drag-over');
@@ -3401,39 +3619,112 @@ function initializeMessageRenderer(refs) {
     });
 
     ownRendererListener(mainRendererReferences.chatMessagesDiv, 'drop', async (e) => {
-        const messageItem = e.target.closest('.message-item.user');
+        if (!carriesExternalFiles(e.dataTransfer)) return;
+        const messageItem = e.target?.closest?.('.message-item.user');
         if (!messageItem) return;
-
-        const mdContent = messageItem.querySelector('.md-content');
-        if (!mdContent) return;
 
         e.preventDefault();
         e.stopPropagation();
-        mdContent.classList.remove('drag-over');
+        messageItem.querySelector('.message-edit-attachments-bar')?.classList.remove('drag-over');
+        const mdContent = messageItem.querySelector('.md-content');
+        mdContent?.classList.remove('drag-over');
 
+        const files = e.dataTransfer?.files;
+        if (!files || files.length === 0) return;
+
+        // 编辑态：直接汇入当前楼层的草稿附件缓冲会话，保存时一并持久化
+        if (typeof messageItem._vcpActiveEditAttachmentSink === 'function') {
+            await messageItem._vcpActiveEditAttachmentSink(files, { altKey: Boolean(e.altKey) });
+            return;
+        }
+
+        if (!mdContent) return;
         const messageId = messageItem.dataset.messageId;
-        const files = e.dataTransfer.files;
+        const history = mainRendererReferences.currentChatHistoryRef?.get?.() || [];
+        const liveMsg = history.find(m => m?.id === messageId) || messageItem._vcpMessageModel;
+        if (isContextCheckpoint(liveMsg)) {
+            mainRendererReferences.uiHelper?.showToastNotification?.('上下文压缩锚点不支持添加附件', 'warning');
+            return;
+        }
+        const lockState = mainRendererReferences.messageCommands?.isMessageAttachmentLocked?.(messageId);
+        if (lockState?.locked) {
+            mainRendererReferences.uiHelper?.showToastNotification?.(lockState.reason, 'warning');
+            return;
+        }
 
-        console.log(`[MessageRenderer] Drop detected on message ${messageId}. Files count: ${files?.length || 0}`);
+        const insertCmd = mainRendererReferences.messageCommands?.insertAttachmentsToMessage;
+        const api = mainRendererReferences.electronAPI;
+        const selectedItem = mainRendererReferences.currentSelectedItemRef?.get?.();
+        const topicId = mainRendererReferences.currentTopicIdRef?.get?.();
+        const canUseUnifiedPipeline = Boolean(
+            typeof insertCmd === 'function'
+            && selectedItem?.id
+            && topicId
+            && typeof api?.handleFileDrop === 'function'
+        );
 
-        if (files && files.length > 0) {
-            if (mainRendererReferences.messageCommands.processFilesData) {
-                // 使用通用的文件读取管线
-                const processedFiles = await mainRendererReferences.messageCommands.processFilesData(files);
-                const successfulFiles = processedFiles.filter(f => !f.error);
-
-                if (successfulFiles.length > 0) {
-                    mainRendererReferences.messageCommands.addAttachmentsToMessage(messageId, successfulFiles);
-                } else if (processedFiles.length > 0) {
-                    const firstError = processedFiles.find(f => f.error)?.error;
-                    console.error(`[MessageRenderer] All files failed to process: ${firstError}`);
-                    if (mainRendererReferences.uiHelper?.showToastNotification) {
-                        mainRendererReferences.uiHelper.showToastNotification(`读取文件失败: ${firstError}`, 'error');
-                    }
+        if (canUseUnifiedPipeline) {
+            const ownerDoc = messageItem.ownerDocument || document;
+            const mountPendingPlaceholders = (descriptors) => {
+                let hostContainer = mdContent.querySelector(':scope > .message-attachments');
+                let createdHost = false;
+                if (!hostContainer) {
+                    hostContainer = ownerDoc.createElement('div');
+                    hostContainer.className = 'message-attachments';
+                    mdContent.appendChild(hostContainer);
+                    createdHost = true;
                 }
-            } else {
-                console.error('[MessageRenderer] chat manager file capability is unavailable.');
+                const nodes = (Array.isArray(descriptors) ? descriptors : []).map((desc) => {
+                    const card = ownerDoc.createElement('div');
+                    card.className = 'message-attachment-pending-card';
+                    card.setAttribute('aria-busy', 'true');
+                    const spinner = ownerDoc.createElement('span');
+                    spinner.className = 'file-preview-spinner';
+                    const label = ownerDoc.createElement('span');
+                    label.textContent = desc?.name || '正在读取附件…';
+                    card.append(spinner, label);
+                    hostContainer.appendChild(card);
+                    return card;
+                });
+                return () => {
+                    nodes.forEach(n => n.remove());
+                    if (createdHost && hostContainer.children.length === 0) {
+                        hostContainer.remove();
+                    }
+                };
+            };
+
+            const outcome = await ingestDroppedFiles({
+                files,
+                altKey: Boolean(e.altKey),
+                chatAPI: api,
+                agentId: selectedItem.id,
+                topicId,
+                itemType: selectedItem.type || 'agent',
+                doc: ownerDoc,
+                onPendingStart: mountPendingPlaceholders,
+                onItemError: err => mainRendererReferences.uiHelper?.showToastNotification?.(
+                    `读取文件失败: ${err?.error || '未知错误'}`,
+                    'error'
+                ),
+            });
+            if (Array.isArray(outcome?.attachments) && outcome.attachments.length > 0) {
+                await insertCmd(messageId, outcome.attachments, { preserveUid: false });
             }
+            return;
+        }
+
+        if (mainRendererReferences.messageCommands?.processFilesData) {
+            const processedFiles = await mainRendererReferences.messageCommands.processFilesData(files);
+            const successfulFiles = processedFiles.filter(f => !f.error);
+            if (successfulFiles.length > 0) {
+                mainRendererReferences.messageCommands.addAttachmentsToMessage?.(messageId, successfulFiles);
+            } else if (processedFiles.length > 0) {
+                const firstError = processedFiles.find(f => f.error)?.error;
+                mainRendererReferences.uiHelper?.showToastNotification?.(`读取文件失败: ${firstError}`, 'error');
+            }
+        } else {
+            console.error('[MessageRenderer] chat manager file capability is unavailable.');
         }
     });
 
@@ -3820,6 +4111,7 @@ async function renderAttachments(message, contentDiv) {
             const editUid = ensureAttachmentClientEditUid(att);
             const wrapper = ownerDocument.createElement('div');
             wrapper.classList.add('message-attachment-wrapper');
+            wrapper.tabIndex = 0;
             wrapper.dataset.attachmentIndex = String(index);
             if (editUid) wrapper.dataset.clientEditUid = String(editUid);
 
@@ -3989,6 +4281,14 @@ async function renderAttachments(message, contentDiv) {
                 const iconSpan = ownerDocument.createElement('span');
                 iconSpan.className = 'message-attachment-file-icon';
                 iconSpan.innerHTML = fileVisual.iconMarkup;
+                const liveBadgeEl = mainRendererReferences.uiHelper?.createLiveReferenceBadgeElement?.(ownerDocument, att);
+                if (liveBadgeEl) {
+                    iconSpan.appendChild(liveBadgeEl);
+                    const badgeKind = liveBadgeEl.dataset?.liveRefKind || liveBadgeEl.dataset?.badgeKind;
+                    if (badgeKind) {
+                        wrapper.dataset.liveRef = badgeKind;
+                    }
+                }
                 const nameSpan = ownerDocument.createElement('span');
                 nameSpan.className = 'message-attachment-file-name';
                 let displayName = att.name;
@@ -4011,7 +4311,7 @@ async function renderAttachments(message, contentDiv) {
             }
             if (attachmentElement) {
                 wrapper.appendChild(attachmentElement);
-                if (videoDragHandleBtn && message.attachments.length >= 2) {
+                if (videoDragHandleBtn && message.attachments.length >= 1) {
                     wrapper.appendChild(videoDragHandleBtn);
                 }
                 // 添加小眼睛显隐按钮（左键切换上下文显隐，右键直删，左键长按 2 秒蓄力删除）
@@ -4142,8 +4442,93 @@ async function renderAttachments(message, contentDiv) {
         });
 
         const reorderCmd = mainRendererReferences.messageCommands?.reorderAttachmentsInMessage;
-        if (message.attachments.length >= 2 && typeof reorderCmd === 'function') {
-            const sortableHandle = mountAttachmentSortable({
+        const canCrossTransfer = Boolean(
+            message?.role === 'user'
+            && (typeof mainRendererReferences.messageCommands?.insertAttachmentsToMessage === 'function'
+                || typeof mainRendererReferences.messageCommands?.removeAttachmentFromMessage === 'function')
+        );
+
+        const onAttachmentContainerPaste = async (pasteEvent) => {
+            if (message?.role !== 'user') return;
+            if (isContainerSortingLocked() || mainRendererReferences.messageCommands?.isMessageAttachmentLocked?.(message.id)?.locked) {
+                return;
+            }
+            const insertCmd = mainRendererReferences.messageCommands?.insertAttachmentsToMessage;
+            if (typeof insertCmd !== 'function') return;
+            const focusedWrapper = pasteEvent.target?.closest?.('.message-attachment-wrapper');
+            if (!focusedWrapper || !attachmentsContainer.contains(focusedWrapper)) return;
+            const scopeItem = mainRendererReferences.currentSelectedItemRef?.get?.();
+            const scopeTopicId = mainRendererReferences.currentTopicIdRef?.get?.();
+            if (!scopeItem?.id || !scopeTopicId || !pasteEvent.clipboardData) return;
+            const clipItems = Array.from(pasteEvent.clipboardData.items || []);
+            const hasClipFile = clipItems.some(item => item && item.kind === 'file');
+            const clipPlainText = !hasClipFile && typeof pasteEvent.clipboardData.getData === 'function'
+                ? (pasteEvent.clipboardData.getData('text/plain') || '')
+                : '';
+            if (!hasClipFile && clipPlainText.trim().length === 0) return;
+            pasteEvent.preventDefault();
+            pasteEvent.stopPropagation();
+            const outcome = await ingestPastedClipboard({
+                clipboardData: pasteEvent.clipboardData,
+                contextMode: 'explicit-attachment',
+                chatAPI: electronAPI,
+                agentId: scopeItem.id,
+                topicId: scopeTopicId,
+                onItemError: err => mainRendererReferences.uiHelper?.showToastNotification?.(
+                    err?.error || '粘贴附件失败',
+                    'error'
+                ),
+            });
+            if (!outcome?.intercepted) return;
+            if (Array.isArray(outcome.attachments) && outcome.attachments.length > 0) {
+                const parsedIdx = Number.parseInt(focusedWrapper.dataset.attachmentIndex, 10);
+                const insertIndex = Number.isInteger(parsedIdx) && parsedIdx >= 0 ? parsedIdx + 1 : null;
+                await insertCmd(message.id, outcome.attachments, {
+                    insertIndex,
+                    preserveUid: false,
+                });
+            }
+        };
+        attachmentsContainer.addEventListener('paste', onAttachmentContainerPaste);
+
+        let sortableHandle = null;
+        if ((message.attachments.length >= 2 && typeof reorderCmd === 'function')
+            || (message.attachments.length >= 1 && canCrossTransfer)) {
+            const transferCoordinator = canCrossTransfer ? getSharedAttachmentTransferCoordinator() : null;
+            const transferEndpoint = canCrossTransfer ? {
+                endpointKey: `${surfaceId}:msg:${message.id}`,
+                surface: surfaceId,
+                kind: 'message',
+                messageId: message.id,
+                getScope: () => ({
+                    itemType: mainRendererReferences.currentSelectedItemRef?.get?.()?.type || 'agent',
+                    itemId: mainRendererReferences.currentSelectedItemRef?.get?.()?.id || null,
+                    topicId: mainRendererReferences.currentTopicIdRef?.get?.() || null,
+                }),
+                getAttachment: (srcIdx, srcUid) => {
+                    const liveMsg = resolveLiveMessage();
+                    const list = Array.isArray(liveMsg?.attachments) ? liveMsg.attachments : [];
+                    if (srcUid) {
+                        const byUid = list.find(item => (item?._clientEditUid || item?._fileManagerData?._clientEditUid) === srcUid);
+                        if (byUid) return byUid;
+                    }
+                    return list[srcIdx] || message.attachments[srcIdx] || null;
+                },
+                canRemoveSource: () => !isContainerSortingLocked()
+                    && !mainRendererReferences.messageCommands?.isMessageAttachmentLocked?.(message.id)?.locked
+                    && typeof mainRendererReferences.messageCommands?.removeAttachmentFromMessage === 'function',
+                removeSource: async ({ sourceIndex, sourceUid }) => {
+                    const removeCmd = mainRendererReferences.messageCommands?.removeAttachmentFromMessage;
+                    if (typeof removeCmd !== 'function') return false;
+                    const res = await removeCmd(message.id, sourceIndex, sourceUid);
+                    return res?.success !== false;
+                },
+                onCrossDragActiveChange: (active) => {
+                    offscreenWindow?.setEvictionDeferred?.(active);
+                },
+            } : null;
+
+            sortableHandle = mountAttachmentSortable({
                 container: attachmentsContainer,
                 itemSelector: '.message-attachment-wrapper',
                 ignoreSelector: '.message-attachment-eye-btn, .message-attachment-remove-btn, .vcp-audio-button, .vcp-audio-range, .vcp-audio-download',
@@ -4155,6 +4540,8 @@ async function renderAttachments(message, contentDiv) {
                 },
                 isLocked: isContainerSortingLocked,
                 electronAPI,
+                transferCoordinator,
+                transferEndpoint,
                 onDragStateChange: (isSorting) => {
                     const msgEl = attachmentsContainer.closest?.('.message-item');
                     if (!msgEl) return;
@@ -4165,6 +4552,7 @@ async function renderAttachments(message, contentDiv) {
                     }
                 },
                 onReorder: async ({ fromIndex, toIndex, orderedUids }) => {
+                    if (typeof reorderCmd !== 'function') return false;
                     const result = await reorderCmd(message.id, { fromIndex, toIndex, orderedUids });
                     if (!result || result.success === false) {
                         if (result?.error) {
@@ -4191,8 +4579,11 @@ async function renderAttachments(message, contentDiv) {
                     return true;
                 },
             });
-            attachmentsContainer._vcpAttachmentCleanup = () => sortableHandle.destroy();
         }
+        attachmentsContainer._vcpAttachmentCleanup = () => {
+            attachmentsContainer.removeEventListener('paste', onAttachmentContainerPaste);
+            sortableHandle?.destroy();
+        };
 
         contentDiv.appendChild(attachmentsContainer);
     }

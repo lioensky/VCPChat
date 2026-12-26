@@ -335,7 +335,7 @@ test('斗地主前端UI：默认三AI观战、独立选模型与自定义输入�
             autoPass: true,
             agentIds: ['alpha', 'beta', 'gamma'],
             agentModels: ['model-favorite', '', 'my-custom-llm'],
-            userName: '莱恩',
+            userName: '玩家',
             contextMessageWindowSize: 100,
         });
 
@@ -494,4 +494,55 @@ test('斗地主请求独立覆盖模型和输出预算，VTrade 及其他角色�
     assert.equal(requests[1].current.maxOutputTokens, 600000);
     assert.equal(requests[1].other, profiles.beta);
     assert.equal(sent.length, 2, '两次决策各发出一次请求');
+});
+
+test('斗地主前端UI：自动读取全局 settings.userName 预填玩家名，支持手动覆盖与空白回退', async () => {
+    const projectRoot = path.resolve(__dirname, '..');
+    const html = await fs.readFile(path.join(projectRoot, 'Gamemodules/doudizhu/index.html'), 'utf8');
+    const script = await fs.readFile(path.join(projectRoot, 'Gamemodules/doudizhu/ui.js'), 'utf8');
+    const dom = new JSDOM(html, { url: pathToFileURL(path.join(projectRoot, 'Gamemodules/doudizhu/index.html')).href, runScripts: 'outside-only' });
+    const w = dom.window;
+    const createPayloads = [];
+    w.utilityAPI = {
+        loadSettings: async () => ({ userName: '  测试玩家  ' }),
+        listGameAgents: async () => ({
+            success: true,
+            agents: [
+                { id: 'alpha', name: 'Alpha', model: 'm1' },
+                { id: 'beta', name: 'Beta', model: 'm2' },
+            ],
+            models: ['m1', 'm2'],
+        }),
+        createGameTable: async payload => {
+            createPayloads.push(payload);
+            return { success: true, matchId: 'match-user-name' };
+        },
+        observeGameTable: async payload => ({
+            success: true,
+            isSpectator: false,
+            seats: [
+                { kind: 'human', name: createPayloads.at(-1)?.userName || '玩家' },
+                { kind: 'agent', agentId: 'alpha', name: 'Alpha', effectiveModel: 'm1' },
+                { kind: 'agent', agentId: 'beta', name: 'Beta', effectiveModel: 'm2' },
+            ],
+            observation: {
+                matchId: payload.matchId, decisionId: `${payload.matchId}:0`, revision: 0,
+                phase: 'bidding', autoPass: true, turn: 0, dealNumber: 1, highestBid: 0,
+                landlord: null, bottom: [], remaining: [17, 17, 17], target: null,
+                winner: null, hand: ['RJ'], canPass: false, events: [],
+            },
+            runtime: { running: false, status: 'waiting-human', reason: null, seat: 0 },
+        }),
+    };
+    try {
+        w.eval(script);
+        await new Promise(resolve => setTimeout(resolve, 25));
+        assert.equal(w.document.getElementById('user-name').value, '测试玩家');
+        w.document.getElementById('mode-human').click();
+        w.document.getElementById('create').click();
+        await new Promise(resolve => setTimeout(resolve, 25));
+        assert.equal(createPayloads[0].userName, '测试玩家');
+    } finally {
+        w.dispatchEvent(new w.Event('pagehide'));
+    }
 });

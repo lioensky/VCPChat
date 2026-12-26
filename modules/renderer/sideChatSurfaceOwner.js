@@ -19,6 +19,7 @@ import { createSideChatDraftCache } from './side-chat/draft-cache.js';
 import { createSideChatDraftStore } from './side-chat/draft-store.js';
 import { createSideChatBranchRail } from './side-chat/branch-rail.js';
 import { buildBranchNote } from './side-chat/note-exporter.js';
+import { ingestPickedFiles, ingestSystemClipboardAsAttachment } from './attachmentIngestPipeline.js';
 import { createChatSurface } from '../chat/chatSurface.js';
 import { createSideChatCoreSession } from './side-chat/core-session.js';
 import { unconfirmedSubmits } from './unconfirmedSubmits.js';
@@ -219,13 +220,20 @@ export async function mountSideChatSurface(container, {
     const { pinToBottomIfSticky } = scrollingOwner;
 
     const liveRegenerateProxy = (id) => liveRegenerate?.(id);
+    const isSideSurfaceBusy = () => Boolean(
+        isDisposed || isSubmitting || coreSession?.isReplying() || isDeletingMessage || isSavingMessageEdit || form.hasAttribute('aria-busy')
+    );
+
     const messageEditor = createSideChatMessageEditor({
         doc,
+        chatCapabilities,
+        descriptor,
         getHistory: () => liveConversation?.historyRef?.get?.() || [],
         setHistory: (history) => liveConversation?.historyRef?.set?.(history),
         mutateHistory: mutateOwnedHistory,
         rerender: (messageId, text) => liveRenderer?.updateMessageContent?.(messageId, text),
-        isBusy: () => isDisposed || isDeletingMessage || isSavingMessageEdit || form.hasAttribute('aria-busy'),
+        updateMessageUI: (messageId, updatedMsg) => liveRenderer?.updateMessageUI?.(messageId, updatedMsg),
+        isBusy: isSideSurfaceBusy,
         onSavingChange: (pending) => { isSavingMessageEdit = pending; updateComposerState(); },
         toast: (message, type) => chatCapabilities?.uiHelper?.showToastNotification?.(message, type)
     });
@@ -254,6 +262,8 @@ export async function mountSideChatSurface(container, {
         }
     };
 
+    let liveInsertAttachmentsToMessage = null;
+
     const messageActionsOwner = createSideChatMessageActions({
         store,
         chatCapabilities,
@@ -264,10 +274,56 @@ export async function mountSideChatSurface(container, {
         getHistory: () => liveConversation?.historyRef?.get?.() || [],
         mutateHistory: mutateOwnedHistory,
         removeMessage: (messageId) => liveRenderer?.removeMessageById?.(messageId, false),
-        isBusy: () => isDisposed || isDeletingMessage || isSavingMessageEdit || form.hasAttribute('aria-busy'),
+        isBusy: isSideSurfaceBusy,
         onDeletingChange: (pending) => { isDeletingMessage = pending; updateComposerState(); },
         onComposerFilled: () => scheduleInputSave(),
         editMessage: (messageItem, message) => messageEditor.start(messageItem, message),
+        addAttachmentsToMessage: async (messageId, linkMode = 'default') => {
+            if (isSideSurfaceBusy()) {
+                chatCapabilities?.uiHelper?.showToastNotification?.('辅助对话正在生成回复，请稍后再修改历史附件', 'warning');
+                return;
+            }
+            const chatAPI = chatCapabilities?.electronAPI;
+            const { itemId, topicId } = descriptor?.child || {};
+            const outcome = await ingestPickedFiles({
+                linkMode,
+                chatAPI,
+                agentId: itemId,
+                topicId,
+                itemType: 'agent',
+                doc,
+                onItemError: err => chatCapabilities?.uiHelper?.showToastNotification?.(`处理文件失败: ${err?.error || '未知错误'}`, 'error'),
+            });
+            if (outcome?.error) {
+                chatCapabilities?.uiHelper?.showToastNotification?.(`选择文件失败: ${outcome.error}`, 'error');
+                return;
+            }
+            if (Array.isArray(outcome?.attachments) && outcome.attachments.length > 0) {
+                await liveInsertAttachmentsToMessage?.(messageId, outcome.attachments);
+            }
+        },
+        pasteClipboardToMessage: async (messageId) => {
+            if (isSideSurfaceBusy()) {
+                chatCapabilities?.uiHelper?.showToastNotification?.('辅助对话正在生成回复，请稍后再修改历史附件', 'warning');
+                return;
+            }
+            const outcome = await ingestSystemClipboardAsAttachment({
+                chatAPI: chatCapabilities?.electronAPI,
+                navClipboard: doc.defaultView?.navigator?.clipboard || null,
+                agentId: descriptor?.child?.itemId,
+                topicId: descriptor?.child?.topicId,
+                onItemError: err => chatCapabilities?.uiHelper?.showToastNotification?.(`剪贴板转附件失败: ${err?.error || '未知错误'}`, 'error'),
+            });
+            if (outcome?.empty) {
+                chatCapabilities?.uiHelper?.showToastNotification?.('剪贴板中没有可粘贴的图片或文本', 'info');
+                return;
+            }
+            if (Array.isArray(outcome?.attachments) && outcome.attachments.length > 0) {
+                await liveInsertAttachmentsToMessage?.(messageId, outcome.attachments, {
+                    toastMessage: '已将剪贴板内容作为附件添加至消息',
+                });
+            }
+        },
         inspectContextVisibility: (message) => liveRenderer?.inspectMessageContextVisibility?.(message) || null,
         setContextItemsVisibility: (messageItem, targetHidden) => liveRenderer?.setMessageContextItemsVisibility?.(messageItem, targetHidden),
         regenerate: liveRegenerateProxy,
@@ -353,9 +409,11 @@ export async function mountSideChatSurface(container, {
             selectedItem,
             topicId: descriptor.child.topicId,
         },
+        isMutationBusy: isSideSurfaceBusy,
         handleSendMessage: (text) => submitInteractiveContent?.(text),
         shouldScrollToBottom: () => scrollingOwner.isSticky(),
     });
+    liveInsertAttachmentsToMessage = rendererOwner.insertAttachmentsToMessage || null;
 
     const renderer = rendererOwner.renderer;
     liveRenderer = renderer;
@@ -455,6 +513,10 @@ export async function mountSideChatSurface(container, {
                     if (reboundCount > 0) {
                         chatCapabilities?.uiHelper?.showToastNotification?.(`副屏附件「${updatedAttachment.name}」已保存并刷新上下文`, 'success');
                     } else if (orphanedTarget) {
+                        if (target?.clientEditUid && attachmentsOwner.replaceByTarget?.({ clientEditUid: target.clientEditUid }, updatedAttachment)) {
+                            chatCapabilities?.uiHelper?.showToastNotification?.(`副屏暂存附件「${updatedAttachment.name}」已保存并热更新`, 'success');
+                            return;
+                        }
                         chatCapabilities?.uiHelper?.showToastNotification?.(
                             `已保存「${updatedAttachment.name}」至本地附件库，因原消息已移除未绑定到副屏对话`,
                             'info'

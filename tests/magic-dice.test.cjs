@@ -52,3 +52,8 @@ test('healing respects match cap including legacy saves',()=>{
   assert.equal(end.players[0].hp,cap??10000);assert.equal(end.log.at(-1).heal,10);
  }
 });
+test('legacy engine humanName defaults to 玩家 and sanitizes dynamic userName',()=>{
+ assert.equal(g.start('Kerr').players[0].name,'玩家');
+ assert.equal(g.start('Kerr',undefined,10000,'  测试玩家  ').players[0].name,'测试玩家');
+ assert.equal(g.start('Kerr',undefined,10000,' \u200B\n\t ').players[0].name,'玩家');
+});

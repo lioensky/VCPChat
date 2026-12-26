@@ -982,6 +982,8 @@ impl Owner {
             #[serde(skip_serializing_if = "Option::is_none")]
             message_id: Option<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            role: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             preview: Option<&'a str>,
             continuation: bool,
             /// 群聊里点名的成员；没有正文的一项靠它说明是什么。
@@ -999,6 +1001,7 @@ impl Owner {
                     id: &entry.id,
                     message: entry.message.as_deref().filter(|_| whole),
                     message_id: entry.message.as_deref().and_then(message_id),
+                    role: entry.message.as_deref().and_then(message_role),
                     preview: entry.preview.as_deref(),
                     continuation: entry.continuation,
                     speakers: entry.speakers.as_deref(),
@@ -1087,12 +1090,23 @@ impl Owner {
             Command::Withdraw(id, answer) => {
                 let result = match self.record.queue.iter().position(|entry| entry.id == id) {
                     Some(at) => {
+                        // 排队和退回一次落盘。重启前已进历史的消息只取消推进。
+                        let admitted = self.admitted_before().await;
                         let entry = self.record.queue.remove(at);
+                        let give_back = entry.message.as_deref().is_some_and(|m|
+                            message_role(m).as_deref() == Some("user") && !message_id(m).is_some_and(|id| admitted.contains(&id)));
+                        if give_back {
+                            self.record.returned.push(entry.clone());
+                        }
                         let result = self.persist().await;
                         match result {
                             Ok(()) => self.settle_pause(),
-                            // 记不下就不算撤回：放回原位。
-                            Err(_) => self.record.queue.insert(at, entry),
+                            Err(_) => {
+                                if give_back {
+                                    self.record.returned.pop();
+                                }
+                                self.record.queue.insert(at, entry);
+                            }
                         }
                         result
                     }
@@ -1913,7 +1927,7 @@ impl Owner {
             let round = self.record.round.get_or_insert_with(|| fresh(vec![], None));
             let member = |id: &&String| roster.members.iter().any(|member| member.id == **id);
             for id in speakers.iter().rev().filter(member) {
-                group::schedule::invite(&mut round.plan, id, Invite { replaces: entry.remove.clone(), prompt: entry.prompt.clone() });
+                group::schedule::invite(&mut round.plan, id, Invite { replaces: entry.remove.clone(), prompt: entry.prompt.clone(), instruction: None });
             }
             return;
         }
@@ -1928,6 +1942,11 @@ impl Owner {
         let invited = |id: &String| round.plan.iter().any(|speaker| speaker.agent_id == *id);
         let rest: Vec<Speaker> = chosen.into_iter().filter(|id| !invited(id)).map(|agent_id| Speaker { agent_id, invited: false, invite: None }).collect();
         round.plan.extend(rest);
+        if roster.mode == Mode::Jev {
+            if let Some(options) = entry.options.as_deref() {
+                group::schedule::pin(&mut round.plan, &roster.members, options);
+            }
+        }
         // 没有人要说：不开这一轮。JEV 群交给裁决。
         if !round.plan.is_empty() || round.mode == Mode::Jev {
             self.record.round = Some(round);

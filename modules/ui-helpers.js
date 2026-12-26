@@ -177,6 +177,51 @@
         return { kind: 'file', iconMarkup: filePreviewIconMarkup };
     };
 
+    const LIVE_REF_BADGE_SVGS = Object.freeze({
+        workspace: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 3.25h3l1 1.25h4.5v4.75a1 1 0 0 1-1 1h-7.5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1z"/></svg>',
+        note: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 1.75h6a.75.75 0 0 1 .75.75v7.75L6 8.25l-3.75 2V2.5A.75.75 0 0 1 3 1.75z"/></svg>',
+        external: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.75 7.25l2.5-2.5"/><path d="M6.25 3.25l1-1a1.77 1.77 0 0 1 2.5 2.5l-1 1"/><path d="M5.75 8.75l-1 1a1.77 1.77 0 0 1-2.5-2.5l1-1"/></svg>',
+    });
+
+    /**
+     * Creates a top-left 14x14 Cutout-Ring micro-badge for Live-Reference attachments
+     * (`workspace`, `note`, `external`). Returns `null` for regular CAS snapshots.
+     */
+    uiHelperFunctions.createLiveReferenceBadgeElement = function(ownerDoc, att) {
+        if (!ownerDoc || !att || typeof att !== 'object') return null;
+        const fm = (att._fileManagerData && typeof att._fileManagerData === 'object') ? att._fileManagerData : {};
+        const isLive = att.isLiveReference === true || fm.isLiveReference === true;
+        if (!isLive) return null;
+
+        const wsRef = att.workspaceRef || fm.workspaceRef || null;
+        const rawSource = att.liveSource || fm.liveSource || '';
+        const kind = (rawSource === 'workspace' || wsRef)
+            ? 'workspace'
+            : (rawSource === 'external' ? 'external' : 'note');
+        const isPathOnly = Boolean(att.binarySkipped || fm.binarySkipped || att.oversizePathOnly || fm.oversizePathOnly);
+        const sourcePath = String(att.sourcePath || fm.sourcePath || '').trim();
+
+        const badge = ownerDoc.createElement('span');
+        badge.className = `vcp-att-live-badge vcp-att-live-badge--${kind}${isPathOnly ? ' is-path-only' : ''}`;
+        badge.dataset.liveRefKind = kind;
+        badge.innerHTML = LIVE_REF_BADGE_SVGS[kind] || LIVE_REF_BADGE_SVGS.external;
+
+        let label = '';
+        if (kind === 'workspace') {
+            const loc = (wsRef?.alias && wsRef?.relPath) ? ` (${wsRef.alias}: ${wsRef.relPath})` : '';
+            label = isPathOnly ? `工作区源文件仅路径引用${loc}` : `工作区实时引用${loc}`;
+        } else if (kind === 'external') {
+            const loc = sourcePath ? ` (${sourcePath})` : '';
+            label = isPathOnly ? `外部源文件仅路径引用${loc}` : `外部源文件实时引用${loc}`;
+        } else {
+            const loc = sourcePath ? ` (${sourcePath})` : '';
+            label = `笔记区实时文件${loc}`;
+        }
+        badge.title = label;
+        badge.setAttribute('aria-label', label);
+        return badge;
+    };
+
     function parseRegexParts(input) {
         if (!input || typeof input !== 'string') {
             return null;
@@ -1267,6 +1312,11 @@
                 const iconSpan = ownerDoc.createElement('span');
                 iconSpan.className = 'file-preview-icon';
                 iconSpan.innerHTML = fileVisual.iconMarkup;
+                const liveBadge = uiHelperFunctions.createLiveReferenceBadgeElement(ownerDoc, af);
+                if (liveBadge) {
+                    prevDiv.dataset.liveRef = liveBadge.dataset.liveRefKind || 'live';
+                    iconSpan.appendChild(liveBadge);
+                }
                 prevDiv.appendChild(iconSpan);
             }
     
@@ -1318,7 +1368,8 @@
             attachmentPreviewArea.appendChild(pendingDiv);
         });
 
-        if (typeof options?.mountSortable === 'function' && attachedFiles.length >= 2) {
+        const minSortableCount = options?.allowSingleItemDrag === true ? 1 : 2;
+        if (typeof options?.mountSortable === 'function' && attachedFiles.length >= minSortableCount) {
             attachmentPreviewArea._vcpAttachmentSortable = options.mountSortable(attachmentPreviewArea);
         }
     };

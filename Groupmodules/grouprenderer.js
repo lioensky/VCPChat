@@ -1483,13 +1483,32 @@ window.GroupRenderer = (() => {
 
         // 附件只带元数据；成员请求里的附件文字由聊天核心按历史重拼（core/context/group.rs）
         const uiAttachments = effectiveAttachedFiles.map(af => {
-            const isLiveRef = af.isLiveReference === true || af._fileManagerData?.isLiveReference === true;
+            const fileManagerData = af._fileManagerData || {};
+            const isLiveRef = af.isLiveReference === true || fileManagerData.isLiveReference === true;
+            const liveSource = af.liveSource || fileManagerData.liveSource || null;
+            const sourcePath = af.sourcePath || fileManagerData.sourcePath || null;
+            const workspaceRef = af.workspaceRef || fileManagerData.workspaceRef || null;
+            const internalPath = af.internalPath || fileManagerData.internalPath || null;
+            const fileHash = isLiveRef ? null : (af.hash || fileManagerData.hash || null);
             return {
-                type: af.file.type, // From the original File object
-                src: af.localPath,   // Internal file:// path
-                name: af.originalName,
-                size: af.file.size,
-                ...(isLiveRef ? { isLiveReference: true } : {}),
+                ...(fileManagerData.id || af.id ? { id: fileManagerData.id || af.id } : {}),
+                type: af.file?.type || fileManagerData.type || af.type || 'application/octet-stream',
+                src: af.localPath || internalPath || af.src || '',
+                ...(internalPath ? { internalPath } : {}),
+                name: af.originalName || fileManagerData.originalName || af.name || 'attachment',
+                size: af.file?.size ?? fileManagerData.size ?? af.size ?? 0,
+                ...(fileHash ? { hash: fileHash } : {}),
+                ...(isLiveRef ? {
+                    isLiveReference: true,
+                    ...(liveSource ? { liveSource } : {}),
+                    ...(sourcePath ? { sourcePath } : {}),
+                    ...(workspaceRef ? { workspaceRef: { ...workspaceRef } } : {}),
+                } : {}),
+                ...(af.binarySkipped || fileManagerData.binarySkipped ? { binarySkipped: true } : {}),
+                ...(af.oversizePathOnly || fileManagerData.oversizePathOnly ? { oversizePathOnly: true } : {}),
+                ...(typeof fileManagerData.extractedText === 'string' ? { extractedText: fileManagerData.extractedText } : {}),
+                ...(Array.isArray(fileManagerData.imageFrames) ? { imageFrames: fileManagerData.imageFrames } : {}),
+                ...(fileManagerData.pdfMeta ? { pdfMeta: fileManagerData.pdfMeta } : {}),
                 ...(af._clientEditUid ? { _clientEditUid: af._clientEditUid } : {}),
                 _fileManagerData: af._fileManagerData
             };

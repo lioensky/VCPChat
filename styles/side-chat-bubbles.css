@@ -91,7 +91,7 @@ html body .side-chat-messages-container .message-item.user .md-content :is(p, li
     color: inherit;
 }
 
-html body .side-chat-messages-container .message-item.user .md-content a {
+html body .side-chat-messages-container .message-item.user .md-content a:not(.message-attachment-file) {
     color: inherit;
     text-decoration: underline;
     text-underline-offset: 2px;
@@ -142,6 +142,57 @@ html body .side-chat-messages-container .side-chat-message-editor .message-edit-
     width: 100%;
     min-width: 0;
     margin: 0;
+}
+
+/* 全主题高优先级跨容器附件拖拽 & 外部文件拖入虚框高亮（突破主题层 !important box-shadow / border） */
+html body .message-item.user .md-content.is-attachment-drop-target,
+html body .message-item.user.is-attachment-drop-target .md-content,
+html body .message-item.user.is-attachment-drop-target:not(:has(.md-content)),
+html body .message-item.user .md-content.drag-over,
+html body .chat-input-card.is-attachment-drop-target,
+html body .side-chat-composer.is-attachment-drop-target .chat-input-card,
+html body .side-chat-composer.is-attachment-drop-target:not(:has(.chat-input-card)),
+html body .message-edit-attachments-bar.is-attachment-drop-target,
+html body .message-edit-attachments-bar.drag-over {
+    outline: 2px dashed color-mix(in srgb, var(--highlight-text, #4a90e2) 88%, #ffffff 12%) !important;
+    outline-offset: 3px !important;
+    box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--highlight-text, #4a90e2) 10%, transparent),
+        0 0 0 4px color-mix(in srgb, var(--highlight-text, #4a90e2) 16%, transparent) !important;
+}
+
+html body .message-item.user .md-content.is-attachment-copy-drop,
+html body .message-item.user.is-attachment-copy-drop .md-content,
+html body .message-item.user.is-attachment-copy-drop:not(:has(.md-content)),
+html body .chat-input-card.is-attachment-copy-drop,
+html body .side-chat-composer.is-attachment-copy-drop .chat-input-card,
+html body .side-chat-composer.is-attachment-copy-drop:not(:has(.chat-input-card)),
+html body .message-edit-attachments-bar.is-attachment-copy-drop {
+    outline: 2px dashed #38bdf8 !important;
+    outline-offset: 3px !important;
+    box-shadow: inset 0 0 0 999px rgba(14, 165, 233, 0.11),
+        0 0 0 4px rgba(56, 189, 248, 0.18) !important;
+}
+
+html body.light-theme .message-item.user .md-content.is-attachment-drop-target,
+html body[data-vcp-theme="light"] .message-item.user .md-content.is-attachment-drop-target,
+html body.light-theme .message-item.user.is-attachment-drop-target .md-content,
+html body[data-vcp-theme="light"] .message-item.user.is-attachment-drop-target .md-content,
+html body.light-theme .message-item.user .md-content.drag-over,
+html body[data-vcp-theme="light"] .message-item.user .md-content.drag-over,
+html body.light-theme .chat-input-card.is-attachment-drop-target,
+html body[data-vcp-theme="light"] .chat-input-card.is-attachment-drop-target,
+html body.light-theme .side-chat-composer.is-attachment-drop-target .chat-input-card,
+html body[data-vcp-theme="light"] .side-chat-composer.is-attachment-drop-target .chat-input-card {
+    outline: 2px dashed color-mix(in srgb, var(--highlight-text, #2563eb) 88%, #0f172a 12%) !important;
+}
+
+html body.light-theme .message-item.user .md-content.is-attachment-copy-drop,
+html body[data-vcp-theme="light"] .message-item.user .md-content.is-attachment-copy-drop,
+html body.light-theme .chat-input-card.is-attachment-copy-drop,
+html body[data-vcp-theme="light"] .chat-input-card.is-attachment-copy-drop,
+html body.light-theme .side-chat-composer.is-attachment-copy-drop .chat-input-card,
+html body[data-vcp-theme="light"] .side-chat-composer.is-attachment-copy-drop .chat-input-card {
+    outline: 2px dashed #0284c7 !important;
 }
 
 /* 右键菜单：从指针那一角淡入放大，120ms。菜单每次新建，用一次性动画即可；

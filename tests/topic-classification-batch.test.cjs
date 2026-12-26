@@ -55,9 +55,13 @@ test('preview is read-only, fill uses the real outline and none is a successful 
     await assert.rejects(fs.stat(path.join(path.dirname(f.history), 'outline.json')), { code: 'ENOENT' });
     await assert.rejects(f.job.start({ ...f.request, mode: 'ready', token: preview.token }), /没有符合/);
     await f.start();
-    assert.equal((await finished(f.job)).counts.done, 1);
+    const settled = await finished(f.job);
+    assert.equal(settled.counts.done, 1);
+    assert.equal(settled.counts.classified, 0);
+    assert.equal(settled.counts.unmatched, 1);
     assert.equal(f.config.topics[0].categoryId, null);
     assert.ok(f.config.topics[0].categoryJobId);
+    assert.equal((await f.job.preview(f.request)).previouslyUnmatched, 1);
     assert.equal(calls, 1);
 });
 
@@ -169,4 +173,29 @@ test('acknowledging a finished classification removes only its job record and su
     assert.equal(await f.createJob().status(), null);
     assert.deepEqual(f.config, config);
     assert.deepEqual(await fs.readFile(outlinePath), outline);
+});
+
+test('mixed decisions split classified and unmatched counts and backfill legacy journals without matched flags', async t => {
+    let call = 0;
+    const choices = ['category_1', 'none_of_the_above', 'none_of_the_above'];
+    const f = await fixture(t, async () => answer(choices[call++]));
+    for (const id of ['t2', 't3']) {
+        f.config.topics.push({ id });
+        const dir = path.join(path.dirname(path.dirname(f.history)), id);
+        await fs.mkdir(dir);
+        await fs.copyFile(f.history, path.join(dir, 'history.json'));
+    }
+    const request = { ...f.request, topicIds: ['t', 't2', 't3'] };
+    const { token, previouslyUnmatched } = await f.job.preview(request);
+    assert.equal(previouslyUnmatched, 0);
+    await f.job.start({ ...request, token, mode: 'fill', concurrency: 1 });
+    const result = await finished(f.job);
+    assert.deepEqual(result.counts, { pending: 0, done: 3, skipped: 0, failed: 0, classified: 1, unmatched: 2 });
+
+    // Simulate legacy classification-batch.json written before item.matched existed.
+    const raw = JSON.parse(await fs.readFile(f.statePath, 'utf8'));
+    for (const item of raw.job.items) delete item.matched;
+    await fs.writeFile(f.statePath, JSON.stringify(raw));
+    const reloaded = await f.createJob().status();
+    assert.deepEqual(reloaded.counts, { pending: 0, done: 3, skipped: 0, failed: 0, classified: 1, unmatched: 2 });
 });

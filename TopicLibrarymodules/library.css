@@ -965,6 +965,13 @@ main {
     color: var(--text-main);
 }
 
+.category-badge-unmatched {
+    background: transparent;
+    border-style: dashed;
+    border-color: var(--line-strong);
+    color: var(--text-muted);
+}
+
 .category-dot {
     width: .45rem;
     height: .45rem;

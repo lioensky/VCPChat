@@ -50,6 +50,8 @@ pub const CAPABILITIES: &[&str] = &[
     // 窗口直连的视图（`/v1/chat/view`，握手里的 `viewToken`）。
     "view",
     "view.origin",
+    "withdraw.returned",
+    "group.pin",
     // 附件库的上传与下载（`/v1/chat/attachments`）。
     "attachments",
     // 文档附件的正文在组装时向主进程取（`materials` 的 `attachmentText`），单聊与群聊都是。

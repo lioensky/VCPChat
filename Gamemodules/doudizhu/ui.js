@@ -16,6 +16,8 @@
     let settingsSaving = false;
     let setupMode = 'spectate'; // 'spectate' (3 AI) | 'human' (1 human + 2 AI)
     let activeSpectatorMatch = true;
+    let defaultUserName = '玩家';
+    let userNameEdited = false;
     let currentSeats = [];
     let revealHands = true;
     let catalog = { agents: [], models: [], favoriteModels: [], hotModels: [] };
@@ -165,12 +167,32 @@
             && slotKeys.every((key, idx) => $(`agent-${key}`).value === matchAgentIds[idx]);
     }
 
+    function cleanUserName(value) {
+        if (typeof value !== 'string') return '';
+        const cleaned = value.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/^[\s\u200B\u2060\uFEFF]+|[\s\u200B\u2060\uFEFF]+$/gu, '').slice(0, 100);
+        return /[^\s\p{Cf}]/u.test(cleaned) ? cleaned : '';
+    }
+
+    async function initDefaultUserName() {
+        try {
+            const settings = await api?.loadSettings?.();
+            const name = cleanUserName(settings?.userName);
+            if (name) {
+                defaultUserName = name;
+                if (!userNameEdited && $('user-name')) $('user-name').value = name;
+            }
+        } catch { /* fallback to '玩家' */ }
+    }
+
     function syncControlsFromSeats(seats) {
         if (!Array.isArray(seats) || !seats.length) return;
         const spectate = seats.every(seat => seat?.kind === 'agent');
         setupMode = spectate ? 'spectate' : 'human';
         syncModeUI();
-        if (!spectate && seats[0]?.name) $('user-name').value = seats[0].name;
+        if (!spectate && seats[0]?.name) {
+            $('user-name').value = seats[0].name;
+            userNameEdited = true;
+        }
         const slotKeys = spectate ? ['zero', 'one', 'two'] : ['one', 'two'];
         const agentSeats = seats.filter(seat => seat?.kind === 'agent');
         slotKeys.forEach((key, idx) => {
@@ -520,8 +542,13 @@
             if (!disposed && matchId === requestedMatch) void refresh().catch(error => status(error.message));
         }
     }, 'change');
+    listen($('user-name'), () => { userNameEdited = true; }, 'input');
     listen($('mode-spectate'), () => { setupMode = 'spectate'; syncModeUI(); });
-    listen($('mode-human'), () => { setupMode = 'human'; syncModeUI(); });
+    listen($('mode-human'), () => {
+        setupMode = 'human';
+        syncModeUI();
+        if (!userNameEdited) void initDefaultUserName();
+    });
     listen($('toggle-reveal'), () => {
         revealHands = !revealHands;
         painted = '';
@@ -571,7 +598,7 @@
                 mode: spectate ? 'spectate' : 'human',
                 agentIds,
                 agentModels,
-                userName: $('user-name').value,
+                userName: cleanUserName($('user-name').value) || defaultUserName,
                 autoPass: $('auto-pass').checked,
                 contextMessageWindowSize: Number($('context-size').value),
             });
@@ -635,6 +662,7 @@
     listen($('retry'), () => { if (pending && !busy) void sendPending(); });
 
     syncModeUI();
+    void initDefaultUserName();
     loadCatalog(false).then(() => {
         status('就绪：已预选三位 AI，可为每个席位单独指定模型后点击「开新桌」观战。');
         controls();

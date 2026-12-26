@@ -2131,6 +2131,59 @@ async fn the_plan_of_a_round_survives_a_restart() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn jev_pin_precedes_mentions_and_only_instructs_the_named_turn() {
+    let rig = rig().await;
+    rig.group("jev", json!({}));
+    rig.gwrite("t", "[]");
+    rig.gsubmit("t", json!({
+        "message": said("u1", "@安 @柏"),
+        "options": { "pinnedSpeakerId": " a2 ", "turnInstruction": " 只说一次 " }
+    })).await.unwrap();
+    rig.turn("t", "a2", "二").await;
+    let feed = rig.feed();
+    let busy = rig.asked("t").await;
+    assert_eq!(busy["speaker"], "a1");
+    rig.gsubmit("t", json!({
+        "message": said("u2", "@柏 @安"),
+        "options": { "pinnedSpeakerId": "a3", "invitePrompt": "优先复核" }
+    })).await.unwrap();
+    let id = rig.speak(&busy).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    rig.turn("t", "a3", "三").await;
+    rig.turn("t", "a2", "四").await;
+    rig.turn("t", "a1", "五").await;
+    let plan = rig.asked("t").await;
+    assert_eq!(plan["autonomous"], 0);
+    rig.decide(&plan, json!({ "speakers": [] })).await.unwrap();
+    let requests = rig.backend.requests.lock();
+    let prompt = |i: usize| requests[i]["messages"].as_array().unwrap().last().unwrap().to_string();
+    assert!(prompt(0).contains("[本次点名指令:] 只说一次"));
+    assert!(prompt(2).contains("[本次点名指令:] 优先复核"));
+    for index in [1, 3, 4] {
+        assert!(!prompt(index).contains("本次点名指令"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn withdrawing_a_queued_question_returns_it_durably() {
+    let mut rig = rig().await;
+    rig.write("t", "[]");
+    let _feed = rig.feed();
+    rig.send("t", "u1").await;
+    rig.dispatch("t").await;
+    let waiting = rig.send("t", "u2").await;
+    rig.core.topics.withdraw(&topic("t"), waiting.clone()).await.unwrap();
+    assert_eq!(rig.queue("t")["queue"], json!([]));
+    assert_eq!(rig.queue("t")["returned"][0]["message"], message("u2", "user"));
+    assert_eq!(rig.ids("t"), ["u1"]);
+    rig.restart();
+    rig.wait("重启后仍待签收", || rig.queue("t")["returned"][0]["id"] == waiting).await;
+    rig.core.topics.confirm_returned(&topic("t"), vec![waiting]).await.unwrap();
+    rig.wait("签收", || rig.queue("t")["returned"] == json!([])).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_jev_decision_made_on_an_older_history_is_refused() {
     let rig = rig().await;
     rig.group("jev", json!({ "jev": { "maxAutonomousRounds": 2 } }));

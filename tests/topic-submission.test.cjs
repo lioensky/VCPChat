@@ -43,6 +43,16 @@ test('群聊话题同样交给聊天核心，回执形状不变；邀请指令�
     assert.equal(queued.length, 0);
 });
 
+test('群聊指定发言者和本次指令交给核心，仅在请求回复时生效', async () => {
+    const { submission, core } = fixture();
+    const options = { pinnedSpeakerId: 'Nova', turnInstruction: '回答问题', invitePrompt: 'invite' };
+    const request = { scope: group, message: letter, ...options };
+    await submission.submit({ ...request, triggerPolicy: 'reply' });
+    assert.deepEqual(core[0].body.options, options);
+    await submission.submit(request);
+    assert.equal(Object.hasOwn(core[1].body, 'options'), false);
+});
+
 test('核心没有接受或没有启动时抛出，由调用方保留原文；无效的消息不会发给核心', async () => {
     const refused = fixture({ success: false, error: '话题不存在或已删除', code: 'NOT_FOUND' });
     await assert.rejects(refused.submission.submit({ scope: single, message: letter }),

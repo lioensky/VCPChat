@@ -23,6 +23,8 @@ export function createSideChatMessageActions({
     onDeletingChange,
     onComposerFilled,
     editMessage,
+    addAttachmentsToMessage = null,
+    pasteClipboardToMessage = null,
     inspectContextVisibility,
     setContextItemsVisibility,
     regenerate,
@@ -220,6 +222,29 @@ export function createSideChatMessageActions({
         const isEditingInSideChat = messageItem.classList.contains('side-chat-editing')
             || messageItem.classList.contains('message-item-editing')
             || messageItem.dataset?.vcpAttachmentSorting === 'true';
+
+        if (isUser && message.id && !unfinished && !busy && !isEditingInSideChat && !message.contextCompaction) {
+            if (typeof addAttachmentsToMessage === 'function') {
+                add(
+                    'add-attachment',
+                    'fa-paperclip',
+                    '添加附件',
+                    (event) => addAttachmentsToMessage(message.id, event?.altKey || event?.shiftKey ? 'source' : 'default'),
+                    '',
+                    '向本条消息添加文件附件（按住 Alt 点击以源文件实时链路引用）'
+                );
+            }
+            if (typeof pasteClipboardToMessage === 'function') {
+                add(
+                    'paste-attachment',
+                    'fa-paste',
+                    '剪贴板粘贴',
+                    () => pasteClipboardToMessage(message.id),
+                    '',
+                    '将剪贴板中的截图或文本作为新附件追加至本条消息'
+                );
+            }
+        }
         if (message.id && !unfinished && !busy && !isEditingInSideChat
             && typeof inspectContextVisibility === 'function'
             && typeof setContextItemsVisibility === 'function') {
@@ -351,7 +376,7 @@ export function createSideChatMessageActions({
             el.addEventListener('click', (e) => {
                 e.stopPropagation();
                 closeMenu({ restoreFocus: true });
-                void item.run();
+                void item.run(e);
             });
             menu.appendChild(el);
         }

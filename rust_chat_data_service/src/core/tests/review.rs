@@ -265,5 +265,5 @@ fn the_ready_handshake_lists_what_the_core_can_do() {
         capabilities: crate::core::CAPABILITIES,
     })
     .unwrap();
-    assert_eq!(handshake["capabilities"], json!(["view", "view.origin", "attachments", "attachments.text", "stop.reply", "stop.round", "materials.ask", "submit.receipt", "history.expect"]));
+    assert_eq!(handshake["capabilities"], json!(["view", "view.origin", "withdraw.returned", "group.pin", "attachments", "attachments.text", "stop.reply", "stop.round", "materials.ask", "submit.receipt", "history.expect"]));
 }

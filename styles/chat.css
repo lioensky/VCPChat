@@ -599,34 +599,43 @@ body.light-theme .message-item.system.welcome-bubble {
     margin-top: 8px;
 }
 
+.message-attachment-file,
 .message-item .md-content .message-attachment-file {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    max-width: min(260px, 100%);
+    min-width: 0;
+    max-width: 260px;
     padding: 7px 11px;
     border-radius: 10px;
     border: 1px solid color-mix(in srgb, var(--border-color) 30%, transparent);
     background-color: color-mix(in srgb, var(--input-bg) 70%, transparent);
-    color: inherit;
-    text-decoration: none;
+    color: var(--primary-text, inherit);
+    text-decoration: none !important;
     box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+    box-sizing: border-box;
     transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
 }
 
+.message-attachment-file:hover,
+.message-attachment-file:focus-visible,
 .message-item .md-content .message-attachment-file:hover,
 .message-item .md-content .message-attachment-file:focus-visible {
     background-color: color-mix(in srgb, var(--input-bg) 80%, transparent);
     border-color: color-mix(in srgb, var(--border-color) 48%, transparent);
     box-shadow: 0 2px 6px rgba(0,0,0,0.08);
+    text-decoration: none !important;
     transform: translateY(-1px);
 }
 
+.message-attachment-file:focus-visible,
 .message-item .md-content .message-attachment-file:focus-visible {
     outline: none;
 }
 
+.message-attachment-file-icon,
 .message-item .md-content .message-attachment-file-icon {
+    position: relative;
     width: 28px;
     height: 28px;
     flex-shrink: 0;
@@ -635,25 +644,34 @@ body.light-theme .message-item.system.welcome-bubble {
     justify-content: center;
 }
 
-.message-item .md-content .message-attachment-file-icon svg {
+.message-attachment-file-icon > svg,
+.message-item .md-content .message-attachment-file-icon > svg {
     width: 16px;
     height: 16px;
+    flex-shrink: 0;
     color: var(--secondary-text);
 }
 
+.message-attachment-file-name,
 .message-item .md-content .message-attachment-file-name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    line-height: 1.2;
+    line-height: 1.25;
 }
 
 /* Enhanced Attachment Styles */
 .message-attachment-wrapper {
     position: relative;
-    display: inline-block;
+    display: inline-flex;
+    vertical-align: top;
+    min-width: 0;
     max-width: 100%;
+}
+
+.message-attachment-wrapper:has(> .message-attachment-file) {
+    max-width: min(260px, 100%);
 }
 
 .message-attachment-remove-btn {
@@ -703,10 +721,12 @@ body.light-theme .message-item.system.welcome-bubble {
     opacity: 0.72;
 }
 
+.message-attachment-wrapper.is-hidden .message-attachment-file,
 .message-item .md-content .message-attachment-wrapper.is-hidden .message-attachment-file {
     border-style: dashed;
 }
 
+.message-attachment-wrapper.is-hidden .message-attachment-file-name,
 .message-item .md-content .message-attachment-wrapper.is-hidden .message-attachment-file-name {
     text-decoration: line-through;
 }
@@ -1297,8 +1317,9 @@ body.light-theme .message-edit-controls button {
 }
 
 .vcp-att-sortable-ghost {
-    opacity: 0.34 !important;
-    outline: 1.5px dashed color-mix(in srgb, var(--highlight-text, #4a90e2) 68%, transparent);
+    opacity: 0.36 !important;
+    filter: saturate(0.76);
+    outline: 1.5px dashed color-mix(in srgb, var(--highlight-text, #4a90e2) 68%, transparent) !important;
     outline-offset: -1.5px;
     border-radius: 10px;
 }
@@ -1308,21 +1329,72 @@ body.light-theme .message-edit-controls button {
 }
 
 .vcp-att-sortable-fallback {
-    opacity: 0.94 !important;
+    opacity: 0.93 !important;
     cursor: grabbing !important;
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.26), 0 2px 6px rgba(0, 0, 0, 0.14) !important;
     z-index: 100000 !important;
     pointer-events: none !important;
 }
 
+.message-attachment-wrapper.vcp-att-sortable-fallback {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+}
+
+.attachment-preview-item.vcp-att-sortable-fallback,
+.vcp-att-sortable-fallback .message-attachment-file {
+    background: color-mix(in srgb, var(--secondary-bg, #1f2432) 84%, rgba(20, 24, 34, 0.9)) !important;
+    color: var(--primary-text, #f1f5f9) !important;
+    border: 1px solid color-mix(in srgb, var(--highlight-text, #4a90e2) 44%, rgba(255, 255, 255, 0.2)) !important;
+    backdrop-filter: blur(14px) saturate(1.22) !important;
+    -webkit-backdrop-filter: blur(14px) saturate(1.22) !important;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32), 0 3px 8px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+    text-decoration: none !important;
+    transform: scale(1.02);
+}
+
+.attachment-preview-item.vcp-att-sortable-fallback {
+    padding: 6px 12px 6px 10px !important;
+}
+
+.attachment-preview-item.vcp-att-sortable-fallback .file-preview-name {
+    margin-right: 2px;
+}
+
+.vcp-att-sortable-fallback .message-attachment-image-thumbnail,
+.vcp-att-sortable-fallback video,
+.vcp-att-sortable-fallback .vcp-audio-player,
+.vcp-att-sortable-fallback audio {
+    margin: 0 !important;
+    backdrop-filter: blur(12px) saturate(1.18);
+    -webkit-backdrop-filter: blur(12px) saturate(1.18);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34), 0 3px 8px rgba(0, 0, 0, 0.18), 0 0 0 1.5px color-mix(in srgb, var(--highlight-text, #4a90e2) 48%, rgba(255, 255, 255, 0.22)) !important;
+}
+
 .vcp-att-sortable-fallback .message-attachment-eye-btn,
+.vcp-att-sortable-fallback .message-attachment-remove-btn,
 .vcp-att-sortable-fallback .file-preview-remove-btn,
 .vcp-att-sortable-fallback .message-attachment-drag-handle {
     opacity: 0 !important;
 }
 
-body.light-theme .vcp-att-sortable-fallback {
-    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08) !important;
+body.light-theme .attachment-preview-item.vcp-att-sortable-fallback,
+body[data-vcp-theme="light"] .attachment-preview-item.vcp-att-sortable-fallback,
+body.light-theme .vcp-att-sortable-fallback .message-attachment-file,
+body[data-vcp-theme="light"] .vcp-att-sortable-fallback .message-attachment-file {
+    background: color-mix(in srgb, var(--panel-bg-light, #ffffff) 86%, rgba(248, 250, 252, 0.92)) !important;
+    color: var(--primary-text, #0f172a) !important;
+    border-color: color-mix(in srgb, var(--highlight-text, #2563eb) 42%, rgba(15, 23, 42, 0.14)) !important;
+    box-shadow: 0 12px 26px rgba(15, 23, 42, 0.16), 0 3px 8px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.72) !important;
+}
+
+body.light-theme .vcp-att-sortable-fallback .message-attachment-image-thumbnail,
+body[data-vcp-theme="light"] .vcp-att-sortable-fallback .message-attachment-image-thumbnail,
+body.light-theme .vcp-att-sortable-fallback video,
+body[data-vcp-theme="light"] .vcp-att-sortable-fallback video,
+body.light-theme .vcp-att-sortable-fallback .vcp-audio-player,
+body[data-vcp-theme="light"] .vcp-att-sortable-fallback .vcp-audio-player {
+    box-shadow: 0 12px 26px rgba(15, 23, 42, 0.18), 0 3px 8px rgba(15, 23, 42, 0.08), 0 0 0 1.5px color-mix(in srgb, var(--highlight-text, #2563eb) 44%, rgba(15, 23, 42, 0.16)) !important;
 }
 
 /* 视频等原生 Shadow DOM 控件卡片的左上角悬浮拖拽握把 */
@@ -1408,13 +1480,14 @@ body.light-theme .highlighted-tag {
 }
 
 /* --- @Note Suggestion Popup --- */
-#note-suggestion-popup {
+#note-suggestion-popup,
+.vcp-mention-suggestion-popup {
     position: fixed;
     background-color: var(--secondary-bg);
     border: 1px solid var(--border-color);
     border-radius: 8px;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-    z-index: 1000;
+    z-index: 12500;
     max-height: 200px;
     overflow-y: auto;
     width: 300px; /* Or adjust as needed */
@@ -1477,7 +1550,8 @@ body.light-theme .suggestion-item {
     flex-shrink: 1;  
 }
 /* @ 提及：来源徽标（笔记 / 工作区别名），工作区结果路径更长，弹窗适当加宽 */
-#note-suggestion-popup {
+#note-suggestion-popup,
+.vcp-mention-suggestion-popup {
     width: min(460px, calc(100vw - 32px));
     max-height: 280px;
 }
@@ -2189,4 +2263,209 @@ body.chat-presentation-immersive .message-item.message-item-editing .message-edi
     height: 1px;
     margin: 4px 6px;
     background-color: var(--border-color);
+}
+
+/* ==========================================================================
+ * 实时引用左上角 14x14 Cutout-Ring 身份微圆章、跨容器自由拖拽指示器与消息编辑态附件栏
+ * ========================================================================== */
+
+.message-attachment-file-icon,
+.message-item .md-content .message-attachment-file-icon,
+.file-preview-icon {
+    position: relative;
+}
+
+.vcp-att-live-badge {
+    position: absolute;
+    top: 0px;
+    left: -1px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: auto;
+    z-index: 6;
+    color: #fff;
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--input-bg, #20222a) 92%, #181a20);
+    transition: transform 0.16s ease;
+}
+
+body.light-theme .vcp-att-live-badge,
+body[data-vcp-theme="light"] .vcp-att-live-badge {
+    box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--panel-bg-light, #ffffff) 94%, #f1f5f9);
+}
+
+.vcp-att-live-badge svg {
+    width: 8.5px !important;
+    height: 8.5px !important;
+    color: inherit !important;
+    flex-shrink: 0;
+}
+
+.vcp-att-live-badge--workspace {
+    background-color: color-mix(in srgb, var(--highlight-text, #3b82f6) 88%, #1d4ed8);
+}
+
+.vcp-att-live-badge--note {
+    background-color: #d97706;
+}
+
+.vcp-att-live-badge--external {
+    background-color: #059669;
+}
+
+.vcp-att-live-badge.is-path-only {
+    background-color: #64748b;
+}
+
+.attachment-preview-item[data-live-ref="workspace"],
+.message-attachment-wrapper[data-live-ref="workspace"] .message-attachment-file {
+    border-color: color-mix(in srgb, var(--highlight-text, #3b82f6) 34%, var(--border-color)) !important;
+}
+
+.attachment-preview-item[data-live-ref="note"],
+.message-attachment-wrapper[data-live-ref="note"] .message-attachment-file {
+    border-color: color-mix(in srgb, #f59e0b 34%, var(--border-color)) !important;
+}
+
+.attachment-preview-item[data-live-ref="external"],
+.message-attachment-wrapper[data-live-ref="external"] .message-attachment-file {
+    border-color: color-mix(in srgb, #10b981 34%, var(--border-color)) !important;
+}
+
+/* 跨容器拖拽与外部拖入：目标容器虚框高亮、+复制浮影角标与槽位插入线 */
+.message-item.user .md-content.is-attachment-drop-target,
+.message-item.user.is-attachment-drop-target .md-content,
+.message-item.user.is-attachment-drop-target:not(:has(.md-content)),
+.message-item.user .md-content.drag-over,
+.chat-input-card.is-attachment-drop-target,
+.side-chat-composer.is-attachment-drop-target .chat-input-card,
+.side-chat-composer.is-attachment-drop-target:not(:has(.chat-input-card)),
+.message-edit-attachments-bar.is-attachment-drop-target,
+.message-edit-attachments-bar.drag-over {
+    outline: 2px dashed color-mix(in srgb, var(--highlight-text, #4a90e2) 88%, #ffffff 12%) !important;
+    outline-offset: 3px !important;
+    box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--highlight-text, #4a90e2) 10%, transparent),
+        0 0 0 4px color-mix(in srgb, var(--highlight-text, #4a90e2) 16%, transparent) !important;
+}
+
+.message-item.user .md-content.is-attachment-copy-drop,
+.message-item.user.is-attachment-copy-drop .md-content,
+.message-item.user.is-attachment-copy-drop:not(:has(.md-content)),
+.chat-input-card.is-attachment-copy-drop,
+.side-chat-composer.is-attachment-copy-drop .chat-input-card,
+.side-chat-composer.is-attachment-copy-drop:not(:has(.chat-input-card)),
+.message-edit-attachments-bar.is-attachment-copy-drop {
+    outline: 2px dashed #38bdf8 !important;
+    outline-offset: 3px !important;
+    box-shadow: inset 0 0 0 999px rgba(14, 165, 233, 0.11),
+        0 0 0 4px rgba(56, 189, 248, 0.18) !important;
+}
+
+.vcp-att-copy-mode-badge {
+    position: absolute;
+    top: -9px;
+    right: -10px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.02em;
+    color: #fff;
+    background: linear-gradient(135deg, #2563eb, #0ea5e9);
+    box-shadow: 0 2px 8px rgba(14, 165, 233, 0.42);
+    pointer-events: none;
+    z-index: 20;
+    white-space: nowrap;
+}
+
+.vcp-att-cross-drop-indicator {
+    position: fixed;
+    width: 3px;
+    border-radius: 999px;
+    background-color: var(--highlight-text, #3b82f6);
+    box-shadow: 0 0 8px color-mix(in srgb, var(--highlight-text, #3b82f6) 65%, transparent);
+    pointer-events: none;
+    z-index: 100010;
+}
+
+.vcp-att-cross-drop-indicator.is-copy {
+    background-color: #0ea5e9;
+}
+
+/* 无外壳模式（panel / immersive）下无文本无附件的空 user 块保留 20px 透明承接热区，激活投递时撑开虚框落点 */
+body.chat-presentation-panel .message-item.user .md-content:empty,
+body.chat-presentation-immersive .message-item.user .md-content:empty {
+    min-height: 20px;
+    border-radius: 8px;
+}
+
+.message-item.user .md-content:empty.is-attachment-drop-target,
+.message-item.user .md-content:empty.drag-over {
+    min-width: 120px;
+    min-height: 36px;
+}
+
+/* 已发 user 消息阅读态外部拖入乐观占位卡 */
+.message-attachment-pending-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 11px;
+    border-radius: 10px;
+    border: 1px dashed color-mix(in srgb, var(--border-color) 52%, transparent);
+    background-color: color-mix(in srgb, var(--input-bg) 56%, transparent);
+    font-size: 0.88em;
+    opacity: 0.78;
+    user-select: none;
+}
+
+/* 已发 user 消息编辑态（主聊/群聊/副屏共享）底部附件编排栏 */
+.message-edit-attachments-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 6px 8px;
+    border-radius: 10px;
+    border: 1px dashed color-mix(in srgb, var(--border-color) 40%, transparent);
+    background-color: color-mix(in srgb, var(--input-bg) 45%, transparent);
+}
+
+.message-edit-attachments-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-height: 180px;
+    overflow-y: auto;
+    padding: 0;
+}
+
+.message-edit-attach-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 10px;
+    border: 1px dashed color-mix(in srgb, var(--border-color) 52%, transparent);
+    background-color: color-mix(in srgb, var(--input-bg) 68%, transparent);
+    color: var(--secondary-text);
+    font-size: 0.84em;
+    line-height: 1.2;
+    cursor: pointer;
+    transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.message-edit-attach-btn:hover,
+.message-edit-attach-btn:focus-visible {
+    color: var(--highlight-text);
+    border-color: color-mix(in srgb, var(--highlight-text) 62%, transparent);
+    background-color: color-mix(in srgb, var(--input-bg) 88%, transparent);
+    outline: none;
 }

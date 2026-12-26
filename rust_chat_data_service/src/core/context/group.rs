@@ -43,6 +43,7 @@ pub struct Turn {
     pub answers: Option<String>,
     /// 这一次的邀请指令，优先于群配置的。
     pub prompt: Option<String>,
+    pub instruction: Option<String>,
 }
 
 /// 历史文件此刻的修改时间与大小，会话监视占位符要用。
@@ -742,7 +743,11 @@ pub fn build(loaded: &Loaded, scene: &Scene, materials: &Materials) -> Result<Bu
         (None, Some(_)) => return invalid("群配置的邀请指令不是文本"),
         (None, None) => u(DEFAULT_INVITE),
     };
-    let invite = replace_literal_all(&invite, &u(NAME_PLACEHOLDER), &agent_text);
+    let mut invite = replace_literal_all(&invite, &u(NAME_PLACEHOLDER), &agent_text);
+    if let Some(instruction) = &turn.instruction {
+        invite.extend(u("\n\n[本次点名指令:] "));
+        invite.extend(u(instruction));
+    }
     let mut asked = message(Some(text("user")), Value::Arr(vec![text_part(invite)]), None);
     asked.name = Some(user_name.clone());
     floors.push(vec![asked]);

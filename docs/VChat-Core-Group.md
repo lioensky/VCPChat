@@ -32,6 +32,8 @@
 
 群聊不做“发出后很快停止即撤回提问”。
 
+JEV 忽略围栏代码、行内代码、工具块和注释中的点名。群聊投递可在 `submit.options.pinnedSpeakerId` 指定下一位发言的有效成员。核心将其排到最前，`turnInstruction`（未填时取 `invitePrompt`）仅用于这次发言。无效成员不改变计划。
+
 ## 3. 轮次规则
 
 - 每条触发回复的消息选一次人；新计划取代旧计划里尚未发言的成员，已受邀的保留在最前。发信的成员不会被选中回应自己。
@@ -49,7 +51,7 @@
 | `sequential` | 全体成员按 `modeSettings.sequential.speakerOrder` 排序，未列出的按成员表次序接在后面 |
 | `naturerandom` | `@成员名`、Tag 命中、`@所有人`、按概率抽取、保底一位（回看最近 8 条） |
 | `invite_only` | 不自动发言 |
-| `jev` | 正文点名者先发言，其余由裁决决定；自主裁决次数上限 `maxAutonomousRounds`（缺省 12，限 1 至 100），用户要求继续时重新计数 |
+| `jev` | 正文点名者按出现顺序发言，其余由裁决决定；自主裁决次数上限 `maxAutonomousRounds`（缺省 12，限 1 至 100），用户要求继续时重新计数 |
 | `game` | 核心拒绝；发言只由对局运行时发起（`modules/ipc/gameHandlers.js`，用 `Groupmodules/groupRequest.js` 组装，自己发请求） |
 
 自然随机的抽签次序与旧 JS 实现一致，对照用例在 `rust_chat_data_service/tests/fixtures/scheduling-cases.json`。

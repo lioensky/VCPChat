@@ -122,8 +122,8 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
             cancel.type = 'button';
             cancel.className = 'topic-admission-action';
             cancel.textContent = '×';
-            cancel.setAttribute('aria-label', entry.round ? '结束这一轮发言' : '撤回暂挂消息');
-            cancel.title = entry.round ? '结束这一轮发言' : '撤回暂挂消息';
+            cancel.title = entry.round ? '结束这一轮发言' : entry.message.role === 'user' ? '撤回并放回输入框' : '撤回暂挂消息';
+            cancel.setAttribute('aria-label', cancel.title);
             cancel.disabled = pending.has(entry.entryId);
             cancel.addEventListener('click', () => { void act(entry, false); });
             row.append(cancel);

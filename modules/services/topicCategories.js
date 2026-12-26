@@ -3,6 +3,10 @@ const { randomUUID } = require('node:crypto');
 
 const MAX_CATEGORIES = 254; // JEV choice also reserves one option for none-of-the-above.
 const ordinary = topic => typeof topic?.id === 'string' && !topic.id.startsWith('sidechat_');
+function withManualCategory(topic, categoryId, idFactory) {
+    const { categoryJobId: _cleared, ...rest } = topic;
+    return { ...rest, categoryId, categoryRevision: idFactory() };
+}
 
 function getTopicCategories(config) {
     return Array.isArray(config?.topicCategories) ? config.topicCategories : [];
@@ -43,7 +47,7 @@ function applyTopicCategoryOperation(config, request, { idFactory = randomUUID }
         const to = request.action === 'remove' ? null : request.targetCategoryId;
         if (request.action === 'merge' && (to === category.id || !current.some(row => row.id === to))) throw new Error('合并目标已不存在或与来源相同');
         const remap = topic => topic?.categoryId === category.id
-            ? { ...topic, categoryId: to, categoryRevision: idFactory() } : topic;
+            ? withManualCategory(topic, to, idFactory) : topic;
         return { topicCategories: current.filter(row => row !== category), topics: config.topics.map(remap),
             ...(Array.isArray(config.archivedTopics) ? { archivedTopics: config.archivedTopics.map(remap) } : {}) };
     }
@@ -57,7 +61,7 @@ function applyTopicCategoryOperation(config, request, { idFactory = randomUUID }
         const members = new Set(source.filter(ordinary).map(row => row.id));
         if ([...ids].some(id => !members.has(id))) throw new Error('选择中有话题已删除、移动或不属于此归属，请刷新后重试');
         return { [request.location === 'archive' ? 'archivedTopics' : 'topics']: source.map(row => ids.has(row.id)
-            ? { ...row, categoryId: request.categoryId, categoryRevision: idFactory() } : row) };
+            ? withManualCategory(row, request.categoryId, idFactory) : row) };
     }
     default: throw new TypeError('不支持的话题分类操作');
     }

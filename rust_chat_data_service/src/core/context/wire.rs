@@ -30,6 +30,7 @@ pub struct Plan {
     pub compress: bool,
     /// 群聊：这一次请哪位成员说。给了就按群聊的规则组装（`context::group`），不核对预算、不压缩。
     pub speaker: Option<String>,
+    pub instruction: Option<String>,
 }
 
 /// 可以发出的请求。
@@ -297,6 +298,7 @@ impl Wire {
             id: request.id.clone(),
             answers: request.answers.clone(),
             prompt: request.prompt.clone(),
+            instruction: pending.plan.instruction.clone(),
         };
         let loaded = match group::load(&self.app_data, turn) {
             Ok(loaded) => loaded,
@@ -514,6 +516,7 @@ mod tests {
             },
             compress: false,
             speaker: None,
+            instruction: None,
         };
         let mut pending = Pending::new(plan);
         pending.asked = vec![Need::AttachmentFrames { source: u("s") }, Need::Workspace { text: u("w") }, Need::Canvas];

@@ -13,7 +13,7 @@ const SCHEMA_VERSION = 3;
 // 本应用要用到的聊天核心能力；核心在就绪握手的 capabilities 里列出它会的（rust_chat_data_service/src/core/mod.rs）。
 // 少一项就不算就绪：协议号相同的旧程序会收下命令却不照做（比如不认 stop 的 round，迟到的停止就停错一轮）。
 const REQUIRED_CAPABILITIES = Object.freeze([
-    'view', 'view.origin', 'attachments', 'attachments.text', 'stop.reply', 'stop.round', 'materials.ask', 'submit.receipt', 'history.expect',
+    'view', 'view.origin', 'withdraw.returned', 'group.pin', 'attachments', 'attachments.text', 'stop.reply', 'stop.round', 'materials.ask', 'submit.receipt', 'history.expect',
 ]);
 
 // 重启间隔：1 秒起每次翻倍，封顶 30 秒；稳定运行一分钟后从头算。

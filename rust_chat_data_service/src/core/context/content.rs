@@ -638,8 +638,9 @@ pub fn default_parts(message: &Value, with_frames: bool, materials: &Materials, 
     }
     parts.append(&mut media);
     if parts.is_empty() && is(message.get("role"), "user") {
-        let all_hidden = !attachments.is_empty() && attachments.iter().all(is_hidden);
-        parts.push(text_part(u(if all_hidden {
+        parts.push(text_part(u(if attachments.is_empty() {
+            "(空消息)"
+        } else if attachments.iter().all(is_hidden) {
             "(用户消息中的附件已从上下文隐藏)"
         } else {
             "(用户发送了附件，但无文本或可内联内容)"

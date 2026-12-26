@@ -311,6 +311,8 @@ export function mountAttachmentSortable({
     SortableClass = null,
     fallbackTolerance = 6,
     animationMs = 150,
+    transferEndpoint = null,
+    transferCoordinator = null,
 } = {}) {
     if (!container || !itemSelector) {
         return Object.freeze({ isDragging: () => false, refreshIndices: () => [], destroy() {} });
@@ -329,15 +331,27 @@ export function mountAttachmentSortable({
     let unregisterEscape = null;
     let suppressNextClick = false;
     let suppressClickTimer = null;
+    let suppressNextContextMenu = false;
+    let suppressContextMenuTimer = null;
     let sortableInstance = null;
     let activeTapOrigin = null;
-
     disableInnerNativeHtmlDrag(container);
     syncContainerAttachmentIndices(container, itemSelector);
 
     const getItems = () => [...(container.children || [])].filter(
         el => el?.nodeType === 1 && el.matches?.(itemSelector)
     );
+
+    const pinTrailingNonItemNodes = () => {
+        const trailing = [...(container.children || [])].filter(
+            el => el?.nodeType === 1 && !el.matches?.(itemSelector)
+        );
+        for (const node of trailing) {
+            if (node.parentNode === container && container.lastElementChild !== node) {
+                container.appendChild(node);
+            }
+        }
+    };
 
     const clearClickSuppression = () => {
         suppressNextClick = false;
@@ -364,8 +378,51 @@ export function mountAttachmentSortable({
                 container.appendChild(node);
             }
         }
+        pinTrailingNonItemNodes();
         syncContainerAttachmentIndices(container, itemSelector);
         resumeSnapshottedMedia(playingMediaSnapshot);
+    };
+
+    const clearContextMenuSuppression = () => {
+        suppressNextContextMenu = false;
+        if (suppressContextMenuTimer !== null) {
+            win?.clearTimeout?.(suppressContextMenuTimer);
+            suppressContextMenuTimer = null;
+        }
+    };
+
+    const armContextMenuSuppression = () => {
+        clearContextMenuSuppression();
+        suppressNextContextMenu = true;
+        suppressContextMenuTimer = (win?.setTimeout || setTimeout)(() => {
+            suppressContextMenuTimer = null;
+            suppressNextContextMenu = false;
+        }, 220);
+        suppressContextMenuTimer?.unref?.();
+    };
+
+    const onContextMenuSuppressCapture = (event) => {
+        if (dragging) {
+            event.preventDefault?.();
+            event.stopPropagation?.();
+            event.stopImmediatePropagation?.();
+            cancelActiveDrag();
+            return;
+        }
+        if (!suppressNextContextMenu) return;
+        clearContextMenuSuppression();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+    };
+
+    const onActiveDragSecondaryButtonCancel = (event) => {
+        if (!dragging || event?.button !== 2) return;
+        armContextMenuSuppression();
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        event.stopImmediatePropagation?.();
+        cancelActiveDrag();
     };
 
     const teardownActiveDragGuards = () => {
@@ -374,6 +431,8 @@ export function mountAttachmentSortable({
             unregisterEscape = null;
         }
         doc?.removeEventListener?.('keydown', onDocumentEscapeKeyDown, true);
+        doc?.removeEventListener?.('pointerdown', onActiveDragSecondaryButtonCancel, true);
+        doc?.removeEventListener?.('mousedown', onActiveDragSecondaryButtonCancel, true);
         if (releaseSelectionPause) {
             releaseSelectionPause();
             releaseSelectionPause = null;
@@ -383,6 +442,7 @@ export function mountAttachmentSortable({
     const cancelActiveDrag = () => {
         if (!dragging) return false;
         cancelledByEscape = true;
+        transferCoordinator?.cancelDrag?.();
         restoreInitialDomOrder();
         try {
             if (ResolvedSortable?.ghost?.parentNode) {
@@ -487,8 +547,8 @@ export function mountAttachmentSortable({
         const mediaPlaying = snapshotPlayingMedia(container);
         const focused = container.contains(doc?.activeElement) ? doc.activeElement : null;
         restored.forEach(node => container.appendChild(node));
+        pinTrailingNonItemNodes();
         syncContainerAttachmentIndices(container, itemSelector);
-        resumeSnapshottedMedia(mediaPlaying);
         focused?.focus?.({ preventScroll: true });
     };
 
@@ -592,6 +652,7 @@ export function mountAttachmentSortable({
     container.addEventListener('pointerdown', onPointerDownResetSuppression, true);
     container.addEventListener('mousedown', onPointerDownResetSuppression, true);
     container.addEventListener('click', onClickCapture, true);
+    doc?.addEventListener?.('contextmenu', onContextMenuSuppressCapture, true);
     container.addEventListener('dragstart', onNativeDragStartGuard);
     container.addEventListener('keydown', onKeyDown);
 
@@ -614,7 +675,8 @@ export function mountAttachmentSortable({
             fallbackClass: 'vcp-att-sortable-fallback',
             preventOnFilter: false,
             filter(event, itemEl) {
-                if (disposed || getItems().length < 2) return true;
+                const minDraggable = transferEndpoint ? 1 : 2;
+                if (disposed || getItems().length < minDraggable) return true;
                 if (isLocked?.() === true) return true;
                 const rawTarget = event?.target?.nodeType === 1
                     ? event.target
@@ -627,7 +689,7 @@ export function mountAttachmentSortable({
                 }
                 return false;
             },
-            onStart() {
+            onStart(evt) {
                 if (disposed) return;
                 dragging = true;
                 cancelledByEscape = false;
@@ -639,6 +701,33 @@ export function mountAttachmentSortable({
                 silenceCloneMedia(ResolvedSortable.ghost);
                 releaseSelectionPause = acquireSelectionListenerPause(electronAPI);
 
+                try {
+                    if (transferEndpoint && transferCoordinator && typeof transferCoordinator.beginDrag === 'function') {
+                        const draggedEl = evt?.item
+                            || (Number.isInteger(evt?.oldIndex) ? initialNodes[evt.oldIndex] : null)
+                            || initialNodes[0]
+                            || null;
+                        const srcIdx = draggedEl ? Math.max(0, initialNodes.indexOf(draggedEl)) : 0;
+                        const srcUid = draggedEl?.dataset?.clientEditUid || '';
+                        const att = typeof transferEndpoint.getAttachment === 'function'
+                            ? transferEndpoint.getAttachment(srcIdx, srcUid)
+                            : null;
+                        if (att) {
+                            transferCoordinator.beginDrag({
+                                sourceEndpoint: transferEndpoint,
+                                sourceContainer: container,
+                                dragItemEl: draggedEl,
+                                sourceIndex: srcIdx,
+                                sourceUid: srcUid,
+                                attachment: att,
+                                initialEvent: evt?.originalEvent || null,
+                            });
+                        }
+                    }
+                } catch (err) {
+                    console.error('[AttachmentSortable] beginDrag error:', err);
+                }
+
                 const escapeDispatcher = win?.VCPNextShell?.escapeDispatcher;
                 if (escapeDispatcher && typeof escapeDispatcher.register === 'function') {
                     unregisterEscape = escapeDispatcher.register({
@@ -648,13 +737,16 @@ export function mountAttachmentSortable({
                     });
                 }
                 doc?.addEventListener?.('keydown', onDocumentEscapeKeyDown, true);
+                doc?.addEventListener?.('pointerdown', onActiveDragSecondaryButtonCancel, true);
+                doc?.addEventListener?.('mousedown', onActiveDragSecondaryButtonCancel, true);
                 onDragStateChange?.(true);
             },
             onChange() {
                 if (disposed) return;
+                pinTrailingNonItemNodes();
                 resumeSnapshottedMedia(playingMediaSnapshot);
             },
-            onEnd() {
+            onEnd(evt) {
                 const wasCancelled = cancelledByEscape;
                 const beforeNodes = [...initialNodes];
                 dragging = false;
@@ -664,20 +756,59 @@ export function mountAttachmentSortable({
                 teardownActiveDragGuards();
                 resumeSnapshottedMedia(playingMediaSnapshot);
                 playingMediaSnapshot = [];
-                onDragStateChange?.(false);
-
-                if (disposed) return;
-                armClickSuppression();
-
-                if (wasCancelled) {
-                    syncContainerAttachmentIndices(container, itemSelector);
-                    settleOrder();
-                    return;
+                try {
+                    onDragStateChange?.(false);
+                } catch (err) {
+                    console.error('[AttachmentSortable] onDragStateChange error:', err);
                 }
 
-                const afterNodes = getItems();
-                commitDomOrderChange(beforeNodes, afterNodes);
-                settleOrder();
+                if (disposed) {
+                    try { transferCoordinator?.cancelDrag?.(); } catch { /* ignore */ }
+                    return;
+                }
+                armClickSuppression();
+
+                try {
+                    if (wasCancelled) {
+                        transferCoordinator?.cancelDrag?.();
+                        pinTrailingNonItemNodes();
+                        syncContainerAttachmentIndices(container, itemSelector);
+                        settleOrder();
+                        return;
+                    }
+
+                    if (transferEndpoint && transferCoordinator && typeof transferCoordinator.completeDrag === 'function') {
+                        const crossResult = transferCoordinator.completeDrag(evt);
+                        if (crossResult?.handled) {
+                            // Restore origin container DOM to its pre-drag snapshot so Copy leaves origin untouched
+                            // and Move delegates clean state-driven removal without dual intra-container writes.
+                            for (const node of beforeNodes) {
+                                if (node?.parentNode === container) {
+                                    container.appendChild(node);
+                                }
+                            }
+                            pinTrailingNonItemNodes();
+                            syncContainerAttachmentIndices(container, itemSelector);
+                            settleOrder();
+                            return;
+                        }
+                    }
+
+                    pinTrailingNonItemNodes();
+                    const afterNodes = getItems();
+                    commitDomOrderChange(beforeNodes, afterNodes);
+                    settleOrder();
+                } catch (err) {
+                    console.error('[AttachmentSortable] onEnd error (isolated to preserve Sortable _nulling):', err);
+                    for (const node of beforeNodes) {
+                        if (node?.parentNode === container) {
+                            container.appendChild(node);
+                        }
+                    }
+                    pinTrailingNonItemNodes();
+                    syncContainerAttachmentIndices(container, itemSelector);
+                    settleOrder();
+                }
             },
         });
     }
@@ -696,11 +827,13 @@ export function mountAttachmentSortable({
             }
             disposed = true;
             clearClickSuppression();
+            clearContextMenuSuppression();
             clearTapOriginGuard();
             teardownActiveDragGuards();
             container.removeEventListener('pointerdown', onPointerDownResetSuppression, true);
             container.removeEventListener('mousedown', onPointerDownResetSuppression, true);
             container.removeEventListener('click', onClickCapture, true);
+            doc?.removeEventListener?.('contextmenu', onContextMenuSuppressCapture, true);
             container.removeEventListener('dragstart', onNativeDragStartGuard);
             container.removeEventListener('keydown', onKeyDown);
             if (sortableInstance) {
@@ -710,3 +843,12 @@ export function mountAttachmentSortable({
         },
     });
 }
+
+export {
+    mintFreshAttachmentUid,
+    resolveLiveReferenceMeta,
+    toMessageAttachment,
+    toComposerAttachment,
+    cloneAttachmentForCopy,
+    areAttachmentListsEquivalent,
+} from './attachmentModelAdapter.js';
