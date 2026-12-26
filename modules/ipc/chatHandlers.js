@@ -987,6 +987,9 @@ function initialize(mainWindow, context) {
         }
     });
 
+    const bookmarks = require('../services/turnBookmarks').createTurnBookmarks(historyMutationQueue);
+    ipcMain.handle('get-turn-marks', (_event, scope) => bookmarks.read(scope));
+    ipcMain.handle('set-turn-mark', (_event, scope, messageId, color) => bookmarks.set(scope, messageId, color));
     ipcMain.handle('get-topic-outline', async (_event, ownerId, topicId, mode) => {
         const historyPath = historyMutationQueue.getHistoryPath(ownerId, topicId);
         const service = require('../services/topicOutline');
