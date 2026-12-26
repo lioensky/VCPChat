@@ -17,6 +17,7 @@ module.exports = Object.freeze({
     NEWS: 'news',
     TASK: 'task',
     PLUGIN_MANAGER: 'plugin-manager',
+    HUMAN_TOOLBOX: 'human-toolbox',
     PROJECT_FORGE: 'project-forge',
     CHART: 'chart-workbench',
     DOCX: 'docx-editor',

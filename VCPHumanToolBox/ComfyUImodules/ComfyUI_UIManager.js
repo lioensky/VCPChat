@@ -369,7 +369,8 @@
                         this.showToast(`JSON 格式错误: ${e.message}`, 'error');
                         return;
                     }
-                    if (!window.electronAPI?.invoke) {
+                    const api = window.utilityAPI || window.electronAPI;
+                    if (!api?.htComfyImportWorkflow && !window.electronAPI?.invoke) {
                         this.showToast('IPC未就绪，无法保存工作流', 'error');
                         return;
                     }
@@ -381,12 +382,10 @@
                         result.innerHTML = '<div style="color: #007cba;">🔄 正在转换并保存工作流...</div>';
                     }
 
-                    console.log('[VCPHumanToolBox] 调用模板转换接口');
-                    console.log('[VCPHumanToolBox] name:', name);
-                    console.log('[VCPHumanToolBox] workflowData type:', typeof parsed);
-
-                    // 使用新的模板转换接口
-                    const resp = await window.electronAPI.invoke('import-and-convert-workflow', parsed, name);
+                    // 使用模板转换接口
+                    const resp = api?.htComfyImportWorkflow
+                        ? await api.htComfyImportWorkflow(parsed, name)
+                        : await window.electronAPI.invoke('import-and-convert-workflow', parsed, name);
                     
                     if (resp?.success) {
                         this.showToast('工作流转换并保存成功！', 'success');
@@ -478,11 +477,14 @@
 
                 const viewOrEdit = async () => {
                     try {
-                        if (!window.electronAPI?.invoke) {
+                        const api = window.utilityAPI || window.electronAPI;
+                        if (!api?.htComfyReadWorkflow && !window.electronAPI?.invoke) {
                             this.showToast('IPC未就绪', 'error');
                             return;
                         }
-                        const resp = await window.electronAPI.invoke('comfyui:read-workflow', { name: workflow.name });
+                        const resp = api?.htComfyReadWorkflow
+                            ? await api.htComfyReadWorkflow({ name: workflow.name })
+                            : await window.electronAPI.invoke('comfyui:read-workflow', { name: workflow.name });
                         if (resp?.success) {
                             this.switchTab('import');
                             const nameInput = this.getElement('workflowName');
@@ -504,11 +506,14 @@
                 this.register(item.querySelector('.delete-workflow'), 'click', async () => {
                     try {
                         if (!confirm(`确定要删除工作流 "${workflow.displayName || workflow.name}" 吗？`)) return;
-                        if (!window.electronAPI?.invoke) {
+                        const api = window.utilityAPI || window.electronAPI;
+                        if (!api?.htComfyDeleteWorkflow && !window.electronAPI?.invoke) {
                             this.showToast('IPC未就绪', 'error');
                             return;
                         }
-                        const resp = await window.electronAPI.invoke('comfyui:delete-workflow', { name: workflow.name });
+                        const resp = api?.htComfyDeleteWorkflow
+                            ? await api.htComfyDeleteWorkflow({ name: workflow.name })
+                            : await window.electronAPI.invoke('comfyui:delete-workflow', { name: workflow.name });
                         if (resp?.success) {
                             this.showToast('工作流已删除', 'success');
                             coordinator.loadAvailableWorkflows();
