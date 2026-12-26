@@ -5,6 +5,7 @@
  */
 import { createChatCoreClient, toTopic } from './chatCoreClient.js';
 import { unconfirmedSubmits } from './unconfirmedSubmits.js';
+import { createChatCoreStatus, describeCoreNotice, showCorePause } from './chatCoreStatus.js';
 
 const EXPECT_MS = 5000;
 const SPEECH_GRACE_MS = 1500;
@@ -386,9 +387,11 @@ export function createAuxChatSession({
 
 /**
  * 请求没能发出时的提示行：原因，加“继续”“撤回”。放在消息列表之后，随会话状态显示与收起。
+ * 给了 api 时，聊天核心不在运行期间这一行改写现状（与主窗口输入框上方的那句相同，不带按钮：重试在主窗口），
+ * 还在回复中的气泡停在原处；恢复后撤掉。
  * 返回 update(state)，接在会话的 onState 上。
  */
-export function mountAuxChatNotice({ root, getSession, reportError = console.error }) {
+export function mountAuxChatNotice({ root, getSession, api = null, reportError = console.error }) {
     const document = root.ownerDocument;
     const row = document.createElement('div');
     row.className = 'aux-chat-notice';
@@ -414,10 +417,24 @@ export function mountAuxChatNotice({ root, getSession, reportError = console.err
         });
         return element;
     };
-    row.append(text, button('继续', 'resume'), button('撤回', 'withdraw'));
+    const buttons = [button('继续', 'resume'), button('撤回', 'withdraw')];
+    row.append(text, ...buttons);
     root.after(row);
-    return ({ pending }) => {
-        row.hidden = !pending;
-        if (pending) text.textContent = `消息尚未发出：${pending.reason || '等待处理'}`;
+    let pending = null;
+    let core = null;
+    const render = () => {
+        const down = describeCoreNotice(core);
+        row.hidden = !down && !pending;
+        row.replaceChildren(text, ...(down ? [] : buttons));
+        if (down) text.textContent = down.text;
+        else if (pending) text.textContent = `消息尚未发出：${pending.reason || '等待处理'}`;
+        showCorePause(root, Boolean(down));
+    };
+    if (typeof api?.onChatCoreState === 'function') {
+        createChatCoreStatus({ api, reportError, onChange: state => { core = state; render(); } });
+    }
+    return state => {
+        pending = state.pending || null;
+        render();
     };
 }

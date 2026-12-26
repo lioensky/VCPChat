@@ -1,6 +1,8 @@
 import { register } from './next-ui-apps.js';
 import { createChatSurface } from '../chat/chatSurface.js';
 import { createChatCoreClient, toTopic } from '../renderer/chatCoreClient.js';
+import { createChatCoreStatus, describeCoreNotice, showCorePause } from '../renderer/chatCoreStatus.js';
+import { submitWithReceipt, unconfirmedSubmits } from '../renderer/unconfirmedSubmits.js';
 
 /**
  * 独立聊天：固定在打开时的话题上。发送与停止交给聊天核心，画面来自自己订阅的视图——
@@ -111,6 +113,20 @@ export function mountInteractiveChat(container, context = {}) {
         else status.textContent = event.phase === 'completed' ? '已发送' : '已取消';
     });
 
+    // 聊天核心不在运行时：状态行写明现状（与主窗口输入框上方的那句相同），发送先拦下、文字留着，
+    // 还在回复中的气泡停在原处；恢复后撤掉。重试在主窗口的那一行上。
+    let coreNotice = null;
+    const coreStatus = createChatCoreStatus({
+        api,
+        onChange: state => {
+            const shown = coreNotice;
+            coreNotice = describeCoreNotice(state)?.text || null;
+            if (coreNotice) status.textContent = coreNotice;
+            else if (shown && status.textContent === shown) status.textContent = '';
+            showCorePause(root, Boolean(coreNotice));
+        },
+    });
+
     async function submit(content) {
         const message = {
             role: 'user',
@@ -126,7 +142,11 @@ export function mountInteractiveChat(container, context = {}) {
         form.setAttribute('aria-busy', 'true');
         input.disabled = true;
         try {
-            const result = await api.chatCoreCommand('submit', { topic: toTopic(agentScope), message, trigger: 'reply' });
+            // 上次提交没等到答复的原样重发：带着那次的回执与消息标识，核心已经收下的不会多出一条
+            const target = toTopic(agentScope);
+            const result = await submitWithReceipt(unconfirmedSubmits(), target, message, (sent, receipt) => api.chatCoreCommand(
+                'submit', { topic: target, message: sent, trigger: 'reply', ...(receipt ? { receipt } : {}) },
+            ));
             if (!result?.success) throw new Error(result?.error || result?.code || '消息未被接收');
             input.value = '';
             // 回复的事件可能先于答复到达，那时状态已经更新过了。
@@ -145,6 +165,10 @@ export function mountInteractiveChat(container, context = {}) {
         event.preventDefault();
         const content = input.value.trim();
         if (!content || input.disabled) return;
+        if (coreNotice) {
+            status.textContent = coreNotice;
+            return;
+        }
         if (!client) {
             status.textContent = chatScope ? '发送失败：独立群聊尚未接入' : '发送失败：请先选择一个项目和话题。';
             return;
@@ -190,6 +214,7 @@ export function mountInteractiveChat(container, context = {}) {
         form.removeEventListener('submit', onSubmit);
         cancelButton.removeEventListener('click', onCancel);
         client?.dispose();
+        coreStatus.dispose();
         await surface.dispose();
         scope?.dispose?.('interactive-chat-unmounted');
         container.replaceChildren();

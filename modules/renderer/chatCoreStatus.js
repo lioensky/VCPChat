@@ -15,6 +15,28 @@ export function describeCoreNotice(state) {
     };
 }
 
+/**
+ * 核心不在运行时，画面上还在回复中的气泡不会再有新内容：让它停在原处，不再显得仍在生成。
+ * 沿用滚动优化停住屏幕外消息的那个类（vcp-paused，动画定格），不另立样式；自己停下的另记一笔，
+ * 恢复时只放开这些，滚动优化在此期间也不放开它们（见 visibilityOptimizer 的 resumeMessageAnimations）。
+ * 核心恢复后视图重连，这些气泡照第一帧接着画或按历史重画。
+ */
+export function showCorePause(root, down) {
+    if (!root?.querySelectorAll) return;
+    if (down) {
+        for (const item of root.querySelectorAll('.message-item.streaming, .message-item.thinking')) {
+            if (item.classList.contains('vcp-paused')) continue; // 已被滚动优化停下，归它管
+            item.dataset.vcpCorePaused = 'true';
+            item.classList.add('vcp-paused');
+        }
+        return;
+    }
+    for (const item of root.querySelectorAll('[data-vcp-core-paused]')) {
+        delete item.dataset.vcpCorePaused;
+        item.classList.remove('vcp-paused');
+    }
+}
+
 export function createChatCoreStatus({ api, onChange, reportError = console.error }) {
     let state = null;
     let disposed = false;

@@ -179,3 +179,30 @@ test('输入框上方的说明行：整句显示、没有悬停文字，带重�
     assert.equal(root.hidden, true);
     assert.equal(root.querySelector('[data-core-notice]'), null);
 });
+
+test('核心不在运行时：还在回复中的气泡停在原处（沿用 vcp-paused），恢复后放开；滚动优化不会提前放开它', async t => {
+    const { showCorePause } = await import('../modules/renderer/chatCoreStatus.js');
+    const { createVisibilityOptimizer } = await import('../modules/renderer/visibilityOptimizer.js');
+    const dom = new JSDOM(`<div id="chat">
+        <div class="message-item assistant" data-message-id="done"></div>
+        <div class="message-item assistant streaming" data-message-id="r1"></div>
+        <div class="message-item assistant thinking" data-message-id="r2"></div>
+        <div class="message-item assistant vcp-paused" data-message-id="offscreen"></div>
+    </div>`);
+    t.after(() => dom.window.close());
+    const root = dom.window.document.getElementById('chat');
+    const paused = () => [...root.querySelectorAll('.vcp-paused')].map(item => item.dataset.messageId);
+    showCorePause(root, true);
+    assert.deepEqual(paused(), ['r1', 'r2', 'offscreen']);
+    showCorePause(root, true);
+    assert.deepEqual(paused(), ['r1', 'r2', 'offscreen']);
+    showCorePause(root, false);
+    assert.deepEqual(paused(), ['offscreen'], '只放开自己停下的，屏幕外由滚动优化停下的不动');
+    assert.equal(root.querySelector('[data-vcp-core-paused]'), null);
+    showCorePause(null, true); // 窗口里没有消息列表时不出错
+
+    // 滚动优化的“回到屏幕内”不放开核心停下的气泡
+    const source = require('node:fs').readFileSync(require.resolve('../modules/renderer/visibilityOptimizer.js'), 'utf8');
+    assert.match(source, /vcpCorePaused !== 'true'\) messageItem\.classList\.remove\('vcp-paused'\)/);
+    assert.equal(typeof createVisibilityOptimizer, 'function');
+});

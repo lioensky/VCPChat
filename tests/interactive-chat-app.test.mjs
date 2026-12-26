@@ -41,7 +41,10 @@ async function mount(t, { selectedItem = agent, results = {} } = {}) {
         });
         return { ok: true, status: 200, body };
     };
+    let notifyCore = null;
     window.chatAPI = {
+        getChatCoreState: async () => ({ status: 'ready' }),
+        onChatCoreState: listener => { notifyCore = listener; return () => { notifyCore = null; }; },
         chatCoreView: async () => ({ success: true, url: 'http://127.0.0.1:1/v1/chat/view', token: 'view' }),
         chatCoreCommand: async (name, body) => {
             log.push(['command', name, body]);
@@ -86,7 +89,8 @@ async function mount(t, { selectedItem = agent, results = {} } = {}) {
     };
     const commands = () => log.filter(entry => entry[0] === 'command');
     return {
-        log, input, status, send, cancel, commands, unmount,
+        log, input, status, send, cancel, commands, unmount, container,
+        core: state => notifyCore?.(state),
         connection: () => connection,
         setHistory: value => { history = value; },
     };
@@ -209,4 +213,24 @@ test('群聊只读；关掉页面只退订，不停止回复', async t => {
     await app.unmount();
     assert.equal(app.connection().aborted, true);
     assert.deepEqual(app.commands().map(entry => entry[1]), ['submit']);
+});
+
+test('聊天核心不在运行时：状态行写明现状，发送先拦下、文字留着；恢复后撤掉', async t => {
+    const h = await mount(t);
+    await until(() => h.connection(), '订阅');
+    const bubble = h.container.querySelector('.vcp-standalone-chat__messages')
+        .appendChild(window.document.createElement('div'));
+    bubble.className = 'message-item assistant streaming';
+    h.core({ status: 'restarting', message: '聊天核心未运行，正在重新启动' });
+    assert.equal(h.status(), '聊天核心未运行，正在重新启动');
+    assert.equal(bubble.classList.contains('vcp-paused'), true);
+    await h.send('这句别丢');
+    assert.equal(h.commands().length, 0, '不提交');
+    assert.equal(h.input.value, '这句别丢');
+    assert.equal(h.status(), '聊天核心未运行，正在重新启动');
+    h.core({ status: 'ready' });
+    assert.equal(h.status(), '');
+    assert.equal(bubble.classList.contains('vcp-paused'), false);
+    await h.send('这句别丢');
+    assert.equal(h.commands().length, 1);
 });

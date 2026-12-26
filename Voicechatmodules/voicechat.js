@@ -367,7 +367,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 resetPlayback: () => ttsSurfaceOwner?.stopPlayback(),
                 subscribeStop: callback => window.electronAPI.onStopTtsAudio(callback),
             });
-            renderAuxNotice = mountAuxChatNotice({ root: chatMessagesDiv, getSession: () => session });
+            renderAuxNotice = mountAuxChatNotice({ root: chatMessagesDiv, getSession: () => session, api: window.electronAPI });
             session = createAuxChatSession({
                 api: window.electronAPI,
                 getAgent: () => (agentConfig ? {

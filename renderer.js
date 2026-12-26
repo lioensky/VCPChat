@@ -28,7 +28,7 @@ import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
 import { compactForCore, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
-import { createChatCoreStatus, describeCoreNotice } from './modules/renderer/chatCoreStatus.js';
+import { createChatCoreStatus, describeCoreNotice, showCorePause } from './modules/renderer/chatCoreStatus.js';
 import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
 import { isSideChatChildTopicId } from './modules/chat/sideChatSessionService.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
@@ -1604,6 +1604,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             onChange: state => {
                 const notice = describeCoreNotice(state);
                 admissionQueueView.setNotice(notice && { ...notice, onAction: () => chatCoreStatus.retry() });
+                showCorePause(chatMessagesDiv, Boolean(notice)); // 还在回复中的气泡停在原处
             },
         });
         chatManager.setSendGate(chatCoreStatus.sendRefusal);

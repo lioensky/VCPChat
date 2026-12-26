@@ -756,8 +756,8 @@ function resumeMessageAnimations(messageItem) {
         return;
     }
 
-    // 1. 恢复 CSS 动画：移除暂停类
-    messageItem.classList.remove('vcp-paused');
+    // 1. 恢复 CSS 动画：移除暂停类。聊天核心不在运行时停下的回复气泡由核心的状态放开（chatCoreStatus.showCorePause）
+    if (messageItem.dataset?.vcpCorePaused !== 'true') messageItem.classList.remove('vcp-paused');
 
     // 2. Web Animations API
     state.webAnimations.forEach(anim => {

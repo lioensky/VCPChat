@@ -514,3 +514,35 @@ test('提交没等到答复：文字留在输入框，原样重发带着同一�
     assert.equal(h.core.commands.at(-1)[1].receipt, undefined);
     assert.equal(h.core.commands.at(-1)[1].message.id, 'u3');
 });
+
+test('提示行：聊天核心不在运行时写明现状，回复中的气泡停住；恢复后撤掉', async t => {
+    const dom = new JSDOM('<div class="chat-messages-container"><div id="chat"><div class="message-item assistant streaming" data-message-id="r1"></div></div></div>');
+    t.after(() => dom.window.close());
+    let notify = null;
+    const update = mountAuxChatNotice({
+        root: dom.window.document.getElementById('chat'),
+        getSession: () => ({}),
+        api: {
+            getChatCoreState: async () => ({ status: 'ready' }),
+            onChatCoreState: listener => { notify = listener; return () => {}; },
+        },
+    });
+    const row = dom.window.document.querySelector('.aux-chat-notice');
+    const bubble = dom.window.document.querySelector('.message-item');
+    await settle();
+    assert.equal(row.hidden, true);
+    notify({ status: 'restarting', message: '聊天核心未运行，正在重新启动' });
+    assert.equal(row.hidden, false);
+    assert.equal(row.textContent, '聊天核心未运行，正在重新启动', '一整句，不带按钮');
+    assert.equal(row.querySelector('[title]'), null, '不用悬停提示');
+    assert.equal(bubble.classList.contains('vcp-paused'), true);
+    // 核心停着时暂停的排队仍记着，恢复后照常显示
+    update({ busy: true, pending: { id: 'e1', reason: '请求组装超时', text: '你好' } });
+    assert.equal(row.textContent, '聊天核心未运行，正在重新启动');
+    notify({ status: 'ready' });
+    assert.equal(bubble.classList.contains('vcp-paused'), false);
+    assert.equal(row.querySelector('.aux-chat-notice-text').textContent, '消息尚未发出：请求组装超时');
+    assert.equal(row.querySelectorAll('button').length, 2);
+    update({ busy: false, pending: null });
+    assert.equal(row.hidden, true);
+});

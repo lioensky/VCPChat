@@ -199,7 +199,7 @@ window.electronAPI.onAssistantData(async (data) => {
                 handleCreateBranch: () => {}, // Stub
                 interruptHandler: interruptHandler // Provide the interrupt handler
             });
-            renderAuxNotice = mountAuxChatNotice({ root: chatMessagesDiv, getSession: () => session });
+            renderAuxNotice = mountAuxChatNotice({ root: chatMessagesDiv, getSession: () => session, api: window.electronAPI });
             session = createAuxChatSession({
                 api: window.electronAPI,
                 getAgent: () => (agentConfig ? {
