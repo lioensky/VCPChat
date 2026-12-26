@@ -19,7 +19,8 @@ function setup() {
     hooks.on('chat:stream-payload', payload => payloads.push(payload));
     hooks.on('chat:request-start', (...args) => starts.push(args));
     const effects = createChatCoreEffects({
-        hooks, send: (...args) => sent.push(args),
+        // 结束之后的事由订阅方（chatReplyFinish）做；这里按通道名记下，断言沿用“结束通知”的说法。
+        hooks, onFinished: payload => sent.push(['chat-core:finished', payload]),
         beginCall: args => {
             begun.push(args);
             return { chunk: chunk => chunks.push(chunk), finish: result => finishes.push(result) };
@@ -107,7 +108,7 @@ test('附带功能出错不打断事件流，结束通知照发', async () => {
     const sent = [], errors = [];
     hooks.on('chat:request-start', () => { throw new Error('坏挂钩'); });
     const effects = createChatCoreEffects({
-        hooks, send: (...args) => sent.push(args), logger: { error: (...args) => errors.push(args) },
+        hooks, onFinished: payload => sent.push(['chat-core:finished', payload]), logger: { error: (...args) => errors.push(args) },
         beginCall: () => { throw new Error('记录器坏了'); },
         recordModelUsage: async () => { throw new Error('写不了'); },
     });
@@ -148,24 +149,27 @@ test('核心重启后第一帧里没有的回复：收掉已开始的功能，�
     assert.deepEqual(payloads.map(({ messageId, type, error }) => [messageId, type, error]), [['r1', 'error', '聊天核心已重启']]);
     assert.deepEqual(finishes, [{ error: { name: 'Error', message: '聊天核心已重启' } }]);
     // r2 的请求没发出去，没有要收的功能，但主窗口同样要知道它没有结局了。
-    assert.deepEqual(sent.map(([channel, event]) => [channel, event.id, event.phase]),
-        [['chat-core:finished', 'r1', 'failed'], ['chat-core:finished', 'r2', 'failed']]);
+    // 没看到结局的带 lost：真实的结局由订阅方到历史里找。
+    assert.deepEqual(sent.map(([channel, event]) => [channel, event.id, event.phase, event.lost]),
+        [['chat-core:finished', 'r1', 'failed', true], ['chat-core:finished', 'r2', 'failed', true]]);
 });
 
 test('结局看不到的回复（gone）给主窗口发失败；已经结束的回复再来 sent 不理会', () => {
     const { effects, payloads, sent, finishes, starts } = setup();
     effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting', sent: sentFact }, { id: 'r2', topic, phase: 'waiting' }] });
     effects.accept({ turns: [{ id: 'r1', gone: true }, { id: 'r2', phase: 'cancelled' }] });
-    assert.deepEqual(sent.map(([, event]) => [event.id, event.phase, event.topic]), [['r1', 'failed', topic], ['r2', 'cancelled', topic]]);
+    assert.deepEqual(sent.map(([, event]) => [event.id, event.phase, event.topic, event.lost]),
+        [['r1', 'failed', topic, true], ['r2', 'cancelled', topic, undefined]]);
     effects.accept({ turns: [{ id: 'r2', topic, sent: sentFact }] });
     assert.deepEqual(starts.map(([id]) => id), ['r1']);
     assert.deepEqual(payloads.map(({ messageId, type }) => [messageId, type]), [['r1', 'error']]);
     assert.equal(finishes.length, 1);
 });
 
-test('主进程端把事件流接到挂钩与主窗口', async () => {
+test('主进程端把事件流接到挂钩与结束的订阅方；结束通知不由它发给窗口', async () => {
     const hooks = createHostHooks();
     const sent = [];
+    const finished = [];
     let push;
     const next = new Promise(resolve => { push = resolve; });
     const host = createChatCoreHost({
@@ -174,10 +178,13 @@ test('主进程端把事件流接到挂钩与主窗口', async () => {
         getWindow: () => ({ webContents: { isDestroyed: () => false, send: (...args) => sent.push(args) } }),
         hooks,
     });
-    push({ turns: [{ id: 'r1', topic, phase: 'completed' }] });
+    const off = host.onFinished(payload => finished.push(payload));
+    push({ turns: [{ id: 'r1', topic, phase: 'completed' }, { id: 'r2', topic, phase: 'cancelled' }] });
     await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(sent.map(([channel]) => channel), ['chat-core:finished']);
+    assert.deepEqual(finished.map(({ id, phase }) => [id, phase]), [['r1', 'completed'], ['r2', 'cancelled']]);
+    assert.deepEqual(sent, [], '结束之后的事不经窗口');
+    off();
     host.stop();
 });
 

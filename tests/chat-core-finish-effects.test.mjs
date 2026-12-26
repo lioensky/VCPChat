@@ -1,4 +1,5 @@
-// 聊天核心回复的窗口侧附带效果：结束信号与实时正文两个来源都用假对象。
+// 聊天核心回复结束后窗口这边的显示刷新：结束信号与实时正文两个来源都用假对象。
+// 通知、自动命名、心流锁在主进程（tests/chat-reply-finish.test.cjs），窗口里不能再有。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createChatCoreFinishEffects, CORE_REPLY_EVENT } from '../modules/renderer/chatCoreFinishEffects.js';
@@ -11,21 +12,23 @@ function setup(overrides = {}) {
     const calls = [];
     const record = name => (...args) => { calls.push([name, ...args]); };
     let finished = null;
+    let topicsChanged = null;
     let selected = { type: 'agent', id: 'Nova' };
     let topicId = 't1';
     const target = new EventTarget();
     const events = [];
     target.addEventListener(CORE_REPLY_EVENT, event => events.push(event.detail));
     const effects = createChatCoreFinishEffects({
-        api: { onChatCoreFinished: callback => { finished = callback; return () => { finished = null; }; } },
-        chatManager: { attemptTopicSummarizationIfNeeded: record('summary') },
+        api: {
+            onChatCoreFinished: callback => { finished = callback; return () => { finished = null; }; },
+            onAgentTopicsChanged: callback => { topicsChanged = callback; return () => { topicsChanged = null; }; },
+        },
         repository: { getHistory: async () => [{}, {}, {}] },
         getSelectedItem: () => selected,
+        setSelectedItem: next => { selected = next; calls.push(['selected', next]); },
         getTopicId: () => topicId,
-        getFlowlock: () => ({ handleFinalizedMessage: record('flowlock') }),
         getTopicList: () => ({ noteTopicActivity: record('activity'), updateTopicMessageCount: record('count') }),
         getPressure: () => ({ setLiveStream: record('live'), refresh: record('refresh'), acceptPressureEvent: record('usage') }),
-        notify: record('notify'),
         target,
         reportError: record('error'),
         ...overrides,
@@ -34,8 +37,10 @@ function setup(overrides = {}) {
         effects, calls, events, target,
         named: name => calls.filter(call => call[0] === name).map(call => call.slice(1)),
         finish: value => finished(value),
+        topics: value => topicsChanged(value),
+        get selected() { return selected; },
         select: (item, topic) => { selected = item; topicId = topic; },
-        get subscribed() { return Boolean(finished); },
+        get subscribed() { return Boolean(finished || topicsChanged); },
     };
 }
 
@@ -44,22 +49,32 @@ const reply = (extra = {}) => ({
     message: { id: 'r1', content: '你好', finishReason: 'completed' }, ...extra,
 });
 
-test('a completed reply runs naming, flowlock, notification and count refresh', async () => {
+test('a completed reply refreshes the topic row and the count; nothing else is done in the window', async () => {
     const h = setup();
     h.finish(reply());
     await settle();
-    assert.deepEqual(h.named('summary'), [[{ agentId: 'Nova', topicId: 't1' }]]);
-    assert.deepEqual(h.named('flowlock')[0][0], {
-        type: 'end', messageId: 'r1', context: { agentId: 'Nova', topicId: 't1' },
-        content: '你好', finishReason: 'completed', error: null,
-    });
-    assert.equal(h.named('notify')[0][0].status, 'completed');
-    assert.equal(h.named('notify')[0][0].isActiveTopic, true);
     assert.equal(h.named('activity')[0][0].topicId, 't1');
     assert.deepEqual(h.named('count'), [['t1', 3, { itemId: 'Nova', itemType: 'agent', isCurrent: true }]]);
     assert.deepEqual(h.events.map(e => e.type), ['end']);
+    assert.deepEqual([...new Set(h.calls.map(call => call[0]))].sort(), ['activity', 'count', 'refresh']);
     h.effects.dispose();
     assert.equal(h.subscribed, false);
+});
+
+test('a title saved by the main process reaches the selected agent in the shape it already has', async () => {
+    const h = setup();
+    h.select({ type: 'agent', id: 'Nova', topics: [{ id: 't1', name: '新话题 1' }] }, 't1');
+    h.topics({ itemType: 'agent', itemId: 'Other', topics: [{ id: 't1', name: '别人的' }] });
+    h.topics({ itemType: 'group', itemId: 'Nova', topics: [{ id: 't1', name: '群的' }] });
+    h.topics({ itemType: 'agent', itemId: 'Nova', topics: [{ id: 't1', name: '新话题 1' }] });
+    assert.equal(h.named('selected').length, 0, 'unchanged names do not replace the selection');
+    h.topics({ itemType: 'agent', itemId: 'Nova', topics: [{ id: 't1', name: '自动命名' }] });
+    assert.deepEqual(h.selected, { type: 'agent', id: 'Nova', topics: [{ id: 't1', name: '自动命名' }] });
+
+    h.select({ type: 'agent', id: 'Nova', config: { name: 'N', topics: [{ id: 't1', name: '新话题 1' }] } }, 't1');
+    h.topics({ itemType: 'agent', itemId: 'Nova', topics: [{ id: 't1', name: '自动命名' }] });
+    assert.deepEqual(h.selected.config, { name: 'N', topics: [{ id: 't1', name: '自动命名' }] });
+    assert.equal(h.selected.topics, undefined);
 });
 
 test('the reading at the end of a reply reaches the context meter in the stream chunk shape, before the refresh', async () => {
@@ -102,35 +117,31 @@ test('usage and checkpoint notices during a reply reach the meter at once and ar
     assert.equal(h.named('live').at(-1)[0].text, '查一下好', '回复还在继续');
 });
 
-test('a background topic is named and notified as inactive without reading its history', async () => {
+test('a background topic gets its row refreshed without reading its history', async () => {
     const h = setup();
     h.finish(reply({ topic: { ownerType: 'agent', ownerId: 'Nova', topicId: 'other' } }));
     await settle();
-    assert.equal(h.named('summary').length, 1);
-    assert.equal(h.named('notify')[0][0].isActiveTopic, false);
+    assert.equal(h.named('activity')[0][0].topicId, 'other');
     assert.equal(h.named('count').length, 0);
 });
 
-test('cancelled and failed replies keep the old distinctions', async () => {
+test('cancelled and failed replies end the portrait as before', async () => {
     const h = setup();
     h.finish(reply({ phase: 'cancelled', message: { id: 'r1', content: '半', finishReason: 'cancelled' } }));
     h.finish(reply({ id: 'r2', phase: 'failed', message: null, error: '断了' }));
     await settle();
-    assert.equal(h.named('summary').length, 0);
-    assert.deepEqual(h.named('flowlock').map(([e]) => e.type), ['end', 'error']);
-    assert.deepEqual(h.named('notify').map(([n]) => [n.status, n.messageId]), [['failed', 'r2']]);
+    assert.deepEqual(h.events.map(e => [e.type, e.messageId]), [['end', 'r1'], ['error', 'r2']]);
 });
 
-test('one failing effect does not stop the others, and side or group topics are ignored', async () => {
-    const h = setup({ chatManager: { attemptTopicSummarizationIfNeeded: () => { throw new Error('boom'); } } });
+test('one failing refresh does not stop the others, and side or group topics are ignored', async () => {
+    const h = setup({ getTopicList: () => ({ noteTopicActivity: () => { throw new Error('boom'); }, updateTopicMessageCount() {} }) });
     h.finish(reply({ topic: { ownerType: 'group', ownerId: 'G', topicId: 't1' } }));
     h.finish(reply({ topic: { ownerType: 'agent', ownerId: 'Nova', topicId: 'sidechat_1700000000000_ab12' } }));
     assert.equal(h.calls.length, 0);
     h.finish(reply());
     await settle();
     assert.equal(h.named('error').length, 1);
-    assert.equal(h.named('flowlock').length, 1);
-    assert.equal(h.named('notify').length, 1);
+    assert.equal(h.named('refresh').length, 1);
 });
 
 test('the portrait gets live text and ends only after the visible reply has settled', () => {

@@ -1432,6 +1432,13 @@ if (!gotTheLock) {
         const chatCoreGroup = require('./modules/services/chatCoreGroup').createChatCoreGroup({
             core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
         });
+        // 回复结束之后的事（通知、自动命名、心流锁）与心流锁的心跳都在主进程，窗口在不在都照做。
+        const chatReplyFinish = require('./modules/services/chatReplyFinish').installChatReplyFinish({
+            ipcMain, core: chatCoreHost, getWindow: () => mainWindow, dataRoot: APP_DATA_ROOT_IN_PROJECT,
+            USER_DATA_DIR, AGENT_DIR, projectRoot: PROJECT_ROOT, agentConfigManager, historyMutationQueue,
+            settingsManager: appSettingsManager,
+        });
+        desktopRemoteHandlers.useFlowlock(chatReplyFinish.flowlock, chatReplyFinish.finish.viewing);
         // 删辅助对话的子话题（单独删、随父话题删、随归档清除）之前，先让核心丢掉它的事务。
         require('./modules/ipc/sideChatHandlers').useChatCore(() => chatCoreHost);
         // 单聊与群聊的投递（窗口、来信、派工、桌宠）一律交给聊天核心。

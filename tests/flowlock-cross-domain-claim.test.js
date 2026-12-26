@@ -1,252 +1,12 @@
+// 心流锁派工请求的认领、归还与列出（modules/services/flowlockClaims.js）：主进程里的真实读写，
+// 用临时目录里的真助手配置与历史。认领之后会话怎么交接见 tests/flowlock-service.test.cjs。
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-function createFlowlockRuntime(electronAPI, overrides = {}) {
-    const flowlockCode = fs.readFileSync(
-        path.resolve(__dirname, '../Flowlockmodules/flowlock.js'),
-        'utf8'
-    );
-    const timers = [];
-    const toasts = [];
-    const window = {
-        electronAPI,
-        flowlockProtocol: {
-            parse: content => ({
-                shouldStart: /\[\[Flowlock::Start\]\]/.test(String(content || '')),
-                shouldStop: false,
-                shouldComplete: false,
-                shouldFail: false,
-                nextHeartbeat: null,
-                nextPrompt: null,
-            }),
-        },
-        VCPMainChatState: {
-            snapshot: () => overrides.selectedSnapshot || ({
-                selectedItem: { id: 'group-collab-1', type: 'group' },
-                topicId: 'topic-group-1',
-            }),
-        },
-        topicListManager: {
-            loadTopicList: () => {
-                if (typeof overrides.onReloadTopicList === 'function') {
-                    overrides.onReloadTopicList();
-                }
-            },
-        },
-        document: {
-            querySelector: () => null,
-            querySelectorAll: () => [],
-            getElementById: () => null,
-        },
-    };
-    const sandbox = {
-        window,
-        document: window.document,
-        console,
-        Date,
-        Map,
-        Set,
-        Promise,
-        Math,
-        Number,
-        String,
-        Boolean,
-        Object,
-        Array,
-        Error,
-        RegExp,
-        setTimeout: (fn, delay) => {
-            const handle = { fn, delay, cleared: false };
-            timers.push(handle);
-            return handle;
-        },
-        clearTimeout: handle => {
-            if (handle) handle.cleared = true;
-        },
-        setInterval: () => ({}),
-        clearInterval: () => {},
-    };
-    vm.createContext(sandbox);
-    vm.runInContext(flowlockCode, sandbox, { filename: 'Flowlockmodules/flowlock.js' });
-    const manager = window.flowlockManager;
-    manager.initialize({
-        electronAPI,
-        uiHelper: {
-            showToastNotification: (msg, type) => {
-                toasts.push({ msg, type });
-            },
-        },
-        globalSettingsRef: { get: () => ({}) },
-        continueWritingForContext: async () => {},
-    });
-    return { manager, window, timers, toasts };
-}
-
-test('群聊流式回复完结时可跨主体认领后台单聊心流话题，且绝不将群聊自身锁入Session', async () => {
-    const claimedCalls = [];
-    const pendingRequests = [
-        {
-            agentId: '_Agent_1700000000001_Alpha',
-            topicId: 'topic_workshop_1',
-            topicName: '小克的独立工坊',
-            requestId: 'flreq_group_to_alpha_1',
-            createdAt: 1700000000000,
-            heartbeatSeconds: 45,
-            prompt: '请开始第一阶段架构整理',
-        },
-    ];
-
-    const electronAPI = {
-        listPendingFlowlockTopics: async () => ({
-            success: true,
-            requests: [...pendingRequests],
-        }),
-        claimPendingFlowlockTopic: async (agentId, constraints = {}) => {
-            claimedCalls.push({ agentId, constraints });
-            const idx = pendingRequests.findIndex(r => r.agentId === agentId);
-            if (idx === -1) return { success: false, code: 'NOT_FOUND' };
-            const [req] = pendingRequests.splice(idx, 1);
-            return {
-                success: true,
-                claim: { ...req },
-            };
-        },
-    };
-
-    const { manager, timers } = createFlowlockRuntime(electronAPI);
-
-    // 模拟在多智能体协作讨论组群聊中某位成员发言结束
-    await manager.handleFinalizedMessage({
-        type: 'end',
-        messageId: 'msg_group_speaker_1',
-        context: {
-            groupId: '________1700000000009',
-            topicId: 'topic_group_main',
-            agentId: '_Agent_Nova',
-            agentName: '小娜',
-            isGroupMessage: true,
-        },
-        content: '我已为小克创建好后台心流工坊话题！[[Flowlock::Start]]',
-        finishReason: 'completed',
-    });
-
-    // 1. 小克 的后台单聊话题已被成功认领并激活
-    assert.equal(claimedCalls.length, 1);
-    assert.equal(claimedCalls[0].agentId, '_Agent_1700000000001_Alpha');
-    assert.equal(manager.isAgentLocked('_Agent_1700000000001_Alpha'), true);
-    assert.equal(
-        manager.getLockedTopicId('_Agent_1700000000001_Alpha'),
-        'topic_workshop_1'
-    );
-    assert.equal(timers.some(t => !t.cleared && t.delay === 45000), true);
-
-    // 2. 即使群聊发言末尾带有 [[Flowlock::Start]]，群聊发言者与群聊话题也绝不会被误锁！
-    assert.equal(manager.isAgentLocked('_Agent_Nova'), false);
-    assert.equal(manager.isAgentLocked('________1700000000009'), false);
-});
-
-test('单聊跨伙伴派发、话题列表刷新与目标伙伴忙碌礼让守卫（AGENT_BUSY_DEFERRED）', async () => {
-    let topicListReloadCount = 0;
-    const pendingRequests = [
-        {
-            agentId: 'agent-alpha',
-            topicId: 'topic_alpha_2',
-            topicName: '跨伙伴委托工坊',
-            requestId: 'flreq_nova_to_alpha_2',
-            createdAt: 1700000010000,
-            heartbeatSeconds: 30,
-            prompt: '执行源码审计',
-        },
-    ];
-
-    const electronAPI = {
-        getAgentConfig: async id => ({ id, name: id === 'agent-alpha' ? '小克' : '汉娜' }),
-        listPendingFlowlockTopics: async () => ({
-            success: true,
-            requests: [...pendingRequests],
-        }),
-        claimPendingFlowlockTopic: async (agentId, constraints = {}) => {
-            const idx = pendingRequests.findIndex(r => r.agentId === agentId && (!constraints.topicId || r.topicId === constraints.topicId));
-            if (idx === -1) return { success: false, code: 'NOT_FOUND' };
-            const [req] = pendingRequests.splice(idx, 1);
-            return { success: true, claim: { ...req } };
-        },
-    };
-
-    const { manager, toasts } = createFlowlockRuntime(electronAPI, {
-        selectedSnapshot: {
-            selectedItem: { id: 'agent-alpha', type: 'agent', name: '小克' },
-            topicId: 'topic_old',
-        },
-        onReloadTopicList: () => {
-            topicListReloadCount++;
-        },
-    });
-
-    // 先启动小克在旧话题上的 Session，并模拟它正在流式生成中（activeMessageId 存在）
-    await manager.start('agent-alpha', 'topic_alpha_old', { startImmediately: false, agentName: '小克' });
-    const alphaSession = manager.sessions.get('agent-alpha');
-    alphaSession.activeMessageId = 'msg_alpha_inflight_99';
-
-    // 此时小娜单聊回复结束，尝试扫描全城 pending；因为小克正在生成 msg_alpha_inflight_99，必须触发忙碌礼让！
-    await manager.handleFinalizedMessage({
-        type: 'end',
-        messageId: 'msg_nova_1',
-        context: {
-            agentId: 'agent-nova',
-            topicId: 'topic_nova_main',
-            isGroupMessage: false,
-        },
-        content: '已经帮小克建好心流工坊啦。',
-        finishReason: 'completed',
-    });
-
-    // 验证：小克仍在旧话题，pending 请求未被提前消费截胡！
-    assert.equal(manager.getLockedTopicId('agent-alpha'), 'topic_alpha_old');
-    assert.equal(pendingRequests.length, 1);
-
-    // 现在小克自己的 msg_alpha_inflight_99 完成了！应当立即认领并平滑交接到新话题 topic_alpha_2
-    await manager.handleFinalizedMessage({
-        type: 'end',
-        messageId: 'msg_alpha_inflight_99',
-        context: {
-            agentId: 'agent-alpha',
-            topicId: 'topic_alpha_old',
-            isGroupMessage: false,
-        },
-        content: '旧话题本轮完毕。',
-        finishReason: 'completed',
-    });
-
-    assert.equal(manager.isTopicLocked('agent-alpha', 'topic_alpha_2'), true);
-    assert.equal(topicListReloadCount, 1);
-    assert.equal(toasts.some(t => t.msg.includes('小克') && t.msg.includes('已交接到新话题')), true);
-
-    // 测试手动切换话题时的 Lazy Claim 幂等与按 topicId 精准认领
-    pendingRequests.push({
-        agentId: 'agent-hanna',
-        topicId: 'topic_hanna_lazy',
-        topicName: '汉娜茶寮筹备',
-        requestId: 'flreq_hanna_lazy_1',
-        createdAt: 1700000020000,
-        heartbeatSeconds: 60,
-        prompt: '准备茶点',
-    });
-    const lazyResult = await manager.claimPendingTopicForSelection('agent-hanna', 'topic_hanna_lazy');
-    assert.equal(lazyResult.success, true);
-    assert.equal(manager.isTopicLocked('agent-hanna', 'topic_hanna_lazy'), true);
-
-    const repeatResult = await manager.claimPendingTopicForSelection('agent-hanna', 'topic_hanna_lazy');
-    assert.equal(repeatResult.success, true);
-    assert.equal(repeatResult.alreadyLocked, true);
-});
-
-test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新并归档旧残留为 superseded，且支持按 topicId 精准认领', async () => {
+test('认领派工请求：支持多 Pending 自动选最新并归档旧残留为 superseded，且支持按 topicId 精准认领', async () => {
     const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'vcp-flowlock-claim-'));
     const agentDir = path.join(tmpRoot, 'Agents');
     const userDataDir = path.join(tmpRoot, 'UserData');
@@ -261,7 +21,7 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
         await fsp.writeFile(path.join(userDataDir, agentId, 'topics', 'topic_old_1', 'history.json'), '[]');
         await fsp.writeFile(path.join(userDataDir, agentId, 'topics', 'topic_new_2', 'history.json'), '[]');
         await fsp.writeFile(path.join(userDataDir, agentId, 'topics', 'topic_specific_3', 'history.json'), '[]');
-        // 放入一个非目录干扰文件，验证 list-pending-flowlock-topics 的 withFileTypes 过滤
+        // 放入一个非目录干扰文件，验证列出时的 withFileTypes 过滤
         await fsp.writeFile(path.join(agentDir, '.DS_Store'), 'ignore');
 
         const initialConfig = {
@@ -320,46 +80,20 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
         // 假的聊天核心现状：这位助手有没有别的回复在进行
         let coreReplying = false;
         const coreAsked = [];
-        const handlers = new Map();
-        const fakeIpcMain = {
-            handle: (channel, fn) => handlers.set(channel, fn),
-            on: () => {},
-            removeHandler: () => {},
-        };
+        const { createFlowlockClaims } = require('../modules/services/flowlockClaims');
+        const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue');
+        const claims = createFlowlockClaims({
+            agentConfigManager, historyMutationQueue: new HistoryMutationQueue({ userDataDir }),
+            USER_DATA_DIR: userDataDir, AGENT_DIR: agentDir,
+            getChatCore: () => ({ isAgentReplying: (id, options) => { coreAsked.push([id, options]); return coreReplying; } }),
+        });
+        const listHandler = () => claims.listPending();
+        const claimHandler = (_event, id, constraints) => claims.claim(id, constraints);
 
-        const Module = require('node:module');
-        const origLoad = Module._load;
-        Module._load = function (request, parent, isMain) {
-            if (request === 'electron') {
-                return { ipcMain: fakeIpcMain, app: { getPath: () => tmpRoot } };
-            }
-            return origLoad.call(this, request, parent, isMain);
-        };
-
-        try {
-            delete require.cache[require.resolve('../modules/ipc/chatHandlers')];
-            const chatHandlers = require('../modules/ipc/chatHandlers');
-            chatHandlers.initialize(
-                { isDestroyed: () => false, webContents: { send: () => {}, isDestroyed: () => false } },
-                {
-                    AGENT_DIR: agentDir,
-                    USER_DATA_DIR: userDataDir,
-                    APP_DATA_ROOT_IN_PROJECT: tmpRoot,
-                    agentConfigManager,
-                    chatCore: { isAgentReplying: (id, options) => { coreAsked.push([id, options]); return coreReplying; } },
-                }
-            );
-        } finally {
-            Module._load = origLoad;
-        }
-
-        const listHandler = handlers.get('list-pending-flowlock-topics');
         const listed = await listHandler();
         assert.equal(listed.success, true);
         assert.equal(listed.requests.length, 3);
 
-        const claimHandler = handlers.get('claim-pending-flowlock-topic');
-        assert.equal(typeof claimHandler, 'function');
 
         // 0. 助手还有别的回复在进行：延后认领，请求原样留着；正在收尾的那条回复交给核心排除
         coreReplying = true;
@@ -427,32 +161,13 @@ test('主进程 claim-pending-flowlock-topic 支持多 Pending 自动选最新�
         const idleClaim = await claimHandler({}, agentId, { topicId });
         assert.equal(idleClaim.success, true);
         assert.equal(idleClaim.claim.idleOnly, true);
+
+        // 认领后没能交接：归还，请求回到待认领；标识对不上的不动
+        assert.equal((await claims.restore(agentId, 'someone-else', 'handoff_failed')).success, false);
+        const restored = await claims.restore(agentId, 'dispatch-flowlock', 'handoff_failed');
+        assert.equal(restored.success, true);
+        assert.deepEqual((await listHandler()).requests.map(request => request.requestId), ['dispatch-flowlock']);
     } finally {
         await fsp.rm(tmpRoot, { recursive: true, force: true });
     }
-});
-
-test('idle-only dispatch restores its claim if a different session starts in flight', async () => {
-    const agentId = 'agent-a';
-    let resolveClaim;
-    let constraints;
-    const restored = [];
-    const claim = { agentId, topicId: 'topic_task', requestId: 'task-run', heartbeatSeconds: 5, idleOnly: true };
-    const { manager } = createFlowlockRuntime({
-        claimPendingFlowlockTopic: (_id, options) => {
-            constraints = options;
-            if (options.skipIdleOnly) return { success: false, code: 'NOT_FOUND' };
-            return new Promise(resolve => { resolveClaim = resolve; });
-        },
-        restoreFlowlockClaim: (...args) => restored.push(args),
-    });
-    const pending = manager.claimAndHandoffPendingTopic(agentId);
-    await manager.start(agentId, 'topic_existing', { agentName: 'A' });
-    resolveClaim({ success: true, claim });
-    assert.equal((await pending).code, 'HANDOFF_FAILED');
-    assert.equal(restored[0][1], claim.requestId);
-    assert.equal(manager.getLockedTopicId(agentId), 'topic_existing');
-    assert.equal((await manager.claimAndHandoffPendingTopic(agentId)).code, 'NOT_FOUND');
-    assert.equal(constraints.skipIdleOnly, true);
-    await manager.stop(agentId);
 });

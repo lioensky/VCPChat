@@ -21,6 +21,7 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal } = {
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
+        ['../services/agentTopicTitle', { createAgentTopicTitleSaver: () => async () => ({ success: false }) }],
         ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
         ['../services/historyMutationQueue', {}], ['./workspaceHandlers', {}], ['./sideChatHandlers', {}],
         ['../chatRequestError', require('../modules/chatRequestError.js')],

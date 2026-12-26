@@ -17,7 +17,7 @@ function setup(t, selection) {
         start: async (...args) => { started.push(args); },
     };
     window.eval(fs.readFileSync(new URL('../Flowlockmodules/flowlock-integration.js', import.meta.url), 'utf8'));
-    window.initializeFlowlockIntegration({ chatManager: { loadChatHistory() {} }, historyMutationAuthority: { replace() {} }, settings: { get: () => ({}) } });
+    window.initializeFlowlockIntegration({ chatManager: { loadChatHistory() {} } });
     const title = window.document.getElementById('currentChatAgentName');
     const actions = {
         contextmenu: () => title.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true })),

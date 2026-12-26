@@ -138,6 +138,8 @@ test('组装失败答复 error，话题因此暂停并写明原因', async t => 
 
 test('调用轨迹照事件流记录；挂钩功能不收群聊的流', async t => {
     const h = await harness(t);
+    const finished = [];
+    h.host.onFinished(payload => finished.push(payload));
     h.send({ turns: [{ id: 'reply_ab12', topic: G, speaker: 'a2', phase: 'waiting' }], prepare: [replyPrepare()] });
     await until(() => h.prepared().length === 1);
     assert.equal(h.calls.length, 1);
@@ -153,9 +155,8 @@ test('调用轨迹照事件流记录；挂钩功能不收群聊的流', async t 
     assert.deepEqual(h.calls[0].chunks[0], { choices: [{ delta: { content: '你好' } }] });
     assert.deepEqual(h.calls[0].finished, {});
     assert.equal(h.hooked.length, 0);
-    // 窗口照常得到结局（J3 用）。
-    assert.deepEqual(h.sent.filter(([channel]) => channel === 'chat-core:finished').map(([, payload]) => [payload.id, payload.topic, payload.phase]),
-        [['reply_ab12', G, 'completed']]);
+    // 群聊回复的结局同样报给结束的订阅方（由它转给窗口，J3 用）。
+    assert.deepEqual(finished.map(payload => [payload.id, payload.topic, payload.phase]), [['reply_ab12', G, 'completed']]);
 });
 
 test('核心不接受答复时收掉已开始的调用记录', async t => {

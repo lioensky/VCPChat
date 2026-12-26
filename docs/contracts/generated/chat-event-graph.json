@@ -336,6 +336,7 @@
     "modules/ipc/domainActivator.js",
     "modules/ipc/emoticonHandlers.js",
     "modules/ipc/fileDialogHandlers.js",
+    "modules/ipc/flowlockHandlers.js",
     "modules/ipc/forumHandlers.js",
     "modules/ipc/gameHandlers.js",
     "modules/ipc/gitHandlers.js",
@@ -449,7 +450,6 @@
     "modules/renderer/contextPressureReport.js",
     "modules/renderer/dailyNoteCard.js",
     "modules/renderer/desktopPushConsumer.js",
-    "modules/renderer/desktopTaskNotificationNotifier.js",
     "modules/renderer/divIslandTagLiteral.js",
     "modules/renderer/documentAnimationIslands.js",
     "modules/renderer/documentContentSurface.js",
@@ -588,6 +588,7 @@
     "modules/scriptorium/webPages/index.js",
     "modules/searchManager.js",
     "modules/services/agentPortraitImages.js",
+    "modules/services/agentTopicTitle.js",
     "modules/services/attachmentDialogState.js",
     "modules/services/attachmentEditSessionManager.js",
     "modules/services/attachmentFrames.js",
@@ -606,6 +607,7 @@
     "modules/services/chatDataService/client.js",
     "modules/services/chatDataService/index.js",
     "modules/services/chatDataService/lifecycle.js",
+    "modules/services/chatReplyFinish.js",
     "modules/services/composerDraftStore.js",
     "modules/services/conversationContext.js",
     "modules/services/conversationOverrides.js",
@@ -614,6 +616,8 @@
     "modules/services/desktopTaskNotification.js",
     "modules/services/dotGitPath.js",
     "modules/services/embeddedAppSessionManager.js",
+    "modules/services/flowlockClaims.js",
+    "modules/services/flowlockService.js",
     "modules/services/gameService.js",
     "modules/services/gitService.js",
     "modules/services/gitWatcher.js",
@@ -632,6 +636,7 @@
     "modules/services/pluginAgentOperationService.js",
     "modules/services/portraitOptimizer.js",
     "modules/services/preloadPaths.js",
+    "modules/services/replyEffectsLedger.js",
     "modules/services/scriptoriumAgentControlService.js",
     "modules/services/scriptoriumFontCacheService.js",
     "modules/services/scriptoriumImportService.js",
@@ -642,6 +647,7 @@
     "modules/services/topicArchiveHost.js",
     "modules/services/topicArchiveLocation.js",
     "modules/services/topicArchiveTransaction.js",
+    "modules/services/topicAutoTitle.js",
     "modules/services/topicCategories.js",
     "modules/services/topicClassificationBatch.js",
     "modules/services/topicClassificationProjection.js",
@@ -1079,7 +1085,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 319,
+          "line": 318,
           "kind": "custom-event-listener"
         },
         {
@@ -1237,7 +1243,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 319,
+          "line": 318,
           "kind": "custom-event-listener",
           "match": "badgeEvents.signal.addEventListener('abort'"
         },
@@ -1351,14 +1357,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2270,
+          "line": 2279,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2270,
+          "line": 2279,
           "kind": "event-listener",
           "match": "app.on('activate'"
         }
@@ -1433,14 +1439,14 @@
       "consumers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 69,
+          "line": 70,
           "kind": "preload-channel-definition"
         }
       ],
       "evidence": [
         {
           "file": "preloads/api/chat.js",
-          "line": 69,
+          "line": 70,
           "kind": "preload-channel-definition",
           "match": "on('add-file-to-input'"
         }
@@ -1489,7 +1495,7 @@
       "producers": [
         {
           "file": "main.js",
-          "line": 1862,
+          "line": 1869,
           "kind": "event-send"
         }
       ],
@@ -1503,7 +1509,7 @@
       "evidence": [
         {
           "file": "main.js",
-          "line": 1862,
+          "line": 1869,
           "kind": "event-send",
           "match": "win.webContents.send('agent-mood-changed'"
         },
@@ -2057,7 +2063,7 @@
       "consumers": [
         {
           "file": "modules/itemListManager.js",
-          "line": 1185,
+          "line": 1165,
           "kind": "custom-event-listener"
         },
         {
@@ -2074,7 +2080,7 @@
       "evidence": [
         {
           "file": "modules/itemListManager.js",
-          "line": 1185,
+          "line": 1165,
           "kind": "custom-event-listener",
           "match": "li.addEventListener('auxclick'"
         },
@@ -2117,7 +2123,7 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2391,
+          "line": 2400,
           "kind": "event-listener"
         },
         {
@@ -2134,7 +2140,7 @@
       "evidence": [
         {
           "file": "main.js",
-          "line": 2391,
+          "line": 2400,
           "kind": "event-listener",
           "match": "app.on('before-quit'"
         },
@@ -2158,7 +2164,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 256,
+          "line": 158,
           "kind": "custom-event-listener"
         },
         {
@@ -2230,7 +2236,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 256,
+          "line": 158,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('beforeunload'"
         },
@@ -2548,7 +2554,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 320,
+          "line": 319,
           "kind": "custom-event-listener"
         },
         {
@@ -2729,7 +2735,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 320,
+          "line": 319,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('blur'"
         },
@@ -4860,14 +4866,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 112,
+          "line": 125,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 112,
+          "line": 125,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:command'"
         },
@@ -4891,14 +4897,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 116,
+          "line": 129,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 116,
+          "line": 129,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:compacted'"
         },
@@ -4960,14 +4966,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 115,
+          "line": 128,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 115,
+          "line": 128,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:prepare-failed'"
         },
@@ -4991,14 +4997,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 119,
+          "line": 132,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 119,
+          "line": 132,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:view'"
         },
@@ -5007,6 +5013,37 @@
           "line": 51,
           "kind": "preload-channel-definition",
           "match": "invoke('chat-core:view'"
+        }
+      ]
+    },
+    {
+      "name": "chat-core:viewing",
+      "producers": [
+        {
+          "file": "preloads/api/chat.js",
+          "line": 57,
+          "kind": "preload-channel-definition"
+        }
+      ],
+      "consumers": [
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 54,
+          "kind": "event-listener"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 54,
+          "kind": "event-listener",
+          "match": "ipcMain.on('chat-core:viewing'"
+        },
+        {
+          "file": "preloads/api/chat.js",
+          "line": 57,
+          "kind": "preload-channel-definition",
+          "match": "send('chat-core:viewing'"
         }
       ]
     },
@@ -5022,14 +5059,14 @@
       "consumers": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 117,
+          "line": 130,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/services/chatCoreHost.js",
-          "line": 117,
+          "line": 130,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-core:waiting'"
         },
@@ -5047,14 +5084,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2041,
+          "line": 2048,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2041,
+          "line": 2048,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-data-service-reconcile'"
         }
@@ -5066,14 +5103,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2034,
+          "line": 2041,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2034,
+          "line": 2041,
           "kind": "event-listener",
           "match": "ipcMain.handle('chat-data-service-status'"
         }
@@ -5122,7 +5159,7 @@
       "producers": [
         {
           "file": "modules/services/chatCoreEffects.js",
-          "line": 115,
+          "line": 116,
           "kind": "event-send"
         }
       ],
@@ -5142,7 +5179,7 @@
         },
         {
           "file": "modules/services/chatCoreEffects.js",
-          "line": 115,
+          "line": 116,
           "kind": "event-send",
           "match": "hooks.emit('chat:request-start'"
         }
@@ -5184,7 +5221,7 @@
       "producers": [
         {
           "file": "modules/services/chatCoreEffects.js",
-          "line": 52,
+          "line": 53,
           "kind": "event-send"
         }
       ],
@@ -5204,7 +5241,7 @@
         },
         {
           "file": "modules/services/chatCoreEffects.js",
-          "line": 52,
+          "line": 53,
           "kind": "event-send",
           "match": "hooks.emit('chat:stream-payload'"
         }
@@ -5249,37 +5286,6 @@
       ]
     },
     {
-      "name": "claim-pending-flowlock-topic",
-      "producers": [
-        {
-          "file": "preloads/api/flowlock.js",
-          "line": 15,
-          "kind": "preload-channel-definition"
-        }
-      ],
-      "consumers": [
-        {
-          "file": "modules/ipc/chatHandlers.js",
-          "line": 328,
-          "kind": "event-listener"
-        }
-      ],
-      "evidence": [
-        {
-          "file": "modules/ipc/chatHandlers.js",
-          "line": 328,
-          "kind": "event-listener",
-          "match": "ipcMain.handle('claim-pending-flowlock-topic'"
-        },
-        {
-          "file": "preloads/api/flowlock.js",
-          "line": 15,
-          "kind": "preload-channel-definition",
-          "match": "invoke('claim-pending-flowlock-topic'"
-        }
-      ]
-    },
-    {
       "name": "clear-agent-auto-unread",
       "producers": [
         {
@@ -5291,14 +5297,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1488,
+          "line": 1193,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1488,
+          "line": 1193,
           "kind": "event-listener",
           "match": "ipcMain.handle('clear-agent-auto-unread'"
         },
@@ -5986,7 +5992,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1196,
+          "line": 1176,
           "kind": "custom-event-listener"
         },
         {
@@ -8607,7 +8613,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1196,
+          "line": 1176,
           "kind": "custom-event-listener",
           "match": "li.addEventListener('click'"
         },
@@ -10901,7 +10907,7 @@
         },
         {
           "file": "main.js",
-          "line": 2351,
+          "line": 2360,
           "kind": "event-listener"
         },
         {
@@ -10966,17 +10972,17 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 423,
+          "line": 415,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 486,
+          "line": 478,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 542,
+          "line": 534,
           "kind": "event-listener"
         },
         {
@@ -11150,7 +11156,7 @@
         },
         {
           "file": "main.js",
-          "line": 2351,
+          "line": 2360,
           "kind": "event-listener",
           "match": "pythonProcess.on('close'"
         },
@@ -11228,19 +11234,19 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 423,
+          "line": 415,
           "kind": "event-listener",
           "match": "forumWindow.on('close'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 486,
+          "line": 478,
           "kind": "event-listener",
           "match": "memoWindow.on('close'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 542,
+          "line": 534,
           "kind": "event-listener",
           "match": "logWindow.on('close'"
         },
@@ -11392,7 +11398,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 160,
+          "line": 152,
           "kind": "event-listener"
         }
       ],
@@ -11411,7 +11417,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 160,
+          "line": 152,
           "kind": "event-listener",
           "match": "ipcMain.on('close-window'"
         },
@@ -11663,22 +11669,22 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 369,
+          "line": 361,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 430,
+          "line": 422,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 493,
+          "line": 485,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 549,
+          "line": 541,
           "kind": "event-listener"
         },
         {
@@ -11982,25 +11988,25 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 369,
+          "line": 361,
           "kind": "event-listener",
           "match": "imageViewerWindow.on('closed'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 430,
+          "line": 422,
           "kind": "event-listener",
           "match": "forumWindow.on('closed'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 493,
+          "line": 485,
           "kind": "event-listener",
           "match": "memoWindow.on('closed'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 549,
+          "line": 541,
           "kind": "event-listener",
           "match": "logWindow.on('closed'"
         },
@@ -12096,7 +12102,7 @@
       "producers": [
         {
           "file": "modules/itemListManager.js",
-          "line": 1240,
+          "line": 1220,
           "kind": "custom-event-create"
         }
       ],
@@ -12110,7 +12116,7 @@
       "evidence": [
         {
           "file": "modules/itemListManager.js",
-          "line": 1240,
+          "line": 1220,
           "kind": "custom-event-create",
           "match": "new CustomEvent('compact-sidebar-open-topics'"
         },
@@ -12146,27 +12152,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 71,
+          "line": 72,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 324,
+          "line": 292,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 324,
+          "line": 292,
           "kind": "event-listener",
           "match": "ipcMain.on('composer-drafts:patch'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 71,
+          "line": 72,
           "kind": "preload-channel-definition",
           "match": "send('composer-drafts:patch'"
         }
@@ -12177,27 +12183,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 70,
+          "line": 71,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 319,
+          "line": 287,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 319,
+          "line": 287,
           "kind": "event-listener",
           "match": "ipcMain.handle('composer-drafts:take'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 70,
+          "line": 71,
           "kind": "preload-channel-definition",
           "match": "invoke('composer-drafts:take'"
         }
@@ -12352,14 +12358,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2552,
+          "line": 2561,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2552,
+          "line": 2561,
           "kind": "event-listener",
           "match": "ipcMain.on('connect-vcplog'"
         },
@@ -12396,7 +12402,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 142,
+          "line": 48,
           "kind": "custom-event-listener"
         },
         {
@@ -12446,7 +12452,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1224,
+          "line": 1204,
           "kind": "custom-event-listener"
         },
         {
@@ -12558,7 +12564,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 142,
+          "line": 48,
           "kind": "custom-event-listener",
           "match": "chatNameElement.addEventListener('contextmenu'"
         },
@@ -12618,7 +12624,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1224,
+          "line": 1204,
           "kind": "custom-event-listener",
           "match": "li.addEventListener('contextmenu'"
         },
@@ -13021,14 +13027,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 876,
+          "line": 581,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 876,
+          "line": 581,
           "kind": "event-listener",
           "match": "ipcMain.handle('create-new-topic-for-agent'"
         },
@@ -13343,12 +13349,12 @@
         },
         {
           "file": "main.js",
-          "line": 2343,
+          "line": 2352,
           "kind": "event-listener"
         },
         {
           "file": "main.js",
-          "line": 2347,
+          "line": 2356,
           "kind": "event-listener"
         },
         {
@@ -13747,13 +13753,13 @@
         },
         {
           "file": "main.js",
-          "line": 2343,
+          "line": 2352,
           "kind": "event-listener",
           "match": "pythonProcess.stdout.on('data'"
         },
         {
           "file": "main.js",
-          "line": 2347,
+          "line": 2356,
           "kind": "event-listener",
           "match": "pythonProcess.stderr.on('data'"
         },
@@ -14143,14 +14149,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 918,
+          "line": 623,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 918,
+          "line": 623,
           "kind": "event-listener",
           "match": "ipcMain.handle('delete-topic'"
         },
@@ -17143,7 +17149,7 @@
       "producers": [
         {
           "file": "modules/ipc/desktopRemoteHandlers.js",
-          "line": 360,
+          "line": 388,
           "kind": "event-send"
         }
       ],
@@ -17157,7 +17163,7 @@
       "evidence": [
         {
           "file": "modules/ipc/desktopRemoteHandlers.js",
-          "line": 360,
+          "line": 388,
           "kind": "event-send",
           "match": "targetWin.webContents.send('desktop-remote-set-wallpaper'"
         },
@@ -17602,37 +17608,6 @@
       ]
     },
     {
-      "name": "desktop-task-notify",
-      "producers": [
-        {
-          "file": "preloads/api/window.js",
-          "line": 49,
-          "kind": "preload-channel-definition"
-        }
-      ],
-      "consumers": [
-        {
-          "file": "modules/ipc/windowHandlers.js",
-          "line": 567,
-          "kind": "event-listener"
-        }
-      ],
-      "evidence": [
-        {
-          "file": "modules/ipc/windowHandlers.js",
-          "line": 567,
-          "kind": "event-listener",
-          "match": "ipcMain.handle('desktop-task-notify'"
-        },
-        {
-          "file": "preloads/api/window.js",
-          "line": 49,
-          "kind": "preload-channel-definition",
-          "match": "invoke('desktop-task-notify'"
-        }
-      ]
-    },
-    {
       "name": "desktop-widget-source-saved",
       "producers": [
         {
@@ -17710,6 +17685,11 @@
         {
           "file": "modules/ipc/fileDialogHandlers.js",
           "line": 435,
+          "kind": "event-listener"
+        },
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 21,
           "kind": "event-listener"
         },
         {
@@ -17859,6 +17839,12 @@
           "match": "viewerContents.once('destroyed'"
         },
         {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 21,
+          "kind": "event-listener",
+          "match": "contents.once('destroyed'"
+        },
+        {
           "file": "modules/ipc/mainChatVoiceCoordinator.js",
           "line": 214,
           "kind": "event-listener",
@@ -17999,14 +17985,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2202,
+          "line": 2211,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2202,
+          "line": 2211,
           "kind": "event-listener",
           "match": "ipcMain.handle('diagnostics:export-snapshot'"
         },
@@ -18417,6 +18403,11 @@
           "kind": "event-listener"
         },
         {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 19,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/ipc/senderLifetime.js",
           "line": 31,
           "kind": "event-listener"
@@ -18445,6 +18436,12 @@
           "line": 701,
           "kind": "event-listener",
           "match": "mainContents?.on('did-navigate'"
+        },
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 19,
+          "kind": "event-listener",
+          "match": "contents.on('did-navigate'"
         },
         {
           "file": "modules/ipc/senderLifetime.js",
@@ -18721,14 +18718,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2563,
+          "line": 2572,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2563,
+          "line": 2572,
           "kind": "event-listener",
           "match": "ipcMain.on('disconnect-vcplog'"
         },
@@ -18798,7 +18795,7 @@
       "producers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 198,
+          "line": 190,
           "kind": "event-send"
         }
       ],
@@ -18812,7 +18809,7 @@
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 198,
+          "line": 190,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('do-toggle-notifications-sidebar'"
         },
@@ -19571,14 +19568,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2130,
+          "line": 2137,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2130,
+          "line": 2137,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:activate'"
         },
@@ -19602,14 +19599,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2150,
+          "line": 2157,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2150,
+          "line": 2157,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:cancel'"
         },
@@ -19633,14 +19630,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2138,
+          "line": 2145,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2138,
+          "line": 2145,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:close'"
         },
@@ -19664,14 +19661,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2206,
+          "line": 2215,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2206,
+          "line": 2215,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:close-all'"
         },
@@ -19695,14 +19692,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2119,
+          "line": 2126,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2119,
+          "line": 2126,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:create'"
         },
@@ -19726,14 +19723,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2143,
+          "line": 2150,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2143,
+          "line": 2150,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:detach'"
         },
@@ -19757,14 +19754,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2126,
+          "line": 2133,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2126,
+          "line": 2133,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:list'"
         },
@@ -19788,14 +19785,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2212,
+          "line": 2221,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2212,
+          "line": 2221,
           "kind": "event-listener",
           "match": "ipcMain.on('embedded-vchat-app:request-close'"
         },
@@ -19819,14 +19816,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2134,
+          "line": 2141,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2134,
+          "line": 2141,
           "kind": "event-listener",
           "match": "ipcMain.handle('embedded-vchat-app:set-bounds'"
         },
@@ -20402,7 +20399,7 @@
         },
         {
           "file": "main.js",
-          "line": 2358,
+          "line": 2367,
           "kind": "event-listener"
         },
         {
@@ -20487,7 +20484,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1083,
+          "line": 1063,
           "kind": "custom-event-listener"
         },
         {
@@ -20950,7 +20947,7 @@
         },
         {
           "file": "main.js",
-          "line": 2358,
+          "line": 2367,
           "kind": "event-listener",
           "match": "pythonProcess.on('error'"
         },
@@ -21052,7 +21049,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1083,
+          "line": 1063,
           "kind": "custom-event-listener",
           "match": "img.addEventListener('error'"
         },
@@ -21214,14 +21211,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2332,
+          "line": 2341,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2332,
+          "line": 2341,
           "kind": "event-listener",
           "match": "ipcMain.handle('execute-python-code'"
         },
@@ -21528,14 +21525,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2586,
+          "line": 2595,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2586,
+          "line": 2595,
           "kind": "event-listener",
           "match": "ipcMain.handle('export-topic-as-markdown'"
         },
@@ -21645,7 +21642,7 @@
       "producers": [
         {
           "file": "modules/ipc/desktopRemoteHandlers.js",
-          "line": 221,
+          "line": 258,
           "kind": "event-send"
         }
       ],
@@ -21659,7 +21656,7 @@
       "evidence": [
         {
           "file": "modules/ipc/desktopRemoteHandlers.js",
-          "line": 221,
+          "line": 258,
           "kind": "event-send",
           "match": "mainWindowRef.webContents.send('flowlock-command'"
         },
@@ -21668,6 +21665,56 @@
           "line": 12,
           "kind": "preload-channel-definition",
           "match": "on('flowlock-command'"
+        }
+      ]
+    },
+    {
+      "name": "flowlock:control",
+      "producers": [
+        {
+          "file": "preloads/api/flowlock.js",
+          "line": 16,
+          "kind": "preload-channel-definition"
+        }
+      ],
+      "consumers": [
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 41,
+          "kind": "event-listener"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 41,
+          "kind": "event-listener",
+          "match": "ipcMain.handle('flowlock:control'"
+        },
+        {
+          "file": "preloads/api/flowlock.js",
+          "line": 16,
+          "kind": "preload-channel-definition",
+          "match": "invoke('flowlock:control'"
+        }
+      ]
+    },
+    {
+      "name": "flowlock:event",
+      "producers": [],
+      "consumers": [
+        {
+          "file": "preloads/api/flowlock.js",
+          "line": 17,
+          "kind": "preload-channel-definition"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "preloads/api/flowlock.js",
+          "line": 17,
+          "kind": "preload-channel-definition",
+          "match": "on('flowlock:event'"
         }
       ]
     },
@@ -21706,6 +21753,37 @@
           "line": 14,
           "kind": "preload-channel-definition",
           "match": "send('flowlock:response'"
+        }
+      ]
+    },
+    {
+      "name": "flowlock:state",
+      "producers": [
+        {
+          "file": "preloads/api/flowlock.js",
+          "line": 15,
+          "kind": "preload-channel-definition"
+        }
+      ],
+      "consumers": [
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 40,
+          "kind": "event-listener"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 40,
+          "kind": "event-listener",
+          "match": "ipcMain.handle('flowlock:state'"
+        },
+        {
+          "file": "preloads/api/flowlock.js",
+          "line": 15,
+          "kind": "preload-channel-definition",
+          "match": "invoke('flowlock:state'"
         }
       ]
     },
@@ -21888,7 +21966,7 @@
       "consumers": [
         {
           "file": "modules/itemListManager.js",
-          "line": 161,
+          "line": 160,
           "kind": "custom-event-listener"
         },
         {
@@ -21935,7 +22013,7 @@
       "evidence": [
         {
           "file": "modules/itemListManager.js",
-          "line": 161,
+          "line": 160,
           "kind": "custom-event-listener",
           "match": "itemListUl.addEventListener('focusin'"
         },
@@ -22250,14 +22328,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 837,
+          "line": 542,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 837,
+          "line": 542,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-agent-topics'"
         },
@@ -22447,14 +22525,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1753,
+          "line": 1760,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1753,
+          "line": 1760,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-cached-models'"
         },
@@ -22509,14 +22587,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 807,
+          "line": 512,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 807,
+          "line": 512,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-chat-history'"
         },
@@ -22666,14 +22744,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1769,
+          "line": 1776,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1769,
+          "line": 1776,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-favorite-models'"
         },
@@ -22821,14 +22899,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1758,
+          "line": 1765,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1758,
+          "line": 1765,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-hot-models'"
         },
@@ -22976,14 +23054,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1337,
+          "line": 1042,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1337,
+          "line": 1042,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-original-message-content'"
         },
@@ -23007,25 +23085,25 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1578,
+          "line": 1585,
           "kind": "event-listener"
         },
         {
           "file": "main.js",
-          "line": 2307,
+          "line": 2316,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1578,
+          "line": 1585,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-platform'"
         },
         {
           "file": "main.js",
-          "line": 2307,
+          "line": 2316,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-platform'"
         },
@@ -23173,14 +23251,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 601,
+          "line": 353,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 601,
+          "line": 353,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-topic-activity-times'"
         },
@@ -23204,14 +23282,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1576,
+          "line": 1281,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1576,
+          "line": 1281,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-topic-marker-settings'"
         },
@@ -23235,14 +23313,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 801,
+          "line": 506,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 801,
+          "line": 506,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-topic-outline'"
         },
@@ -23266,14 +23344,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1420,
+          "line": 1125,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1420,
+          "line": 1125,
           "kind": "event-listener",
           "match": "ipcMain.handle('get-unread-topic-counts'"
         },
@@ -23887,12 +23965,12 @@
         },
         {
           "file": "renderer.js",
-          "line": 583,
+          "line": 597,
           "kind": "custom-event-listener"
         },
         {
           "file": "renderer.js",
-          "line": 1208,
+          "line": 1222,
           "kind": "custom-event-listener"
         }
       ],
@@ -23995,13 +24073,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 583,
+          "line": 597,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('global-settings-updated'"
         },
         {
           "file": "renderer.js",
-          "line": 1208,
+          "line": 1222,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('global-settings-updated'"
         }
@@ -24012,27 +24090,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 64,
+          "line": 65,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1195,
+          "line": 900,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1195,
+          "line": 900,
           "kind": "event-listener",
           "match": "ipcMain.handle('handle-file-drop'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 64,
+          "line": 65,
           "kind": "preload-channel-definition",
           "match": "invoke('handle-file-drop'"
         }
@@ -24043,27 +24121,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 62,
+          "line": 63,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1013,
+          "line": 718,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1013,
+          "line": 718,
           "kind": "event-listener",
           "match": "ipcMain.handle('handle-file-paste'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 62,
+          "line": 63,
           "kind": "preload-channel-definition",
           "match": "invoke('handle-file-paste'"
         }
@@ -24074,27 +24152,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 63,
+          "line": 64,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1179,
+          "line": 884,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1179,
+          "line": 884,
           "kind": "event-listener",
           "match": "ipcMain.handle('handle-text-paste-as-file'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 63,
+          "line": 64,
           "kind": "preload-channel-definition",
           "match": "invoke('handle-text-paste-as-file'"
         }
@@ -24131,14 +24209,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 189,
+          "line": 181,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 189,
+          "line": 181,
           "kind": "event-listener",
           "match": "ipcMain.on('hide-window'"
         },
@@ -24174,7 +24252,7 @@
       "producers": [
         {
           "file": "main.js",
-          "line": 2018,
+          "line": 2025,
           "kind": "event-send"
         }
       ],
@@ -24188,7 +24266,7 @@
       "evidence": [
         {
           "file": "main.js",
-          "line": 2018,
+          "line": 2025,
           "kind": "event-send",
           "match": "sender.send('history-file-updated'"
         },
@@ -24212,14 +24290,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 239,
+          "line": 231,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 239,
+          "line": 231,
           "kind": "event-listener",
           "match": "ipcMain.handle('image-viewer:consume-payload'"
         },
@@ -24243,14 +24321,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 257,
+          "line": 249,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 257,
+          "line": 249,
           "kind": "event-listener",
           "match": "ipcMain.handle('image-viewer:copy-gif'"
         },
@@ -24274,14 +24352,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 220,
+          "line": 212,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 220,
+          "line": 212,
           "kind": "event-listener",
           "match": "ipcMain.handle('image-viewer:register-payload'"
         },
@@ -24305,14 +24383,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 277,
+          "line": 269,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 277,
+          "line": 269,
           "kind": "event-listener",
           "match": "ipcMain.handle('image-viewer:set-ocr-open'"
         },
@@ -24949,27 +25027,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 59,
+          "line": 60,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1375,
+          "line": 1080,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1375,
+          "line": 1080,
           "kind": "event-listener",
           "match": "ipcMain.handle('interrupt-vcp-request'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 59,
+          "line": 60,
           "kind": "preload-channel-definition",
           "match": "invoke('interrupt-vcp-request'"
         }
@@ -24987,14 +25065,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 132,
+          "line": 124,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 132,
+          "line": 124,
           "kind": "event-listener",
           "match": "ipcMain.handle('is-window-pinned'"
         },
@@ -25018,14 +25096,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1552,
+          "line": 1559,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1552,
+          "line": 1559,
           "kind": "event-listener",
           "match": "ipcMain.handle('jev:decide'"
         },
@@ -25049,14 +25127,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1540,
+          "line": 1547,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1540,
+          "line": 1547,
           "kind": "event-listener",
           "match": "ipcMain.handle('jev:get-status'"
         },
@@ -25074,7 +25152,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 199,
+          "line": 105,
           "kind": "custom-event-listener"
         },
         {
@@ -25164,12 +25242,12 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 169,
+          "line": 168,
           "kind": "custom-event-listener"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 321,
+          "line": 320,
           "kind": "custom-event-listener"
         },
         {
@@ -25626,7 +25704,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 199,
+          "line": 105,
           "kind": "custom-event-listener",
           "match": "document.addEventListener('keydown'"
         },
@@ -25734,13 +25812,13 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 169,
+          "line": 168,
           "kind": "custom-event-listener",
           "match": "itemListUl.addEventListener('keydown'"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 321,
+          "line": 320,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('keydown'"
         },
@@ -26317,14 +26395,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2174,
+          "line": 2183,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2174,
+          "line": 2183,
           "kind": "event-listener",
           "match": "ipcMain.handle('lifecycle:get-main-snapshot'"
         },
@@ -26348,14 +26426,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2180,
+          "line": 2189,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2180,
+          "line": 2189,
           "kind": "event-listener",
           "match": "ipcMain.on('lifecycle:renderer-ready'"
         },
@@ -26469,37 +26547,6 @@
           "line": 18,
           "kind": "preload-channel-definition",
           "match": "invoke('list-enabled-frontend-plugins'"
-        }
-      ]
-    },
-    {
-      "name": "list-pending-flowlock-topics",
-      "producers": [
-        {
-          "file": "preloads/api/flowlock.js",
-          "line": 17,
-          "kind": "preload-channel-definition"
-        }
-      ],
-      "consumers": [
-        {
-          "file": "modules/ipc/chatHandlers.js",
-          "line": 510,
-          "kind": "event-listener"
-        }
-      ],
-      "evidence": [
-        {
-          "file": "modules/ipc/chatHandlers.js",
-          "line": 510,
-          "kind": "event-listener",
-          "match": "ipcMain.handle('list-pending-flowlock-topics'"
-        },
-        {
-          "file": "preloads/api/flowlock.js",
-          "line": 17,
-          "kind": "preload-channel-definition",
-          "match": "invoke('list-pending-flowlock-topics'"
         }
       ]
     },
@@ -28972,7 +29019,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 96,
+          "line": 88,
           "kind": "event-listener"
         }
       ],
@@ -28991,7 +29038,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 96,
+          "line": 88,
           "kind": "event-listener",
           "match": "ipcMain.on('maximize-window'"
         },
@@ -29537,14 +29584,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2261,
+          "line": 2270,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2261,
+          "line": 2270,
           "kind": "event-listener",
           "match": "ipcMain.on('minimize-to-tray'"
         },
@@ -29593,7 +29640,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 89,
+          "line": 81,
           "kind": "event-listener"
         }
       ],
@@ -29612,7 +29659,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 89,
+          "line": 81,
           "kind": "event-listener",
           "match": "ipcMain.on('minimize-window'"
         },
@@ -30080,7 +30127,7 @@
       "producers": [
         {
           "file": "main.js",
-          "line": 1748,
+          "line": 1755,
           "kind": "event-send"
         }
       ],
@@ -30088,7 +30135,7 @@
       "evidence": [
         {
           "file": "main.js",
-          "line": 1748,
+          "line": 1755,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('models-update-failed'"
         }
@@ -30099,17 +30146,17 @@
       "producers": [
         {
           "file": "main.js",
-          "line": 1743,
+          "line": 1750,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 1802,
+          "line": 1809,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 1806,
+          "line": 1813,
           "kind": "event-send"
         }
       ],
@@ -30123,19 +30170,19 @@
       "evidence": [
         {
           "file": "main.js",
-          "line": 1743,
+          "line": 1750,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('models-updated'"
         },
         {
           "file": "main.js",
-          "line": 1802,
+          "line": 1809,
           "kind": "event-send",
           "match": "event.sender.send('models-updated'"
         },
         {
           "file": "main.js",
-          "line": 1806,
+          "line": 1813,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('models-updated'"
         },
@@ -30153,7 +30200,7 @@
       "consumers": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 166,
+          "line": 72,
           "kind": "custom-event-listener"
         },
         {
@@ -30315,7 +30362,7 @@
       "evidence": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 166,
+          "line": 72,
           "kind": "custom-event-listener",
           "match": "chatNameElement.addEventListener('mousedown'"
         },
@@ -30513,7 +30560,7 @@
       "consumers": [
         {
           "file": "modules/itemListManager.js",
-          "line": 900,
+          "line": 899,
           "kind": "custom-event-listener"
         },
         {
@@ -30560,7 +30607,7 @@
       "evidence": [
         {
           "file": "modules/itemListManager.js",
-          "line": 900,
+          "line": 899,
           "kind": "custom-event-listener",
           "match": "li.addEventListener('mouseenter'"
         },
@@ -30640,7 +30687,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 906,
+          "line": 905,
           "kind": "custom-event-listener"
         },
         {
@@ -30736,7 +30783,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 906,
+          "line": 905,
           "kind": "custom-event-listener",
           "match": "li.addEventListener('mouseleave'"
         },
@@ -33771,12 +33818,23 @@
       "producers": [],
       "consumers": [
         {
+          "file": "modules/renderer/chatCoreFinishEffects.js",
+          "line": 121,
+          "kind": "preload-subscription"
+        },
+        {
           "file": "modules/topicListManager.js",
           "line": 460,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
+        {
+          "file": "modules/renderer/chatCoreFinishEffects.js",
+          "line": 121,
+          "kind": "preload-subscription",
+          "match": "api.onAgentTopicsChanged("
+        },
         {
           "file": "modules/topicListManager.js",
           "line": 460,
@@ -33905,14 +33963,14 @@
       "consumers": [
         {
           "file": "modules/chatManager.js",
-          "line": 511,
+          "line": 488,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "modules/chatManager.js",
-          "line": 511,
+          "line": 488,
           "kind": "preload-subscription",
           "match": "electronAPI.onCanvasContentUpdate("
         }
@@ -33924,14 +33982,14 @@
       "consumers": [
         {
           "file": "modules/chatManager.js",
-          "line": 512,
+          "line": 489,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "modules/chatManager.js",
-          "line": 512,
+          "line": 489,
           "kind": "preload-subscription",
           "match": "electronAPI.onCanvasWindowClosed("
         }
@@ -33972,7 +34030,7 @@
         },
         {
           "file": "modules/renderer/chatCoreFinishEffects.js",
-          "line": 95,
+          "line": 120,
           "kind": "preload-subscription"
         }
       ],
@@ -33991,7 +34049,7 @@
         },
         {
           "file": "modules/renderer/chatCoreFinishEffects.js",
-          "line": 95,
+          "line": 120,
           "kind": "preload-subscription",
           "match": "api.onChatCoreFinished("
         }
@@ -34003,14 +34061,14 @@
       "consumers": [
         {
           "file": "renderer.js",
-          "line": 1652,
+          "line": 1666,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 1652,
+          "line": 1666,
           "kind": "preload-subscription",
           "match": "chatAPI.onChatCorePrepare("
         }
@@ -34111,6 +34169,25 @@
           "line": 179,
           "kind": "preload-subscription",
           "match": "electronAPI.onEmoticonLibraryUpdated("
+        }
+      ]
+    },
+    {
+      "name": "onFlowlockEvent(",
+      "producers": [],
+      "consumers": [
+        {
+          "file": "Flowlockmodules/flowlock.js",
+          "line": 31,
+          "kind": "preload-subscription"
+        }
+      ],
+      "evidence": [
+        {
+          "file": "Flowlockmodules/flowlock.js",
+          "line": 31,
+          "kind": "preload-subscription",
+          "match": "this.electronAPI.onFlowlockEvent("
         }
       ]
     },
@@ -34283,14 +34360,14 @@
       "consumers": [
         {
           "file": "renderer.js",
-          "line": 214,
+          "line": 228,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 214,
+          "line": 228,
           "kind": "preload-subscription",
           "match": "chatAPI.onPlayTtsAudio("
         }
@@ -34351,14 +34428,14 @@
       "consumers": [
         {
           "file": "renderer.js",
-          "line": 215,
+          "line": 229,
           "kind": "preload-subscription"
         }
       ],
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 215,
+          "line": 229,
           "kind": "preload-subscription",
           "match": "chatAPI.onStopTtsAudio("
         }
@@ -34849,14 +34926,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 202,
+          "line": 194,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 202,
+          "line": 194,
           "kind": "event-listener",
           "match": "ipcMain.on('open-dev-tools'"
         },
@@ -34996,14 +35073,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 381,
+          "line": 373,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 381,
+          "line": 373,
           "kind": "event-listener",
           "match": "ipcMain.on('open-forum-window'"
         },
@@ -35058,14 +35135,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 304,
+          "line": 296,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 304,
+          "line": 296,
           "kind": "event-listener",
           "match": "ipcMain.on('open-image-viewer'"
         },
@@ -35089,14 +35166,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 502,
+          "line": 494,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 502,
+          "line": 494,
           "kind": "event-listener",
           "match": "ipcMain.on('open-log-window'"
         },
@@ -35120,14 +35197,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 439,
+          "line": 431,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 439,
+          "line": 431,
           "kind": "event-listener",
           "match": "ipcMain.on('open-memo-window'"
         },
@@ -35362,14 +35439,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 558,
+          "line": 550,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 558,
+          "line": 550,
           "kind": "event-listener",
           "match": "ipcMain.on('open-task-window'"
         }
@@ -35686,14 +35763,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1821,
+          "line": 1828,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1821,
+          "line": 1828,
           "kind": "event-listener",
           "match": "ipcMain.handle('path:basename'"
         },
@@ -35717,14 +35794,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1814,
+          "line": 1821,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1814,
+          "line": 1821,
           "kind": "event-listener",
           "match": "ipcMain.handle('path:dirname'"
         },
@@ -35748,14 +35825,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1818,
+          "line": 1825,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1818,
+          "line": 1825,
           "kind": "event-listener",
           "match": "ipcMain.handle('path:extname'"
         },
@@ -36228,7 +36305,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 126,
+          "line": 125,
           "kind": "custom-event-listener"
         },
         {
@@ -36385,7 +36462,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 126,
+          "line": 125,
           "kind": "custom-event-listener",
           "match": "itemListUl.addEventListener('pointerdown'"
         },
@@ -36786,7 +36863,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 322,
+          "line": 321,
           "kind": "custom-event-listener"
         },
         {
@@ -36872,7 +36949,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 322,
+          "line": 321,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('pointermove'"
         },
@@ -36979,7 +37056,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 326,
+          "line": 325,
           "kind": "custom-event-listener"
         },
         {
@@ -37058,7 +37135,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 326,
+          "line": 325,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('pointerup'"
         },
@@ -38667,14 +38744,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1521,
+          "line": 1528,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1521,
+          "line": 1528,
           "kind": "event-listener",
           "match": "chatDataService.lifecycle.on('ready'"
         }
@@ -38796,22 +38873,22 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 362,
+          "line": 354,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 416,
+          "line": 408,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 479,
+          "line": 471,
           "kind": "event-listener"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 536,
+          "line": 528,
           "kind": "event-listener"
         },
         {
@@ -38965,25 +39042,25 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 362,
+          "line": 354,
           "kind": "event-listener",
           "match": "imageViewerWindow.once('ready-to-show'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 416,
+          "line": 408,
           "kind": "event-listener",
           "match": "forumWindow.once('ready-to-show'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 479,
+          "line": 471,
           "kind": "event-listener",
           "match": "memoWindow.once('ready-to-show'"
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 536,
+          "line": 528,
           "kind": "event-listener",
           "match": "logWindow.once('ready-to-show'"
         },
@@ -39019,14 +39096,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1791,
+          "line": 1798,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1791,
+          "line": 1798,
           "kind": "event-listener",
           "match": "ipcMain.handle('refresh-models'"
         },
@@ -39050,14 +39127,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 701,
+          "line": 406,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 701,
+          "line": 406,
           "kind": "event-listener",
           "match": "ipcMain.handle('regenerate-agent-topic-title'"
         },
@@ -39266,6 +39343,11 @@
           "kind": "event-listener"
         },
         {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 20,
+          "kind": "event-listener"
+        },
+        {
           "file": "modules/ipc/mijiaHandlers.js",
           "line": 132,
           "kind": "event-listener"
@@ -39344,6 +39426,12 @@
           "match": "win.webContents.once('render-process-gone'"
         },
         {
+          "file": "modules/ipc/flowlockHandlers.js",
+          "line": 20,
+          "kind": "event-listener",
+          "match": "contents.on('render-process-gone'"
+        },
+        {
           "file": "modules/ipc/mijiaHandlers.js",
           "line": 132,
           "kind": "event-listener",
@@ -39405,14 +39493,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 141,
+          "line": 133,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 141,
+          "line": 133,
           "kind": "event-listener",
           "match": "ipcMain.handle('request-main-window-close'"
         },
@@ -39819,27 +39907,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 68,
+          "line": 69,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1131,
+          "line": 836,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1131,
+          "line": 836,
           "kind": "event-listener",
           "match": "ipcMain.handle('resolve-source-links'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 68,
+          "line": 69,
           "kind": "preload-channel-definition",
           "match": "invoke('resolve-source-links'"
         }
@@ -39891,37 +39979,6 @@
           "line": 1042,
           "kind": "event-listener",
           "match": "mainWindow.webContents.on('responsive'"
-        }
-      ]
-    },
-    {
-      "name": "restore-flowlock-claim",
-      "producers": [
-        {
-          "file": "preloads/api/flowlock.js",
-          "line": 16,
-          "kind": "preload-channel-definition"
-        }
-      ],
-      "consumers": [
-        {
-          "file": "modules/ipc/chatHandlers.js",
-          "line": 477,
-          "kind": "event-listener"
-        }
-      ],
-      "evidence": [
-        {
-          "file": "modules/ipc/chatHandlers.js",
-          "line": 477,
-          "kind": "event-listener",
-          "match": "ipcMain.handle('restore-flowlock-claim'"
-        },
-        {
-          "file": "preloads/api/flowlock.js",
-          "line": 16,
-          "kind": "preload-channel-definition",
-          "match": "invoke('restore-flowlock-claim'"
         }
       ]
     },
@@ -40161,14 +40218,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1599,
+          "line": 1304,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1599,
+          "line": 1304,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-agent-topic-marker'"
         },
@@ -40192,14 +40249,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 649,
+          "line": 402,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 649,
+          "line": 402,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-agent-topic-title'"
         },
@@ -40316,14 +40373,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 820,
+          "line": 525,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 820,
+          "line": 525,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-chat-history'"
         },
@@ -40502,14 +40559,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 577,
+          "line": 329,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 577,
+          "line": 329,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-group-topic-order'"
         },
@@ -40657,14 +40714,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1317,
+          "line": 1022,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1317,
+          "line": 1022,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-pasted-image-to-file'"
         },
@@ -40750,14 +40807,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1586,
+          "line": 1291,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1586,
+          "line": 1291,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-topic-marker-settings'"
         },
@@ -40781,14 +40838,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 544,
+          "line": 296,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 544,
+          "line": 296,
           "kind": "event-listener",
           "match": "ipcMain.handle('save-topic-order'"
         },
@@ -42015,14 +42072,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 604,
+          "line": 356,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 604,
+          "line": 356,
           "kind": "event-listener",
           "match": "ipcMain.handle('search-topics-by-content'"
         },
@@ -42139,27 +42196,27 @@
       "producers": [
         {
           "file": "preloads/api/chat.js",
-          "line": 65,
+          "line": 66,
           "kind": "preload-channel-definition"
         }
       ],
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1051,
+          "line": 756,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1051,
+          "line": 756,
           "kind": "event-listener",
           "match": "ipcMain.handle('select-files-to-send'"
         },
         {
           "file": "preloads/api/chat.js",
-          "line": 65,
+          "line": 66,
           "kind": "preload-channel-definition",
           "match": "invoke('select-files-to-send'"
         }
@@ -42227,14 +42284,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2575,
+          "line": 2584,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2575,
+          "line": 2584,
           "kind": "event-listener",
           "match": "ipcMain.on('send-vcplog-message'"
         },
@@ -42351,14 +42408,14 @@
       "consumers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1522,
+          "line": 1227,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1522,
+          "line": 1227,
           "kind": "event-listener",
           "match": "ipcMain.handle('set-topic-unread'"
         },
@@ -43096,7 +43153,7 @@
         },
         {
           "file": "main.js",
-          "line": 2389,
+          "line": 2398,
           "kind": "event-listener"
         }
       ],
@@ -43133,7 +43190,7 @@
         },
         {
           "file": "main.js",
-          "line": 2389,
+          "line": 2398,
           "kind": "event-listener",
           "match": "process.on('SIGINT'"
         }
@@ -43170,7 +43227,7 @@
         },
         {
           "file": "main.js",
-          "line": 2388,
+          "line": 2397,
           "kind": "event-listener"
         }
       ],
@@ -43207,7 +43264,7 @@
         },
         {
           "file": "main.js",
-          "line": 2388,
+          "line": 2397,
           "kind": "event-listener",
           "match": "process.on('SIGTERM'"
         }
@@ -43871,14 +43928,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 114,
+          "line": 106,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 114,
+          "line": 106,
           "kind": "event-listener",
           "match": "ipcMain.handle('supports-pin-window'"
         },
@@ -45143,14 +45200,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1780,
+          "line": 1787,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1780,
+          "line": 1787,
           "kind": "event-listener",
           "match": "ipcMain.handle('toggle-favorite-model'"
         },
@@ -45174,14 +45231,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 196,
+          "line": 188,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 196,
+          "line": 188,
           "kind": "event-listener",
           "match": "ipcMain.on('toggle-notifications-sidebar'"
         },
@@ -45205,14 +45262,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 123,
+          "line": 115,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 123,
+          "line": 115,
           "kind": "event-listener",
           "match": "ipcMain.handle('toggle-pin-window'"
         },
@@ -46075,7 +46132,7 @@
       "producers": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1590,
+          "line": 1295,
           "kind": "event-send"
         }
       ],
@@ -46089,7 +46146,7 @@
       "evidence": [
         {
           "file": "modules/ipc/chatHandlers.js",
-          "line": 1590,
+          "line": 1295,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('topic-marker-settings-updated'"
         },
@@ -46603,14 +46660,14 @@
       "consumers": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 107,
+          "line": 99,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 107,
+          "line": 99,
           "kind": "event-listener",
           "match": "ipcMain.on('unmaximize-window'"
         },
@@ -46846,7 +46903,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 532,
+          "line": 546,
           "kind": "custom-event-create"
         }
       ],
@@ -46866,7 +46923,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 532,
+          "line": 546,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-appearance-studio-configure'"
         }
@@ -46877,7 +46934,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 522,
+          "line": 536,
           "kind": "custom-event-create"
         }
       ],
@@ -46897,7 +46954,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 522,
+          "line": 536,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-appearance-studio-dispose'"
         }
@@ -47574,17 +47631,17 @@
         },
         {
           "file": "main.js",
-          "line": 2508,
+          "line": 2517,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 2523,
+          "line": 2532,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 2526,
+          "line": 2535,
           "kind": "event-send"
         }
       ],
@@ -47604,19 +47661,19 @@
         },
         {
           "file": "main.js",
-          "line": 2508,
+          "line": 2517,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-message'"
         },
         {
           "file": "main.js",
-          "line": 2523,
+          "line": 2532,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-message'"
         },
         {
           "file": "main.js",
-          "line": 2526,
+          "line": 2535,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-message'"
         },
@@ -47633,32 +47690,32 @@
       "producers": [
         {
           "file": "main.js",
-          "line": 2485,
+          "line": 2494,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 2498,
+          "line": 2507,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 2506,
+          "line": 2515,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 2532,
+          "line": 2541,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 2545,
+          "line": 2554,
           "kind": "event-send"
         },
         {
           "file": "main.js",
-          "line": 2571,
+          "line": 2580,
           "kind": "event-send"
         }
       ],
@@ -47672,37 +47729,37 @@
       "evidence": [
         {
           "file": "main.js",
-          "line": 2485,
+          "line": 2494,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-status'"
         },
         {
           "file": "main.js",
-          "line": 2498,
+          "line": 2507,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-status'"
         },
         {
           "file": "main.js",
-          "line": 2506,
+          "line": 2515,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-status'"
         },
         {
           "file": "main.js",
-          "line": 2532,
+          "line": 2541,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-status'"
         },
         {
           "file": "main.js",
-          "line": 2545,
+          "line": 2554,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-status'"
         },
         {
           "file": "main.js",
-          "line": 2571,
+          "line": 2580,
           "kind": "event-send",
           "match": "mainWindow.webContents.send('vcp-log-status'"
         },
@@ -47719,7 +47776,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 1458,
+          "line": 1472,
           "kind": "custom-event-create"
         }
       ],
@@ -47739,7 +47796,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1458,
+          "line": 1472,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-main-chat-commands-configure'"
         }
@@ -47750,7 +47807,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 1811,
+          "line": 1825,
           "kind": "custom-event-create"
         }
       ],
@@ -47758,7 +47815,7 @@
       "evidence": [
         {
           "file": "renderer.js",
-          "line": 1811,
+          "line": 1825,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp-renderer-ready'"
         }
@@ -48068,12 +48125,12 @@
         },
         {
           "file": "renderer.js",
-          "line": 584,
+          "line": 598,
           "kind": "custom-event-listener"
         },
         {
           "file": "renderer.js",
-          "line": 1218,
+          "line": 1232,
           "kind": "custom-event-listener"
         }
       ],
@@ -48098,13 +48155,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 584,
+          "line": 598,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('vcp-typed-settings-committed'"
         },
         {
           "file": "renderer.js",
-          "line": 1218,
+          "line": 1232,
           "kind": "custom-event-listener",
           "match": "window.addEventListener('vcp-typed-settings-committed'"
         }
@@ -48310,7 +48367,7 @@
       "producers": [
         {
           "file": "modules/renderer/chatCoreFinishEffects.js",
-          "line": 25,
+          "line": 26,
           "kind": "custom-event-create"
         }
       ],
@@ -48318,7 +48375,7 @@
       "evidence": [
         {
           "file": "modules/renderer/chatCoreFinishEffects.js",
-          "line": 25,
+          "line": 26,
           "kind": "custom-event-create",
           "match": "new CustomEvent(CORE_REPLY_EVENT"
         }
@@ -48329,7 +48386,7 @@
       "producers": [
         {
           "file": "renderer.js",
-          "line": 1624,
+          "line": 1638,
           "kind": "custom-event-create"
         }
       ],
@@ -48349,7 +48406,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1624,
+          "line": 1638,
           "kind": "custom-event-create",
           "match": "new CustomEvent('vcp:persistence-settled'"
         }
@@ -49292,14 +49349,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 1998,
+          "line": 2005,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 1998,
+          "line": 2005,
           "kind": "event-listener",
           "match": "ipcMain.handle('watcher:begin'"
         },
@@ -49323,14 +49380,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2005,
+          "line": 2012,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2005,
+          "line": 2012,
           "kind": "event-listener",
           "match": "ipcMain.handle('watcher:start'"
         },
@@ -49354,14 +49411,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2025,
+          "line": 2032,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2025,
+          "line": 2032,
           "kind": "event-listener",
           "match": "ipcMain.handle('watcher:stop'"
         },
@@ -50014,7 +50071,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 472,
+          "line": 464,
           "kind": "event-listener"
         },
         {
@@ -50097,7 +50154,7 @@
         },
         {
           "file": "modules/ipc/windowHandlers.js",
-          "line": 472,
+          "line": 464,
           "kind": "event-listener",
           "match": "memoWindow.webContents.on('will-navigate'"
         },
@@ -50121,7 +50178,7 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2412,
+          "line": 2421,
           "kind": "event-listener"
         },
         {
@@ -50138,7 +50195,7 @@
       "evidence": [
         {
           "file": "main.js",
-          "line": 2412,
+          "line": 2421,
           "kind": "event-listener",
           "match": "app.on('will-quit'"
         },
@@ -50203,14 +50260,14 @@
       "consumers": [
         {
           "file": "main.js",
-          "line": 2370,
+          "line": 2379,
           "kind": "event-listener"
         }
       ],
       "evidence": [
         {
           "file": "main.js",
-          "line": 2370,
+          "line": 2379,
           "kind": "event-listener",
           "match": "app.on('window-all-closed'"
         }
@@ -51396,7 +51453,7 @@
     },
     {
       "file": "modules/itemListManager.js",
-      "line": 324,
+      "line": 323,
       "reason": "dynamic listener name: type"
     },
     {

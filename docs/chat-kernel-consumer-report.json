@@ -824,6 +824,7 @@
     "modules/ipc/domainActivator.js",
     "modules/ipc/emoticonHandlers.js",
     "modules/ipc/fileDialogHandlers.js",
+    "modules/ipc/flowlockHandlers.js",
     "modules/ipc/forumHandlers.js",
     "modules/ipc/gameHandlers.js",
     "modules/ipc/gitHandlers.js",
@@ -938,7 +939,6 @@
     "modules/renderer/contextPressureReport.js",
     "modules/renderer/dailyNoteCard.js",
     "modules/renderer/desktopPushConsumer.js",
-    "modules/renderer/desktopTaskNotificationNotifier.js",
     "modules/renderer/divIslandTagLiteral.js",
     "modules/renderer/documentAnimationIslands.js",
     "modules/renderer/documentContentSurface.js",
@@ -1078,6 +1078,7 @@
     "modules/scriptorium/webPages/index.js",
     "modules/searchManager.js",
     "modules/services/agentPortraitImages.js",
+    "modules/services/agentTopicTitle.js",
     "modules/services/attachmentDialogState.js",
     "modules/services/attachmentEditSessionManager.js",
     "modules/services/attachmentFrames.js",
@@ -1096,6 +1097,7 @@
     "modules/services/chatDataService/client.js",
     "modules/services/chatDataService/index.js",
     "modules/services/chatDataService/lifecycle.js",
+    "modules/services/chatReplyFinish.js",
     "modules/services/composerDraftStore.js",
     "modules/services/conversationContext.js",
     "modules/services/conversationOverrides.js",
@@ -1104,6 +1106,8 @@
     "modules/services/desktopTaskNotification.js",
     "modules/services/dotGitPath.js",
     "modules/services/embeddedAppSessionManager.js",
+    "modules/services/flowlockClaims.js",
+    "modules/services/flowlockService.js",
     "modules/services/gameService.js",
     "modules/services/gitService.js",
     "modules/services/gitWatcher.js",
@@ -1122,6 +1126,7 @@
     "modules/services/pluginAgentOperationService.js",
     "modules/services/portraitOptimizer.js",
     "modules/services/preloadPaths.js",
+    "modules/services/replyEffectsLedger.js",
     "modules/services/scriptoriumAgentControlService.js",
     "modules/services/scriptoriumFontCacheService.js",
     "modules/services/scriptoriumImportService.js",
@@ -1132,6 +1137,7 @@
     "modules/services/topicArchiveHost.js",
     "modules/services/topicArchiveLocation.js",
     "modules/services/topicArchiveTransaction.js",
+    "modules/services/topicAutoTitle.js",
     "modules/services/topicCategories.js",
     "modules/services/topicClassificationBatch.js",
     "modules/services/topicClassificationProjection.js",
@@ -1557,6 +1563,7 @@
     "tests/chat-plugin-manifest.test.mjs",
     "tests/chat-presentation-skin.test.mjs",
     "tests/chat-presentation-state.test.mjs",
+    "tests/chat-reply-finish.test.cjs",
     "tests/chat-repository.test.mjs",
     "tests/chat-request-body.test.cjs",
     "tests/chat-session-persistence.test.js",
@@ -1738,14 +1745,6 @@
           "snippet": "void chatManager.createNewTopicForItem(currentSelectedItem.id, currentSelectedItem.type);"
         },
         {
-          "file": "modules/renderer/chatCoreFinishEffects.js",
-          "line": 77,
-          "surface": "shared-renderer",
-          "access": "explicit-provider",
-          "member": "attemptTopicSummarizationIfNeeded",
-          "snippet": "run('topic summarization', () => chatManager.attemptTopicSummarizationIfNeeded({ agentId, topicId }));"
-        },
-        {
           "file": "modules/renderer/forwardMessageOwner.js",
           "line": 37,
           "surface": "shared-renderer",
@@ -1779,7 +1778,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 940,
+          "line": 954,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -1787,7 +1786,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 984,
+          "line": 998,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectItem",
@@ -1795,7 +1794,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1000,
+          "line": 1014,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayTopicTimestampBubble",
@@ -1803,7 +1802,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1042,
+          "line": 1056,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "processFilesData",
@@ -1811,7 +1810,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1043,
+          "line": 1057,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "addAttachmentsToMessage",
@@ -1819,7 +1818,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1044,
+          "line": 1058,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeAttachmentFromMessage",
@@ -1827,7 +1826,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1045,
+          "line": 1059,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "toggleAttachmentVisibilityInMessage",
@@ -1835,7 +1834,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1046,
+          "line": 1060,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "replaceAttachmentInMessage",
@@ -1843,7 +1842,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1047,
+          "line": 1061,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "reorderAttachmentsInMessage",
@@ -1851,7 +1850,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1048,
+          "line": 1062,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncNextUiEmptyStateWithMessages",
@@ -1859,7 +1858,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1049,
+          "line": 1063,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleSendMessage",
@@ -1867,7 +1866,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1381,
+          "line": 1395,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "handleTopicDeletion",
@@ -1875,7 +1874,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1394,
+          "line": 1408,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -1883,7 +1882,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1407,
+          "line": 1421,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "init",
@@ -1891,7 +1890,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1451,
+          "line": 1465,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "compactContext",
@@ -1899,7 +1898,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1452,
+          "line": 1466,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "isContextCompacting",
@@ -1907,7 +1906,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1455,
+          "line": 1469,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionIntent",
@@ -1915,7 +1914,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1456,
+          "line": 1470,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -1923,7 +1922,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1470,
+          "line": 1484,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "hasActiveWork",
@@ -1931,7 +1930,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1551,
+          "line": 1565,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayNoItemSelected",
@@ -1939,7 +1938,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1584,
+          "line": 1598,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -1947,7 +1946,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1605,
+          "line": 1619,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "confirmOptimisticSend",
@@ -1955,7 +1954,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1606,
+          "line": 1620,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "showsHistoryChange",
@@ -1963,7 +1962,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1607,
+          "line": 1621,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "reconcileOptimisticSends",
@@ -1971,7 +1970,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1609,
+          "line": 1623,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "whenHistoryAttachable",
@@ -1979,7 +1978,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1628,
+          "line": 1642,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "restoreSentDrafts",
@@ -1987,7 +1986,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1650,
+          "line": 1664,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "compactForCoreReply",
@@ -1995,7 +1994,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1663,
+          "line": 1677,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionIntent",
@@ -2003,7 +2002,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1664,
+          "line": 1678,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "onSelectionChange",
@@ -2011,7 +2010,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1687,
+          "line": 1701,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "restoreLastOpenState",
@@ -2019,7 +2018,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1852,
+          "line": 1866,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "displayNoItemSelected",
@@ -2027,7 +2026,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1886,
+          "line": 1900,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "selectTopic",
@@ -2035,7 +2034,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1936,
+          "line": 1950,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -2043,7 +2042,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1937,
+          "line": 1951,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "syncHistoryFromFile",
@@ -3361,7 +3360,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 737,
+          "line": 714,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentSelectedItem",
@@ -3369,7 +3368,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 738,
+          "line": 715,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3377,7 +3376,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 739,
+          "line": 716,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentItemAvatar",
@@ -3385,7 +3384,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 740,
+          "line": 717,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentItemAvatarColor",
@@ -3393,7 +3392,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 815,
+          "line": 792,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3401,7 +3400,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 824,
+          "line": 801,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3409,7 +3408,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 835,
+          "line": 812,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3417,7 +3416,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 842,
+          "line": 819,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3425,7 +3424,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 846,
+          "line": 823,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3433,7 +3432,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 857,
+          "line": 834,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3441,7 +3440,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 861,
+          "line": 838,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3449,7 +3448,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 869,
+          "line": 846,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3457,7 +3456,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 961,
+          "line": 938,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3465,7 +3464,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 963,
+          "line": 940,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3473,7 +3472,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1019,
+          "line": 996,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3481,7 +3480,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1075,
+          "line": 1052,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3489,7 +3488,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1076,
+          "line": 1053,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3497,7 +3496,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1077,
+          "line": 1054,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3505,7 +3504,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1135,
+          "line": 1112,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3513,7 +3512,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1146,
+          "line": 1123,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3521,7 +3520,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1152,
+          "line": 1129,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3529,7 +3528,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1158,
+          "line": 1135,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3537,7 +3536,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1174,
+          "line": 1151,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3545,7 +3544,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1189,
+          "line": 1166,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3553,7 +3552,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1232,
+          "line": 1209,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3561,7 +3560,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1236,
+          "line": 1213,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3569,7 +3568,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1277,
+          "line": 1254,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3577,7 +3576,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1309,
+          "line": 1286,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3585,23 +3584,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2021,
-          "surface": "shared-renderer",
-          "access": "explicit-provider",
-          "member": "summarizeTopicFromMessages",
-          "snippet": "if (messageRenderer && typeof messageRenderer.summarizeTopicFromMessages === 'function') {"
-        },
-        {
-          "file": "modules/chatManager.js",
-          "line": 2022,
-          "surface": "shared-renderer",
-          "access": "explicit-provider",
-          "member": "summarizeTopicFromMessages",
-          "snippet": "const summarizedTitle = await messageRenderer.summarizeTopicFromMessages(effectiveMessages, currentAgentName);"
-        },
-        {
-          "file": "modules/chatManager.js",
-          "line": 2254,
+          "line": 2091,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3609,7 +3592,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2385,
+          "line": 2222,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "setCurrentTopicId",
@@ -3617,7 +3600,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2386,
+          "line": 2223,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "clearChat",
@@ -3625,7 +3608,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2745,
+          "line": 2582,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3633,7 +3616,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2758,
+          "line": 2595,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageUI",
@@ -3641,7 +3624,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2759,
+          "line": 2596,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageUI",
@@ -3649,7 +3632,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2763,
+          "line": 2600,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageContent",
@@ -3657,7 +3640,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2764,
+          "line": 2601,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "updateMessageContent",
@@ -3665,7 +3648,7 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2780,
+          "line": 2617,
           "surface": "shared-renderer",
           "access": "explicit-provider",
           "member": "renderMessage",
@@ -3745,7 +3728,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1450,
+          "line": 1464,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "setContextMenuDependencies",
@@ -3753,7 +3736,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1610,
+          "line": 1624,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -3761,7 +3744,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1615,
+          "line": 1629,
           "surface": "main-window",
           "access": "explicit-provider",
           "member": "removeMessageById",
@@ -4209,49 +4192,42 @@
       "production": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 8,
+          "line": 7,
           "surface": "flowlock",
           "member": "snapshot",
           "snippet": "const mainChatSnapshot = () => window.VCPMainChatState?.snapshot?.() || { selectedItem: null, topicId: null };"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 53,
-          "surface": "flowlock",
-          "member": "snapshot",
-          "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
-        },
-        {
-          "file": "Flowlockmodules/flowlock.js",
-          "line": 165,
+          "line": 96,
           "surface": "flowlock",
           "member": "snapshot",
           "snippet": "const resolvedAgentId = agentId || window.VCPMainChatState?.snapshot?.()?.selectedItem?.id;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 336,
+          "line": 114,
           "surface": "flowlock",
           "member": "snapshot",
           "snippet": "const currentSelected = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 938,
+          "line": 229,
           "surface": "flowlock",
           "member": "snapshot",
           "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 954,
+          "line": 245,
           "surface": "flowlock",
           "member": "snapshot",
           "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 970,
+          "line": 261,
           "surface": "flowlock",
           "member": "snapshot",
           "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
@@ -4966,7 +4942,7 @@
       "definitions": [
         {
           "file": "renderer.js",
-          "line": 1949,
+          "line": 1963,
           "syntax": "dot-assignment",
           "snippet": "window.chatCoreClient = chatCoreClient;"
         }
@@ -5192,13 +5168,13 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1122,
+          "line": 1136,
           "surface": "main-window",
           "snippet": "if (window.ComposerModelSelect) {"
         },
         {
           "file": "renderer.js",
-          "line": 1123,
+          "line": 1137,
           "surface": "main-window",
           "snippet": "const composerModelSelect = window.ComposerModelSelect.init({"
         }
@@ -5428,25 +5404,25 @@
         },
         {
           "file": "renderer.js",
-          "line": 896,
+          "line": 910,
           "surface": "main-window",
           "snippet": "if (window.emoticonManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 897,
+          "line": 911,
           "surface": "main-window",
           "snippet": "window.emoticonManager.initialize({"
         },
         {
           "file": "renderer.js",
-          "line": 1816,
+          "line": 1830,
           "surface": "main-window",
           "snippet": "if (attachFileBtn && emoticonTriggerBtn && window.emoticonManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1824,
+          "line": 1838,
           "surface": "main-window",
           "snippet": "window.emoticonManager.togglePanel(emoticonTriggerBtn);"
         }
@@ -5509,31 +5485,31 @@
         },
         {
           "file": "renderer.js",
-          "line": 527,
+          "line": 541,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 892,
+          "line": 906,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1464,
+          "line": 1478,
           "surface": "main-window",
           "snippet": "filterManager: window.filterManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1750,
+          "line": 1764,
           "surface": "main-window",
           "snippet": "if (window.filterManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1751,
+          "line": 1765,
           "surface": "main-window",
           "snippet": "window.filterManager.init({"
         }
@@ -5545,7 +5521,7 @@
       "definitions": [
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 1048,
+          "line": 335,
           "syntax": "dot-assignment",
           "snippet": "window.flowlockManager = flowlockManager;"
         }
@@ -5553,145 +5529,139 @@
       "production": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 17,
+          "line": 16,
           "surface": "flowlock",
           "snippet": "if (!window.flowlockManager) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 25,
+          "line": 24,
           "surface": "flowlock",
           "snippet": "window.flowlockManager.initialize({"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 35,
-          "surface": "flowlock",
-          "snippet": "Promise.resolve(window.flowlockManager.recoverPendingRequests?.()).catch((error) => {"
-        },
-        {
-          "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 143,
+          "line": 49,
           "surface": "flowlock",
           "snippet": "if (!window.flowlockManager) return;"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 157,
+          "line": 63,
           "surface": "flowlock",
           "snippet": "if (window.flowlockManager.isAgentLocked(currentItem.id)) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 158,
+          "line": 64,
           "surface": "flowlock",
           "snippet": "await window.flowlockManager.stop(currentItem.id);"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 161,
+          "line": 67,
           "surface": "flowlock",
           "snippet": "await window.flowlockManager.start(currentItem.id, currentTopic, { startImmediately: false });"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 172,
+          "line": 78,
           "surface": "flowlock",
           "snippet": "if (!window.flowlockManager) return;"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 183,
+          "line": 89,
           "surface": "flowlock",
           "snippet": "if (window.flowlockManager.isAgentLocked(currentItem.id)) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 185,
+          "line": 91,
           "surface": "flowlock",
           "snippet": "await window.flowlockManager.stop(currentItem.id);"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 188,
+          "line": 94,
           "surface": "flowlock",
           "snippet": "await window.flowlockManager.start(currentItem.id, currentTopic, { startImmediately: true });"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 204,
+          "line": 110,
           "surface": "flowlock",
           "snippet": "if (!window.flowlockManager) return;"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 215,
+          "line": 121,
           "surface": "flowlock",
           "snippet": "if (window.flowlockManager.isAgentLocked(currentItem.id)) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 217,
+          "line": 123,
           "surface": "flowlock",
           "snippet": "await window.flowlockManager.stop(currentItem.id);"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 220,
+          "line": 126,
           "surface": "flowlock",
           "snippet": "await window.flowlockManager.start(currentItem.id, currentTopic, { startImmediately: true });"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 251,
+          "line": 153,
           "surface": "flowlock",
           "snippet": "if (window.flowlockManager) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 252,
+          "line": 154,
           "surface": "flowlock",
           "snippet": "window.flowlockManager.cleanup();"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 765,
+          "line": 742,
           "surface": "shared-renderer",
           "snippet": "window.flowlockManager?.syncCurrentHeaderIndicator?.();"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 799,
+          "line": 776,
           "surface": "shared-renderer",
           "snippet": "? window.flowlockManager?.getLockedTopicId?.(itemId)"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 918,
+          "line": 895,
           "surface": "shared-renderer",
           "snippet": "? window.flowlockManager?.getLockedTopicId?.(selectedItemForLock.id)"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1008,
+          "line": 985,
           "surface": "shared-renderer",
           "snippet": "if (currentSelectedItem.type === 'agent' && window.flowlockManager?.claimPendingTopicForSelection) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1009,
+          "line": 986,
           "surface": "shared-renderer",
           "snippet": "Promise.resolve(window.flowlockManager.claimPendingTopicForSelection(currentSelectedItem.id, topicId)).catch(err => {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2337,
+          "line": 2174,
           "surface": "shared-renderer",
           "snippet": "if (itemType === 'agent' && window.flowlockManager?.isAgentLocked?.(itemId)) {"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2475,
+          "line": 2312,
           "surface": "shared-renderer",
           "snippet": "if (currentSelectedItem?.type === 'agent' && window.flowlockManager?.isAgentLocked?.(currentSelectedItem.id)) {"
         },
@@ -5709,7 +5679,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1172,
+          "line": 1152,
           "surface": "shared-renderer",
           "snippet": "if (item.type === 'agent' && window.flowlockManager?.isAgentLocked?.(item.id)) {"
         },
@@ -5727,19 +5697,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1411,
-          "surface": "main-window",
-          "snippet": "flowlockManager: window.flowlockManager,"
-        },
-        {
-          "file": "renderer.js",
-          "line": 1640,
-          "surface": "main-window",
-          "snippet": "getFlowlock: () => window.flowlockManager,"
-        },
-        {
-          "file": "renderer.js",
-          "line": 1969,
+          "line": 1425,
           "surface": "main-window",
           "snippet": "flowlockManager: window.flowlockManager,"
         }
@@ -5914,37 +5872,37 @@
         },
         {
           "file": "renderer.js",
-          "line": 953,
+          "line": 967,
           "surface": "main-window",
           "snippet": "if (window.GroupRenderer) {"
         },
         {
           "file": "renderer.js",
-          "line": 971,
+          "line": 985,
           "surface": "main-window",
           "snippet": "window.GroupRenderer.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1010,
+          "line": 1024,
           "surface": "main-window",
           "snippet": "console.log('[Renderer POST-INIT GroupRenderer] window.GroupRenderer.init has been called.');"
         },
         {
           "file": "renderer.js",
-          "line": 1419,
+          "line": 1433,
           "surface": "main-window",
           "snippet": "groupRenderer: window.GroupRenderer,"
         },
         {
           "file": "renderer.js",
-          "line": 1593,
+          "line": 1607,
           "surface": "main-window",
           "snippet": "if (speaker && scope?.itemType === 'group') return window.GroupRenderer?.describeMember?.(speaker) || null;"
         },
         {
           "file": "renderer.js",
-          "line": 1634,
+          "line": 1648,
           "surface": "main-window",
           "snippet": "onRound: (scope, round) => window.GroupRenderer?.showRound?.(scope, round),"
         }
@@ -5989,7 +5947,7 @@
       "definitions": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 265,
+          "line": 167,
           "syntax": "dot-assignment",
           "snippet": "window.initializeFlowlockIntegration = initializeFlowlockIntegration;"
         }
@@ -5997,13 +5955,13 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1952,
+          "line": 1966,
           "surface": "main-window",
           "snippet": "if (window.initializeFlowlockIntegration) {"
         },
         {
           "file": "renderer.js",
-          "line": 1953,
+          "line": 1967,
           "surface": "main-window",
           "snippet": "window.initializeFlowlockIntegration({"
         }
@@ -6023,19 +5981,19 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 1101,
+          "line": 1115,
           "surface": "main-window",
           "snippet": "if (window.inputEnhancer) {"
         },
         {
           "file": "renderer.js",
-          "line": 1102,
+          "line": 1116,
           "surface": "main-window",
           "snippet": "window.inputEnhancer.initializeInputEnhancer({"
         },
         {
           "file": "renderer.js",
-          "line": 1117,
+          "line": 1131,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.inputEnhancer.dispose?.() });"
         }
@@ -6171,85 +6129,85 @@
         },
         {
           "file": "renderer.js",
-          "line": 927,
+          "line": 941,
           "surface": "main-window",
           "snippet": "if (window.itemListManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 928,
+          "line": 942,
           "surface": "main-window",
           "snippet": "window.itemListManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 981,
+          "line": 995,
           "surface": "main-window",
           "snippet": "loadItems: () => window.itemListManager ? window.itemListManager.loadItems() : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 981,
+          "line": 995,
           "surface": "main-window",
           "snippet": "loadItems: () => window.itemListManager ? window.itemListManager.loadItems() : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 989,
+          "line": 1003,
           "surface": "main-window",
           "snippet": "highlightActiveItem: (itemId, itemType) => window.itemListManager ? window.itemListManager.highlightActiveItem(itemId, itemType) : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 989,
+          "line": 1003,
           "surface": "main-window",
           "snippet": "highlightActiveItem: (itemId, itemType) => window.itemListManager ? window.itemListManager.highlightActiveItem(itemId, itemType) : console.error('[GroupRenderer] itemListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1370,
+          "line": 1384,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1417,
+          "line": 1431,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1463,
+          "line": 1477,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1552,
+          "line": 1566,
           "surface": "main-window",
           "snippet": "await window.itemListManager.loadItems();"
         },
         {
           "file": "renderer.js",
-          "line": 1631,
+          "line": 1645,
           "surface": "main-window",
           "snippet": "if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);"
         },
         {
           "file": "renderer.js",
-          "line": 1684,
+          "line": 1698,
           "surface": "main-window",
           "snippet": "await window.itemListManager.loadItems(); // Load both agents and groups"
         },
         {
           "file": "renderer.js",
-          "line": 1699,
+          "line": 1713,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1787,
+          "line": 1801,
           "surface": "main-window",
           "snippet": "itemListManager: window.itemListManager,"
         }
@@ -6556,43 +6514,43 @@
         },
         {
           "file": "renderer.js",
-          "line": 500,
+          "line": 514,
           "surface": "main-window",
           "snippet": "notificationRenderer: window.notificationRenderer,"
         },
         {
           "file": "renderer.js",
-          "line": 526,
+          "line": 540,
           "surface": "main-window",
           "snippet": "window.notificationRenderer?.configureCapabilities?.({"
         },
         {
           "file": "renderer.js",
-          "line": 891,
+          "line": 905,
           "surface": "main-window",
           "snippet": "window.notificationRenderer?.configureCapabilities?.({"
         },
         {
           "file": "renderer.js",
-          "line": 1295,
+          "line": 1309,
           "surface": "main-window",
           "snippet": "consumeLogStatus: statusUpdate => window.notificationRenderer?.updateVCPLogStatus(statusUpdate, vcpLogConnectionStatusDiv),"
         },
         {
           "file": "renderer.js",
-          "line": 1297,
+          "line": 1311,
           "surface": "main-window",
           "snippet": "if (!window.notificationRenderer) return;"
         },
         {
           "file": "renderer.js",
-          "line": 1308,
+          "line": 1322,
           "surface": "main-window",
           "snippet": "window.notificationRenderer.renderVCPLogNotification(logData, null, notificationsListUl, themeColors);"
         },
         {
           "file": "renderer.js",
-          "line": 1465,
+          "line": 1479,
           "surface": "main-window",
           "snippet": "notificationRenderer: window.notificationRenderer,"
         }
@@ -7124,25 +7082,25 @@
         },
         {
           "file": "renderer.js",
-          "line": 505,
+          "line": 519,
           "surface": "main-window",
           "snippet": "getPretextBridge: () => window.pretextBridge,"
         },
         {
           "file": "renderer.js",
-          "line": 545,
+          "line": 559,
           "surface": "main-window",
           "snippet": "pretextBridge: window.pretextBridge,"
         },
         {
           "file": "renderer.js",
-          "line": 604,
+          "line": 618,
           "surface": "main-window",
           "snippet": "const surfacePretextBridge = createSurfacePretextBridge(window.pretextBridge);"
         },
         {
           "file": "renderer.js",
-          "line": 1035,
+          "line": 1049,
           "surface": "main-window",
           "snippet": "pretextBridge: window.pretextBridge,"
         },
@@ -8909,85 +8867,85 @@
         },
         {
           "file": "renderer.js",
-          "line": 503,
+          "line": 517,
           "surface": "main-window",
           "snippet": "getSettingsManager: () => window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 530,
+          "line": 544,
           "surface": "main-window",
           "snippet": "window.settingsManager?.configureCapabilities?.({ settings: mainChatSettingsOwner });"
         },
         {
           "file": "renderer.js",
-          "line": 990,
+          "line": 1004,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 990,
+          "line": 1004,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1440,
+          "line": 1454,
           "surface": "main-window",
           "snippet": "displaySettingsForItem: () => window.settingsManager.displaySettingsForItem(),"
         },
         {
           "file": "renderer.js",
-          "line": 1500,
+          "line": 1514,
           "surface": "main-window",
           "snippet": "if (window.settingsManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1501,
+          "line": 1515,
           "surface": "main-window",
           "snippet": "window.settingsManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1558,
+          "line": 1572,
           "surface": "main-window",
           "snippet": "if (window.settingsManager.prewarmPromptManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1559,
+          "line": 1573,
           "surface": "main-window",
           "snippet": "window.settingsManager.prewarmPromptManager();"
         },
         {
           "file": "renderer.js",
-          "line": 1698,
+          "line": 1712,
           "surface": "main-window",
           "snippet": "settingsManager: window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1788,
+          "line": 1802,
           "surface": "main-window",
           "snippet": "settingsManager: window.settingsManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1909,
+          "line": 1923,
           "surface": "main-window",
           "snippet": "if (window.settingsManager && typeof window.settingsManager.reloadAgentSettings === 'function') {"
         },
         {
           "file": "renderer.js",
-          "line": 1909,
+          "line": 1923,
           "surface": "main-window",
           "snippet": "if (window.settingsManager && typeof window.settingsManager.reloadAgentSettings === 'function') {"
         },
         {
           "file": "renderer.js",
-          "line": 1910,
+          "line": 1924,
           "surface": "main-window",
           "snippet": "const result = await window.settingsManager.reloadAgentSettings(agentId);"
         }
@@ -9174,13 +9132,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 1053,
+          "line": 1067,
           "surface": "main-window",
           "snippet": "if (typeof window.summarizeTopicFromMessages === 'function') return window.summarizeTopicFromMessages(messages, agentName);"
         },
         {
           "file": "renderer.js",
-          "line": 1053,
+          "line": 1067,
           "surface": "main-window",
           "snippet": "if (typeof window.summarizeTopicFromMessages === 'function') return window.summarizeTopicFromMessages(messages, agentName);"
         },
@@ -9261,13 +9219,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 1844,
+          "line": 1858,
           "surface": "main-window",
           "snippet": "if (window.TavernManager?.togglePopover) {"
         },
         {
           "file": "renderer.js",
-          "line": 1845,
+          "line": 1859,
           "surface": "main-window",
           "snippet": "window.TavernManager.togglePopover(quickNewTopicBtn);"
         }
@@ -9431,31 +9389,31 @@
       "production": [
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 338,
+          "line": 116,
           "surface": "flowlock",
           "snippet": "window.topicListManager?.loadTopicList?.();"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 282,
+          "line": 258,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 1194,
+          "line": 1171,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 2282,
+          "line": 2119,
           "surface": "shared-renderer",
           "snippet": "const manager = topicListManager || window.topicListManager;"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 220,
+          "line": 219,
           "surface": "shared-renderer",
           "snippet": "window.topicListManager?.markTopicsReadInMemory?.(agentId, 'agent', result.clearedIds);"
         },
@@ -9551,61 +9509,61 @@
         },
         {
           "file": "renderer.js",
-          "line": 991,
+          "line": 1005,
           "surface": "main-window",
           "snippet": "loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 991,
+          "line": 1005,
           "surface": "main-window",
           "snippet": "loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1346,
+          "line": 1360,
           "surface": "main-window",
           "snippet": "await window.topicListManager?.loadTopicList?.();"
         },
         {
           "file": "renderer.js",
-          "line": 1356,
+          "line": 1370,
           "surface": "main-window",
           "snippet": "if (window.topicListManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1357,
+          "line": 1371,
           "surface": "main-window",
           "snippet": "window.topicListManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1418,
+          "line": 1432,
           "surface": "main-window",
           "snippet": "topicListManager: window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1457,
+          "line": 1471,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.topicListManager.dispose?.() });"
         },
         {
           "file": "renderer.js",
-          "line": 1641,
+          "line": 1655,
           "surface": "main-window",
           "snippet": "getTopicList: () => window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1790,
+          "line": 1804,
           "surface": "main-window",
           "snippet": "topicListManager: window.topicListManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1839,
+          "line": 1853,
           "surface": "main-window",
           "snippet": "window.topicListManager.setupTopicSearch(); // Ensure this is called after DOM for topic search input is ready"
         }
@@ -9790,19 +9748,19 @@
         },
         {
           "file": "renderer.js",
-          "line": 916,
+          "line": 930,
           "surface": "main-window",
           "snippet": "if (window.topTabManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 917,
+          "line": 931,
           "surface": "main-window",
           "snippet": "window.topTabManager.init();"
         },
         {
           "file": "renderer.js",
-          "line": 1467,
+          "line": 1481,
           "surface": "main-window",
           "snippet": "topTabManager: window.topTabManager,"
         }
@@ -9864,13 +9822,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 906,
+          "line": 920,
           "surface": "main-window",
           "snippet": "if (window.trayManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 907,
+          "line": 921,
           "surface": "main-window",
           "snippet": "window.trayManager.init();"
         }
@@ -9903,43 +9861,43 @@
       "production": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 27,
+          "line": 26,
           "surface": "flowlock",
           "snippet": "uiHelper: window.uiHelperFunctions,"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 150,
+          "line": 56,
           "surface": "flowlock",
           "snippet": "if (window.uiHelperFunctions?.showToastNotification) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 151,
+          "line": 57,
           "surface": "flowlock",
           "snippet": "window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 177,
+          "line": 83,
           "surface": "flowlock",
           "snippet": "if (window.uiHelperFunctions?.showToastNotification) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 178,
+          "line": 84,
           "surface": "flowlock",
           "snippet": "window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 209,
+          "line": 115,
           "surface": "flowlock",
           "snippet": "if (window.uiHelperFunctions?.showToastNotification) {"
         },
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 210,
+          "line": 116,
           "surface": "flowlock",
           "snippet": "window.uiHelperFunctions.showToastNotification('请先选择一个Agent和话题', 'warning');"
         },
@@ -10119,7 +10077,7 @@
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1278,
+          "line": 1258,
           "surface": "shared-renderer",
           "snippet": "if (activeSearch && activeSearch.trim()) window.uiHelperFunctions?.filterAgentList?.(activeSearch);"
         },
@@ -10359,13 +10317,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 193,
+          "line": 207,
           "surface": "main-window",
           "snippet": "const uiHelperFunctions = window.uiHelperFunctions;"
         },
         {
           "file": "renderer.js",
-          "line": 1972,
+          "line": 1982,
           "surface": "main-window",
           "snippet": "uiHelperFunctions: window.uiHelperFunctions,"
         },
@@ -10416,37 +10374,37 @@
       "production": [
         {
           "file": "modules/itemListManager.js",
-          "line": 1454,
+          "line": 1434,
           "surface": "shared-renderer",
           "snippet": "if (window.uiManager && typeof window.uiManager.switchToTab === 'function') {"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1454,
+          "line": 1434,
           "surface": "shared-renderer",
           "snippet": "if (window.uiManager && typeof window.uiManager.switchToTab === 'function') {"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1456,
+          "line": 1436,
           "surface": "shared-renderer",
           "snippet": "window.uiManager.switchToTab('settings');"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1512,
+          "line": 1492,
           "surface": "shared-renderer",
           "snippet": "if (window.uiManager && typeof window.uiManager.switchToTab === 'function') {"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1512,
+          "line": 1492,
           "surface": "shared-renderer",
           "snippet": "if (window.uiManager && typeof window.uiManager.switchToTab === 'function') {"
         },
         {
           "file": "modules/itemListManager.js",
-          "line": 1514,
+          "line": 1494,
           "surface": "shared-renderer",
           "snippet": "window.uiManager.switchToTab('topics');"
         },
@@ -10548,61 +10506,61 @@
         },
         {
           "file": "renderer.js",
-          "line": 535,
+          "line": 549,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 542,
+          "line": 556,
           "surface": "main-window",
           "snippet": "getUiManager: () => window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1005,
+          "line": 1019,
           "surface": "main-window",
           "snippet": "switchToTab: (tab) => window.uiManager ? window.uiManager.switchToTab(tab) : console.error('[GroupRenderer] uiManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1005,
+          "line": 1019,
           "surface": "main-window",
           "snippet": "switchToTab: (tab) => window.uiManager ? window.uiManager.switchToTab(tab) : console.error('[GroupRenderer] uiManager not available'),"
         },
         {
           "file": "renderer.js",
-          "line": 1369,
+          "line": 1383,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1462,
+          "line": 1476,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         },
         {
           "file": "renderer.js",
-          "line": 1690,
+          "line": 1704,
           "surface": "main-window",
           "snippet": "if (window.uiManager) {"
         },
         {
           "file": "renderer.js",
-          "line": 1691,
+          "line": 1705,
           "surface": "main-window",
           "snippet": "ownedRendererSubscriptions.add({ dispose: () => window.uiManager.dispose?.() });"
         },
         {
           "file": "renderer.js",
-          "line": 1692,
+          "line": 1706,
           "surface": "main-window",
           "snippet": "await window.uiManager.init({"
         },
         {
           "file": "renderer.js",
-          "line": 1789,
+          "line": 1803,
           "surface": "main-window",
           "snippet": "uiManager: window.uiManager,"
         }
@@ -10744,19 +10702,19 @@
         },
         {
           "file": "renderer.js",
-          "line": 504,
+          "line": 518,
           "surface": "main-window",
           "snippet": "getAppearance: () => window.VCPAppearance,"
         },
         {
           "file": "renderer.js",
-          "line": 534,
+          "line": 548,
           "surface": "main-window",
           "snippet": "appearance: window.VCPAppearance,"
         },
         {
           "file": "renderer.js",
-          "line": 1802,
+          "line": 1816,
           "surface": "main-window",
           "snippet": "getAppearance: () => window.VCPAppearance,"
         }
@@ -10806,7 +10764,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1466,
+          "line": 1480,
           "surface": "main-window",
           "snippet": "appearanceStudio: window.VCPAppearanceStudio,"
         }
@@ -10888,25 +10846,25 @@
         },
         {
           "file": "modules/chatManager.js",
-          "line": 644,
+          "line": 621,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 644,
+          "line": 621,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 758,
+          "line": 735,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.setTitle({ classic: classicTitle, capsule: `${itemName}${itemTypeLabel}` });"
         },
         {
           "file": "modules/chatManager.js",
-          "line": 758,
+          "line": 735,
           "surface": "shared-renderer",
           "snippet": "if (window.vcpChatHeader) window.vcpChatHeader.setTitle({ classic: classicTitle, capsule: `${itemName}${itemTypeLabel}` });"
         },
@@ -10936,13 +10894,13 @@
         },
         {
           "file": "renderer.js",
-          "line": 1546,
+          "line": 1560,
           "surface": "main-window",
           "snippet": "if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });"
         },
         {
           "file": "renderer.js",
-          "line": 1546,
+          "line": 1560,
           "surface": "main-window",
           "snippet": "if (window.vcpChatHeader && typeof text === 'string') window.vcpChatHeader.setTitle({ classic: text });"
         }
@@ -13416,7 +13374,7 @@
       "definitions": [
         {
           "file": "renderer.js",
-          "line": 137,
+          "line": 151,
           "syntax": "define-property",
           "snippet": "Object.defineProperty(window, 'VCPMainChatState', {"
         }
@@ -13424,43 +13382,37 @@
       "production": [
         {
           "file": "Flowlockmodules/flowlock-integration.js",
-          "line": 8,
+          "line": 7,
           "surface": "flowlock",
           "snippet": "const mainChatSnapshot = () => window.VCPMainChatState?.snapshot?.() || { selectedItem: null, topicId: null };"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 53,
-          "surface": "flowlock",
-          "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
-        },
-        {
-          "file": "Flowlockmodules/flowlock.js",
-          "line": 165,
+          "line": 96,
           "surface": "flowlock",
           "snippet": "const resolvedAgentId = agentId || window.VCPMainChatState?.snapshot?.()?.selectedItem?.id;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 336,
+          "line": 114,
           "surface": "flowlock",
           "snippet": "const currentSelected = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 938,
+          "line": 229,
           "surface": "flowlock",
           "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 954,
+          "line": 245,
           "surface": "flowlock",
           "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
         },
         {
           "file": "Flowlockmodules/flowlock.js",
-          "line": 970,
+          "line": 261,
           "surface": "flowlock",
           "snippet": "const currentItem = window.VCPMainChatState?.snapshot?.()?.selectedItem;"
         },
@@ -13578,7 +13530,7 @@
         },
         {
           "file": "renderer.js",
-          "line": 1073,
+          "line": 1087,
           "surface": "main-window",
           "snippet": "provideCapabilities: window.VCPNextShellController?.provideChatCapabilities,"
         }
@@ -14216,7 +14168,7 @@
       "production": [
         {
           "file": "renderer.js",
-          "line": 531,
+          "line": 545,
           "surface": "main-window",
           "snippet": "window.weatherService?.configureCapabilities?.({ settings: mainChatSettingsOwner });"
         }
@@ -16349,9 +16301,9 @@
       "mutableMaps": 1
     },
     "Flowlockmodules/flowlock-integration.js": {
-      "windowReferences": 33,
+      "windowReferences": 30,
       "documentReferences": 2,
-      "electronReferences": 5,
+      "electronReferences": 4,
       "timers": 0,
       "listeners": 4,
       "mutableMaps": 0
@@ -16365,12 +16317,12 @@
       "mutableMaps": 0
     },
     "Flowlockmodules/flowlock.js": {
-      "windowReferences": 10,
+      "windowReferences": 8,
       "documentReferences": 6,
-      "electronReferences": 12,
-      "timers": 3,
+      "electronReferences": 11,
+      "timers": 2,
       "listeners": 0,
-      "mutableMaps": 2
+      "mutableMaps": 3
     },
     "Forummodules/forum.html": {
       "windowReferences": 1,
@@ -21166,11 +21118,11 @@
     },
     "modules/chatManager.js": {
       "windowReferences": 16,
-      "documentReferences": 18,
-      "electronReferences": 52,
+      "documentReferences": 17,
+      "electronReferences": 47,
       "timers": 4,
       "listeners": 0,
-      "mutableMaps": 11
+      "mutableMaps": 10
     },
     "modules/chatRequestError.js": {
       "windowReferences": 0,
@@ -21826,7 +21778,7 @@
       "electronReferences": 0,
       "timers": 0,
       "listeners": 0,
-      "mutableMaps": 3
+      "mutableMaps": 2
     },
     "modules/ipc/deepWikiHandlers.js": {
       "windowReferences": 0,
@@ -21899,6 +21851,14 @@
       "timers": 2,
       "listeners": 0,
       "mutableMaps": 1
+    },
+    "modules/ipc/flowlockHandlers.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
     },
     "modules/ipc/forumHandlers.js": {
       "windowReferences": 0,
@@ -22811,14 +22771,6 @@
       "timers": 1,
       "listeners": 0,
       "mutableMaps": 1
-    },
-    "modules/renderer/desktopTaskNotificationNotifier.js": {
-      "windowReferences": 0,
-      "documentReferences": 0,
-      "electronReferences": 0,
-      "timers": 0,
-      "listeners": 0,
-      "mutableMaps": 0
     },
     "modules/renderer/divIslandTagLiteral.js": {
       "windowReferences": 0,
@@ -23932,6 +23884,14 @@
       "listeners": 0,
       "mutableMaps": 1
     },
+    "modules/services/agentTopicTitle.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
     "modules/services/attachmentDialogState.js": {
       "windowReferences": 0,
       "documentReferences": 0,
@@ -24034,7 +23994,7 @@
       "electronReferences": 0,
       "timers": 1,
       "listeners": 0,
-      "mutableMaps": 2
+      "mutableMaps": 4
     },
     "modules/services/chatCoreMaterials.js": {
       "windowReferences": 0,
@@ -24073,6 +24033,14 @@
       "documentReferences": 0,
       "electronReferences": 0,
       "timers": 4,
+      "listeners": 0,
+      "mutableMaps": 0
+    },
+    "modules/services/chatReplyFinish.js": {
+      "windowReferences": 1,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
     },
@@ -24139,6 +24107,22 @@
       "timers": 2,
       "listeners": 1,
       "mutableMaps": 2
+    },
+    "modules/services/flowlockClaims.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 1
+    },
+    "modules/services/flowlockService.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 2,
+      "listeners": 0,
+      "mutableMaps": 3
     },
     "modules/services/gameService.js": {
       "windowReferences": 0,
@@ -24284,6 +24268,14 @@
       "listeners": 0,
       "mutableMaps": 0
     },
+    "modules/services/replyEffectsLedger.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 1
+    },
     "modules/services/scriptoriumAgentControlService.js": {
       "windowReferences": 2,
       "documentReferences": 3,
@@ -24363,6 +24355,14 @@
       "timers": 0,
       "listeners": 0,
       "mutableMaps": 0
+    },
+    "modules/services/topicAutoTitle.js": {
+      "windowReferences": 0,
+      "documentReferences": 0,
+      "electronReferences": 0,
+      "timers": 0,
+      "listeners": 0,
+      "mutableMaps": 1
     },
     "modules/services/topicCategories.js": {
       "windowReferences": 0,
@@ -27383,7 +27383,7 @@
     "renderer.js": {
       "windowReferences": 148,
       "documentReferences": 59,
-      "electronReferences": 19,
+      "electronReferences": 20,
       "timers": 1,
       "listeners": 4,
       "mutableMaps": 0

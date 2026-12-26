@@ -357,8 +357,10 @@ assert.doesNotMatch(read('modules/renderer/messageContextMenu.js'), /electronAPI
     'message edit persistence must use ChatRepository rather than renderer IPC fallbacks');
 assert.match(read('Flowlockmodules/flowlock-integration.js'), /requires a ready ChatManager provider/,
     'Flowlock must fail fast when its production history consumer is absent or not ready');
-assert.match(read('Flowlockmodules/flowlock-integration.js'), /chatCoreCommand\('submit'/,
-    'Flowlock heartbeats must be submitted to the chat core');
+assert.match(read('modules/services/chatReplyFinish.js'), /core\.command\('submit', \{ topic, trigger: 'reply', prompt, immediate: true \}\)/,
+    'Flowlock heartbeats must be submitted to the chat core from the main process');
+assert.doesNotMatch(read('Flowlockmodules/flowlock.js') + read('Flowlockmodules/flowlock-integration.js'), /chatCoreCommand|setTimeout\([^)]*triggerRound/,
+    'the window must not decide or submit Flowlock heartbeats');
 assert.doesNotMatch(read('Flowlockmodules/flowlock-integration.js'), /saveChatHistory|saveGroupChatHistory/,
     'Flowlock must not save history; the chat core owns it');
 for (const sourceFile of [

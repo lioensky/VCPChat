@@ -175,6 +175,8 @@ test('请求发出的事实（sent）交给附带功能：挂钩得知请求开�
     hooks.on('chat:request-start', (...args) => starts.push(args));
     hooks.on('chat:stream-payload', payload => payloads.push(payload));
     const h = harness(t, { hooks });
+    const finished = [];
+    h.host.onFinished(payload => finished.push(payload));
     const stream = await h.open();
     const body = { messages: [{ role: 'user', content: '在吗' }], stream: true };
     stream.send({ turns: [{ id: 'r1', topic: agentTopic, phase: 'streaming', sent: { name: '甲', body }, append: [{ part: 0, text: '在' }] }] });
@@ -182,8 +184,10 @@ test('请求发出的事实（sent）交给附带功能：挂钩得知请求开�
     assert.deepEqual(starts, [['r1', { agentId: 'a', topicId: 't', itemType: 'agent', agentName: '甲', coreReply: 'r1' }]]);
     assert.equal(payloads[0].chunk.choices[0].delta.content, '在');
     stream.send({ turns: [{ id: 'r1', phase: 'completed' }] });
-    await until(() => h.sent.length === 1);
-    assert.equal(h.sent[0][0], 'chat-core:finished');
+    // 结束之后的事交给订阅方（chatReplyFinish），主进程端自己不往窗口发。
+    await until(() => finished.length === 1);
+    assert.deepEqual([finished[0].id, finished[0].phase], ['r1', 'completed']);
+    assert.deepEqual(h.sent, []);
     assert.equal(starts.length, 1);
 });
 

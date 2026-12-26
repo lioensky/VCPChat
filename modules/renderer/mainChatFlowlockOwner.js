@@ -1,7 +1,10 @@
 import { createOwnedPreloadSubscription } from './ownedPreloadSubscription.js';
 
-/** Owns plugin Flowlock commands and their request/response lifecycle for the main chat Surface. */
-export function createMainChatFlowlockOwner({ subscriptions = {}, flowlockManager, getSelectedItem, messageInput, uiHelperFunctions, sendResponse, reportError = console.error } = {}) {
+/**
+ * Owns the plugin commands that read or edit the main composer, and their request/response lifecycle.
+ * 心流锁的启停、提示词与状态查询在主进程处理（desktopRemoteHandlers → flowlockService），不经过这里。
+ */
+export function createMainChatFlowlockOwner({ subscriptions = {}, messageInput, uiHelperFunctions, sendResponse, reportError = console.error } = {}) {
     const receipts = []; let mounted = false; let disposed = false;
     const respond = (data, result, lifecycle = null) => {
         if (disposed || lifecycle?.isActive?.() === false || !data?.requestId || typeof sendResponse !== 'function') return;
@@ -10,20 +13,14 @@ export function createMainChatFlowlockOwner({ subscriptions = {}, flowlockManage
     const resize = () => uiHelperFunctions?.autoResizeTextarea?.(messageInput);
     const handle = async (data = {}, lifecycle = null) => {
         if (disposed || lifecycle?.isActive?.() === false) return;
-        const { command, agentId, topicId, prompt, promptSource, target, oldText, newText } = data;
-        const targetAgentId = agentId || getSelectedItem?.()?.id;
+        const { command, promptSource, target, oldText, newText } = data;
         try {
-            if (!flowlockManager) { respond(data, { command, success: false, error: 'flowlockManager not available' }, lifecycle); return; }
             switch (command) {
-                case 'start': if (!targetAgentId || !topicId) throw new Error('Missing agentId or topicId for start command'); await flowlockManager.start(targetAgentId, topicId, { startImmediately: false }); if (disposed || lifecycle?.isActive?.() === false) return; break;
-                case 'stop': if (!targetAgentId) throw new Error('Missing agentId for stop command'); await flowlockManager.stop(targetAgentId); if (disposed || lifecycle?.isActive?.() === false) return; break;
-                case 'promptee': if (!targetAgentId || !prompt) throw new Error('Missing target agent or prompt for promptee command'); flowlockManager.setCustomPrompt(targetAgentId, prompt); break;
                 case 'prompter': if (!promptSource) throw new Error('Missing promptSource for prompter command'); if (messageInput) { const value = messageInput.value || ''; messageInput.value = value + (value ? ' ' : '') + `[来自: ${promptSource}]`; resize(); } break;
                 case 'clear': if (messageInput) { messageInput.value = ''; resize(); } break;
                 case 'remove': if (!target) throw new Error('Missing target for remove command'); if (messageInput) { messageInput.value = (messageInput.value || '').split(target).join(''); resize(); } break;
                 case 'edit': if (!oldText || newText === undefined) throw new Error('Missing oldText or newText for edit command'); if (messageInput) { const value = messageInput.value || ''; const index = value.indexOf(oldText); if (index !== -1) messageInput.value = value.slice(0, index) + newText + value.slice(index + oldText.length); resize(); } break;
                 case 'get': if (!messageInput) throw new Error('Message input element not found'); respond(data, { command: 'get', success: true, content: messageInput.value || '' }, lifecycle); return;
-                case 'status': { const state = targetAgentId ? flowlockManager.getSession?.(targetAgentId) : null; respond(data, { command: 'status', success: true, status: { isActive: state?.status === 'active', isProcessing: !!state?.activeMessageId, agentId: state?.agentId || targetAgentId || null, topicId: state?.topicId || null, session: state, activeAgents: flowlockManager.getActiveAgents?.() || [] } }, lifecycle); return; }
                 default: throw new Error(`Unknown flowlock command: ${command}`);
             }
             respond(data, { command, success: true }, lifecycle);

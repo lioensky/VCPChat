@@ -34,6 +34,7 @@ function setup() {
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
+        ['../services/agentTopicTitle', { createAgentTopicTitleSaver: () => async () => ({ success: false }) }],
     ]);
     vm.runInNewContext('(function(require,module,exports){' + source + '\n})', { console: { log() {}, warn() {}, error() {} }, TextDecoder, URL, fetch, AbortSignal })(
         name => { assert.ok(dependencies.has(name), 'unreviewed fixture dependency: ' + name); return dependencies.get(name); }, module, module.exports);

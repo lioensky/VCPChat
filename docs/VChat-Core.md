@@ -107,6 +107,7 @@
   - 窗口一侧：`chatCoreClient.onTurn` 给出 `{ type: 'checkpoint', checkpoint }` 与 `{ type: 'usage', usage, inputAudit }`，`chatCoreFinishEffects.js` 照后端分片的形状交给 `composerContextPressure.js` 的 `acceptPressureEvent`，取舍与“上下文存档已生效”的提示仍由它决定。
 - `phase`：`waiting`、`streaming`、`completed`、`cancelled`、`failed`、`retracted`、`unsaved`。`retracted` 表示回复随提问一起撤回，不在历史里。
 - 主进程的事件流里，回复结束并存好的那一帧另带 `settled: { message, usage?, lastUsage?, finishReason?, model? }`：`message` 是存入历史的消息；`usage` 是第一轮的用量（`inputTokens`、`outputTokens`、`totalTokens`、`cachedInputTokens`、`reasoningTokens`，没有的省略），`lastUsage` 是之后的轮次最后报告的用量；`finishReason` 与 `model` 是上游给出的原值。窗口的视图不带这一项。重连后 30 秒内结束的回复会再次给出，主进程按标识去重。
+- 回复结束之后的事在主进程做（`modules/services/chatReplyFinish.js`，订阅 `chatCoreHost.onFinished`）：系统通知、话题自动命名、心流锁的下一轮。窗口不在或正在刷新都照做，每条回复只做一次：做之前先把回复标识记进 `AppData/ChatCoreEffects/ledger.json`，重连、程序重启后再给出的同一条不重做；见过开头、没等到结局就退出的回复，下次启动时到历史里按标识找回结局补做。`chat-core:finished` 只给窗口刷新显示用，错过不补，窗口载入时各处从现状读起。
 - `activity`：全部进行中的回复，供侧栏使用。
 - 视图只说“是什么”，不含 HTML 与样式。`intervalMs` 由窗口的渲染调度决定。
 

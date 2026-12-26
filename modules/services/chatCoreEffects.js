@@ -1,7 +1,8 @@
 'use strict';
 
 // 核心回复的附带功能：请求与响应流都不经过主进程，这里照主进程事件流喂给原来挂在请求代码上的功能
-// （挂钩的桌宠等、模型使用次数、调用记录与心情），并在回复结束时通知主窗口。
+// （挂钩的桌宠等、模型使用次数、调用记录与心情），并在回复结束时报给 onFinished。
+// 结束之后的事（通知、自动命名、心流锁、窗口刷新）在 chatReplyFinish.js，都不依赖窗口。
 const { beginTrajectoryCall, normalizeUsage, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
 
 const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
@@ -33,7 +34,7 @@ function beginTrackedCall({ id, context, body }) {
 }
 
 function createChatCoreEffects({
-    hooks, send, logger = console,
+    hooks, onFinished = () => {}, logger = console,
     beginCall = beginTrackedCall,
     recordModelUsage = model => require('../modelUsageTracker').recordModelUsage(model),
 }) {
@@ -139,20 +140,23 @@ function createChatCoreEffects({
 
     // pressure：窗口的上下文读数用，核心在回复结束时的那一份（最后一次请求的用量、它的输入来源明细、
     // 存档生效的通知，各项没有就省略）；什么都没有时为 null。没在看这个话题的窗口靠它补上读数。
-    function finished(id, reply, phase, error, settled = null) {
-        send('chat-core:finished', {
-            id, topic: reply.topic, phase, error: error || null, message: reply.message,
-            pressure: settled?.pressure || null,
-        });
+    // lost：没看到结局（见 drop），真实的结局要到历史里找。
+    function finished(id, reply, phase, error, settled = null, lost = false) {
+        try {
+            onFinished({
+                id, topic: reply.topic, phase, error: error || null, message: reply.message,
+                pressure: settled?.pressure || null, ...(lost ? { lost: true } : {}),
+            });
+        } catch (failure) { logger.error('[ChatCore] finish listener failed', failure); }
     }
 
-    // 再也看不到结局的回复：挂钩功能与主窗口（表情、心流锁等）都要收到失败，否则一直停在进行中。
+    // 再也看不到结局的回复：挂钩功能与结束之后的事（表情、心流锁等）都要收到失败，否则一直停在进行中。
     function drop(id, error) {
         const reply = replies.get(id);
         if (!reply) return;
         finishEffects(id, reply, 'failed', error);
         replies.delete(id);
-        finished(id, reply, 'failed', error);
+        finished(id, reply, 'failed', error, null, true);
     }
 
     function accept(frame) {

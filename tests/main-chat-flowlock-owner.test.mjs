@@ -1,6 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMainChatFlowlockOwner } from '../modules/renderer/mainChatFlowlockOwner.js';
-test('Flowlock owner handles commands and isolates response failures', async () => { let callback; const responses=[]; const input={value:'abc abc'}; const manager={start:async()=>{},stop:async()=>{},setCustomPrompt(){},getSession:()=>({status:'active',activeMessageId:'m'}),getActiveAgents:()=>['a']}; const owner=createMainChatFlowlockOwner({subscriptions:{command:cb=>{callback=cb;return()=>{};}},flowlockManager:manager,getSelectedItem:()=>({id:'a'}),messageInput:input,sendResponse:(d,r)=>{responses.push(r);if(r.command==='get')throw Error('sink');}}); owner.mount(); await callback({requestId:'1',command:'remove',target:'abc'}); await callback({requestId:'2',command:'status'}); await callback({requestId:'3',command:'unknown'}); assert.equal(input.value,' '); assert.equal(responses[1].status.isProcessing,true); assert.equal(responses[2].success,false); });
-test('Flowlock owner ignores late callbacks after dispose', async () => { let callback; let disposed=false; let count=0; const owner=createMainChatFlowlockOwner({subscriptions:{command:cb=>{callback=cb;return()=>{disposed=true;};}},flowlockManager:{},sendResponse:()=>{count++;}}); owner.mount(); await owner.dispose(); await callback({requestId:'late',command:'get'}); assert.equal(disposed,true); assert.equal(count,0); });
-test('Flowlock owner does not answer after an in-flight command loses its lifecycle', async () => { let callback; let release; const pending = new Promise(resolve => { release = resolve; }); const responses=[]; const owner=createMainChatFlowlockOwner({subscriptions:{command:cb=>{callback=cb;return()=>{};}},flowlockManager:{start:()=>pending},getSelectedItem:()=>({id:'agent'}),sendResponse:(_data,result)=>responses.push(result)}); owner.mount(); const handling=callback({requestId:'in-flight',command:'start',topicId:'topic'}); await new Promise(resolve=>setImmediate(resolve)); const disposing=owner.dispose(); release(); await Promise.all([handling,disposing]); assert.deepEqual(responses,[]); });
+
+// 这里只剩读写输入框的命令；心流锁的启停、提示词、状态在主进程答复（tests/desktop-remote-flowlock.test.cjs）。
+test('Flowlock owner handles composer commands and isolates response failures', async () => {
+    let callback;
+    const responses = [];
+    const input = { value: 'abc abc' };
+    const owner = createMainChatFlowlockOwner({
+        subscriptions: { command: cb => { callback = cb; return () => {}; } },
+        messageInput: input, reportError() {},
+        sendResponse: (_data, result) => { responses.push(result); if (result.command === 'get') throw Error('sink'); },
+    });
+    owner.mount();
+    await callback({ requestId: '1', command: 'remove', target: 'abc' });
+    assert.equal(input.value, ' ');
+    await callback({ requestId: '2', command: 'prompter', promptSource: '桌面' });
+    assert.equal(input.value, '  [来自: 桌面]');
+    await callback({ requestId: '3', command: 'edit', oldText: '桌面', newText: '插件' });
+    await callback({ requestId: '4', command: 'get' });
+    assert.deepEqual(responses.at(-1), { command: 'get', success: true, content: '  [来自: 插件]' });
+    await callback({ requestId: '5', command: 'clear' });
+    assert.equal(input.value, '');
+    // 启停与状态不在窗口里处理：主进程不会把它们转过来，转来了也只答复不认识
+    for (const command of ['start', 'stop', 'promptee', 'status', 'unknown']) {
+        await callback({ requestId: `x-${command}`, command });
+        assert.equal(responses.at(-1).success, false, command);
+    }
+});
+
+test('Flowlock owner ignores late callbacks after dispose', async () => {
+    let callback; let disposed = false; let count = 0;
+    const owner = createMainChatFlowlockOwner({
+        subscriptions: { command: cb => { callback = cb; return () => { disposed = true; }; } },
+        sendResponse: () => { count++; },
+    });
+    owner.mount();
+    await owner.dispose();
+    await callback({ requestId: 'late', command: 'get' });
+    assert.equal(disposed, true);
+    assert.equal(count, 0);
+});

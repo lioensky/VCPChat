@@ -359,8 +359,9 @@ export function createContextCompactionService({
             catch (error) { console.error('[ContextCompaction] Busy projection failed:', error); }
         };
         const attempts = [];
+        let flowlockLease = null;
         try {
-            const flowlockLease = flowlock?.suspendForContextCompaction?.(scope.itemId, scope.topicId) || null;
+            flowlockLease = flowlock?.suspendForContextCompaction?.(scope.itemId, scope.topicId) || null;
             notifyBusy(true);
             let message;
             for (const attemptedModel of models) {
@@ -431,6 +432,8 @@ export function createContextCompactionService({
             throw error;
         } finally {
             pending.delete(key);
+            // 心流锁在主进程：告诉它这次压缩结束了（失败的会话仍保持挂起，等下一次压缩成功）。
+            flowlock?.endContextCompaction?.(flowlockLease);
             notifyBusy(false);
         }
     }

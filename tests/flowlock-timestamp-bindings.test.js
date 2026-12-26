@@ -17,45 +17,6 @@ async function assemble(history, temporaryPrompt = HEARTBEAT) {
     return messagesForVCP;
 }
 
-function loadFlowlockIntegration({
-    history = [], submitResult = { success: true, id: 'entry-1' }, continueWritingPrompt = '请继续',
-    apiOverrides = {}, managerOverrides = {},
-} = {}) {
-    let continueWritingForContext;
-    const submitted = [];
-    const chatAPI = {
-        getChatHistory: async () => history,
-        getAgentConfig: async () => ({ name: 'Nova', model: 'test-model' }),
-        chatCoreCommand: async (name, body) => {
-            submitted.push([name, JSON.parse(JSON.stringify(body))]);
-            return submitResult;
-        },
-        ...apiOverrides,
-    };
-    const window = {
-        chatAPI,
-        flowlockManager: {
-            initialize: ({ continueWritingForContext: continuation }) => {
-                continueWritingForContext = continuation;
-            },
-            recoverPendingRequests: async () => {},
-            cleanup: () => {}
-        },
-        addEventListener: () => {}
-    };
-    const document = { getElementById: () => null, addEventListener: () => {} };
-    const context = vm.createContext({ console: { log() {}, warn() {}, error() {} }, document, window });
-    vm.runInContext(fs.readFileSync(
-        path.join(__dirname, '..', 'Flowlockmodules', 'flowlock-integration.js'), 'utf8'), context);
-    window.initializeFlowlockIntegration({
-        chatManager: { loadChatHistory: async () => {}, isReady: () => true, ...managerOverrides },
-        settings: { get: () => ({ vcpServerUrl: 'http://127.0.0.1:6005/v1/chat/completions', continueWritingPrompt }) }
-    });
-
-    const run = (extra = {}) => continueWritingForContext({ agentId: 'agent-1', topicId: 'topic-1', ...extra });
-    return { run, submitted };
-}
-
 test('Flowlock preserves history timestamps for OneRing and ends with a user heartbeat', async () => {
     const history = [
         { id: 'user-1', role: 'user', content: '开始任务', timestamp: 1000 },
@@ -106,40 +67,7 @@ test('Flowlock propagates isPluginIntent and speakerName only for marked assista
     });
 });
 
-test('Flowlock submits one immediate reply request with the heartbeat prompt', async () => {
-    const order = [];
-    const { run, submitted } = loadFlowlockIntegration({ history: [{ role: 'assistant', content: '任务完成' }] });
-    await run({ onSubmit: () => order.push(submitted.length) });
-    assert.deepEqual(order, [0], 'onSubmit runs before the command is sent');
-    assert.deepEqual(submitted, [['submit', {
-        topic: { ownerType: 'agent', ownerId: 'agent-1', topicId: 'topic-1' },
-        trigger: 'reply', prompt: HEARTBEAT, immediate: true,
-    }]]);
-});
-
-test('Flowlock default includes one system prefix and the stop instruction', async () => {
-    const { run, submitted } = loadFlowlockIntegration({
-        history: [{ role: 'assistant', content: '任务完成' }], continueWritingPrompt: '',
-    });
-    await run();
-    assert.equal(submitted[0][1].prompt,
-        '[系统提示:] 请继续。若当前已无值得继续推进的任务或话题，请输出 [[Flowlock::Stop]] 关闭心流锁心跳。');
-});
-
-test('Flowlock reports a busy topic as TOPIC_BUSY so the round is rescheduled', async () => {
-    const { run } = loadFlowlockIntegration({ submitResult: { success: false, code: 'CONFLICT', error: '话题正在回复' } });
-    await assert.rejects(run(), error => error.code === 'TOPIC_BUSY');
-    const offline = loadFlowlockIntegration({ submitResult: { success: false, code: 'CORE_UNAVAILABLE' } });
-    await assert.rejects(offline.run(), error => error.code === 'CORE_UNAVAILABLE');
-});
-
-test('Flowlock does not submit after the session is gone or while compacting', async () => {
-    const stopped = loadFlowlockIntegration();
-    await assert.rejects(stopped.run({ isCurrent: () => false }), /已停止/);
-    const compacting = loadFlowlockIntegration({ managerOverrides: { isContextCompacting: () => true } });
-    await assert.rejects(compacting.run(), /压缩/);
-    assert.equal(stopped.submitted.length + compacting.submitted.length, 0);
-});
+// 心跳怎样提交（immediate、提示词、话题忙时改期）在主进程：tests/flowlock-service.test.cjs。
 
 test('buildVcpChatExtensionsFromMessages forwards isPluginIntent only in single-chat and strips internal meta', () => {
     const vm = require('node:vm');

@@ -123,9 +123,23 @@ const mainChatStateAuthority = createMainChatStateAuthority(
     { selectedItem: initialSelectedItem, topicId: null, history: [] },
     {
         onHistoryChange: bumpConversationHistory,
-        onSelectionChange: () => composerContextPressureController?.refresh?.(),
+        onSelectionChange: () => {
+            composerContextPressureController?.refresh?.();
+            reportViewedTopic();
+        },
     }
 );
+// 主进程只用它判断“这条回复的系统通知是否多余”：把正在看的话题报上去，变了才报。
+let reportedViewedTopic = '';
+function reportViewedTopic() {
+    const selectedItem = mainChatStateAuthority.selectedItemRef.get();
+    const topicId = mainChatStateAuthority.topicIdRef.get();
+    const topic = selectedItem?.id && topicId ? { ownerType: selectedItem.type, ownerId: selectedItem.id, topicId } : null;
+    const key = JSON.stringify(topic);
+    if (key === reportedViewedTopic) return;
+    reportedViewedTopic = key;
+    (window.chatAPI || window.electronAPI)?.chatCoreViewing?.(topic);
+}
 const currentSelectedItemRef = mainChatStateAuthority.selectedItemRef;
 const currentTopicIdRef = mainChatStateAuthority.topicIdRef;
 const mainHistoryRef = mainChatStateAuthority.historyRef;
@@ -1633,11 +1647,11 @@ mainChatSettingsPresentationOwner.configureStartup({
             onChange: () => mainChatSendOwner.update(),
             onRound: (scope, round) => window.GroupRenderer?.showRound?.(scope, round),
         });
-        // 回复结束后的命名、心流锁、通知、表情、话题条数与上下文读数。
+        // 回复结束后窗口只刷新显示：表情、话题条数与上下文读数。命名、通知、心流锁在主进程。
         const chatCoreFinishEffects = createChatCoreFinishEffects({
-            api: chatAPI, chatManager, repository: chatRepository,
-            getSelectedItem: currentSelectedItemRef.get, getTopicId: currentTopicIdRef.get,
-            getFlowlock: () => window.flowlockManager,
+            api: chatAPI, repository: chatRepository,
+            getSelectedItem: currentSelectedItemRef.get, setSelectedItem: currentSelectedItemRef.set,
+            getTopicId: currentTopicIdRef.get,
             getTopicList: () => window.topicListManager,
             getPressure: () => composerContextPressureController,
         });
@@ -1952,8 +1966,6 @@ mainChatSettingsPresentationOwner.configureStartup({
     if (window.initializeFlowlockIntegration) {
         window.initializeFlowlockIntegration({
             chatManager,
-            historyMutationAuthority,
-            settings: mainChatSettingsOwner,
             listenerOwner: mainChatDomListenerOwner,
         });
         console.log('[Renderer] Flowlock integration initialized.');
@@ -1961,13 +1973,11 @@ mainChatSettingsPresentationOwner.configureStartup({
         console.warn('[Renderer] Flowlock integration function not found.');
     }
 
-    // Flowlock command/request ownership is provided by MainChatFlowlockOwner.
+    // 插件对输入框的远程指令由 MainChatFlowlockOwner 处理；心流锁的启停在主进程。
 
 
     const flowlockOwner = createMainChatFlowlockOwner({
         subscriptions: { command: chatAPI?.onFlowlockCommand, request: chatAPI?.onFlowlockRequest },
-        flowlockManager: window.flowlockManager,
-        getSelectedItem: currentSelectedItemRef.get,
         messageInput,
         uiHelperFunctions: window.uiHelperFunctions,
         sendResponse: (commandData, responseData) => {

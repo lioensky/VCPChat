@@ -1115,14 +1115,19 @@ try {
     await fs.writeFile(flowlockAgentConfigPath, JSON.stringify({ ...flowlockAgentConfig, streamOutput: false }), 'utf8');
     const flowlockMessageId = `flowlock-electron-${Date.now()}`;
     const flowlockRequestCount = fixture.requests.length;
-    await page.evaluate(async ({ agentId, topicId, messageId }) => {
-        await window.flowlockManager.continueWritingForContext({
-            agentId,
-            topicId,
-            messageId,
-            prompt: 'Flowlock Electron terminal evidence',
-        });
-    }, { agentId: identities[0], topicId: topics[identities[0]][0], messageId: flowlockMessageId });
+    const flowlockHistoryFile = path.join(appData, 'UserData', identities[0], 'topics', topics[identities[0]][0], 'history.json');
+    // 心流锁的会话与心跳在主进程：窗口只发启动，心跳由主进程经聊天核心提交。
+    await page.evaluate(({ agentId, topicId }) => window.flowlockManager.start(agentId, topicId, {
+        startImmediately: true, prompt: 'Flowlock Electron terminal evidence',
+    }), { agentId: identities[0], topicId: topics[identities[0]][0] });
+    const flowlockDeadline = Date.now() + timeout;
+    while (Date.now() < flowlockDeadline) {
+        const saved = JSON.parse(await fs.readFile(flowlockHistoryFile, 'utf8').catch(() => '[]'));
+        if (fixture.requests.length > flowlockRequestCount && saved.some(message => message?.content === 'fixture response')) break;
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    // 第一轮存好就停，免得下一轮心跳再发一次请求。
+    await page.evaluate(agentId => window.flowlockManager.stop(agentId, { silent: true }), identities[0]);
     assert.equal(fixture.requests.length, flowlockRequestCount + 1, 'Flowlock non-stream request did not reach the real VCP fixture');
     assert.equal(fixture.requests.at(-1)?.stream, false, 'Flowlock terminal evidence must exercise the non-stream producer path');
     const flowlockHistoryPath = path.join(appData, 'UserData', identities[0], 'topics', topics[identities[0]][0], 'history.json');

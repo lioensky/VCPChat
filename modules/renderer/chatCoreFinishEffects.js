@@ -1,17 +1,18 @@
 /**
- * 聊天核心回复的窗口侧附带效果。旧链路里它们挂在流事件和落盘回调上，核心接管后那两处不再触发。
+ * 聊天核心回复结束后，窗口这边只刷新显示：话题列表与条数、立绘表情的收尾、上下文读数。
+ * 通知、自动命名、心流锁都在主进程做（modules/services/chatReplyFinish.js），窗口不在也不会漏；
+ * 这里错过的事件不必补：窗口（重新）载入时各处都从现状读起。
  * 来源只有两个：主进程的 chat-core:finished（全部话题），聊天核心视图里当前话题的实时正文。
  * 立绘表情沿用旧流事件的形状，经窗口事件转给订阅者。
  */
 import { isSideChatChildTopicId } from '../chat/sideChatSessionService.js';
-import { notifyDesktopTaskOutcome } from './desktopTaskNotificationNotifier.js';
 
 export const CORE_REPLY_EVENT = 'vcp:core-reply-stream';
 
 export function createChatCoreFinishEffects({
-    api, chatManager, repository, getSelectedItem, getTopicId,
-    getFlowlock, getTopicList, getPressure,
-    notify = notifyDesktopTaskOutcome, target = window, reportError = console.error,
+    api, repository, getSelectedItem, setSelectedItem = null, getTopicId,
+    getTopicList, getPressure,
+    target = window, reportError = console.error,
 }) {
     // 当前话题正在显示的回复：结束信号可能比最后一段正文先到，表情要等正文显示完才收尾。
     const live = new Map(); // 回复标识 -> { context, text, finished }
@@ -82,13 +83,11 @@ export function createChatCoreFinishEffects({
         getPressure()?.acceptPressureEvent?.({ type: 'end', messageId, context });
     }
 
-    function onFinished({ id, topic, phase, error = null, message = null, pressure = null } = {}) {
+    function onFinished({ id, topic, phase, message = null, pressure = null } = {}) {
         const { ownerType, ownerId: agentId, topicId } = topic || {};
         if (!id || ownerType !== 'agent' || !agentId || !topicId || isSideChatChildTopicId(topicId)) return;
         const context = { agentId, topicId };
         const messageId = message?.id || id;
-        const content = typeof message?.content === 'string' ? message.content : '';
-        const finishReason = message?.finishReason || phase;
         const failed = phase === 'failed';
 
         const reply = live.get(id);
@@ -97,33 +96,34 @@ export function createChatCoreFinishEffects({
 
         run('topic list', () => getTopicList()?.noteTopicActivity({ itemId: agentId, itemType: 'agent', topicId, time: Date.now() }));
         run('message count', () => refreshCount(agentId, topicId));
-        if (phase === 'completed') {
-            run('topic summarization', () => chatManager.attemptTopicSummarizationIfNeeded({ agentId, topicId }));
-        }
-        run('flowlock', () => getFlowlock()?.handleFinalizedMessage({
-            type: failed ? 'error' : 'end', messageId, context, content, error,
-            finishReason: phase === 'retracted' ? 'cancelled' : finishReason,
-        }));
-        // 撤回的回复当作没发生过，不通知。
-        if (phase !== 'cancelled' && phase !== 'retracted' && finishReason !== 'cancelled') {
-            const selected = getSelectedItem();
-            run('notification', () => notify({
-                api, status: failed ? 'failed' : 'completed', messageId, context, content, error,
-                isActiveTopic: selected?.id === agentId && getTopicId() === topicId,
-                selectedItem: selected,
-            }));
-        }
         run('context pressure', () => {
             reportFinal(messageId, context, pressure);
             return getPressure()?.refresh();
         });
     }
 
+    // Windows 上助手目录名不分大小写，主进程给的标识可能与窗口手里的大小写不同。
+    const foldCase = /Win/i.test(globalThis.navigator?.platform || '');
+    const sameAgent = (left, right) => left === right
+        || (foldCase && typeof left === 'string' && typeof right === 'string' && left.toLowerCase() === right.toLowerCase());
+
+    // 话题改名（含主进程的自动命名）：当前助手手里的话题列表跟上，列表本身由话题列表自己重读。
+    function onTopicsChanged({ itemId, itemType, topics } = {}) {
+        const selected = getSelectedItem();
+        if (itemType !== 'agent' || !Array.isArray(topics) || selected?.type !== 'agent' || !sameAgent(selected.id, itemId)) return;
+        const held = selected.config?.topics ?? selected.topics;
+        const names = list => JSON.stringify((list || []).map(item => [item?.id, item?.name]));
+        if (!Array.isArray(held) || names(held) === names(topics)) return;
+        setSelectedItem?.(selected.config ? { ...selected, config: { ...selected.config, topics } } : { ...selected, topics });
+    }
+
     const unsubscribe = api.onChatCoreFinished?.(onFinished);
+    const unsubscribeTopics = api.onAgentTopicsChanged?.(payload => run('topic names', () => onTopicsChanged(payload)));
     return {
         onLive,
         dispose() {
             unsubscribe?.();
+            unsubscribeTopics?.();
             live.clear();
         },
     };

@@ -35,7 +35,11 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         return contents && !contents.isDestroyed() ? contents : null;
     };
     const toWindow = (channel, payload) => liveContents()?.send(channel, payload);
-    const effects = createChatCoreEffects({ hooks, send: toWindow });
+    // 回复结束之后的事（通知、命名、心流锁、窗口刷新）由 chatReplyFinish 订阅 onFinished，不在这里。
+    const finishListeners = new Set();
+    const effects = createChatCoreEffects({
+        hooks, onFinished: payload => { for (const listener of finishListeners) listener(payload); },
+    });
     listeners.add(effects.accept);
     // 核心自己组装请求体要用的两样：推送的运行态、按需取的材料。都只在主进程，不经窗口。
     const runtime = runtimeSources ? createChatCoreRuntime({ client, sources: runtimeSources, logger }) : null;
@@ -169,6 +173,8 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         /** 有回复正在进行：退出前据此提示。停着等用户处理的排队不算。 */
         hasActiveWork: () => replying.size > 0,
         onFrame(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+        /** 每条回复结束（或再也等不到结局）时调用一次：{ id, topic, phase, error, message, pressure, lost? }。 */
+        onFinished(listener) { finishListeners.add(listener); return () => finishListeners.delete(listener); },
         stop() { stopped = true; controller?.abort(); runtime?.stop(); },
     };
 }
