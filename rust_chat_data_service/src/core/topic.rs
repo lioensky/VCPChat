@@ -263,7 +263,6 @@ enum Command {
     Crash,
     Withdraw(String, Answer<()>),
     Resume(Answer<()>),
-    Preparing(String, Answer<()>),
     ConfirmReturned(Vec<String>, Answer<()>),
     Prepared(Prepared, Answer<()>),
     Materials(MaterialsAnswer, Answer<()>),
@@ -499,11 +498,6 @@ impl Topics {
 
     pub async fn resume(&self, topic: &TopicKey) -> ServiceResult<()> {
         self.ask(topic, Command::Resume).await
-    }
-
-    /// 主进程说明这次组装要先压缩上下文，需要更长的时限。
-    pub async fn preparing(&self, topic: &TopicKey, id: String) -> ServiceResult<()> {
-        self.ask(topic, |answer| Command::Preparing(id, answer)).await
     }
 
     pub async fn confirm_returned(&self, topic: &TopicKey, ids: Vec<String>) -> ServiceResult<()> {
@@ -963,13 +957,6 @@ impl Owner {
                 self.negotiate();
                 self.project();
                 let _ = answer.send(result);
-            }
-            Command::Preparing(id, answer) => {
-                let deciding = self.record.round.as_ref().and_then(|round| round.deciding.as_ref());
-                if self.prepare_until.is_some() && (self.reply_id() == id || deciding == Some(&id)) {
-                    self.prepare_until = Some(Instant::now() + COMPRESS_WAIT);
-                }
-                let _ = answer.send(Ok(()));
             }
             Command::Resume(answer) => {
                 self.paused = None;

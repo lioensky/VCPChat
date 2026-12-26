@@ -50,16 +50,6 @@ function createPetStream(ctx) {
             .map((part) => part.text).join('\n');
     }
 
-    function appendProtocolToMessages(messages, agentId) {
-        if (!Array.isArray(messages)) return messages;
-        const first = messages[0];
-        const hasSystem = first && first.role === 'system' && typeof first.content === 'string';
-        const append = getSystemPromptAppend(agentId, hasSystem ? first.content : '');
-        if (!append) return messages;
-        if (hasSystem) return [{ ...first, content: `${first.content}\n\n${append}` }, ...messages.slice(1)];
-        return [{ role: 'system', content: append }, ...messages];
-    }
-
     function extractDeltaText(chunk) {
         if (typeof chunk === 'string') return chunk;
         const choice = Array.isArray(chunk?.choices) ? chunk.choices[0] : null;
@@ -102,24 +92,13 @@ function createPetStream(ctx) {
         }
     }
 
-    /** 非流式回复：整条内容一次性转过去。 */
-    function onFullResponse(messageId, context, response) {
-        const agentId = context?.agentId;
-        if (!agentId) return;
-        const text = response?.choices?.[0]?.message?.content;
-        if (typeof text === 'string' && text) forward(agentId, { type: 'data', messageId: String(messageId), text });
-        forward(agentId, { type: 'end', messageId: String(messageId) });
-    }
-
     return {
         systemAppend,
         getSystemPromptAppend,
-        appendProtocolToMessages,
         extractDeltaText,
         forward,
         onRequestStart,
         onStreamPayload,
-        onFullResponse,
     };
 }
 

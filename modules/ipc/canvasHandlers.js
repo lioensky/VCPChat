@@ -230,7 +230,6 @@ function initialize(config) {
     ipcMain.handle('rename-canvas-file', handleRenameCanvasFile);
     ipcMain.on('copy-canvas-file', handleCopyCanvasFile);
     ipcMain.on('delete-canvas-file', handleDeleteCanvasFile);
-    ipcMain.handle('get-latest-canvas-content', handleGetLatestCanvasContent);
     // This is a new listener for direct control from the main process
     ipcMain.on('load-canvas-file-by-path', (event, filePath) => {
         if (canvasWindow && !canvasWindow.isDestroyed()) {

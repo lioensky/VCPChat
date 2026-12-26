@@ -662,7 +662,6 @@ test('chatManager 上下文压缩全真链路：开启压缩并在话题 A 压�
             },
             chatRepository: repo,
             historyMutationAuthority: createChatHistoryMutationAuthority({ repository: repo }),
-            singleChatRequestOrchestrator: { buildRequest: async () => ({}), sendPrepared: async () => ({}) },
             uiHelper: { showToastNotification() {}, autoResizeTextarea() {} },
             modules: {
                 messageRenderer: { renderMessage: async () => null },

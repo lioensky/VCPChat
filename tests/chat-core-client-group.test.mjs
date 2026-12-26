@@ -49,7 +49,7 @@ async function harness(t, { describe } = {}) {
             confirm: () => false,
             shows: () => false,
             drop: (target, ids) => { record('drop', target, ids); return true; },
-            reconcile() {}, remove: id => record('remove', id), settled: id => record('settled', id),
+            reconcile() {}, remove: id => record('remove', id),
         },
         queue: { set: (target, entries) => record('queue', target, entries) },
         returned: { restore: (items, target) => record('restore', items, target), flush() {} },
@@ -102,7 +102,6 @@ test('群话题照常订阅；成员的回复按发言者起气泡，上下文�
     const [id, reason, ctx, payload] = h.of('terminal')[0];
     assert.deepEqual([id, reason, ctx], ['reply_1', 'completed', context]);
     assert.deepEqual(payload.terminalMessage, saved);
-    assert.deepEqual(h.of('settled'), [['reply_1']]);
     assert.equal(h.of('sync').length, 0, '回复的终稿不触发重读历史');
     assert.equal(h.of('error').length, 0);
 });

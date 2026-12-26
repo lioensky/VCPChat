@@ -36,8 +36,4 @@ function isWaitingForToolApproval(agentName, now = Date.now()) {
     return waiting;
 }
 
-function clearToolApprovals() {
-    pending.clear();
-}
-
-module.exports = { noteToolApprovalMessage, isWaitingForToolApproval, clearToolApprovals, MAX_HOLD_MS };
+module.exports = { noteToolApprovalMessage, isWaitingForToolApproval, MAX_HOLD_MS };

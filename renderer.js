@@ -1584,7 +1584,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 await chatManager.syncHistoryFromFile(scope.itemId, scope.itemType, scope.topicId, syncOptions);
             }
         };
-        // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，并在核心要发单聊请求时为它组装请求体。
+        // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，核心要先压缩单聊上下文时由这里压缩。
         chatCoreClient = createChatCoreClient({
             api: chatAPI,
             getScope: currentChatScope,
@@ -1615,13 +1615,6 @@ mainChatSettingsPresentationOwner.configureStartup({
                         for (const id of ids) messageRenderer.removeMessageById(id, false);
                     }
                     return true;
-                },
-                settled(id) {
-                    const item = document.querySelector(`.message-item[data-message-id="${CSS.escape(id)}"]`);
-                    if (!item) return;
-                    item.dataset.vcpPersistenceState = 'saved';
-                    delete item.dataset.vcpTerminalPersisting;
-                    item.dispatchEvent(new CustomEvent('vcp:persistence-settled', { detail: { state: 'saved' } }));
                 },
             },
             queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },

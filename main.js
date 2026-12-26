@@ -364,7 +364,7 @@ let vcpLogReconnectInterval;
 let openChildWindows = [];
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
-let chatDataService = null; // Optional VCP-CDS shadow service.
+let chatDataService = null; // Rust 数据服务，聊天核心在它里面。
 let topicArchiveStartup = Promise.resolve();
 let historyMutationQueue = null;
 let topicSubmission = null;

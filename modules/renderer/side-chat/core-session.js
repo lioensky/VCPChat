@@ -44,7 +44,7 @@ export function createSideChatCoreSession({
         parent: queueParent,
         before: queueBefore,
         // 群聊的排队不在侧栏显示
-        api: { chatCoreCommand: (...args) => api.chatCoreCommand(...args), onTopicAdmissionChanged: () => () => {} },
+        api: { chatCoreCommand: (...args) => api.chatCoreCommand(...args) },
         getScope: () => scope,
         notify,
     });
@@ -146,7 +146,6 @@ export function createSideChatCoreSession({
                     drop(waiting);
                 },
                 remove: id => drop([id]),
-                settled() {},
             },
             queue: {
                 set(target, entries) {

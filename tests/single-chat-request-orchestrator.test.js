@@ -49,9 +49,7 @@ function createRules() {
 }
 
 function createApi(overrides = {}) {
-    const sent = [];
     return {
-        sent,
         api: {
             tavernGetRules: async () => ({
                 success: true,
@@ -61,10 +59,6 @@ function createApi(overrides = {}) {
                 success: true,
                 base64Frames: ['jpeg-frame'],
             }),
-            sendToVCP: async (...args) => {
-                sent.push(args);
-                return { streamingStarted: true };
-            },
             ...overrides,
         },
     };

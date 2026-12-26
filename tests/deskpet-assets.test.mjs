@@ -115,6 +115,5 @@ test('the pet page uses the Core bundled with the app until the user installs th
 });
 
 test('desk pet protocol prompt is only appended while that agent has a pet open', () => {
-    const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi' }];
-    assert.equal(handlers.appendProtocolToMessages(messages, 'Nova'), messages);
+    assert.equal(handlers.getSystemPromptAppend('Nova', 'sys'), '');
 });
