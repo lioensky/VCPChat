@@ -13,6 +13,7 @@
 'use strict';
 
 import { bindChatNavigationIdle } from './chat-navigation-idle.js';
+import { mountTurnBookmarks } from './turn-bookmarks.js';
 import { readMessagePreviewText } from '../renderer/messagePreviewText.js';
 
 
@@ -253,6 +254,7 @@ export function createConversationTurnNavigator({
     scrollRoot = null,
     minWidthPx = TURN_NAVIGATOR_MIN_WIDTH_PX,
     outlineScope = null, readOutline = null,
+    bookmarkIO = null,
     releaseFollow = null, // 主聊天传 uiHelperFunctions.releaseChatScrollFollow
     onJump = null,
     onJumpUnavailable = null
@@ -264,6 +266,12 @@ export function createConversationTurnNavigator({
     let nav = null;
     let idleControl = null;
     let railScroll = null;
+    let bookmarks;
+    const bookmarkScope = () => {
+        const pair = outlineScope?.();
+        const itemType = bookmarkIO?.type();
+        return itemType && pair?.every(Boolean) ? JSON.stringify({ itemType, itemId: pair[0], topicId: pair[1] }) : null;
+    };
     let railInner = null;
     let card = null;
     let cardUser = null;
@@ -308,11 +316,15 @@ export function createConversationTurnNavigator({
             const item = items[index];
             const state = resolveBarVisualState({ itemIndex: index, visualFocusItemIndex: interactionIndex });
             const scrollActive = interactionIndex === undefined && index === active;
-            const applied = `${state.tone}|${scrollActive}|${index === active}|${item.isRunning}`;
+            const color = bookmarks?.color(item.key);
+            const applied = `${state.tone}|${scrollActive}|${index === active}|${item.isRunning}|${color || ''}`;
             if (appliedVisuals.get(button) === applied) return;
             appliedVisuals.set(button, applied);
             const bar = button.firstChild;
-            bar.style.opacity = String(scrollActive ? 0.9 : item.isRunning ? Math.max(state.opacity, 0.72) : state.opacity);
+            if (color) bar.style.setProperty('--turn-mark', color);
+            else bar.style.removeProperty('--turn-mark');
+            bar.classList.toggle('is-marked', !!color);
+            bar.style.opacity = String(color ? 1 : scrollActive ? 0.9 : item.isRunning ? Math.max(state.opacity, 0.72) : state.opacity);
             bar.style.transform = `scaleX(${state.scaleX})`;
             bar.classList.toggle('is-strong', state.colorTone === 'focus' || scrollActive);
             button.dataset.visualTone = state.tone;
@@ -384,6 +396,16 @@ export function createConversationTurnNavigator({
         button.addEventListener('focus', () => { setInteraction(indexOf()); scheduleCard(indexOf()); });
         button.addEventListener('blur', () => { setInteraction(undefined); scheduleHideCard(); });
         button.addEventListener('click', () => jumpTo(indexOf(), reducedMotion ? 'auto' : 'smooth'));
+        button.addEventListener('contextmenu', event => {
+            const mark = bookmarks?.forTurn(key);
+            if (!mark) return;
+            event.preventDefault();
+            event.stopPropagation();
+            win.clearTimeout(openTimer);
+            hideCard();
+            if (event.shiftKey) mark.pick(event);
+            else mark.toggle();
+        });
         return button;
     }
 
@@ -533,6 +555,7 @@ export function createConversationTurnNavigator({
         const cardKey = items[cardIndex]?.key;
         const interactionKey = items[interactionIndex]?.key;
         syncOutline();
+        bookmarks?.sync(bookmarkScope());
         const mountedTurns = waiting ? [] : collectTurnEntries(messages, { textCache, dirty, saved, live });
         entries = outlineRows ? mergeOutlineTurns(outlineRows, mountedTurns) : mountedTurns;
         const byElement = new Map(entries.filter(entry => entry.element).map(entry => [entry.element, entry]));
@@ -725,6 +748,11 @@ export function createConversationTurnNavigator({
         card.append(cardUser, cardAssistant);
         nav.append(railScroll, card);
         host.appendChild(nav);
+        if (outlineScope && bookmarkIO) {
+            bookmarks = mountTurnBookmarks(messages, bookmarkScope,
+                id => entries.some(entry => entry.id === id), applyVisuals, bookmarkIO);
+            cleanups.push(() => bookmarks.dispose());
+        }
         mounted = true;
         idleControl = bindChatNavigationIdle({ element: nav, scroller });
         cleanups.push(() => { idleControl.dispose(); idleControl = null; });

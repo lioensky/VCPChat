@@ -37,6 +37,8 @@ module.exports = {
         // 聊天记录
         getChatHistory: invoke('get-chat-history', 'agentId', 'topicId'),
         getTopicOutline: invoke('get-topic-outline', 'ownerId', 'topicId', 'mode'),
+        getTurnMarks: invoke('get-turn-marks', 'scope'),
+        setTurnMark: invoke('set-turn-mark', 'scope', 'messageId', 'color'),
         saveChatHistory: invoke('save-chat-history', 'agentId', 'topicId', 'history', 'options'),
         getOriginalMessageContent: invoke('get-original-message-content', 'itemId', 'itemType', 'topicId', 'messageId'),
         // 聊天核心：意图交给 Rust，正文由窗口直接订阅视图

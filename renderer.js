@@ -1492,6 +1492,12 @@ mainChatSettingsPresentationOwner.configureStartup({
             outlineScope: () => [currentSelectedItemRef.get()?.id, currentTopicIdRef.get()],
             readOutline: (...args) => chatAPI.getTopicOutline(...args),
             releaseFollow: () => uiHelperFunctions.releaseChatScrollFollow?.(),
+            bookmarkIO: chatAPI.setTurnMark && {
+                type: () => currentSelectedItemRef.get()?.type,
+                read: scope => chatAPI.getTurnMarks(scope),
+                write: (scope, id, color) => chatAPI.setTurnMark(scope, id, color),
+                error: () => uiHelperFunctions.showToastNotification('楼层标记读写失败，请检查话题目录和 bookmarks.json。', 'error'),
+            },
             onJumpUnavailable: () => uiHelperFunctions.showToastNotification('目标楼层尚未就绪或已变更，请稍后重试。', 'info'),
             onJump: ({ id, assistantIds }) => {
                 const selected = currentSelectedItemRef.get();
