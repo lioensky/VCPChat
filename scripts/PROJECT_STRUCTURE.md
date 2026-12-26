@@ -1,25 +1,25 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-26 22:17:42
+> 自动生成于：2026-12-26 23:47:11  
 
-> 项目根目录：`VCPChat`
+> 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
-> 筛选文件类型：`.bash`、`.bat`、`.c`、`.cc`、`.cfg`、`.cjs`、`.cmd`、`.conf`、`.cpp`、`.cs`、`.css`、`.cxx`、`.example`、`.go`、`.h`、`.hpp`、`.htm`、`.html`、`.hxx`、`.ini`、`.ipynb`、`.java`、`.js`、`.json`、`.json5`、`.jsonc`、`.jsx`、`.kt`、`.kts`、`.less`、`.lock`、`.lua`、`.md`、`.mjs`、`.php`、`.properties`、`.ps1`、`.psd1`、`.psm1`、`.py`、`.pyi`、`.r`、`.rb`、`.rs`、`.rst`、`.sass`、`.scss`、`.sh`、`.sql`、`.svelte`、`.swift`、`.toml`、`.ts`、`.tsx`、`.txt`、`.vbs`、`.vue`、`.xml`、`.yaml`、`.yml`、`.zsh`
+> 筛选文件类型：`.bash`、`.bat`、`.c`、`.cc`、`.cfg`、`.cjs`、`.cmd`、`.conf`、`.cpp`、`.cs`、`.css`、`.cxx`、`.example`、`.go`、`.h`、`.hpp`、`.htm`、`.html`、`.hxx`、`.ini`、`.ipynb`、`.java`、`.js`、`.json`、`.json5`、`.jsonc`、`.jsx`、`.kt`、`.kts`、`.less`、`.lock`、`.lua`、`.md`、`.mjs`、`.php`、`.properties`、`.ps1`、`.psd1`、`.psm1`、`.py`、`.pyi`、`.r`、`.rb`、`.rs`、`.rst`、`.sass`、`.scss`、`.sh`、`.sql`、`.svelte`、`.swift`、`.toml`、`.ts`、`.tsx`、`.txt`、`.vbs`、`.vue`、`.xml`、`.yaml`、`.yml`、`.zsh`  
 
 > 扫描说明：已自动跳过版本控制、编译产物、依赖包、Python虚拟环境与运行时、构建与Web生成目录、AppData/用户数据等。
 
 ## 文件统计
 
-- **总目录数**：276
-- **总文件数**：2331
+- **总目录数**：281
+- **总文件数**：2336
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1439 |
+| JavaScript | `.js` | 1441 |
 | CSS | `.css` | 218 |
 | Rust | `.rs` | 203 |
-| JSON | `.json` | 164 |
+| JSON | `.json` | 167 |
 | Markdown | `.md` | 78 |
 | HTML | `.html` | 61 |
 | Python | `.py` | 37 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2331** |
+| **合计** | - | **2336** |
 
 ## 目录结构树
 
@@ -53,6 +53,8 @@ VCPChat/
 │       ├── side_pane_e2e.yml
 │       ├── side_pane_windows.yml
 │       └── vcpchat-installer.yml
+├── .snow/
+│   └── settings.json
 ├── Agenttaskmodules/
 │   ├── task.css
 │   ├── task.html
@@ -809,6 +811,7 @@ VCPChat/
 │   │   ├── enhancedColorUtils.js
 │   │   ├── fcDraft.js
 │   │   ├── floatingSelectionButton.js
+│   │   ├── floorProjection.js
 │   │   ├── forwardMessageOwner.js
 │   │   ├── hljsMarkdownLanguage.js
 │   │   ├── hostedToolCallRendering.js
@@ -972,7 +975,6 @@ VCPChat/
 │   │   ├── globalJevService.js
 │   │   ├── groupchatCast.js
 │   │   ├── historyMutationQueue.js
-│   │   ├── historyWatcherLeaseManager.js
 │   │   ├── jevClient.js
 │   │   ├── legacyQueueImport.js
 │   │   ├── musicGrooveBus.js
@@ -1010,6 +1012,7 @@ VCPChat/
 │   │   ├── topicRiverQuote.js
 │   │   ├── topicSponsorDelivery.js
 │   │   ├── topicSubmission.js
+│   │   ├── turnBookmarks.js
 │   │   ├── vcpComplete.js
 │   │   ├── virtualTopics.js
 │   │   ├── windowAppIds.js
@@ -1230,6 +1233,7 @@ VCPChat/
 │   │   ├── text-escape.js
 │   │   ├── theme-runtime.js
 │   │   ├── tool-record-viewer-modal.js
+│   │   ├── turn-bookmarks.js
 │   │   ├── typed-field-owners.js
 │   │   ├── ui-surface-policy.js
 │   │   ├── vcp-main-ui-runtime.js
@@ -1685,6 +1689,12 @@ VCPChat/
 │   ├── prompt-manager.js
 │   ├── prompt-modules.css
 │   └── README.md
+├── public/
+│   └── assets/
+│       └── themes/
+│           └── default/
+│               ├── default.json
+│               └── theme.config.json
 ├── RAGmodules/
 │   ├── rag-observer-config.js
 │   ├── RAG_Observer.css
@@ -2660,8 +2670,8 @@ VCPChat/
 <summary>点击展开查看已排除的目录与文件规则</summary>
 
 - **默认跳过目录名称**：
-  `.astro`, `.cache`, `.docusaurus`, `.git`, `.gradle`, `.hg`, `.hypothesis`, `.idea`, `.ipynb_checkpoints`, `.m2`, `.mypy_cache`, `.next`, `.nox`, `.nuxt`, `.output`, `.parcel-cache`, `.pnpm-store`, `.pyre`, `.pytest_cache`, `.ruff_cache`, `.svelte-kit`, `.svn`, `.temp`, `.tmp`, `.tox`, `.turbo`, `.venv`, `.virtualenv`, `.vite`, `.vs`, `.vscode`, `.webpack`, `.yarn`, `__pycache__`, `__tests__`, `appdata`, `arm64`, `artifacts`, `auth.json`, `bin`, `bower_components`, `build`, `carthage`, `checkpoints`, `code.bin`, `coverage`, `data_cache`, `debug`, `dist`, `doc`, `docs`, `documentation`, `env`, `example`, `examples`, `htmlcov`, `indexeddb`, `jspm_packages`, `local_storage`, `logs`, `models`, `node_modules`, `obj`, `out`, `output`, `packages`, `pip-wheel-metadata`, `pkg`, `pods`, `pretrained_models`, `project_structure.md`, `python_embedded`, `python_embeded`, `release`, `reports`, `screenshots`, `scripts`, `sessions`, `site-packages`, `storybook-static`, `target`, `temp`, `test`, `test-results`, `tests`, `tmp`, `user_data`, `userdata`, `vendor`, `venv`, `wheelhouse`, `x64`, `x86`, `开发文档`
+  `.astro`, `.cache`, `.docusaurus`, `.git`, `.gradle`, `.hg`, `.hypothesis`, `.idea`, `.ipynb_checkpoints`, `.m2`, `.mypy_cache`, `.next`, `.nox`, `.nuxt`, `.output`, `.parcel-cache`, `.pnpm-store`, `.pyre`, `.pytest_cache`, `.ruff_cache`, `.svelte-kit`, `.svn`, `.temp`, `.tmp`, `.tox`, `.turbo`, `.venv`, `.virtualenv`, `.vite`, `.vs`, `.vscode`, `.webpack`, `.yarn`, `__pycache__`, `__tests__`, `appdata`, `arm64`, `artifacts`, `bin`, `bower_components`, `build`, `carthage`, `checkpoints`, `coverage`, `data_cache`, `debug`, `dist`, `doc`, `docs`, `documentation`, `env`, `example`, `examples`, `htmlcov`, `indexeddb`, `jspm_packages`, `local_storage`, `logs`, `models`, `node_modules`, `obj`, `out`, `output`, `packages`, `pip-wheel-metadata`, `pkg`, `pods`, `pretrained_models`, `project_structure.md`, `python_embedded`, `python_embeded`, `release`, `reports`, `screenshots`, `scripts`, `sessions`, `site-packages`, `storybook-static`, `target`, `temp`, `test`, `test-results`, `tests`, `tmp`, `user_data`, `userdata`, `vendor`, `venv`, `wheelhouse`, `x64`, `x86`, `开发文档`
 - **默认通配符排除**：
-  `cmake-build-*`, `*.egg-info`, `*.dist-info`, `*.tmp`, `*.env`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.pyc`, `*.pyo`, `*.pyd`, `*.o`, `*.obj`, `*.class`, `*.tsbuildinfo`, `*.log`, `*.tmp`, `*.temp`, `*.swp`, `*.swo`, `*.bak`, `*~`, `*.suo`, `*.user`, `scripts`, `开发文档`, `doc`, `docs`, `documentation`, `test`, `tests`, `__tests__`, `example`, `examples`, `artifacts`, `screenshots`, `test-results`, `reports`, `models`, `checkpoints`, `pretrained_models`, `site-packages`, `python_embedded`, `python_embeded`, `PROJECT_STRUCTURE.md`, `*.env`, `auth.json`, `code.bin`
+  `cmake-build-*`, `*.egg-info`, `*.dist-info`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.pyc`, `*.pyo`, `*.pyd`, `*.o`, `*.obj`, `*.class`, `*.tsbuildinfo`, `*.log`, `*.tmp`, `*.temp`, `*.swp`, `*.swo`, `*.bak`, `*~`, `*.suo`, `*.user`, `scripts`, `开发文档`, `doc`, `docs`, `documentation`, `test`, `tests`, `__tests__`, `example`, `examples`, `artifacts`, `screenshots`, `test-results`, `reports`, `models`, `checkpoints`, `pretrained_models`, `site-packages`, `python_embedded`, `python_embeded`, `PROJECT_STRUCTURE.md`
 - **.gitignore 生效规则**：共 73 条规则已并入跳过逻辑
 </details>
