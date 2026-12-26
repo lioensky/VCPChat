@@ -1,72 +1,195 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>VCP 人类工具箱</title>
-    <link rel="stylesheet" href="../styles/themes.css">
-    <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="../styles/components/text-zoom-modal.css">
-    <link rel="stylesheet" href="WorkflowEditormodules/workflow-editor.css">
-    <link rel="stylesheet" href="WorkflowEditormodules/WorkflowEditor_ApiConfigDialog.css">
+    <link rel="stylesheet" href="../styles/themes.css" />
+    <link rel="stylesheet" href="../styles/messageRenderer.css" />
+    <link rel="stylesheet" href="../styles/components/text-zoom-modal.css" />
+    <link rel="stylesheet" href="../vendor/atom-one-dark.min.css" id="highlight-theme-style" />
+    <link rel="stylesheet" href="../vendor/katex.min.css" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="../vendor/marked.min.js"></script>
+    <script src="../vendor/highlight.min.js"></script>
+    <script src="../modules/renderer/hljsMarkdownLanguage.js"></script>
+    <script src="../vendor/purify.min.js"></script>
+    <script src="../vendor/pele.global.js"></script>
+    <script defer src="../vendor/katex.min.js" crossorigin="anonymous"></script>
+    <script defer src="../vendor/auto-render.min.js" crossorigin="anonymous"></script>
+    <script src="../modules/shared/text-zoom-modal.js"></script>
 </head>
 <body>
-    <div class="title-bar">
-        <div class="title">VCP 人类工具箱</div>
-        <div class="window-controls">
-            <div class="control-btn" id="theme-toggle-btn">🌙</div>
-            <div class="control-btn" id="minimize-btn">-</div>
-            <div class="control-btn" id="maximize-btn">□</div>
-            <div class="control-btn" id="close-btn">&times;</div>
+    <!-- 自定义无边框标题栏（兼容 utility.js 置顶钉自动挂载） -->
+    <div id="custom-title-bar">
+        <div class="ht-brand">
+            <span class="ht-brand-dot" aria-hidden="true"></span>
+            <span class="ht-brand-title">VCP 人类工具箱</span>
+            <span class="ht-brand-tag">V2 SSOT</span>
         </div>
-    </div><div class="container">
-        <header>
-            <h1>工具箱</h1>
-            <p>一个为人类设计的直观工具调用界面。</p>
-            <div class="header-actions">
-                <button id="tool-tab-btn" class="tab-btn tab-btn-active">工具</button>
-                <button id="manage-tab-btn" class="tab-btn">管理</button>
-                <button id="workflow-btn" class="workflow-btn">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+
+        <nav class="ht-nav-tabs" aria-label="主视图导航">
+            <button type="button" id="nav-tools-btn" class="ht-nav-tab active" data-view="tools">
+                <span>🧰 工具甲板</span>
+                <span id="nav-tools-count" class="ht-tab-badge">0</span>
+            </button>
+            <button type="button" id="nav-workflows-btn" class="ht-nav-tab" data-view="workflows">
+                <span>⚡ 工作流舱</span>
+                <span id="nav-workflows-count" class="ht-tab-badge">0</span>
+            </button>
+            <button type="button" id="nav-records-btn" class="ht-nav-tab" data-view="records">
+                <span>📜 执行账本</span>
+            </button>
+        </nav>
+
+        <div class="titlebar-actions">
+            <!-- 调用者身份切换胶囊 -->
+            <div class="ht-maid-switcher" id="maid-switcher-wrap">
+                <button type="button" id="caller-maid-btn" class="ht-action-pill" title="切换默认调用身份 (maid)">
+                    <span>👤</span>
+                    <span id="caller-maid-label">Human</span>
+                </button>
+                <div id="caller-maid-popover" class="ht-maid-popover ht-hidden">
+                    <div class="ht-popover-title">默认调用者身份 (Caller Maid)</div>
+                    <p class="ht-popover-hint">普通工具将自动以此身份记入 tcr-* 账本；带显式目标角色的记忆/日记工具可在表单内单独指定。</p>
+                    <div class="ht-popover-row">
+                        <input type="text" id="caller-maid-input" class="ht-input ht-input-sm" placeholder="留空则跟随主界面用户名" />
+                        <button type="button" id="caller-maid-save-btn" class="ht-btn ht-btn-primary ht-btn-sm">应用</button>
+                    </div>
+                    <button type="button" id="caller-maid-reset-btn" class="ht-link-btn">恢复主设置默认用户名</button>
+                </div>
+            </div>
+
+            <button type="button" id="refresh-catalog-btn" class="ht-icon-action-btn" title="从后端强制同步最新插件与工作流契约">
+                🔄
+            </button>
+            <button type="button" id="open-plugin-mgr-btn" class="ht-action-pill" title="打开 VCP 插件管理器启停插件或配置密钥">
+                🧩 插件管理
+            </button>
+            <button type="button" id="theme-toggle-btn" class="window-control-btn" title="切换明暗主题" aria-label="切换明暗主题">
+                🌙
+            </button>
+
+            <div class="window-controls">
+                <button type="button" id="minimize-btn" class="window-control-btn" title="最小化" aria-label="最小化">
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                        <line x1="0.5" y1="5" x2="9.5" y2="5" stroke="currentColor" stroke-width="1.2"></line>
                     </svg>
-                    工作流编排
+                </button>
+                <button type="button" id="maximize-btn" class="window-control-btn" title="最大化" aria-label="最大化">
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                        <rect x="0.75" y="0.75" width="8.5" height="8.5" fill="none" stroke="currentColor" stroke-width="1.1"></rect>
+                    </svg>
+                </button>
+                <button type="button" id="close-btn" class="window-control-btn ht-close-btn" title="关闭" aria-label="关闭">
+                    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                        <path d="M1,1 L9,9 M9,1 L1,9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"></path>
+                    </svg>
                 </button>
             </div>
-        </header>
-
-        <main id="main-content">
-            <div id="tool-grid" class="tool-grid"></div>
-            <div id="manage-panel" class="manage-panel" style="display: none;"></div>
-
-            <div id="tool-detail-view" class="tool-detail-view" style="display: none;">
-                <button id="back-to-grid-btn" class="back-btn">&larr; 返回工具列表</button>
-                <h2 id="tool-title"></h2>
-                <p id="tool-description"></p>
-                <form id="tool-form"></form>
-                <div id="result-container" class="result-container"></div>
-                <div id="execution-history"></div>
-            </div>
-        </main>
+        </div>
     </div>
 
-    <script src="WorkflowEditormodules/jsplumb.min.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_ApiConfigDialog.js"></script>
-    <script src="WorkflowEditormodules/ai/HttpAiClient.js"></script>
-    <script src="WorkflowEditormodules/ai/AiClientFactory.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_PluginManager.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_StateManager.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_CanvasManager_JSPlumb.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_NodeManager.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_NodeManager_URLExtractor.js"></script>
-    <script src="../modules/utils/vcpServerRoutes.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_ExecutionEngine.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_UIManager.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_ConnectionManager_Simplified.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_Config.js"></script>
-    <script src="WorkflowEditormodules/WorkflowEditor_PluginDialog.js"></script>
-    <script src="../vendor/marked.min.js"></script>
-    <script src="../modules/shared/text-zoom-modal.js"></script>
+    <main id="ht-workspace" class="ht-workspace">
+        <!-- 全局连接异常提示横幅 -->
+        <div id="ht-connection-banner" class="ht-connection-banner ht-hidden"></div>
+
+        <!-- 视图 1：工具甲板 (Tools Deck) -->
+        <section id="view-tools" class="ht-view-pane">
+            <!-- 1A: 卡片网格浏览态 -->
+            <div id="tools-deck-grid-view" class="ht-deck-container">
+                <div class="ht-filter-toolbar">
+                    <div class="ht-search-box">
+                        <span class="ht-search-icon" aria-hidden="true">🔍</span>
+                        <input
+                            type="search"
+                            id="tool-search-input"
+                            class="ht-search-input"
+                            placeholder="搜索工具名称、命令标识或功能描述… (Ctrl+K)"
+                            autocomplete="off"
+                        />
+                    </div>
+                    <span id="tool-visible-count" class="ht-count-pill">0 个工具</span>
+                </div>
+
+                <div id="tool-category-strip" class="ht-category-strip" role="tablist" aria-label="工具分类筛选"></div>
+
+                <div id="tool-cards-grid" class="ht-cards-grid"></div>
+            </div>
+
+            <!-- 1B: 单个工具双栏执行工作台 -->
+            <div id="tool-detail-view" class="ht-detail-workbench ht-hidden">
+                <header class="ht-detail-header">
+                    <button type="button" id="back-to-deck-btn" class="ht-btn ht-btn-ghost ht-btn-sm">
+                        ← 返回甲板
+                    </button>
+                    <div class="ht-detail-title-group">
+                        <h2 id="detail-tool-title" class="ht-detail-title"></h2>
+                        <code id="detail-tool-id" class="ht-code-chip"></code>
+                        <span id="detail-tool-category" class="ht-cat-chip"></span>
+                    </div>
+                    <div class="ht-detail-header-actions">
+                        <button type="button" id="detail-pin-btn" class="ht-btn ht-btn-ghost ht-btn-sm" title="收藏置顶此工具">
+                            ☆ 收藏
+                        </button>
+                    </div>
+                </header>
+
+                <p id="detail-tool-desc" class="ht-detail-desc"></p>
+
+                <!-- 多命令切换选项卡（单命令工具自动隐藏） -->
+                <div id="detail-command-bar" class="ht-command-bar ht-hidden">
+                    <div id="detail-command-tabs" class="ht-command-tabs" role="tablist"></div>
+                    <div id="detail-command-desc" class="ht-command-desc"></div>
+                </div>
+
+                <div class="ht-workbench-split">
+                    <div class="ht-form-pane">
+                        <div id="tool-form-mount"></div>
+                    </div>
+                    <div class="ht-output-pane">
+                        <div id="tool-result-mount"></div>
+                        <div class="ht-recent-records-card">
+                            <div class="ht-recent-header">
+                                <span>📜 该工具近期调用账本</span>
+                                <button type="button" id="detail-refresh-records-btn" class="ht-link-btn">刷新</button>
+                            </div>
+                            <div id="detail-recent-records-list" class="ht-mini-records-list"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 视图 2：无头工作流观测与微调舱 (Workflows) -->
+        <section id="view-workflows" class="ht-view-pane ht-hidden">
+            <div id="workflow-workspace-mount" class="ht-workflow-mount"></div>
+        </section>
+
+        <!-- 视图 3：全局 SQLite 执行账本 (Records) -->
+        <section id="view-records" class="ht-view-pane ht-hidden">
+            <div class="ht-records-container">
+                <div class="ht-records-toolbar">
+                    <input
+                        type="search"
+                        id="records-filter-tool"
+                        class="ht-input ht-records-search"
+                        placeholder="按工具名称过滤 (例如: BilibiliFetch, DailyNote)…"
+                    />
+                    <select id="records-filter-status" class="ht-select ht-records-select">
+                        <option value="">全部状态</option>
+                        <option value="success">✅ 仅成功 (success)</option>
+                        <option value="failure">❌ 仅失败 (failure)</option>
+                    </select>
+                    <button type="button" id="records-refresh-btn" class="ht-btn ht-btn-secondary">
+                        🔄 刷新账本
+                    </button>
+                </div>
+                <div id="records-list-mount" class="ht-records-table-wrap"></div>
+            </div>
+        </section>
+    </main>
+
     <script type="module" src="renderer.js"></script>
 </body>
 </html>
