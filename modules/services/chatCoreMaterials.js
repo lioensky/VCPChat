@@ -1,6 +1,6 @@
 'use strict';
 
-// 聊天核心组装请求体时按需向主进程取的材料：附件帧、实时引用、工作区占位符、Canvas、HTML → Markdown。
+// 聊天核心组装请求体时按需向主进程取的材料：附件帧、文档附件的正文、实时引用、工作区占位符、Canvas、HTML → Markdown。
 // 都是大的、易变的，或只有 JS 能算的；核心在事件流上发 materials 请求，这里用主进程现成的代码算出来，
 // 以 POST /v1/chat/materials 答复。不经过任何窗口。约定见 docs/VChat-Core-Context.md §4。
 // 同一条回复可能先后问几次（先要工作区，再要附件帧）：每次问有自己的凭据 ask，答复原样带回，去重也按它，不按回复标识。
@@ -11,6 +11,7 @@ const ANSWERED_LIMIT = 256;
 function mainSources() {
     return {
         frames: source => require('./attachmentFrames').readFileAsBase64Frames(source),
+        text: (source, type, name) => require('../fileManager').getTextContent(source, type, name),
         liveReference: attachment => require('../fileManager').readLiveReferenceSnapshot(attachment),
         conversation: owner => require('./conversationContext').resolve(owner),
         workspace: (text, snapshot) => require('../ipc/workspaceHandlers').expandPlaceholders(text, snapshot),
@@ -30,6 +31,18 @@ async function gather(need, { sources, conversation, logger }) {
         const readable = result?.success && Array.isArray(result.base64Frames);
         if (!readable) logger.warn('[ChatCore] 跳过无法读取的附件', need.source, result?.error || '');
         return { frames: readable ? result.base64Frames : null };
+    }
+    case 'attachmentText': {
+        // 文档附件的正文（文本、PDF、docx），与附加文件时 storeFile 取的是同一份；扫描版 PDF 另有页面图像。
+        const result = await Promise.resolve().then(() => sources.text(need.source, need.type, need.name)).catch(error => ({ pdfMeta: { error: error?.message } }));
+        const text = typeof result?.text === 'string' && result.text ? result.text : null;
+        const imageFrames = Array.isArray(result?.imageFrames) && result.imageFrames.length > 0 ? result.imageFrames : null;
+        const answer = { text, imageFrames, pdfMeta: result?.pdfMeta || null };
+        if (!text && !imageFrames) {
+            answer.error = result?.pdfMeta?.error || '未能取出正文，文件可能已不在原处、没有文字或格式不受支持';
+            logger.warn('[ChatCore] 附件正文没有取到', need.source, answer.error);
+        }
+        return answer;
     }
     case 'liveReference':
         try {

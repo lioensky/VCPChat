@@ -33,6 +33,7 @@ fn entry<'a>(object: Option<&'a Value>, key: &[u16]) -> Option<&'a Value> {
 fn answer(need: Need, runtime: &Value, recorded: &Value, materials: &mut Materials) -> Result<(), String> {
     match need {
         Need::AttachmentFrames { .. } => return Err("群聊不该要重编码的附件帧".into()),
+        Need::AttachmentText { .. } => return Err("夹具里的文档附件都带着正文，不该再取".into()),
         Need::LiveReference { key, .. } => {
             let missing = obj(vec![("status", text("missing")), ("text", Value::Null), ("resolvedPath", Value::Null)]);
             let snapshot = entry(runtime.get("liveReferences"), &key).cloned().unwrap_or(missing);

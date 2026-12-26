@@ -59,6 +59,13 @@ impl Rig {
         self.call(request.body(Body::empty()).unwrap()).await
     }
 
+    /// 主进程推来的数据目录换成真实的那个：附件对象里的路径因此读得到文件。
+    fn real_root(&self) -> String {
+        let root = self.dir.path().canonicalize().unwrap().join("UserData").to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        self.core.topics.wire().push(parse_json(&json!({ "userDataRoot": root }).to_string()).unwrap()).unwrap();
+        root
+    }
+
     /// 附件库里的文件名；临时文件与缩略图目录也算，留下了就看得见。
     fn stored(&self) -> Vec<String> {
         let mut names: Vec<String> =
@@ -80,7 +87,8 @@ fn picture(width: u32, height: u32) -> Vec<u8> {
 async fn uploads_are_stored_exactly_as_the_desktop_stores_them() {
     let rig = rig().await;
     let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/attachment-parity.json")).unwrap();
-    let store = rig.core.attachments.dir().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    // 路径用主进程推来的数据目录的写法（测试里是 /d），文件在核心自己的目录里。
+    let store = std::path::Path::new("/d").join("attachments").to_string_lossy().into_owned();
     let mut names = std::collections::BTreeSet::new();
     for item in fixture["cases"].as_array().unwrap() {
         let (name, bytes) = (item["name"].as_str().unwrap(), bytes_of(item["bytesBase64"].as_str().unwrap()));
@@ -315,7 +323,8 @@ async fn thumbnails_are_bounded_cached_and_refuse_bombs() {
 async fn a_submitted_reference_must_be_in_the_store_and_desktop_shapes_pass() {
     let rig = rig().await;
     rig.write("t", "[]");
-    let store = rig.core.attachments.dir().to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+    let root = rig.real_root();
+    let store = std::path::Path::new(&root).join("attachments").to_string_lossy().into_owned();
     let hash = "ab".repeat(32);
     let location = format!("file://{}", std::path::Path::new(&store).join(format!("{hash}.png")).display());
     let with = |attachments: Value| json!({ "id": "u1", "role": "user", "content": { "text": "看图" }, "attachments": attachments });
@@ -329,7 +338,7 @@ async fn a_submitted_reference_must_be_in_the_store_and_desktop_shapes_pass() {
     assert_eq!((rig.history("t").len(), rig.records()), (0, 0), "被拒的提交什么都没留下");
 
     // 桌面端的其余写法不受影响：实时引用、没有哈希、路径在别处、内联数据。
-    let check = |attachments: Value| rig.core.attachments.check(&with(attachments).to_string());
+    let check = |attachments: Value| rig.core.attachments.check(&with(attachments).to_string(), &root);
     for passing in [
         json!([{ "type": "text/markdown", "src": "file://D:\\笔记\\a.md", "name": "a.md", "isLiveReference": true, "_fileManagerData": { "hash": hash, "internalPath": location, "isLiveReference": true } }]),
         json!([{ "type": "image/png", "src": location, "name": "a.png", "_fileManagerData": {} }]),
@@ -345,10 +354,10 @@ async fn a_submitted_reference_must_be_in_the_store_and_desktop_shapes_pass() {
     std::fs::create_dir_all(rig.core.attachments.dir()).unwrap();
     let slashed = format!("file:///{}/{hash}.png", store.replace('\\', "/").trim_start_matches('/'));
     let other = with(json!([{ "type": "image/png", "src": slashed, "name": "猫.png", "_fileManagerData": { "hash": hash } }]));
-    assert!(rig.core.attachments.check(&other.to_string()).is_err());
+    assert!(rig.core.attachments.check(&other.to_string(), &root).is_err());
     std::fs::write(rig.core.attachments.dir().join(format!("{hash}.png")), b"png").unwrap();
-    assert!(rig.core.attachments.check(&other.to_string()).is_ok());
-    assert!(rig.core.attachments.check(&absent.to_string()).is_ok());
+    assert!(rig.core.attachments.check(&other.to_string(), &root).is_ok());
+    assert!(rig.core.attachments.check(&absent.to_string(), &root).is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -357,6 +366,7 @@ async fn an_uploaded_image_reaches_the_model_through_a_message_that_only_referen
     let topic = TopicKey { owner_type: OwnerType::Agent, owner_id: "solo".into(), topic_id: "t".into() };
     rig.put("UserData/solo/topics/t/history.json", &json!([]));
     let feed = rig.feed();
+    rig.real_root();
 
     // 远端客户端：先传字节，拿到附件对象。
     let bytes = picture(40, 30);
@@ -396,4 +406,216 @@ async fn an_uploaded_image_reaches_the_model_through_a_message_that_only_referen
     let saved: Vec<Value> = serde_json::from_slice(&std::fs::read(rig.dir.path().join("UserData/solo/topics/t/history.json")).unwrap()).unwrap();
     assert_eq!(saved[0]["attachments"], message["attachments"]);
     assert_eq!(saved[1]["content"], "一只猫");
+}
+
+// ---- 文档附件的正文、已在历史里的消息、缩略图缓存 ----
+
+impl Rig {
+    /// 主进程事件流上此刻的 `materials` 请求（单聊话题 `solo/t`）。
+    async fn wants(&self) -> Value {
+        let mut asked = None;
+        self.wait("核心来要材料", || {
+            asked = self.frame(&mut Cursor::new(Scope::Host))["materials"].as_array().and_then(|asks| asks.first().cloned());
+            asked.is_some()
+        })
+        .await;
+        asked.unwrap()
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Answer {
+        self.call(Request::post(path).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await
+    }
+
+    /// 第 `count` 个请求里最后一条用户消息的内容。
+    async fn asked_model(&self, count: usize) -> Value {
+        self.wait("请求到达后端", || self.backend.requests.lock().len() >= count).await;
+        let request = self.backend.requests.lock()[count - 1].clone();
+        request["messages"].as_array().unwrap().iter().rev().find(|message| message["role"] == "user").unwrap()["content"].clone()
+    }
+
+    async fn finish(&self, count: usize, feed: Upstream) {
+        let id = self.backend.requests.lock()[count - 1]["requestId"].as_str().unwrap().to_owned();
+        feed.send(Ok(text("好"))).await.unwrap();
+        feed.send(Ok(DONE.to_vec())).await.unwrap();
+        self.until(&id, Phase::Completed).await;
+    }
+
+    fn solo_history(&self) -> Vec<Value> {
+        serde_json::from_slice(&std::fs::read(self.dir.path().join("UserData/solo/topics/t/history.json")).unwrap()).unwrap()
+    }
+}
+
+fn solo() -> TopicKey {
+    TopicKey { owner_type: OwnerType::Agent, owner_id: "solo".into(), topic_id: "t".into() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_uploaded_document_gets_its_text_once_and_the_text_is_kept_in_history() {
+    let rig = rig().await;
+    rig.put("UserData/solo/topics/t/history.json", &json!([]));
+    rig.real_root();
+    let attachment = rig.upload("笔记.txt", "", "第一行\nabc".as_bytes()).await.json()["attachment"].clone();
+    let source = attachment["src"].as_str().unwrap().to_owned();
+    let first = rig.feed();
+    let message = json!({ "id": "u1", "role": "user", "content": { "text": "总结一下" }, "timestamp": 10, "attachments": [attachment] });
+    assert_eq!(rig.post("/v1/chat/submit", json!({ "topic": solo(), "message": message })).await.status, StatusCode::OK);
+
+    // 历史里没有正文：组装时向主进程取。
+    let ask = rig.wants().await;
+    assert_eq!(ask["needs"], json!([{ "kind": "attachmentText", "source": source, "type": "text/plain", "name": "笔记.txt" }]));
+    rig.materials(&ask, json!({ "materials": [{ "text": "第一行\nabc", "imageFrames": null, "pdfMeta": null }] })).await.unwrap();
+    let block = format!("[附加文件: {source}]\n第一行\nabc\n[/附加文件结束: 笔记.txt]");
+    assert_eq!(rig.asked_model(1).await, json!(format!("总结一下\n\n{block}")));
+    // 取到的写回了历史，字段同桌面端附加时写的；其余字段原样。
+    let kept = rig.solo_history()[0]["attachments"][0].clone();
+    assert_eq!(kept["_fileManagerData"]["extractedText"], "第一行\nabc");
+    assert!(kept["_fileManagerData"]["textExtractedAt"].as_u64().unwrap() > 1_600_000_000_000);
+    let mut expected = message["attachments"][0].clone();
+    expected["_fileManagerData"]["extractedText"] = json!("第一行\nabc");
+    expected["_fileManagerData"]["textExtractedAt"] = kept["_fileManagerData"]["textExtractedAt"].clone();
+    assert_eq!(kept, expected);
+    rig.finish(1, first).await;
+
+    // 下一次请求直接用历史里的那份：不再问主进程。
+    let second = rig.feed();
+    let next = json!({ "id": "u2", "role": "user", "content": { "text": "再短一点" }, "timestamp": 20 });
+    rig.post("/v1/chat/submit", json!({ "topic": solo(), "message": next })).await;
+    assert_eq!(rig.asked_model(2).await, json!("再短一点"));
+    let request = rig.backend.requests.lock()[1].clone();
+    assert_eq!(request["messages"][1]["content"], json!(format!("总结一下\n\n{block}")));
+    assert!(rig.frame(&mut Cursor::new(Scope::Host)).get("materials").is_none());
+    rig.finish(2, second).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_document_whose_text_cannot_be_extracted_says_so_in_the_request() {
+    let rig = rig().await;
+    rig.put("UserData/solo/topics/t/history.json", &json!([]));
+    rig.real_root();
+    let pdf = rig.upload("扫描件.pdf", "application/pdf", b"%PDF-1.4 broken").await.json();
+    assert_eq!(pdf["textExtraction"], "notExtracted");
+    let docx = rig.upload("合同.docx", "", b"PK\x03\x04 not really").await.json()["attachment"].clone();
+    let (scan, contract) = (pdf["attachment"]["src"].as_str().unwrap().to_owned(), docx["src"].as_str().unwrap().to_owned());
+    let first = rig.feed();
+    let message = json!({ "id": "u1", "role": "user", "content": { "text": "看看" }, "timestamp": 10, "attachments": [pdf["attachment"], docx] });
+    rig.post("/v1/chat/submit", json!({ "topic": solo(), "message": message })).await;
+    let ask = rig.wants().await;
+    assert_eq!(ask["needs"].as_array().unwrap().iter().map(|need| (&need["kind"], &need["name"])).collect::<Vec<_>>(), [
+        (&json!("attachmentText"), &json!("扫描件.pdf")),
+        (&json!("attachmentText"), &json!("合同.docx")),
+    ]);
+    // 扫描版 PDF 没有文字、有页面图像；docx 取不出来。
+    rig.materials(&ask, json!({ "materials": [
+        { "text": null, "imageFrames": ["UEFHRTE=", "UEFHRTI="], "pdfMeta": { "totalPages": 5 } },
+        { "text": null, "imageFrames": null, "pdfMeta": null, "error": "文件已损坏" },
+    ] })).await.unwrap();
+    let content = rig.asked_model(1).await;
+    assert_eq!(content, json!([
+        { "type": "text", "text": format!("看看\n\n[附加文件: {scan} (扫描版/图像型PDF，已内联 2 页高清多模态图像/共 5 页)]\n\n[附加文件: {contract} (正文提取失败：文件已损坏)]") },
+        { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,UEFHRTE=" } },
+        { "type": "image_url", "image_url": { "url": "data:image/jpeg;base64,UEFHRTI=" } },
+    ]));
+    let kept = rig.solo_history()[0]["attachments"].clone();
+    assert_eq!((&kept[0]["_fileManagerData"]["imageFrames"], &kept[0]["_fileManagerData"]["pdfMeta"]), (&json!(["UEFHRTE=", "UEFHRTI="]), &json!({ "totalPages": 5 })));
+    assert_eq!((&kept[1]["_fileManagerData"]["extractionError"], &kept[1]["_fileManagerData"]["extractedText"]), (&json!("文件已损坏"), &Value::Null));
+    rig.finish(1, first).await;
+    // 没取到的也只问一次；之后的请求仍写明没取到。
+    let second = rig.feed();
+    rig.post("/v1/chat/submit", json!({ "topic": solo(), "message": { "id": "u2", "role": "user", "content": { "text": "嗯" }, "timestamp": 20 } })).await;
+    rig.asked_model(2).await;
+    assert_eq!(rig.backend.requests.lock()[1]["messages"][1]["content"], content);
+    rig.finish(2, second).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn garbled_text_cached_by_old_versions_is_extracted_again_and_good_text_is_left_alone() {
+    let rig = rig().await;
+    let file = |name: &str, text: Value| json!({ "type": "text/plain", "src": format!("file:///s/{name}"), "name": name, "size": 9,
+        "_fileManagerData": { "hash": "cd".repeat(32), "internalPath": format!("file:///s/{name}"), "type": "text/plain", "extractedText": text } });
+    let stored = json!([
+        { "id": "u0", "role": "user", "content": "旧的", "timestamp": 1, "attachments": [file("乱码.txt", json!("\u{fffd}\u{fffd}һ\u{fffd}")), file("好的.txt", json!("正文")), file("取不到.txt", json!("\u{fffd}残"))] },
+        { "id": "a0", "role": "assistant", "content": "嗯", "timestamp": 2 },
+    ]);
+    rig.put("UserData/solo/topics/t/history.json", &stored);
+    let feed = rig.feed();
+    rig.post("/v1/chat/submit", json!({ "topic": solo(), "message": { "id": "u1", "role": "user", "content": { "text": "继续" }, "timestamp": 10 } })).await;
+    let ask = rig.wants().await;
+    assert_eq!(ask["needs"], json!([
+        { "kind": "attachmentText", "source": "file:///s/乱码.txt", "type": "text/plain", "name": "乱码.txt" },
+        { "kind": "attachmentText", "source": "file:///s/取不到.txt", "type": "text/plain", "name": "取不到.txt" },
+    ]));
+    rig.materials(&ask, json!({ "materials": [{ "text": "第一行" }, { "text": null, "error": "文件不在了" }] })).await.unwrap();
+    rig.asked_model(1).await;
+    let sent = rig.backend.requests.lock()[0]["messages"][1]["content"].as_str().unwrap().to_owned();
+    // 重取成功的用新的；没取成的留着原来那份，不换成一句“失败”。
+    assert!(sent.contains("乱码.txt]\n第一行\n[/附加文件结束") && sent.contains("好的.txt]\n正文\n") && sent.contains("取不到.txt]\n\u{fffd}残\n"), "{sent}");
+    let kept = rig.solo_history()[0]["attachments"].clone();
+    assert_eq!(kept[0]["_fileManagerData"]["extractedText"], "第一行");
+    assert_eq!(kept[1], stored[0]["attachments"][1], "没问的附件一个字节都不动");
+    assert_eq!(kept[2]["_fileManagerData"]["extractedText"], "\u{fffd}残");
+    assert!(kept[2]["_fileManagerData"]["textExtractedAt"].is_number() && kept[2]["_fileManagerData"].get("extractionError").is_none());
+    rig.finish(1, feed).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_file_stops_a_new_message_but_not_one_already_in_history() {
+    let rig = rig().await;
+    let root = rig.real_root();
+    let hash = "ef".repeat(32);
+    let location = format!("file://{}", std::path::Path::new(&root).join("attachments").join(format!("{hash}.png")).display());
+    let picture = json!({ "type": "image/png", "src": location, "name": "猫.png", "size": 3, "_fileManagerData": { "hash": hash, "internalPath": location, "type": "image/png" } });
+    let old = json!({ "id": "u1", "role": "user", "content": "看图", "timestamp": 1, "attachments": [picture] });
+    rig.put("UserData/solo/topics/t/history.json", &json!([old, { "id": "a1", "role": "assistant", "content": "一只猫", "timestamp": 2 }]));
+
+    // 新消息：拦下。
+    let mut fresh = old.clone();
+    fresh["id"] = json!("u2");
+    assert_eq!(rig.post("/v1/chat/submit", json!({ "topic": solo(), "message": fresh })).await.code(), (400, "INVALID_REQUEST".into()));
+    assert_eq!(rig.solo_history().len(), 2);
+
+    // 已在历史里的那条再交一次（调用方等不到答复后重发；文件早被清理）：不拦，照旧按重复提交答复。
+    let again = rig.post("/v1/chat/submit", json!({ "topic": solo(), "message": old })).await;
+    assert_eq!((again.status, &again.json()["replayed"]), (StatusCode::OK, &json!(true)), "{}", String::from_utf8_lossy(&again.body));
+    // 重新回复：照旧发出，没有图，正文里仍有那一行说明。
+    let feed = rig.feed();
+    let redo = rig.post("/v1/chat/submit", json!({ "topic": solo(), "removeFrom": "a1", "trigger": "reply", "immediate": true })).await;
+    assert_eq!(redo.status, StatusCode::OK, "{}", String::from_utf8_lossy(&redo.body));
+    let ask = rig.wants().await;
+    assert_eq!(ask["needs"], json!([{ "kind": "attachmentFrames", "source": location }]));
+    rig.materials(&ask, json!({ "materials": [{ "frames": null }] })).await.unwrap();
+    assert_eq!(rig.asked_model(1).await, json!(format!("看图\n\n[附加图片: {location}]")));
+    rig.finish(1, feed).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_thumbnail_cache_is_bounded_and_drops_the_oldest_first() {
+    let rig = rig().await;
+    let bytes = picture(600, 600);
+    let hash = sha256_hex(&bytes);
+    rig.upload("p.png", "image/png", &bytes).await;
+    let thumbs = rig.core.attachments.dir().join(".thumbs");
+    let cached = || {
+        let mut names: Vec<String> = std::fs::read_dir(&thumbs).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        names
+    };
+    let mut sizes = vec![];
+    for edge in [64, 128] {
+        sizes.push(rig.fetch(&format!("{hash}?thumb={edge}"), &[]).await.body.len() as u64);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(cached(), [format!("{hash}-128.jpg"), format!("{hash}-64.jpg")]);
+    // 先量出第三张的大小，再把上限定成刚好放得下后两张：重做第三张时，最早的那张让位。
+    let third = rig.fetch(&format!("{hash}?thumb=256"), &[]).await.body.len() as u64;
+    std::fs::remove_file(thumbs.join(format!("{hash}-256.jpg"))).unwrap();
+    rig.core.attachments.set_thumb_budget(sizes[1] + third);
+    assert_eq!(rig.fetch(&format!("{hash}?thumb=256"), &[]).await.status, StatusCode::OK);
+    assert_eq!(cached(), [format!("{hash}-128.jpg"), format!("{hash}-256.jpg")]);
+    // 上限比刚做的这一张还小：别的都删，刚做的留着给这次请求。
+    rig.core.attachments.set_thumb_budget(1);
+    assert_eq!(rig.fetch(&format!("{hash}?thumb=512"), &[]).await.status, StatusCode::OK);
+    assert_eq!(cached(), [format!("{hash}-512.jpg")]);
+    // 被删的再要就重做。
+    rig.core.attachments.set_thumb_budget(u64::MAX);
+    assert_eq!(rig.fetch(&format!("{hash}?thumb=64"), &[]).await.body.len() as u64, sizes[0]);
 }

@@ -487,6 +487,10 @@ fn describe(body: &[u16], attachment: &Value, data: &Value, snapshot: Option<&Va
     if !extracted.is_empty() {
         return join(&[&head, &u("]\n"), &extracted, &close]);
     }
+    // 取过正文而没取到：照实写明，不留一行没有内容的路径。
+    if let Some(reason) = data.get("extractionError").filter(|reason| reason.truthy()) {
+        return join(&[&head, &u(" (正文提取失败："), &string_of(Some(reason)), &u(")]")]);
+    }
     if starts(&mime(attachment, data), "image/") {
         return join(&[body, &u("\n\n[附加图片: "), &path, &u("]")]);
     }
@@ -516,6 +520,65 @@ fn live_snapshot(attachment: &Value, data: &Value, materials: &Materials, needs:
             None
         }
     }
+}
+
+/// 文档附件的正文要不要向主进程取；要的话给出来源与类型。桌面端附加时就取好了（`storeFile`），
+/// 上传来的没有；旧版本固定按 UTF-8 解码留下的乱码（含 U+FFFD）也重取一次。取过的带 `textExtractedAt`，不再问。
+pub fn text_source(attachment: &Value, data: &Value) -> Option<(JsStr, JsStr)> {
+    if live_reference(attachment, data) || truthy(data.get("textExtractedAt")) {
+        return None;
+    }
+    if or(&[data.get("imageFrames"), attachment.get("imageFrames")]).and_then(Value::as_arr).is_some_and(|frames| !frames.is_empty()) {
+        return None;
+    }
+    let stored = or(&[data.get("extractedText"), attachment.get("extractedText")]);
+    if stored.is_some_and(|text| !string_of(Some(text)).contains(&0xFFFD)) {
+        return None;
+    }
+    let source = string_of(Some(or(&[attachment.get("src"), attachment.get("internalPath"), data.get("internalPath")])?));
+    let kind = mime(attachment, data);
+    let wanted = crate::core::attachments::desktop_extracts_text(&String::from_utf16_lossy(&source), &String::from_utf16_lossy(&kind));
+    wanted.then_some((source, kind))
+}
+
+/// 主进程取到的正文并进附件：字段同 `storeFile` 写的那几项，另记下取过的时间与没取到的原因。
+pub fn apply_text(data: &mut Value, answer: &Value, at: f64) {
+    let text = answer.get("text").filter(|text| text.as_str().is_some() && text.truthy());
+    let frames = answer.get("imageFrames").filter(|frames| frames.as_arr().is_some_and(|frames| !frames.is_empty()));
+    if let Some(text) = text {
+        super::jsx::set(data, "extractedText", text.clone());
+    }
+    if let Some(frames) = frames {
+        super::jsx::set(data, "imageFrames", frames.clone());
+    }
+    if let Some(meta) = answer.get("pdfMeta").filter(|meta| meta.truthy()) {
+        super::jsx::set(data, "pdfMeta", meta.clone());
+    }
+    // 重取没成而原来有一份（乱码）的，留着那一份，不换成一句“失败”。
+    if text.is_none() && frames.is_none() && !truthy(data.get("extractedText")) {
+        let reason = answer.get("error").filter(|reason| reason.truthy()).map_or_else(|| u("未能取出正文"), |reason| string_of(Some(reason)));
+        super::jsx::set(data, "extractionError", Value::Str(reason));
+    }
+    super::jsx::set(data, "textExtractedAt", Value::Num(at));
+}
+
+/// 把取到的正文写进一条消息的附件里（有 `_fileManagerData` 的写在它里面）。有改动时返回 true。
+pub fn keep_texts(message: &mut Value, texts: &[(JsStr, Value)], at: f64) -> bool {
+    let Value::Obj(fields) = message else { return false };
+    let Some((_, Value::Arr(attachments))) = fields.iter_mut().find(|(key, _)| crate::core::reply::js::eq(key, "attachments")) else { return false };
+    let mut changed = false;
+    for attachment in attachments.iter_mut().filter(|attachment| !is_true(attachment.get("hiddenInContext"))) {
+        let data = merge(spread(Some(attachment)), spread(attachment.get("_fileManagerData")));
+        let Some((source, _)) = text_source(attachment, &data) else { continue };
+        let Some((_, answer)) = texts.iter().find(|(key, _)| *key == source) else { continue };
+        let Value::Obj(own) = attachment else { continue };
+        match own.iter_mut().find(|(key, value)| crate::core::reply::js::eq(key, "_fileManagerData") && matches!(value, Value::Obj(_))) {
+            Some((_, inner)) => apply_text(inner, answer, at),
+            None => apply_text(attachment, answer, at),
+        }
+        changed = true;
+    }
+    changed
 }
 
 /// 可内联的图片、音频、视频帧（`readAttachmentFrames`）。
@@ -548,7 +611,16 @@ pub fn default_parts(message: &Value, with_frames: bool, materials: &Materials, 
     let attachments = message.get("attachments").and_then(Value::as_arr).unwrap_or_default();
     let is_hidden = |attachment: &Value| is_true(attachment.get("hiddenInContext"));
     for attachment in attachments.iter().filter(|attachment| !is_hidden(attachment)) {
-        let data = merge(spread(Some(attachment)), spread(attachment.get("_fileManagerData")));
+        let mut data = merge(spread(Some(attachment)), spread(attachment.get("_fileManagerData")));
+        if let Some((source, kind)) = text_source(attachment, &data) {
+            match materials.attachment_texts.iter().find(|(key, _)| *key == source) {
+                Some((_, answer)) => apply_text(&mut data, answer, 0.0),
+                None => {
+                    let name = or(&[attachment.get("name"), data.get("name")]).map(|name| string_of(Some(name))).unwrap_or_default();
+                    needs.push(Need::AttachmentText { source, kind, name });
+                }
+            }
+        }
         let snapshot = live_snapshot(attachment, &data, materials, needs);
         body = describe(&body, attachment, &data, snapshot.as_ref());
         if !with_frames {

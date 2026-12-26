@@ -98,9 +98,9 @@ GET /v1/chat/attachments/5f1c…?thumb=200
 ```
 
 - 上传：文件名在查询参数 `name` 或请求头 `x-attachment-name`（百分号编码的 UTF-8），类型在 `Content-Type` 或查询参数 `type`；没给类型时按扩展名补（同 `storeFile` 的那张表，`.webp` 等不在表里的要自己给）。边收边写边算哈希，至多 64 MiB（`MAX_UPLOAD_BYTES`），超出以 413 `PAYLOAD_TOO_LARGE` 拒绝。文件名不收路径分隔符、控制字符与 `: * ? " < > |`，扩展名只能是字母、数字、`_`、`-`（400）。声明为图片的，文件头须对得上（415 `TYPE_MISMATCH`）。同样的内容再传一次得到同一个对象，`existing: true`。
-- `attachment` 原样放进消息的 `attachments`，与窗口发出的消息同形。`submit` 的消息里，带哈希且路径指向附件库的附件须已在库里，否则以 `INVALID_REQUEST` 拒绝并写明是哪一个；实时引用、没有哈希或路径在别处的附件不核对。
-- 正文不在这里取：桌面端附加文本、PDF、docx 时会取出 `extractedText`（PDF 另有页面图像），上传的没有，答复里 `textExtraction: "notExtracted"`；这样的附件发给模型时只有一行 `[附加文件: 路径]`，没有内容。图片、音频、视频不受影响（`notApplicable`）。
-- 下载：整份或单段 `Range`（多段按整份给），`ETag` 是哈希，支持 `If-None-Match`；类型按文件头，认不出的按扩展名。`thumb` 是缩略图的边长，向上取到 64、128、256、512、1024 中的一档，给出不超过这个边长的 JPEG（不放大，按拍摄方向摆正，透明处垫白），存在 `attachments/.thumbs/` 里；只做 PNG、JPEG、GIF、WebP、BMP，别的以 415 `NOT_AN_IMAGE` 拒绝，文件头里的尺寸超过 5000 万像素的以 422 `IMAGE_TOO_LARGE` 拒绝，不去解码。
+- `attachment` 原样放进消息的 `attachments`，与窗口发出的消息同形；路径里的数据目录用主进程推来的写法（`userDataRoot`），与桌面端写进历史的逐字相同。`submit` 的新消息里，带哈希且路径指向附件库的附件须已在库里，否则以 `INVALID_REQUEST` 拒绝并写明是哪一个；实时引用、没有哈希或路径在别处的附件不核对。已在历史里的消息不拦（重复提交照旧答复；重新回复不带消息，文件没了就不带图发出，正文里仍有 `[附加图片: 路径]`）。
+- 正文不在上传时取：桌面端附加文本、PDF、docx 时会取出 `extractedText`（PDF 另有页面图像），上传的答复里是 `textExtraction: "notExtracted"`。第一次用到它的请求组装时，核心向主进程取一次（`materials` 的 `attachmentText`）并写回历史，取不到的在请求里写明“正文提取失败”，见 `VChat-Core-Context.md` §6。图片、音频、视频不受影响（`notApplicable`）。
+- 下载：整份或单段 `Range`（多段按整份给），`ETag` 是哈希，支持 `If-None-Match`；类型按文件头，认不出的按扩展名。`thumb` 是缩略图的边长，向上取到 64、128、256、512、1024 中的一档，给出不超过这个边长的 JPEG（不放大，按拍摄方向摆正，透明处垫白），存在 `attachments/.thumbs/` 里（至多 256 MiB，超出时从最早做的删起）；只做 PNG、JPEG、GIF、WebP、BMP，别的以 415 `NOT_AN_IMAGE` 拒绝，文件头里的尺寸超过 5000 万像素的以 422 `IMAGE_TOO_LARGE` 拒绝，不去解码。
 - 这两条接口与其他命令一样只认服务令牌、只在本机回环地址上；远端客户端怎样接入是另一项尚未确定的设计。
 
 ## 主进程里的投递

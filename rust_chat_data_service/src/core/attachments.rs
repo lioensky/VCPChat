@@ -46,6 +46,8 @@ const THUMB_EDGES: [u32; 5] = [64, 128, 256, 512, 1024];
 const THUMB_QUALITY: u8 = 80;
 /// 解码很占内存，同时只做这么多张。
 const THUMB_WORKERS: usize = 2;
+/// 缩略图缓存的上限：超出时从最早做的删起。
+const MAX_THUMB_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const THUMB_DIR: &str = ".thumbs";
 const UPLOAD_PREFIX: &str = ".upload-";
 /// 上次运行没传完留下的临时文件，过了这么久就清掉。
@@ -57,9 +59,8 @@ const NAME_HEADER: &str = "x-attachment-name";
 pub struct Attachments {
     /// 实际读写的位置：`UserData/attachments`，与主进程的 `ATTACHMENTS_DIR` 是同一个目录。
     dir: PathBuf,
-    /// 写进附件对象的位置：主进程的写法（Windows 上不带 `\\?\`）。
-    shown: PathBuf,
     limit: AtomicU64,
+    thumb_budget: AtomicU64,
     decoding: Semaphore,
     swept: std::sync::Once,
 }
@@ -67,14 +68,17 @@ pub struct Attachments {
 impl Attachments {
     pub fn new(user_data: &Path) -> Arc<Self> {
         let dir = user_data.join("attachments");
-        let text = dir.to_string_lossy();
-        let shown = PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text));
-        Arc::new(Self { dir, shown, limit: AtomicU64::new(MAX_UPLOAD_BYTES), decoding: Semaphore::new(THUMB_WORKERS), swept: std::sync::Once::new() })
+        Arc::new(Self { dir, limit: AtomicU64::new(MAX_UPLOAD_BYTES), thumb_budget: AtomicU64::new(MAX_THUMB_CACHE_BYTES), decoding: Semaphore::new(THUMB_WORKERS), swept: std::sync::Once::new() })
     }
 
     #[cfg(test)]
     pub fn set_limit(&self, bytes: u64) {
         self.limit.store(bytes, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub fn set_thumb_budget(&self, bytes: u64) {
+        self.thumb_budget.store(bytes, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -84,7 +88,8 @@ impl Attachments {
 
     /// 提交的消息里引用附件库的附件须已在库里。只认“带哈希、路径指向附件库、文件名以哈希开头”的那一种，
     /// 即 `storeFile` 与上传接口给出的对象；实时引用、别处的路径、没有哈希的附件都不看，桌面端其余写法不受影响。
-    pub fn check(&self, message: &str) -> ServiceResult<()> {
+    /// `root` 是主进程写进历史的数据目录（`Wire::user_data_root`）。
+    pub fn check(&self, message: &str, root: &str) -> ServiceResult<()> {
         if !message.contains("\"attachments\"") {
             return Ok(());
         }
@@ -107,7 +112,7 @@ impl Attachments {
             let plain = source.strip_prefix("file://").unwrap_or(source);
             let Some(at) = plain.rfind(['/', '\\']) else { continue };
             let (parent, file) = (&plain[..at], &plain[at + 1..]);
-            if !file.starts_with(hash) || !self.is_store(parent) {
+            if !file.starts_with(hash) || !self.is_store(parent, root) {
                 continue;
             }
             if !self.dir.join(file).is_file() {
@@ -120,7 +125,7 @@ impl Attachments {
         Ok(())
     }
 
-    fn is_store(&self, parent: &str) -> bool {
+    fn is_store(&self, parent: &str, root: &str) -> bool {
         let plain = |text: &str| {
             let text = text.strip_prefix(r"\\?\").unwrap_or(text).replace('\\', "/");
             // file:///D:/… 去掉协议后多一个斜杠。
@@ -130,7 +135,7 @@ impl Attachments {
             if cfg!(windows) { text.to_lowercase() } else { text }
         };
         let wanted = plain(parent);
-        if wanted == plain(&self.shown.to_string_lossy()) || wanted == plain(&self.dir.to_string_lossy()) {
+        if wanted == plain(&Path::new(root).join("attachments").to_string_lossy()) || wanted == plain(&self.dir.to_string_lossy()) {
             return true;
         }
         // 同一个目录的另一种写法（联接、大小写）。
@@ -297,7 +302,9 @@ fn stored_type(name: &str, hint: &str) -> String {
 }
 
 /// 桌面端附加这个文件时会不会去取正文（`getTextContent`：文本、PDF、docx）。这里不取，答复里照实说。
-fn desktop_extracts_text(name: &str, kind: &str) -> bool {
+/// `name` 可以是文件名，也可以是路径。
+pub fn desktop_extracts_text(name: &str, kind: &str) -> bool {
+    let name = &name[name.rfind(['/', '\\']).map_or(0, |at| at + 1)..];
     const TEXT: &[&str] = &[
         ".txt", ".md", ".json", ".xml", ".csv", ".html", ".css", ".js", ".mjs", ".bat", ".sh", ".py", ".java", ".c", ".cpp", ".h", ".hpp", ".cs",
         ".go", ".rb", ".php", ".swift", ".kt", ".ts", ".tsx", ".jsx", ".vue", ".yml", ".yaml", ".toml", ".ini", ".log", ".sql", ".jsonc", ".rs",
@@ -477,7 +484,8 @@ async fn upload(State(core): State<ChatCore>, request: Request) -> Result<Json<U
     }
     drop(partial);
 
-    let location = format!("file://{}", store.shown.join(&stored).display());
+    // 路径照主进程的写法：数据目录用它推来的那一种，与桌面端写进历史的逐字相同。
+    let location = format!("file://{}", Path::new(&core.topics.wire().user_data_root()).join("attachments").join(&stored).display());
     let created_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64);
     let text_extraction = if desktop_extracts_text(&name, &kind) { "notExtracted" } else { "notApplicable" };
     Ok(Json(Uploaded {
@@ -656,7 +664,31 @@ async fn thumbnail(store: &Arc<Attachments>, hash: &str, source: &Path, edge: u3
             return Err(broken(error));
         }
     }
+    let (budget, kept) = (store.thumb_budget.load(Ordering::Relaxed), target.clone());
+    tokio::task::spawn_blocking(move || trim_thumbs(&dir, budget, &kept)).await.map_err(broken)?;
     Ok(target)
+}
+
+/// 缓存超出上限时从最早做的删起，直到回到上限以内；刚做的那一张留着。只在新做了一张之后查一遍。
+fn trim_thumbs(dir: &Path, budget: u64, kept: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
+            Some((meta.modified().unwrap_or(UNIX_EPOCH), meta.len(), entry.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, size, _)| size).sum();
+    files.sort();
+    for (_, size, path) in files {
+        if total <= budget {
+            break;
+        }
+        if path != kept && std::fs::remove_file(&path).is_ok() {
+            total -= size;
+        }
+    }
 }
 
 /// 解码、按拍摄方向摆正、缩到边长以内、透明处垫白，编成 JPEG。

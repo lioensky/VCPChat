@@ -160,6 +160,7 @@ tests/core-request/
 | `kind` | 请求里的键 | 答复 | 填进 `Materials` | 主进程用的代码 |
 |---|---|---|---|---|
 | `attachmentFrames` | `source` | `frames`：base64 数组；读不到为 `null`（该附件跳过，同旧链路） | `attachment_frames.push((source, frames))` | `services/attachmentFrames.js`（原 `get-file-as-base64` 的处理，sharp） |
+| `attachmentText` | `source`、`type`、`name` | `text`、`imageFrames`、`pdfMeta`；都没取到时另有 `error` | `attachment_texts.push((source, 答复))`，随后写回历史 | `fileManager.getTextContent`（附加文件时 `storeFile` 用的同一份） |
 | `liveReference` | `key`、`attachment` | `snapshot`：`{ status, text, resolvedPath }`，出错时 `status: "missing"` 并带 `error` | `live_references.push((key, snapshot))` | `fileManager.readLiveReferenceSnapshot` |
 | `workspace` | `text` | `expanded`；展开出错时等于原文 | `workspace.push((text, expanded))` | `conversationContext.resolve({ type, id: ownerId })`（群话题的 `type` 是 `group`，其余是 `agent`）后 `workspaceHandlers.expandPlaceholders` |
 | `canvas` | — | `canvas`：`{ content, path, errors }` 或 `{ error }` | `canvas = Some(…)` | `canvasHandlers.handleGetLatestCanvasContent` |
@@ -205,7 +206,8 @@ tests/core-request/
 - **Agent 的正则规则对所有入口生效**。旧链路只有主窗口发送应用 `stripRegexes`，重新回复、续写、心跳、语音、划词都不应用：同一段历史在发送与随后的续写、重新回复里写法不同，规则要去掉的内容又回到上下文。规则属于 Agent，不属于某个窗口。
 - **当前用户消息里的 `{{VCPChatCanvas}}` 在所有入口都替换**（旧链路只有主窗口发送替换，其余入口把占位符原样发给模型）。
 - **模型参数统一按 `buildModelConfig`**：未设置的可选项不带。旧的续写与心跳在没有设置温度时带 `temperature: 0.7`，不带 `top_p`、`top_k`，`streamOutput` 只要不是 `false` 就流式；旧的重新回复把值为 0 的 `top_p`、`top_k` 当作没设。同一个 Agent 的参数不应随入口变化。
-- **重新回复与发送用同一套正文组装**。旧的重新回复自带一份附件说明的写法（空消息的说明是“(用户发送了附件，但无文本或图片内容)”，图片不写“附加图片”，附件全部隐藏时没有专门的说明，路径取值顺序不同），并在发送前重新提取文档附件的文字；现在与当初发送时的请求逐字节相同，文档文字用历史里存的那份。
+- **重新回复与发送用同一套正文组装**。旧的重新回复自带一份附件说明的写法（空消息的说明是“(用户发送了附件，但无文本或图片内容)”，图片不写“附加图片”，附件全部隐藏时没有专门的说明，路径取值顺序不同），并在发送前把每件文档附件的文字重新提取一遍，为的是换掉旧版本固定按 UTF-8 解码留下的乱码；现在与当初发送时的请求逐字节相同，文档文字用历史里存的那份，只有那份含 U+FFFD（乱码的痕迹）或根本没有时才取（见下一条），发送与重新回复一视同仁。
+- **文档附件没有正文时向主进程取一次**（`attachmentText`）。文本、PDF、docx 附件（判断同 `getTextContent`）在历史里没有 `extractedText` 与 `imageFrames`，或 `extractedText` 含 U+FFFD，且不带 `textExtractedAt` 时，组装前先取；答复用于这次请求，并经历史的写入口写回那条消息的附件（`extractedText`、`imageFrames`、`pdfMeta`，另记 `textExtractedAt`），之后不再问。没取到的记 `extractionError`，请求里写作 `[附加文件: 路径 (正文提取失败：原因)]`；原来有一份乱码而重取不成的，留着原来那份。经核心上传的文档（`POST /v1/chat/attachments`）靠这一条得到正文。群聊成员的请求（`context/group.rs`）不走这一条。
 - 话题创建时间的解析与 V8 还有三处边界不同：没写时区的本机时间落在夏令时切换的那一小时内时，换算是“先按该时刻的偏移估一次再取偏移”，与 ICU 的取法可能差一小时；时区偏移的小时数大到溢出的写法，判无效的界限取 `2^31-1` 秒，可能与 Electron 的构建不同；`createdAt` 是数组或对象时不解析（JS 会先转成字符串）。
 - 辅助对话的父话题快照文件存在但读不出，或条目不是消息时，请求失败（旧链路当作空快照发出）。没有快照文件时照常发出。
 - 用户正则每条规则对每段文本限时 1 秒：超时则该规则对这段文本不生效并记警告；超时的求值在后台跑完之前，同一规则直接跳过。

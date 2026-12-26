@@ -200,8 +200,14 @@ type Answer = ServiceResult<Json<Accepted>>;
 
 async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> Answer {
     // 引用附件库的附件须已上传：不然要到组装时才发现读不到，那时只会悄悄少一张图。
+    // 只拦新消息：已在历史里的（重发、重新回复）文件没了照旧发出，正文里仍有那一行说明。
     if let Some(message) = &request.message {
-        core.attachments.check(message.get())?;
+        if let Err(absent) = core.attachments.check(message.get(), &core.topics.wire().user_data_root()) {
+            let id = history::message_id(message).unwrap_or_default();
+            if !core.topics.in_history(&request.topic, id).await.unwrap_or(false) {
+                return Err(absent);
+            }
+        }
     }
     let done = core.topics.submit(request).await?;
     Ok(Json(Accepted { id: done.id, message_id: done.message_id, replayed: Some(done.replayed), queued: Some(done.queued), ..OK.0 }))

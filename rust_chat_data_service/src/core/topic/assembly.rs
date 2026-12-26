@@ -181,12 +181,17 @@ impl Owner {
         let waiting = self.live.is_none() && self.unsaved.is_none() && !id.is_empty() && id == given.id;
         let ours = |pending: &&mut Pending| waiting && pending.id == id && !pending.asked.is_empty() && pending.ask == given.ask;
         let Some(pending) = self.assembly.as_mut().filter(ours) else { return answer(Some(reply)) };
+        let texts = super::attachment_text::answered_texts(&pending.asked, given.materials.as_deref().filter(|_| given.error.is_none()));
         let filled = match (given.materials, given.error) {
             (Some(materials), None) => pending.answer(&materials),
             (_, error) => Err(error.unwrap_or_else(|| "主进程没有给出材料".into())),
         };
         match filled {
-            Ok(()) => self.assemble(Some(reply)),
+            Ok(()) => {
+                // 先写回历史再组装：这一步读到的就是带正文的消息。
+                self.keep_attachment_texts(texts).await;
+                self.assemble(Some(reply))
+            }
             Err(error) => {
                 self.requeue(error);
                 let _ = self.persist().await;

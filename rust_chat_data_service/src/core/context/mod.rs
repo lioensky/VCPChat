@@ -6,7 +6,7 @@
 //! 话题所有者经 [`wire`] 调用：单聊话题的请求由核心自己组装并发出。
 
 mod body;
-mod content;
+pub mod content;
 pub mod estimate;
 pub mod group;
 pub mod inputs;
@@ -128,6 +128,8 @@ pub struct Materials {
     pub attachment_frames: Vec<(JsStr, Option<Vec<Value>>)>,
     /// 实时引用 → `{ status, text }`。
     pub live_references: Vec<(JsStr, Value)>,
+    /// 文档附件的来源 → `{ text, imageFrames, pdfMeta, error }`（主进程的 `getTextContent`）。
+    pub attachment_texts: Vec<(JsStr, Value)>,
     /// 含工作区占位符的整段文本 → 展开后的文本。
     pub workspace: Vec<(JsStr, JsStr)>,
     /// `getLatestCanvasContent` 的答复。
@@ -139,6 +141,8 @@ pub struct Materials {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Need {
     AttachmentFrames { source: JsStr },
+    /// 文档附件（文本、PDF、docx）在历史里没有正文：请主进程取一次，取到的随后写回历史。
+    AttachmentText { source: JsStr, kind: JsStr, name: JsStr },
     /// `attachment` 是合并了 `_fileManagerData` 的附件，原样交给主进程的 `readLiveReference`。
     LiveReference { key: JsStr, attachment: Value },
     Workspace { text: JsStr },

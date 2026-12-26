@@ -25,6 +25,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use uuid::Uuid;
 
 mod assembly;
+mod attachment_text;
 
 pub use assembly::MaterialsAnswer;
 
@@ -507,6 +508,11 @@ impl Topics {
     pub async fn prepared(&self, prepared: Prepared) -> ServiceResult<()> {
         let topic = prepared.topic.clone();
         self.ask(&topic, |answer| Command::Prepared(prepared, answer)).await
+    }
+
+    /// 这条消息是否已在历史里（重发、重新回复带来的旧消息）。
+    pub async fn in_history(&self, topic: &TopicKey, id: String) -> ServiceResult<bool> {
+        self.0.history.mutate(topic, move |messages| Ok(position(messages, &id).is_some())).await
     }
 
     pub fn wire(&self) -> &Wire {

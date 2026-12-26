@@ -116,6 +116,7 @@ fn fill(materials: &mut Materials, need: Need, answer: &Value) {
             let frames = answer.get("frames").and_then(Value::as_arr).map(<[Value]>::to_vec);
             materials.attachment_frames.push((source, frames));
         }
+        Need::AttachmentText { source, .. } => materials.attachment_texts.push((source, answer.clone())),
         Need::LiveReference { key, .. } => {
             let missing = obj(vec![("status", text("missing")), ("text", Value::Null), ("resolvedPath", Value::Null)]);
             materials.live_references.push((key, answer.get("snapshot").cloned().unwrap_or(missing)));
@@ -150,6 +151,12 @@ pub fn needs_json(needs: &[Need]) -> String {
             Need::AttachmentFrames { source } => {
                 out.push_str("{\"kind\":\"attachmentFrames\"");
                 field(&mut out, "source", source);
+            }
+            Need::AttachmentText { source, kind, name } => {
+                out.push_str("{\"kind\":\"attachmentText\"");
+                field(&mut out, "source", source);
+                field(&mut out, "type", kind);
+                field(&mut out, "name", name);
             }
             Need::LiveReference { key, attachment } => {
                 out.push_str("{\"kind\":\"liveReference\"");
@@ -193,6 +200,12 @@ pub struct Wire {
 impl Wire {
     pub fn new(app_data: PathBuf, user_data: PathBuf) -> Self {
         Self { app_data, user_data, pushed: Mutex::default() }
+    }
+
+    /// 数据目录的写法：主进程推来的那一种（它写进历史的路径都以此开头），还没推过时用核心自己的。
+    pub fn user_data_root(&self) -> String {
+        let pushed = self.pushed.lock();
+        str_of(pushed.state.as_ref().and_then(|state| state.get("userDataRoot"))).map_or_else(|| plain_path(&self.user_data), String::from_utf16_lossy)
     }
 
     /// 整份替换。不是对象的不收。

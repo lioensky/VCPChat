@@ -42,6 +42,7 @@ fn answer(need: Need, runtime: &Value, recorded: &Value, materials: &mut Materia
             let frames = read.filter(|read| is_true(read.get("success"))).and_then(|read| read.get("base64Frames")).and_then(Value::as_arr);
             materials.attachment_frames.push((source, frames.map(<[Value]>::to_vec)));
         }
+        Need::AttachmentText { .. } => return Err("夹具里的文档附件都带着正文，不该再取".into()),
         Need::LiveReference { key, .. } => {
             let missing = obj(vec![("status", text("missing")), ("text", Value::Null), ("resolvedPath", Value::Null)]);
             let snapshot = entry(runtime.get("liveReferences"), &key).cloned().unwrap_or(missing);
