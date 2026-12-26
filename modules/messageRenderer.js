@@ -4994,22 +4994,7 @@ async function renderFullMessage(messageId, fullContent, agentName, agentId, opt
         message.name = agentName || message.name;
         message.agentId = agentId || message.agentId;
         mainRendererReferences.currentChatHistoryRef.set([...currentChatHistoryArray]);
-
-        // Save history
-        if (options.persistHistory !== false && currentSelectedItem && currentSelectedItem.id && currentTopicIdVal && currentSelectedItem.type === 'group') {
-            if (mainRendererReferences.chatRepository) {
-                try {
-                    await mainRendererReferences.historyMutationAuthority.replace({
-                        itemId: currentSelectedItem.id,
-                        itemType: currentSelectedItem.type,
-                        topicId: currentTopicIdVal,
-                        category: 'non-stream-terminal',
-                    }, currentChatHistoryArray.filter(m => !m.isThinking));
-                } catch (error) {
-                    console.error(`[MR renderFullMessage] FAILED to save GROUP history for ${currentSelectedItem.id}, topic ${currentTopicIdVal}:`, error);
-                }
-            }
-        }
+        // 历史由聊天核心保存（回复的终稿随视图到达），这里只更新画面：窗口不再整份回写群聊历史。
     } else {
         console.warn(`[renderFullMessage] Message ID ${messageId} not found in history. UI will be updated, but history may be inconsistent.`);
         // Even if not in history, we might still want to render it if the DOM element exists (e.g., from a 'thinking' state)

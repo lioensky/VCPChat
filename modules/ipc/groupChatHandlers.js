@@ -232,6 +232,14 @@ function initialize(mainWindow, context) {
             console.error(errorMsg);
             return { success: false, error: errorMsg };
         }
+        // 群话题的历史同样由聊天核心写，成员的回复随时可能存进去：整份目标必须带着调用方读到的那一份
+        // （expectedHistory），规则同 save-chat-history。不带基线的一律拒绝，不拿窗口可能过期的整份历史去盖。
+        if (!Array.isArray(options?.expectedHistory)) {
+            return {
+                success: false, code: 'HISTORY_BASELINE_REQUIRED',
+                error: '保存整份聊天历史需要带上读到的基线（expectedHistory）；逐条改动请在最新历史上按消息标识进行。',
+            };
+        }
         try {
             await historyMutationQueue.replace(
                 { itemId: groupId, itemType: 'group', topicId },
