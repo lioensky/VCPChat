@@ -172,5 +172,19 @@
 - 游戏模式的群不经核心发言，由 `modules/ipc/gameHandlers.js` 自己发请求；公开事件经 `HistoryMutationQueue` 化成 `history` 命令。
 - 话题历史的其他改动（编辑、删除、分支、压缩提交、附件、工具卡片、插件）在主进程的 `HistoryMutationQueue` 汇合，由 `modules/services/coreHistoryWriter.js` 化成 `history` 命令：读文件时记下版本，写时带 `expect`；能按标识表达的用 `upsert` / `remove`，否则整体替换。
 - 新建话题（含辅助对话子话题）的第一份空历史仍由 JS 写文件，此后归核心。
+- 窗口交来的整份历史（`save-chat-history`）必须带读到的基线 `expectedHistory`：主进程先核对基线与磁盘一致，再带版本提交；不带基线的以 `HISTORY_BASELINE_REQUIRED` 拒绝。窗口手里的历史可能落后于核心刚存下的回复，无基线的整份替换会把它删掉。主窗口与辅助对话的编辑、删除、附件改写都是“读最新历史 → 按消息标识改 → 带基线提交”（`chatHistoryMutationAuthority.mutate`）。
 - 话题命名、翻译、摘要、学术任务等一次性请求不是聊天事务，不经核心。
 - 退出前的确认：有回复在流（`chatCoreHost.hasActiveWork`），或有进行中的一轮群聊（`chatCoreGroup.hasActiveRound`，停着等用户处理的不算）。
+
+## 核心进程不在运行时
+
+核心是必需的，没有关掉它的设置。进程由 `modules/services/chatDataService/lifecycle.js` 看护，现状为 `{ status, code, message, attempt, retryAt }`：
+
+- `starting`：首次启动中，命令等同一次启动。
+- `restarting`：崩溃或启动超时后在等下一次重启（1 秒起翻倍，封顶 30 秒，稳定运行一分钟后从头计），一直重试，不放弃。期间 `start()` 立即失败，不另起进程。
+- `blocked`：重启必然复现的故障（协议或 schema 版本不符、找不到程序、数据库恢复超时），停下并写明原因，等用户重试（`chat-core:retry`）。
+- `ready`、`stopped`（应用退出）。
+
+主进程（`chatCoreHost`）：事件流断开或现状不是 `ready` 时，手里的“进行中的回复、排队、待答复的 prepare”全部作废（`hasActiveWork`、`isBusy`、`isAgentReplying` 随之为否），重连后的第一帧（`reset`）重建；现状经 `chat-core:state` 推给主窗口与辅助窗口，也可用同名通道查询。命令与视图地址在此期间以 `CORE_UNAVAILABLE` 和 `message` 的原文失败。
+
+窗口：视图断开时放掉进行中的气泡与“正在回复”的名单，按原有的退避重连，连上后由 `reset` 帧重建，不用重新加载。主窗口在输入框上方（排队行所在的那一块）显示 `message`，`blocked` 时带“重试”；这期间发送在出气泡之前被拦下，草稿与附件留在输入框里。

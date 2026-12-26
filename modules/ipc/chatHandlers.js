@@ -836,9 +836,18 @@ function initialize(mainWindow, context) {
         if (!agentId || !topicId || !Array.isArray(history)) {
             return { success: false, error: `保存Agent ${agentId} 聊天历史失败: 参数无效。` };
         }
+        // 单聊话题（辅助对话的子话题也是）的历史由聊天核心写，回复随时可能存进去。
+        // 整份目标必须带着调用方读到的那一份（expectedHistory）：没有它，这里只能拿窗口可能过期的整份历史
+        // 去和磁盘比，核心在窗口上次同步之后存下的回复会被当成“要删掉的”。所以不带基线的一律拒绝。
+        if (!Array.isArray(options?.expectedHistory)) {
+            return {
+                success: false, code: 'HISTORY_BASELINE_REQUIRED',
+                error: '保存整份聊天历史需要带上读到的基线（expectedHistory）；逐条改动请在最新历史上按消息标识进行。',
+            };
+        }
         try {
-            // 单聊主话题由聊天核心写：队列把这份目标化成它的 history 命令，并带上此刻读到的版本；
-            // 核心报冲突时返回的仍是 HISTORY_CONFLICT。辅助对话的子话题仍由队列写文件。
+            // 队列把这份目标化成核心的 history 命令：先核对基线，再带上此刻读到的版本；
+            // 基线对不上或核心报冲突时返回 HISTORY_CONFLICT。
             await historyMutationQueue.replace(
                 { itemId: agentId, itemType: 'agent', topicId }, history,
                 { requireExisting: true, expectedHistory: options?.expectedHistory });

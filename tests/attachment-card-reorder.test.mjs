@@ -1268,7 +1268,7 @@ test('3 秒停止撤回草稿联动 & 副屏行内编辑共存: 发出后调序�
             doc: dom.window.document,
             getHistory: () => sideHistory,
             setHistory: (next) => { sideHistory = next; },
-            saveHistory: async (next) => { sideHistory = next; return { success: true }; },
+            mutateHistory: async (transform) => { sideHistory = transform(sideHistory); return { success: true }; },
             rerender: () => {},
             isBusy: () => false,
         });

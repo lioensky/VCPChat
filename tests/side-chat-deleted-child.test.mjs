@@ -52,8 +52,9 @@ test('a side chat reply that finishes after its child was deleted leaves no orph
         assert.deepEqual((await call('side-chat:delete-child', 'agent_a', created.topicId)).removed, true);
 
         assert.equal(JSON.stringify(await call('get-chat-history', 'agent_a', created.topicId)), '[]');
-        const saved = await call('save-chat-history', 'agent_a', created.topicId, [{ id: 'late', role: 'assistant', content: 'late reply' }]);
+        const saved = await call('save-chat-history', 'agent_a', created.topicId, [{ id: 'late', role: 'assistant', content: 'late reply' }], { expectedHistory: [] });
         assert.equal(saved.success, false);
+        assert.notEqual(saved.code, 'HISTORY_BASELINE_REQUIRED');
         assert.equal(fs.existsSync(childDir), false);
     } finally { cleanup(); }
 });
