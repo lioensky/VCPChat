@@ -1,0 +1,25 @@
+{
+  "workspace": [],
+  "sanitized": [
+    {
+      "text": "[林的发言]: [--- VCP元思考链: \"带读安排\" ---]\n先看谁有空。\n[--- 元思考链结束 ---]\n我来。\n<think>\n其实想让乔来。\n</think>\n就这么定。",
+      "keepThoughtChains": true,
+      "markdown": "\\[林的发言\\]: \\[--- VCP元思考链: \"带读安排\" ---\\] 先看谁有空。 \\[--- 元思考链结束 ---\\] 我来。 <think> 其实想让乔来。 </think> 就这么定。"
+    },
+    {
+      "text": "[乔的发言]: 行内的 <think>不算</think> 保留。\n<div class=\"card\"><h3>带读安排</h3><p>由 <strong>乔</strong> 带读。</p><ul><li>周三</li><li>周五</li></ul></div>",
+      "keepThoughtChains": true,
+      "markdown": "\\[乔的发言\\]: 行内的 <think>不算</think> 保留。\n\n### 带读安排\n\n由 **乔** 带读。\n\n-   周三\n-   周五"
+    },
+    {
+      "text": "[林的发言]: <div class=\"card\"><h3>带读安排</h3><p>由 <strong>乔</strong> 带读。</p><ul><li>周三</li><li>周五</li></ul></div>\n第二条带 HTML 的。",
+      "keepThoughtChains": true,
+      "markdown": "\\[林的发言\\]:\n\n### 带读安排\n\n由 **乔** 带读。\n\n-   周三\n-   周五\n\n第二条带 HTML 的。"
+    },
+    {
+      "text": "[乔的发言]: <p>最近的一条 <em>HTML</em>。</p>",
+      "keepThoughtChains": true,
+      "markdown": "\\[乔的发言\\]:\n\n最近的一条 *HTML*。"
+    }
+  ]
+}

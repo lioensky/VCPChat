@@ -1,0 +1,34 @@
+{
+  "id": "group_reading",
+  "name": "读书会",
+  "avatar": null,
+  "members": [
+    "agent_lin",
+    "agent_qiao"
+  ],
+  "mode": "naturerandom",
+  "memberTags": {
+    "agent_lin": "馆藏,借阅",
+    "agent_qiao": "采购,新书"
+  },
+  "groupPrompt": "",
+  "invitePrompt": "",
+  "useUnifiedModel": false,
+  "unifiedModel": "",
+  "createdAt": 1790000000000,
+  "topics": [
+    {
+      "id": "group_topic_1790000000000",
+      "name": "主要群聊",
+      "createdAt": 1790000000000
+    }
+  ],
+  "modeSettings": {
+    "naturerandom": {
+      "tagMatchMode": "natural",
+      "memberTags": {
+        "agent_qiao": "采购"
+      }
+    }
+  }
+}

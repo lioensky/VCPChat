@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "u_ws",
+      "name": "u_ws",
+      "type": "system_suffix",
+      "content": "规则里的：{{VCPChatWorkSpace:Books}}",
+      "enabled": true,
+      "scope": "global",
+      "wrap": false
+    }
+  ],
+  "officialOverrides": {}
+}

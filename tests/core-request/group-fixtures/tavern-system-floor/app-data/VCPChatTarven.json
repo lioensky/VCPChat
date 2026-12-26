@@ -1,0 +1,88 @@
+{
+  "version": 3,
+  "rules": [
+    {
+      "id": "u_sys",
+      "name": "u_sys",
+      "type": "system_suffix",
+      "content": "回答时不要使用表情符号。",
+      "enabled": true,
+      "scope": "global",
+      "wrap": true,
+      "order": 2
+    },
+    {
+      "id": "u_sys_group",
+      "name": "u_sys_group",
+      "type": "system_suffix",
+      "content": "群聊里每次只说一段。",
+      "enabled": true,
+      "scope": "group",
+      "wrap": false,
+      "order": 1
+    },
+    {
+      "id": "u_sys_agent",
+      "name": "u_sys_agent",
+      "type": "system_suffix",
+      "content": "（只对单聊，不该出现）",
+      "enabled": true,
+      "scope": "agent",
+      "wrap": true
+    },
+    {
+      "id": "u_user",
+      "name": "u_user",
+      "type": "user_suffix",
+      "content": "请点名回答。",
+      "enabled": true,
+      "scope": "group",
+      "wrap": true
+    },
+    {
+      "id": "u_user_off",
+      "name": "u_user_off",
+      "type": "user_suffix",
+      "content": "（停用，不该出现）",
+      "enabled": false,
+      "scope": "global",
+      "wrap": true
+    },
+    {
+      "id": "u_ctx_deep",
+      "name": "u_ctx_deep",
+      "type": "context_inject",
+      "content": "提醒：读书会每周三。",
+      "enabled": true,
+      "scope": "global",
+      "wrap": false,
+      "role": "assistant",
+      "depth": 3
+    },
+    {
+      "id": "u_ctx_end",
+      "name": "u_ctx_end",
+      "type": "context_inject",
+      "content": "提醒：发言前先看上一位说了什么。",
+      "enabled": true,
+      "scope": "global",
+      "wrap": true,
+      "depth": 0
+    },
+    {
+      "id": "u_ctx_far",
+      "name": "u_ctx_far",
+      "type": "context_inject",
+      "content": "提醒：很深的一条。",
+      "enabled": true,
+      "scope": "group",
+      "wrap": true,
+      "depth": 99
+    }
+  ],
+  "officialOverrides": {
+    "o_sys": {
+      "enabled": true
+    }
+  }
+}

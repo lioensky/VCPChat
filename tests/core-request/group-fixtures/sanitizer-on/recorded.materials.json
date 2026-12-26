@@ -1,0 +1,10 @@
+{
+  "workspace": [],
+  "sanitized": [
+    {
+      "text": "[乔的发言]: 行内的 <think>不算</think> 保留。\n<div class=\"card\"><h3>带读安排</h3><p>由 <strong>乔</strong> 带读。</p><ul><li>周三</li><li>周五</li></ul></div>",
+      "keepThoughtChains": false,
+      "markdown": "\\[乔的发言\\]: 行内的 <think>不算</think> 保留。\n\n### 带读安排\n\n由 **乔** 带读。\n\n-   周三\n-   周五"
+    }
+  ]
+}

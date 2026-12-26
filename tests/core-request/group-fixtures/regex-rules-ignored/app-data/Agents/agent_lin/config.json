@@ -1,0 +1,21 @@
+{
+  "name": "林",
+  "systemPrompt": "你是林，一位说话简短的图书管理员。",
+  "model": "demo-model-1",
+  "temperature": 0.7,
+  "maxOutputTokens": 4096,
+  "streamOutput": true,
+  "avatarCalculatedColor": "#5a7d9a",
+  "stripRegexes": [
+    {
+      "id": "r0",
+      "findPattern": "/图书馆/g",
+      "replaceWith": "（不该出现）",
+      "applyToContext": true,
+      "applyToRoles": [
+        "user",
+        "assistant"
+      ]
+    }
+  ]
+}

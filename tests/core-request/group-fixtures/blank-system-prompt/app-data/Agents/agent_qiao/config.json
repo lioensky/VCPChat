@@ -1,0 +1,8 @@
+{
+  "name": "乔",
+  "systemPrompt": "你是乔，负责采购新书。",
+  "model": " demo-model-2 ",
+  "temperature": "0.35",
+  "maxOutputTokens": "2048",
+  "streamOutput": "false"
+}
