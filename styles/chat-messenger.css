@@ -162,7 +162,7 @@ body.chat-presentation-messenger #chatMessages .message-item.user .md-content :i
     color: inherit;
 }
 
-body.chat-presentation-messenger #chatMessages .message-item.user .md-content a {
+body.chat-presentation-messenger #chatMessages .message-item.user .md-content a:not(.message-attachment-file) {
     color: inherit;
     text-decoration: underline;
     text-underline-offset: 2px;

@@ -664,7 +664,7 @@ class AttachmentEditSessionManager {
                             });
                             return matchedInHistory ? next : latest;
                         }
-                        const next = latest.map(msg => {
+                        let next = latest.map(msg => {
                             if (matchedInHistory || msg?.id !== target.messageId || !Array.isArray(msg.attachments)) return msg;
                             const idx = this._findSingleSlotIndex(msg.attachments, tracking, target);
                             if (idx < 0) return msg;
@@ -673,6 +673,18 @@ class AttachmentEditSessionManager {
                             nextAtts[idx] = referenceIndex.buildNormalizedReboundAttachment(nextAtts[idx], stored);
                             return { ...msg, attachments: nextAtts };
                         });
+                        // Fallback when card was moved across user blocks in the same topic while external editor stayed open
+                        if (!matchedInHistory && tracking?.clientEditUid) {
+                            next = latest.map(msg => {
+                                if (matchedInHistory || !Array.isArray(msg?.attachments) || msg.attachments.length === 0) return msg;
+                                const idx = this._findSingleSlotIndex(msg.attachments, { clientEditUid: tracking.clientEditUid }, {});
+                                if (idx < 0) return msg;
+                                matchedInHistory = true;
+                                const nextAtts = [...msg.attachments];
+                                nextAtts[idx] = referenceIndex.buildNormalizedReboundAttachment(nextAtts[idx], stored);
+                                return { ...msg, attachments: nextAtts };
+                            });
+                        }
                         return matchedInHistory ? next : latest;
                     }, { requireExisting: true });
 

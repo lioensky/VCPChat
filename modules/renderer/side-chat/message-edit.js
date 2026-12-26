@@ -4,12 +4,17 @@
  */
 'use strict';
 
+import { createMessageEditAttachmentSession } from '../messageEditAttachmentBar.js';
+
 export function createSideChatMessageEditor({
     doc,
+    chatCapabilities = null,
+    descriptor = null,
     getHistory,
     setHistory,
     saveHistory,
     rerender,
+    updateMessageUI = null,
     isBusy,
     onSavingChange,
     toast
@@ -24,7 +29,8 @@ export function createSideChatMessageEditor({
 
     function removeEditor() {
         if (!active) return;
-        const { messageItem, editor } = active;
+        const { messageItem, editor, attachmentSession } = active;
+        attachmentSession?.dispose?.();
         editor.remove();
         messageItem.classList.remove('side-chat-editing');
         active = null;
@@ -48,9 +54,18 @@ export function createSideChatMessageEditor({
             close();
             return;
         }
-        const newText = input.value;
+        const rawDraftText = input.value;
         const old = history[index];
-        if (newText === textOf(old)) {
+        const editing = active;
+        let preparedAttachments = null;
+        if (editing.attachmentSession) {
+            preparedAttachments = await editing.attachmentSession.prepareCommit(rawDraftText);
+            if (active !== editing || preparedAttachments?.aborted) return;
+        }
+        const newText = preparedAttachments ? preparedAttachments.cleanedText : rawDraftText;
+        const textChanged = newText !== textOf(old);
+        const attachmentsChanged = Boolean(preparedAttachments?.attachmentsChanged);
+        if (!textChanged && !attachmentsChanged) {
             close();
             return;
         }
@@ -58,7 +73,6 @@ export function createSideChatMessageEditor({
             ? { ...old.content, text: newText }
             : newText;
 
-        const editing = active;
         editing.saving = true;
         editing.input.disabled = true;
         editing.saveBtn.disabled = true;
@@ -70,8 +84,15 @@ export function createSideChatMessageEditor({
             const liveIndex = latestBeforeSave.findIndex(m => m?.id === messageId);
             const targetIndex = liveIndex >= 0 ? liveIndex : index;
             const baseMsg = latestBeforeSave[targetIndex] || old;
+            const nextMsg = {
+                ...baseMsg,
+                content,
+                ...(attachmentsChanged && Array.isArray(preparedAttachments?.attachments)
+                    ? { attachments: preparedAttachments.attachments }
+                    : {}),
+            };
             const next = latestBeforeSave.slice();
-            next[targetIndex] = { ...baseMsg, content };
+            next[targetIndex] = nextMsg;
             const result = await saveHistory(next);
             if (active !== editing) return;
             if (result && (result.success === false || result.error)) {
@@ -81,7 +102,11 @@ export function createSideChatMessageEditor({
             setHistory(next);
             editing.saving = false;
             close();
-            rerender(messageId, newText);
+            if (attachmentsChanged && typeof updateMessageUI === 'function') {
+                await updateMessageUI(messageId, nextMsg);
+            } else {
+                rerender(messageId, newText);
+            }
         } catch (error) {
             if (active === editing) {
                 console.warn('[SideChat] Failed to save edited message:', error);
@@ -109,12 +134,36 @@ export function createSideChatMessageEditor({
         }
         close();
 
+        const liveHistory = getHistory() || [];
+        const liveMsg = liveHistory.find(m => m?.id === message.id) || message;
+
         const editor = doc.createElement('div');
         editor.className = 'side-chat-message-editor';
         const input = doc.createElement('textarea');
         input.className = 'message-edit-textarea';
-        input.value = textOf(message);
+        input.value = textOf(liveMsg);
         input.setAttribute('aria-label', '编辑消息');
+
+        let attachmentSession = null;
+        if (liveMsg.role === 'user') {
+            attachmentSession = createMessageEditAttachmentSession({
+                doc,
+                messageItem,
+                textarea: input,
+                initialAttachments: Array.isArray(liveMsg.attachments) ? liveMsg.attachments : [],
+                chatAPI: chatCapabilities?.electronAPI || null,
+                uiHelper: chatCapabilities?.uiHelper || null,
+                getScope: () => ({
+                    itemType: 'agent',
+                    itemId: descriptor?.child?.itemId || null,
+                    topicId: descriptor?.child?.topicId || null,
+                }),
+                getConversationOwner: () => ({
+                    type: 'agent',
+                    id: descriptor?.child?.itemId || null,
+                }),
+            });
+        }
 
         const controls = doc.createElement('div');
         controls.className = 'message-edit-controls';
@@ -127,7 +176,11 @@ export function createSideChatMessageEditor({
         cancelBtn.dataset.sideChatEdit = 'cancel';
         cancelBtn.innerHTML = '<i class="fas fa-times"></i> 取消';
         controls.append(saveBtn, cancelBtn);
-        editor.append(input, controls);
+        if (attachmentSession) {
+            editor.append(input, attachmentSession.element, controls);
+        } else {
+            editor.append(input, controls);
+        }
 
         saveBtn.addEventListener('click', (e) => { e.stopPropagation(); void save(); });
         cancelBtn.addEventListener('click', (e) => { e.stopPropagation(); close(); });
@@ -147,7 +200,7 @@ export function createSideChatMessageEditor({
         if (contentDiv?.nextSibling) column.insertBefore(editor, contentDiv.nextSibling);
         else column.appendChild(editor);
         messageItem.classList.add('side-chat-editing');
-        active = { messageItem, messageId: message.id, input, editor, saveBtn, cancelBtn, saving: false };
+        active = { messageItem, messageId: message.id, input, editor, saveBtn, cancelBtn, attachmentSession, saving: false };
         input.focus();
         input.setSelectionRange?.(input.value.length, input.value.length);
     }
