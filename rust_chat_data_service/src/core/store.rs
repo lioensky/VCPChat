@@ -134,6 +134,13 @@ pub struct ReplyRecord {
     pub invite: Option<Invite>,
 }
 
+impl ReplyRecord {
+    /// 请求没有发出，或发出了而后端还没开始答复（要换掉的消息还在历史里）。
+    pub fn unanswered(&self) -> bool {
+        !self.sent || !self.replaced.is_empty()
+    }
+}
+
 /// 一次带回执的提交当时得到的答复：同一个键再来时原样给出，哪怕那项意图早已处理完。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +152,25 @@ pub struct Receipt {
     pub queued: bool,
     /// 记下的时间（毫秒）。
     pub at: i64,
+}
+
+/// 被就地改过的一条排队消息原来的样子。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Before {
+    pub entry: String,
+    pub message: Option<Box<RawValue>>,
+    pub preview: Option<String>,
+}
+
+/// 横跨记录与历史两处的一步：先记在记录里，再改历史，做完清除。重启时见到它，就把这一步做完或撤掉。
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Intent {
+    /// 撤回：提问已经记在待退回里，还要从历史里删掉。
+    Retract { message: String },
+    /// 一次改动同时动了排队里的消息与历史。历史还是 `revision` 那一版就是没改成，排队照 `before` 改回去。
+    Edit { revision: String, before: Vec<Before> },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -163,16 +189,19 @@ pub struct Record {
     /// 群聊进行中的一轮。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub round: Option<Round>,
+    /// 做到一半的一步。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<Intent>,
 }
 
 impl Record {
     pub fn new(topic: TopicKey) -> Self {
-        Self { topic, queue: vec![], returned: vec![], reply: None, receipts: vec![], round: None }
+        Self { topic, queue: vec![], returned: vec![], reply: None, receipts: vec![], round: None, intent: None }
     }
 
     /// 没有进行中的事务。回执不算：只剩回执的话题不需要所有者。
     pub fn is_empty(&self) -> bool {
-        self.queue.is_empty() && self.returned.is_empty() && self.reply.is_none() && self.round.is_none()
+        self.queue.is_empty() && self.returned.is_empty() && self.reply.is_none() && self.round.is_none() && self.intent.is_none()
     }
 }
 
@@ -186,14 +215,66 @@ pub fn topic_key(topic: &TopicKey) -> String {
     }
 }
 
+/// 测试里让写入失败，或让这份存储就此“断电”。
+#[cfg(test)]
+#[derive(Default)]
+pub struct Faults {
+    /// 先放过这么多次写入。
+    pub pass: std::sync::atomic::AtomicUsize,
+    /// 随后这么多次写入失败。
+    pub fail: std::sync::atomic::AtomicUsize,
+    /// 进程已经没了：什么都不再写。
+    pub dead: std::sync::atomic::AtomicBool,
+    /// 接下来这么多次读取失败，像文件被别的程序占着。
+    pub unreadable: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(test)]
+impl Faults {
+    fn check(&self) -> std::io::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let refused = || Err(std::io::Error::other("测试：记录写不进去"));
+        if self.dead.load(SeqCst) {
+            return refused();
+        }
+        if take(&self.pass) {
+            return Ok(());
+        }
+        if take(&self.fail) {
+            return refused();
+        }
+        Ok(())
+    }
+}
+
+/// 计数还有剩就用掉一次。
+#[cfg(test)]
+fn take(counter: &std::sync::atomic::AtomicUsize) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut left = counter.load(SeqCst);
+    while left > 0 {
+        match counter.compare_exchange(left, left - 1, SeqCst, SeqCst) {
+            Ok(_) => return true,
+            Err(now) => left = now,
+        }
+    }
+    false
+}
+
 #[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
+    #[cfg(test)]
+    pub faults: std::sync::Arc<Faults>,
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            #[cfg(test)]
+            faults: Default::default(),
+        }
     }
 
     pub fn path(&self, topic: &TopicKey) -> PathBuf {
@@ -202,6 +283,8 @@ impl Store {
 
     /// 空记录即删除文件。
     pub fn save(&self, record: &Record) -> std::io::Result<()> {
+        #[cfg(test)]
+        self.faults.check()?;
         let path = self.path(&record.topic);
         if record.is_empty() && record.receipts.is_empty() {
             return match fs::remove_file(path) {
@@ -218,28 +301,50 @@ impl Store {
         fs::rename(temporary, path)
     }
 
-    pub fn load(&self, topic: &TopicKey) -> Option<Record> {
-        load(&self.path(topic)).ok()
+    /// 文件确实不存在才是“没有记录”。读不了（被别的程序占着、没有权限）是错，文件原样留着：
+    /// 当成没有的话，下一次写入会另起一份把它盖掉。
+    pub fn load(&self, topic: &TopicKey) -> std::io::Result<Option<Record>> {
+        self.read(&self.path(topic))
     }
 
-    pub fn load_all(&self) -> Vec<Record> {
-        let Ok(files) = fs::read_dir(&self.dir) else { return vec![] };
-        files
-            .flatten()
-            .map(|file| file.path())
-            .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
-            .filter_map(|path| {
-                let keep = |error| {
-                    // 换名保留，否则这个话题下次写入时会把它覆盖。
-                    let kept = fs::rename(&path, path.with_extension("unreadable")).is_ok();
-                    tracing::error!(path = %path.display(), %error, kept, "unreadable topic record");
-                };
-                load(&path).map_err(keep).ok()
-            })
-            .collect()
+    fn read(&self, path: &Path) -> std::io::Result<Option<Record>> {
+        #[cfg(test)]
+        if take(&self.faults.unreadable) {
+            return Err(std::io::Error::other("测试：记录读不了"));
+        }
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(record) => Ok(Some(record)),
+            Err(error) => {
+                // 读到了但不是一份记录：换名留底，否则这个话题从此什么命令都做不了。换不了名就报错，不去盖它。
+                let aside = path.with_extension("unreadable");
+                tracing::error!(path = %path.display(), %error, "topic record is not valid, kept aside");
+                fs::rename(path, aside)?;
+                Ok(None)
+            }
+        }
     }
-}
 
-fn load(path: &Path) -> anyhow::Result<Record> {
-    Ok(serde_json::from_slice(&fs::read(path)?)?)
+    /// 启动时读全部记录；另给出一时读不了的文件数，它们留在原处，由调用方稍后再读。
+    pub fn load_all(&self) -> (Vec<Record>, usize) {
+        let Ok(files) = fs::read_dir(&self.dir) else { return (vec![], 0) };
+        let (mut records, mut blocked) = (vec![], 0);
+        for path in files.flatten().map(|file| file.path()) {
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            match self.read(&path) {
+                Ok(record) => records.extend(record),
+                Err(error) => {
+                    tracing::error!(path = %path.display(), %error, "topic record unreadable for now, left in place");
+                    blocked += 1;
+                }
+            }
+        }
+        (records, blocked)
+    }
 }

@@ -5,12 +5,17 @@ use std::{collections::HashMap, fs, io, path::Path};
 use serde_json::Value;
 
 use super::{Member, Mode, Roster};
+use crate::core::history::valid_segment;
 
 const DEFAULT_MAX_AUTONOMOUS: f64 = 12.0;
 
 /// `app_data/AgentGroups/<群>/config.json` 加各成员的 `agents_dir/<id>/config.json`。
 /// 配置读不到的成员不算活跃成员。游戏群返回 `Unsupported`：发言只由对局运行时发起。
 pub fn roster(app_data: &Path, agents_dir: &Path, group_id: &str) -> io::Result<Roster> {
+    // 标识要拼进路径：不是单独一段目录名的，不去读。
+    if !valid_segment(group_id) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "无效的群标识"));
+    }
     let config = read_json(&app_data.join("AgentGroups").join(group_id).join("config.json"))?;
     let mode = match config["mode"].as_str() {
         Some("sequential") => Mode::Sequential,
@@ -26,6 +31,8 @@ pub fn roster(app_data: &Path, agents_dir: &Path, group_id: &str) -> io::Result<
     let ids = unique_strings(&config["members"]);
     let members = ids
         .iter()
+        // 成员标识来自群配置文件，同样先核对再读：`../x` 这样的会读到 Agent 目录之外。
+        .filter(|id| valid_segment(id))
         .filter_map(|id| {
             let member = read_json(&agents_dir.join(id).join("config.json")).ok()?;
             let name = member["name"].as_str().unwrap_or_default().to_owned();
@@ -137,6 +144,17 @@ mod tests {
         assert_eq!(roster.order, ["b", "gone", "a", "broken"]);
         assert!(roster.tags.is_empty() && !roster.natural);
         assert_eq!(roster.max_autonomous, 12);
+    }
+
+    #[test]
+    fn member_ids_that_are_not_a_single_path_segment_are_not_read() {
+        let temp = setup(json!({"mode": "sequential", "members": ["a", "../Outside", "sub/b", "con"]}));
+        agent(&temp, "a", r#"{"name":"阿一"}"#);
+        write(&temp.path().join("Outside/config.json"), r#"{"name":"外人"}"#);
+        write(&temp.path().join("Agents/sub/b/config.json"), r#"{"name":"深处"}"#);
+        assert_eq!(names(&load(&temp).unwrap()), [("a", "阿一")]);
+        write(&temp.path().join("AgentGroups/config.json"), r#"{"mode":"sequential","members":["a"]}"#);
+        assert_eq!(roster(temp.path(), &temp.path().join("Agents"), "..").unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]

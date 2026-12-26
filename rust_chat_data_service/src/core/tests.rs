@@ -34,6 +34,7 @@ use crate::{
 use clap::Parser;
 
 mod attachments;
+mod crash;
 mod review;
 mod wire;
 
@@ -194,7 +195,7 @@ impl Rig {
             return self.gask(ask);
         }
         // 这条回复的来由记在话题记录里。
-        let record = Store::new(self.dir.path().join("databases/chat_core")).load(&topic(topic_id))?;
+        let record = Store::new(self.dir.path().join("databases/chat_core")).load(&topic(topic_id)).ok().flatten()?;
         let reply = serde_json::to_value(record.reply?).unwrap();
         if reply["id"] != ask["id"] {
             return None;
@@ -299,7 +300,7 @@ impl Rig {
     }
 
     fn records(&self) -> usize {
-        Store::new(self.dir.path().join("databases/chat_core")).load_all().len()
+        Store::new(self.dir.path().join("databases/chat_core")).load_all().0.len()
     }
 
     fn queue(&self, topic_id: &str) -> Value {
@@ -326,6 +327,7 @@ impl Rig {
 
     /// 相当于进程突然消失后重新启动：旧核心不再动，新核心打开同一目录。
     fn restart(&mut self) {
+        self.core.topics.kill();
         self.closing = CancellationToken::new();
         std::mem::forget(std::mem::replace(&mut self.core, open_core(self.dir.path(), &self.closing)));
         self.core.recover();
@@ -583,7 +585,7 @@ async fn a_crash_keeps_the_reply_and_the_queue_but_sends_nothing_again() {
     send_all(&feed, &["写到一半"]).await;
     rig.send("t", "u2").await;
     let dir = rig.dir.path().join("databases/chat_core");
-    rig.wait("恢复记录", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    rig.wait("恢复记录", || Store::new(dir.clone()).load_all().0.iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
     rig.restart();
     rig.wait("补存", || rig.ids("t") == ["u1", &id]).await;
     assert!(rig.history("t")[1]["content"].as_str().unwrap().starts_with("写到一半"));
@@ -760,7 +762,7 @@ async fn a_saved_reply_is_not_overwritten_by_an_older_checkpoint_after_a_crash()
     let id = rig.dispatch("t").await;
     send_all(&feed, &["写到一半"]).await;
     let dir = rig.dir.path().join("databases/chat_core");
-    rig.wait("检查点", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    rig.wait("检查点", || Store::new(dir.clone()).load_all().0.iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
     // 记录文件被其他程序占用：之后的记录写入都失败。
     let file = Store::new(dir.clone()).path(&topic("t"));
     let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap();
@@ -1037,7 +1039,7 @@ async fn a_topic_whose_owner_died_takes_commands_again() {
     let id = rig.dispatch("t").await;
     send_all(&first, &["写到一半"]).await;
     let dir = rig.dir.path().join("databases/chat_core");
-    rig.wait("检查点", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    rig.wait("检查点", || Store::new(dir.clone()).load_all().0.iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
     rig.core.topics.crash(&topic("t"));
     rig.wait("补存", || rig.ids("t") == ["u1", &id]).await;
     assert!(rig.history("t")[1]["content"].as_str().unwrap().starts_with("写到一半"));
@@ -1419,11 +1421,11 @@ async fn a_regenerate_that_cannot_be_prepared_keeps_the_old_reply() {
     assert_eq!(rig.core.topics.views().phase(stopped["id"].as_str().unwrap()), Some(Phase::Cancelled));
     assert_eq!(std::fs::read(rig.path("t")).unwrap(), before);
     rig.wait("记录清空", || rig.records() == 0).await;
-    // 请求发出的那一刻才换掉，窗口随即得知。
+    // 请求发出、后端开始答复的那一刻才换掉，窗口随即得知。
     let feed = rig.feed();
     rig.core.topics.submit(regenerate()).await.unwrap();
     let id = rig.dispatch("t").await;
-    assert_eq!(rig.ids("t"), ["u1"]);
+    rig.wait("换掉", || rig.ids("t") == ["u1"]).await;
     let removed = json!({ "topic": topic("t"), "remove": ["a1", "u2", "a2"] });
     rig.wait("窗口得知", || changes(&rig.frame(&mut window)).contains(&removed)).await;
     send_all(&feed, &["新回答"]).await;
@@ -1432,9 +1434,9 @@ async fn a_regenerate_that_cannot_be_prepared_keeps_the_old_reply() {
     assert_eq!((rig.ids("t"), &rig.history("t")[1]["content"]), (vec!["u1".to_owned(), id.clone()], &json!("新回答")));
 }
 
-/// 记下“已发出”之后、换掉旧消息之前退出：重启补存时一并换掉，不留下新旧两份回答。
+/// 记下“已发出”之后、后端答复之前退出：没有凭据说明请求到了，旧消息原样留着，这项意图回到排队等用户继续。
 #[tokio::test(flavor = "multi_thread")]
-async fn a_regenerate_interrupted_at_the_moment_of_sending_still_replaces() {
+async fn a_regenerate_interrupted_at_the_moment_of_sending_keeps_the_old_messages() {
     let mut rig = rig().await;
     rig.write("t", r#"[{"id":"u1"},{"id":"a1"},{"id":"later"}]"#);
     let record: Record = serde_json::from_value(json!({
@@ -1445,9 +1447,13 @@ async fn a_regenerate_interrupted_at_the_moment_of_sending_still_replaces() {
     .unwrap();
     Store::new(rig.dir.path().join("databases/chat_core")).save(&record).unwrap();
     rig.restart();
-    rig.wait("补存", || rig.ids("t") == ["u1", "reply_x"]).await;
-    assert_eq!(rig.history("t")[1]["finishReason"], "failed");
+    rig.wait("排队暂停", || rig.queue("t")["paused"].is_string()).await;
+    assert_eq!((rig.ids("t"), rig.queue("t")["queue"][0]["id"].clone()), (vec!["u1".to_owned(), "a1".into(), "later".into()], json!("e1")));
+    assert_eq!(rig.backend.requests.lock().len(), 0);
+    // 用户不要了：撤回这一项，历史一个字没动。
+    rig.core.topics.withdraw(&topic("t"), "e1".into()).await.unwrap();
     rig.wait("记录清空", || rig.records() == 0).await;
+    assert_eq!(rig.ids("t"), ["u1", "a1", "later"]);
 }
 
 /// 历史里有一条时间在未来的消息（时钟偏差、导入、手机同步）：提问排到它之后，回复也不早于提问。
@@ -1512,7 +1518,7 @@ async fn whether_a_stop_takes_the_question_back_is_judged_by_the_cores_clock() {
     let two = rig.dispatch("t").await;
     send_all(&second, &["一半"]).await;
     let dir = rig.dir.path().join("databases/chat_core");
-    rig.wait("检查点", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    rig.wait("检查点", || Store::new(dir.clone()).load_all().0.iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
     rig.restart();
     rig.core.topics.stop(&topic("t"), QUICK).await.unwrap();
     rig.wait("补存", || rig.ids("t") == ["u1", &one, "u2", &two]).await;
@@ -1638,7 +1644,7 @@ async fn a_receipt_gives_the_first_answer_again() {
         rig.core.topics.submit(rig.submit_as("t", fields)).await.unwrap();
     }
     rig.wait("入场", || rig.ids("t").len() == 42).await;
-    let kept = store.load(&topic("t")).unwrap().receipts;
+    let kept = store.load(&topic("t")).unwrap().unwrap().receipts;
     assert_eq!((kept.len(), kept[0].key.as_str(), kept[31].key.as_str()), (32, "n8", "n39"));
     // 回执随话题一起丢弃。
     rig.core.topics.discard(&topic("t")).await.unwrap();
@@ -1801,7 +1807,7 @@ impl Rig {
             return Some(ask);
         }
         let key: TopicKey = serde_json::from_value(ask["topic"].clone()).unwrap();
-        let record = serde_json::to_value(Store::new(self.dir.path().join("databases/chat_core")).load(&key)?).unwrap();
+        let record = serde_json::to_value(Store::new(self.dir.path().join("databases/chat_core")).load(&key).ok().flatten()?).unwrap();
         let reply = &record["reply"];
         if reply["id"] != ask["id"] {
             return None;
@@ -2033,9 +2039,10 @@ async fn redoing_a_members_reply_replaces_only_that_message() {
     let prepare = rig.asked("t").await;
     assert_eq!((&prepare["speaker"], &prepare["replaces"], &prepare["invited"]), (&json!("a2"), &json!(["old"]), &json!(true)));
     assert_eq!(rig.frame(&mut window)["turns"][0]["replaces"], json!(["old"]));
-    // 请求发出之前历史不动。
+    // 请求发出、后端开始答复之前历史不动。
     assert_eq!(rig.gids("t"), ["u0", "old", "late"]);
     let id = rig.speak(&prepare).await;
+    rig.wait("换掉", || rig.gids("t") == ["u0", "late"]).await;
     assert_eq!(changes(&rig.frame(&mut window)), [json!({ "topic": gtopic("t"), "remove": ["old"] })]);
     send_all(&feed, &["新"]).await;
     feed.send(Ok(DONE.to_vec())).await.unwrap();
@@ -2091,7 +2098,7 @@ async fn the_plan_of_a_round_survives_a_restart() {
     let id = rig.speak(&second).await;
     send_all(&feed, &["写到一半"]).await;
     let dir = rig.dir.path().join("databases/chat_core");
-    rig.wait("恢复记录", || Store::new(dir.clone()).load_all().iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
+    rig.wait("恢复记录", || Store::new(dir.clone()).load_all().0.iter().any(|r| r.reply.as_ref().is_some_and(|r| r.message.is_some()))).await;
     rig.restart();
     rig.wait("补存", || rig.gids("t").last() == Some(&id)).await;
     let saved = rig.ghistory("t")[2].clone();
