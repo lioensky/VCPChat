@@ -199,3 +199,75 @@ test('语音、划词窗口的重新回复带上本窗口的组装参数', async
     }]]);
     assert.deepEqual(f.state.notices, []);
 });
+
+// 右键“中止回复”：单聊带上被点的那条回复的标识，停止到达核心时它若已经结束，不会误停话题里的下一条回复。
+test('右键中止回复：单聊的停止带回复标识，群聊的不带', async t => {
+    const f = fixture(t);
+    const stop = async message => {
+        const item = f.bubble(message.id, 'streaming');
+        f.menu.showContextMenu({ preventDefault() {}, clientX: 0, clientY: 0, pageX: 0, pageY: 0 }, item, message);
+        const option = [...f.dom.window.document.querySelectorAll('#chatContextMenu .context-menu-item')]
+            .find(node => /中止回复/.test(node.textContent));
+        assert.ok(option, '进行中的回复有“中止回复”');
+        option.click();
+        await tick();
+        return f.state.commands.at(-1);
+    };
+    assert.deepEqual(await stop({ id: 'reply-live', role: 'assistant', isThinking: true }), ['stop', {
+        topic: { ownerType: 'agent', ownerId: 'agent-1', topicId: 'topic-1' }, reply: 'reply-live',
+    }]);
+    assert.deepEqual(await stop({ id: 'member-live', role: 'assistant', isThinking: true, isGroupMessage: true, groupId: 'g1' }), ['stop', {
+        topic: { ownerType: 'group', ownerId: 'g1', topicId: 'topic-1' },
+    }]);
+});
+
+// 群聊的重做只有一条路（右键菜单与中键都调 handleGroupRedo）：先等刚才的编辑存完，后面还有发言时先确认，再向核心提交一项意图。
+test('群聊重做：一条意图交给核心；编辑没存成不提交；后面还有发言先确认，取消或换了话题就不提交', async t => {
+    const dom = new JSDOM('<!doctype html><div class="chat-messages-container"><div id="chat"></div></div>');
+    const menu = createMessageContextMenu();
+    t.after(() => { menu.dispose(); dom.window.close(); });
+    const state = {
+        history: [
+            { id: 'u1', role: 'user', content: '问' },
+            { id: 'm1', role: 'assistant', content: '甲答', isGroupMessage: true, agentId: 'a1' },
+            { id: 'm2', role: 'assistant', content: '乙答', isGroupMessage: true, agentId: 'a2' },
+        ],
+        topicId: 'gt', commands: [], notices: [], confirms: 0, confirm: true, settled: true,
+    };
+    menu.initializeContextMenu({
+        chatMessagesDiv: dom.window.document.getElementById('chat'),
+        electronAPI: { chatCoreCommand: async (name, body) => { state.commands.push([name, body]); return { success: true }; } },
+        uiHelper: {
+            showToastNotification: message => state.notices.push(message),
+            showConfirmDialog: async () => { state.confirms += 1; return typeof state.confirm === 'function' ? state.confirm() : state.confirm; },
+        },
+        currentChatHistoryRef: { get: () => state.history },
+        currentSelectedItemRef: { get: () => ({ id: 'g1', type: 'group' }) },
+        currentTopicIdRef: { get: () => state.topicId },
+        globalSettingsRef: { get: () => ({}) },
+        historyMutationAuthority: { settled: async () => state.settled },
+    }, {});
+    const redo = id => menu.handleGroupRedo(state.history.find(message => message.id === id));
+    const intent = (id, agentId) => ['submit', {
+        topic: { ownerType: 'group', ownerId: 'g1', topicId: 'gt' }, trigger: 'reply', remove: id, speakers: [agentId],
+    }];
+
+    await redo('m2'); // 最后一条：不用确认
+    assert.deepEqual(state.commands, [intent('m2', 'a2')]);
+    assert.equal(state.confirms, 0);
+
+    await redo('m1'); // 后面还有发言：确认后提交
+    assert.equal(state.confirms, 1);
+    assert.deepEqual(state.commands.at(-1), intent('m1', 'a1'));
+
+    state.confirm = false;
+    await redo('m1');
+    state.confirm = () => { state.topicId = 'other'; return true; };
+    await redo('m1');
+    state.topicId = 'gt';
+    state.confirm = true;
+    state.settled = false;
+    await redo('m2');
+    assert.equal(state.commands.length, 2, '取消、换了话题、编辑没存成：都不提交');
+    assert.deepEqual(state.notices, ['刚才的编辑没有保存成功，未重新回复']);
+});

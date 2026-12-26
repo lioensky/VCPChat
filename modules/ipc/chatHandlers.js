@@ -293,6 +293,17 @@ function initialize(mainWindow, context) {
         composerDraftStore?.applyPatch(patch);
     });
 
+    // 改动落盘之后才答复：聊天核心退回的提问要等这一步才签收。
+    ipcMain.handle('composer-drafts:save', async (_event, patch) => {
+        if (!composerDraftStore) return { success: false, error: '草稿存储不可用' };
+        try {
+            return await composerDraftStore.save(patch);
+        } catch (error) {
+            console.error('[ComposerDrafts] 草稿写入失败:', error);
+            return { success: false, error: error?.message || String(error) };
+        }
+    });
+
     ipcMain.handle('save-topic-order', async (event, agentId, orderedTopicIds) => {
         if (!agentId || !Array.isArray(orderedTopicIds)) {
             return { success: false, error: '无效的 agentId 或 topic IDs' };

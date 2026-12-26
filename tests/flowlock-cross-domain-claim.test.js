@@ -123,8 +123,24 @@ test('认领派工请求：支持多 Pending 自动选最新并归档旧残留�
 
         const finalConfig = await agentConfigManager.readAgentConfig(agentId);
         const byId = new Map(finalConfig.topics.map(t => [t.id, t.flowlockRequest]));
-        assert.equal(byId.get('topic_specific_3').status, 'consumed');
-        assert.equal(byId.get('topic_new_2').status, 'consumed');
+        // 认领只到 claimed：第一轮心跳交给聊天核心之后才确认为 consumed
+        assert.equal(byId.get('topic_specific_3').status, 'claimed');
+        assert.equal(byId.get('topic_new_2').status, 'claimed');
+        assert.equal((await claims.confirm(agentId, 'req_specific_3')).success, true);
+        assert.equal((await claims.confirm(agentId, 'req_specific_3')).success, false, '确认只有一次');
+        assert.equal((await agentConfigManager.readAgentConfig(agentId)).topics
+            .find(t => t.id === 'topic_specific_3').flowlockRequest.status, 'consumed');
+
+        // 程序在认领之后、第一轮心跳发出之前被强行结束：请求停在 claimed。
+        // 运行中它由活着的会话持有，不算待认领；重启后的恢复把它列出来并接着做，确认过的不再出现。
+        assert.deepEqual((await claims.listPending()).requests, []);
+        assert.deepEqual((await claims.listPending({ includeClaimed: true })).requests.map(r => r.requestId), ['req_new_2']);
+        assert.equal((await claimHandler({}, agentId, { requestId: 'req_new_2' })).code, 'NOT_FOUND');
+        const resumed = await claimHandler({}, agentId, { requestId: 'req_new_2', resume: true });
+        assert.equal(resumed.success, true);
+        assert.equal(resumed.claim.topicId, 'topic_new_2');
+        assert.equal((await claimHandler({}, agentId, { requestId: 'req_specific_3', resume: true })).code, 'NOT_FOUND');
+        assert.equal((await claims.confirm(agentId, 'req_new_2')).success, true);
         assert.equal(byId.get('topic_old_1').status, 'superseded');
         assert.equal(byId.get('topic_old_1').supersededByRequestId, 'req_new_2');
 

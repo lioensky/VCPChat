@@ -203,3 +203,15 @@ test('the view client reports the visible reply live text in order', async () =>
         globalThis.fetch = realFetch;
     }
 });
+
+// 随应用带的两个侧栏插件靠“回复结束”刷新：只订阅聊天核心的结束通知。旧的流事件接口早已不在预加载里，不留那条死分支。
+test('随附插件只订阅 chat-core:finished，不再引用已经没有的 onVCPStreamEvent', async () => {
+    const { readFile } = await import('node:fs/promises');
+    for (const name of ['AgentSoulSideCard', 'GuanLanTerminal']) {
+        const source = await readFile(new URL(`../VCPDistributedServer/Plugin/${name}/plugin.js`, import.meta.url), 'utf8');
+        assert.doesNotMatch(source, /onVCPStreamEvent|unsubStream/, name);
+        assert.match(source, /onChatCoreFinished\?\.\(/, name);
+    }
+    const preload = await readFile(new URL('../preloads/api/chat.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(preload, /onVCPStreamEvent/);
+});

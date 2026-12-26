@@ -87,6 +87,9 @@ export function createMainChatDraftOwner({
     let disposed = false;
     let hydrated = false;
     let projecting = false;
+    let markReady;
+    const ready = new Promise(resolve => { markReady = resolve; });
+    if (readyToSync) markReady();
 
     const serializeDrafts = () => {
         const payload = {};
@@ -289,6 +292,31 @@ export function createMainChatDraftOwner({
         syncChanges();
     };
 
+    // 把还没送出的改动交给主进程并等它写到磁盘：聊天核心退回的提问放回输入框后，要等这一步才签收。
+    // 写入失败时抛出，改动留着下次再送。
+    const saveChanges = async () => {
+        if (disposed) return;
+        flushChanges();
+        if (typeof chatAPI?.saveComposerDrafts !== 'function') return;
+        await ready; // 启动时取回旧草稿之前不送改动
+        if (disposed) return;
+        if (syncTimer !== null) {
+            clearTimeout(syncTimer);
+            syncTimer = null;
+        }
+        const batch = [...pending.keys()];
+        const patch = Object.fromEntries(pending);
+        pending.clear();
+        try {
+            // 没有新改动也要问一次：先前只送到内存的那些同样要落盘。
+            const result = await chatAPI.saveComposerDrafts(patch);
+            if (!result?.success) throw new Error(result?.error || '草稿写入失败');
+        } catch (error) {
+            for (const key of batch) if (!pending.has(key)) pending.set(key, drafts.get(key) || null);
+            throw error;
+        }
+    };
+
     const flushSnapshot = () => {
         if (disposed) return {};
         flushChanges();
@@ -343,6 +371,7 @@ export function createMainChatDraftOwner({
             return {};
         } finally {
             readyToSync = true;
+            markReady();
             deletedItemPrefixes.clear();
             if (!disposed) syncChanges();
         }
@@ -361,6 +390,7 @@ export function createMainChatDraftOwner({
         deleteTopics,
         deleteItem,
         flushChanges,
+        saveChanges,
         flushSnapshot,
         getDraft: (item, topicId) => {
             const key = toDraftScopeKey(item, topicId);

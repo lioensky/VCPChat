@@ -720,60 +720,11 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
             // 重新回复
             if (message.role === 'assistant') {
                 if (message.isGroupMessage) {
-                    // 群聊重新回复逻辑
-                    const currentSelectedItem = mainRendererReferences.currentSelectedItemRef.get();
-                    const currentTopicId = mainRendererReferences.currentTopicIdRef.get();
-
-                    if (currentSelectedItem.type === 'group' && currentTopicId && message.id && message.agentId) {
-                        const globalSettings = mainRendererReferences.globalSettingsRef.get();
-                        const enableConfirmation = globalSettings.enableRegenerateConfirmation !== false;
-                        if (enableConfirmation) {
-                            const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get() || [];
-                            const targetIndex = currentChatHistoryArray.findIndex(msg => msg && msg.id === message.id);
-                            const subsequentCount = targetIndex === -1
-                                ? 0
-                                : currentChatHistoryArray.slice(targetIndex + 1).filter(msg => Boolean(msg)).length;
-
-                            if (subsequentCount > 0) {
-                                const confirmRegenerate = await uiHelper.showConfirmDialog(
-                                    `该消息后已有 ${subsequentCount} 条后续发言，重新回复将移除当前消息并在群聊末尾重新生成。是否继续？`,
-                                    '重新回复确认',
-                                    '继续',
-                                    '取消',
-                                    false
-                                );
-
-                                if (!confirmRegenerate) {
-                                    uiHelper.showToastNotification("重新回复操作已取消", "info");
-                                    return;
-                                }
-
-                                const activeItem = mainRendererReferences.currentSelectedItemRef?.get?.();
-                                const activeTopicId = mainRendererReferences.currentTopicIdRef?.get?.();
-                                if (
-                                    !activeItem
-                                    || activeItem.type !== 'group'
-                                    || activeItem.id !== currentSelectedItem.id
-                                    || activeTopicId !== currentTopicId
-                                ) {
-                                    return;
-                                }
-                            }
-                        }
-
-                        // 重做是交给聊天核心的一项意图：这位成员的请求发出时换下旧的一条，新回复落在末尾
-                        try {
-                            const result = await mainRendererReferences.electronAPI.chatCoreCommand('submit', {
-                                topic: { ownerType: 'group', ownerId: currentSelectedItem.id, topicId: currentTopicId },
-                                trigger: 'reply', remove: message.id, speakers: [message.agentId],
-                            });
-                            if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
-                            uiHelper.showToastNotification("已开始重新生成回复", "success");
-                        } catch (error) {
-                            uiHelper.showToastNotification(`无法重新回复：${error.message}`, 'error');
-                        }
+                    // 群聊的重做与右键菜单是同一条路（messageContextMenu.handleGroupRedo）
+                    if (typeof callbacks.handleGroupRedo === 'function') {
+                        await callbacks.handleGroupRedo(message);
                     } else {
-                        uiHelper.showToastNotification("无法重新回复：缺少群聊上下文信息。", "error");
+                        uiHelper.showToastNotification("重新回复功能暂时不可用", "warning");
                     }
                 } else {
                     // 非群聊重新回复逻辑（条件二次确认已统一收口于 handleRegenerateResponse 内部）

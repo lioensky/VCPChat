@@ -2,6 +2,7 @@
 
 // 聊天核心在主进程的一端：窗口的意图交给核心，并订阅核心的事件流。
 // 单聊的请求体由核心自己组装、发出；只有“先压缩上下文”（prepare 的 kind: compact）还要主窗口来做。
+const crypto = require('crypto');
 const { createChatCoreEffects } = require('./chatCoreEffects');
 const { createChatCoreRuntime } = require('./chatCoreRuntime');
 const { createChatCoreMaterials } = require('./chatCoreMaterials');
@@ -12,8 +13,15 @@ const AUX_COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-r
 const RECONNECT_MS = 1000;
 // 会让核心开始回复的命令：交出去之前先把这个话题的运行态推到最新。
 const STARTS_REPLY = new Set(['submit', 'resume']);
+// 提交没有等到答复（超时、连接断开）时，核心可能已经收下：隔这么久带着同一份回执再问，合计约一分半，
+// 够核心按最长的退避重启一次。
+const SUBMIT_RETRY_MS = [500, 1000, 2000, 5000, 10000, 15000, 30000, 30000];
+const FATE_UNKNOWN = new Set(['TIMEOUT', 'UNAVAILABLE']);
 
-function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = () => [], hooks, runtimeSources = null, materialSources, logger = console }) {
+function createChatCoreHost({
+    ipcMain, getService, getWindow, getAuxWindows = () => [], hooks, runtimeSources = null, materialSources, logger = console,
+    submitRetryMs = SUBMIT_RETRY_MS,
+}) {
     const waiting = new Map(); // 核心在等主窗口答复的 prepare（单聊只有压缩）
     const listeners = new Set();
     // 核心事件流里各话题的现状：进行中的回复、还有排队或待退回的话题。只供主进程判断“忙不忙”。
@@ -116,8 +124,42 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
             if (!stopped) await new Promise(resolve => setTimeout(resolve, RECONNECT_MS));
         }
     }
+    /**
+     * 提交一律带回执：没等到答复时，这次提交是否已被收下并不知道，不能就此告诉用户“失败”（核心随后可能照发）。
+     * 带着同一份回执再提交是幂等的：已经收下的原样给出当时的答复（replayed），没收下的这次收下。
+     * 只有核心明确拒绝、或请求根本没发出去，才算失败；始终问不到结果的，如实说“不确定”。
+     */
+    async function submit(body) {
+        const receipt = body?.receipt || {
+            key: `host:${crypto.randomUUID()}`,
+            fingerprint: crypto.createHash('sha256').update(JSON.stringify(body ?? null)).digest('hex'),
+        };
+        const request = { ...body, receipt };
+        let maybeAccepted = false;
+        for (let attempt = 0; ; attempt++) {
+            try {
+                return { success: true, ...await (await client()).chat('submit', request) };
+            } catch (error) {
+                if (FATE_UNKNOWN.has(error?.code)) maybeAccepted = true;
+                // 核心给了明确的答复，或从头到尾没发出去过：就是失败。
+                if (!maybeAccepted || !(FATE_UNKNOWN.has(error?.code) || error?.code === 'CORE_UNAVAILABLE')) {
+                    return { success: false, error: error?.message || String(error), code: error?.code };
+                }
+                if (stopped || attempt >= submitRetryMs.length) {
+                    logger.error('[ChatCore] submit unconfirmed', receipt.key, error?.message || error);
+                    return {
+                        success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true,
+                        error: '聊天核心没有答复，这次提交是否已被收下尚不确定。请先查看话题里有没有这条消息，再决定是否重发。',
+                    };
+                }
+                logger.warn(`[ChatCore] submit got no answer (${error?.code}), asking again with the same receipt`, receipt.key);
+                await new Promise(resolve => setTimeout(resolve, submitRetryMs[attempt]));
+            }
+        }
+    }
     async function command(name, body) {
         if (runtime && STARTS_REPLY.has(name)) await runtime.watchTopic(body?.topic?.topicId).catch(() => {});
+        if (name === 'submit') return submit(body);
         try {
             return { success: true, ...await (await client()).chat(name, body) };
         } catch (error) {

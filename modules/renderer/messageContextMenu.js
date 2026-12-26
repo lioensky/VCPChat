@@ -131,7 +131,8 @@ function showContextMenu(event, messageItem, message) {
                 topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
             };
             try {
-                const result = await electronAPI.chatCoreCommand('stop', { topic });
+                // 单聊带上这条回复的标识：停止到达核心时它若已经结束，不会误停话题里的下一条回复。
+                const result = await electronAPI.chatCoreCommand('stop', message.isGroupMessage ? { topic } : { topic, reply: activeMessageId });
                 if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
             } catch (error) {
                 uiHelper.showToastNotification(`中止未确认：${error.message}`, 'error');
@@ -514,59 +515,9 @@ function showContextMenu(event, messageItem, message) {
             const redoGroupOption = ownerDocument.createElement('div');
             redoGroupOption.classList.add('context-menu-item', 'regenerate-text');
             redoGroupOption.innerHTML = `<i class="fas fa-sync-alt"></i> 重新回复`;
-            redoGroupOption.onclick = async () => {
+            redoGroupOption.onclick = () => {
                 closeContextMenu();
-                const { electronAPI, uiHelper } = mainRefs;
-                const currentSelectedItem = mainRefs.currentSelectedItemRef.get();
-                const currentTopicId = mainRefs.currentTopicIdRef.get();
-
-                if (currentSelectedItem.type === 'group' && currentTopicId && message.id && message.agentId) {
-                    const historySnapshot = mainRefs.currentChatHistoryRef?.get?.() || [];
-                    const tailState = evaluateRegenerateTailState(historySnapshot, message.id);
-                    const enableConfirmation = mainRefs.globalSettingsRef?.get?.()?.enableRegenerateConfirmation !== false;
-
-                    if (enableConfirmation && tailState.found && !tailState.isLatestSubstantive) {
-                        const confirmed = await uiHelper.showConfirmDialog(
-                            `该消息后已有 ${tailState.subsequentCount} 条后续发言，重新回复将移除当前消息并在群聊末尾重新生成。是否继续？`,
-                            '重新回复确认',
-                            '继续',
-                            '取消',
-                            false
-                        );
-                        if (!confirmed) return;
-
-                        const activeItem = mainRefs.currentSelectedItemRef?.get?.();
-                        const activeTopicId = mainRefs.currentTopicIdRef?.get?.();
-                        if (
-                            !activeItem
-                            || activeItem.type !== 'group'
-                            || activeItem.id !== currentSelectedItem.id
-                            || activeTopicId !== currentTopicId
-                        ) {
-                            return;
-                        }
-                    }
-
-                    // 刚编辑的内容先存完，主进程读到的才是新内容
-                    if (await mainRefs.historyMutationAuthority?.settled?.({
-                        itemId: currentSelectedItem.id, itemType: 'group', topicId: currentTopicId,
-                    }) === false) {
-                        uiHelper.showToastNotification('刚才的编辑没有保存成功，未重新回复', 'warning');
-                        return;
-                    }
-                    // 重做是交给聊天核心的一项意图：这位成员的请求发出时换下旧的一条，新回复落在末尾
-                    try {
-                        const result = await electronAPI.chatCoreCommand('submit', {
-                            topic: { ownerType: 'group', ownerId: currentSelectedItem.id, topicId: currentTopicId },
-                            trigger: 'reply', remove: message.id, speakers: [message.agentId],
-                        });
-                        if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
-                    } catch (error) {
-                        uiHelper.showToastNotification(`无法重新回复：${error.message}`, 'error');
-                    }
-                } else {
-                    uiHelper.showToastNotification("无法重新回复：缺少群聊上下文信息。", "error");
-                }
+                handleGroupRedo(message);
             };
             menu.appendChild(redoGroupOption);
         }
@@ -1071,6 +1022,49 @@ function beginRegeneratePreview(originalMessageId) {
 }
 
 /** 主窗口单聊的“重新回复”：只向聊天核心提交意图，截断历史、请求、收流与保存都在核心。 */
+/**
+ * 群聊里重做一位成员的回复：右键菜单与中键快捷操作都走这里。
+ * 重做是交给聊天核心的一项意图：这位成员的请求发出时换下旧的一条，新回复落在末尾。
+ */
+async function handleGroupRedo(message) {
+    const { electronAPI, uiHelper } = mainRefs;
+    const selected = mainRefs.currentSelectedItemRef.get();
+    const topicId = mainRefs.currentTopicIdRef.get();
+    if (selected?.type !== 'group' || !topicId || !message?.id || !message.agentId) {
+        uiHelper.showToastNotification('无法重新回复：缺少群聊上下文信息。', 'error');
+        return;
+    }
+    const tailState = evaluateRegenerateTailState(mainRefs.currentChatHistoryRef?.get?.() || [], message.id);
+    const enableConfirmation = mainRefs.globalSettingsRef?.get?.()?.enableRegenerateConfirmation !== false;
+    if (enableConfirmation && tailState.found && !tailState.isLatestSubstantive) {
+        const confirmed = await uiHelper.showConfirmDialog(
+            `该消息后已有 ${tailState.subsequentCount} 条后续发言，重新回复将移除当前消息并在群聊末尾重新生成。是否继续？`,
+            '重新回复确认',
+            '继续',
+            '取消',
+            false
+        );
+        if (!confirmed) return;
+        // 确认期间换了群或话题：不再提交
+        const active = mainRefs.currentSelectedItemRef?.get?.();
+        if (active?.type !== 'group' || active.id !== selected.id || mainRefs.currentTopicIdRef?.get?.() !== topicId) return;
+    }
+    // 刚编辑的内容先存完，主进程读到的才是新内容
+    if (await mainRefs.historyMutationAuthority?.settled?.({ itemId: selected.id, itemType: 'group', topicId }) === false) {
+        uiHelper.showToastNotification('刚才的编辑没有保存成功，未重新回复', 'warning');
+        return;
+    }
+    try {
+        const result = await electronAPI.chatCoreCommand('submit', {
+            topic: { ownerType: 'group', ownerId: selected.id, topicId },
+            trigger: 'reply', remove: message.id, speakers: [message.agentId],
+        });
+        if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
+    } catch (error) {
+        uiHelper.showToastNotification(`无法重新回复：${error.message}`, 'error');
+    }
+}
+
 async function handleRegenerateResponse(originalAssistantMessage) {
     const { electronAPI, uiHelper } = mainRefs;
     const selected = mainRefs.currentSelectedItemRef.get();
@@ -1172,6 +1166,7 @@ return Object.freeze({
     closeContextMenu,
     toggleEditMode,
     handleRegenerateResponse,
+    handleGroupRedo,
     setContextMenuDependencies,
     dispose,
 });

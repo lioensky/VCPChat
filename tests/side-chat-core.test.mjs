@@ -89,7 +89,8 @@ test('停止交给核心；时限内撤回的提问从对话里拿掉并回到�
     f.textarea.value = '下一句';
     f.stopButton().click();
     await settle();
-    assert.deepEqual(f.core.commands.at(-1), ['stop', { topic: TOPIC, retractWithinMs: 3000 }]);
+    // 带上用户看着点停止的那条回复：迟到的停止不会误停话题里的下一条
+    assert.deepEqual(f.core.commands.at(-1), ['stop', { topic: TOPIC, retractWithinMs: 3000, reply: 'r1' }]);
 
     f.setDisk([]);
     await f.frame({
@@ -180,7 +181,7 @@ test('关标签先请核心停下回复；只是卸载视图不停止', async t 
     const f = await fixture(t, { seed: [user('u1', '问')], showConfirmDialog: async () => true });
     await f.frame({ reset: true, turns: [{ id: 'r1', topic: TOPIC, phase: 'streaming' }], activity: [{ id: 'r1', topic: TOPIC }] });
     assert.deepEqual(await f.handle.requestClose(), { closed: true });
-    assert.deepEqual(f.core.commands.at(-1), ['stop', { topic: TOPIC }]);
+    assert.deepEqual(f.core.commands.at(-1), ['stop', { topic: TOPIC, reply: 'r1' }]);
 
     const g = await fixture(t, { seed: [user('u1', '问')] });
     await g.frame({ reset: true, turns: [{ id: 'r1', topic: TOPIC, phase: 'streaming' }], activity: [{ id: 'r1', topic: TOPIC }] });

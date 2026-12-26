@@ -74,5 +74,6 @@ module.exports = {
         onAddFileToInput: on('add-file-to-input'),
         takeComposerDrafts: invoke('composer-drafts:take'),
         patchComposerDrafts: send('composer-drafts:patch', 'patch'),
+        saveComposerDrafts: invoke('composer-drafts:save', 'patch'),
     },
 };

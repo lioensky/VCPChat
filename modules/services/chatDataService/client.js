@@ -3,6 +3,10 @@
 const { TextDecoder } = require('node:util');
 
 const DEFAULT_TIMEOUT_MS = 15_000;
+// 话题被占住（归档、搬移，核心至多替它占 30 秒）时，这几种命令在核心里等着。这边要等得比它久：
+// 先报了超时，那边随后照做，用户看到的就是“失败了却又发出去了”。
+const HELD_CHAT_COMMANDS = new Set(['submit', 'import', 'history']);
+const HELD_TIMEOUT_MS = 45_000;
 
 class ChatDataServiceError extends Error {
     constructor(message, options = {}) {
@@ -203,7 +207,7 @@ class ChatDataServiceClient {
     }
 
     chat(command, body) {
-        return this.request('POST', `/v1/chat/${command}`, body);
+        return this.request('POST', `/v1/chat/${command}`, body, HELD_CHAT_COMMANDS.has(command) ? { timeoutMs: HELD_TIMEOUT_MS } : {});
     }
 
     /** 整份运行态推给聊天核心（modules/services/chatCoreRuntime.js）。 */

@@ -69,7 +69,7 @@ test('语音与划词窗口可以提交意图、订阅视图', async t => {
         });
     }
     assert.equal(h.commands.length, 10);
-    assert.deepEqual(h.commands[0], ['submit', { topic }]);
+    assert.deepEqual(h.commands[0], ['submit', { topic, receipt: h.commands[0][1].receipt }]);
 });
 
 test('辅助窗口不能改历史、读排队全文，也不能答复或查询请求组装', async t => {

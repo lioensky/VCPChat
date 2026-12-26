@@ -220,7 +220,8 @@ export function createMainChatSendOwner({
         };
         try {
             // 发出后很快就按停止算发错了：是否在时限内由核心按它收下提问的时刻判断。
-            const result = await chatAPI.chatCoreCommand('stop', { topic, retractWithinMs: getRetractWindowMs() });
+            // 带上用户看着点停止的那条回复：停止到达核心时它若已经结束、话题里已是下一条回复，核心不动那一条。
+            const result = await chatAPI.chatCoreCommand('stop', { topic, reply: id, retractWithinMs: getRetractWindowMs() });
             if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
             return Boolean(result?.success);
         } catch (error) {

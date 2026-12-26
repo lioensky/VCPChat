@@ -312,3 +312,46 @@ test('发送失败时放回不在前台的话题草稿，正显示在输入框�
         draftOwner.dispose();
     } finally { dom.window.close(); }
 });
+
+test('saveChanges 等主进程把草稿写到磁盘才完成；取回旧草稿之前不送；写不成时抛出，下次再存', async () => {
+    let resolveDrafts;
+    const read = new Promise(resolve => { resolveDrafts = resolve; });
+    const input = { value: '' };
+    const memory = {}; // 主进程内存里的草稿
+    const disk = []; // 每次落盘时的内容
+    let answer = () => ({ success: true });
+    const owner = createMainChatDraftOwner({ inputElement: input, attachmentOwner: createMainChatAttachmentOwner(), windowRef: null,
+        selectedItemRef: ref({ id: 'a', type: 'agent' }), topicIdRef: ref('topic'), chatAPI: {
+            takeComposerDrafts: () => read,
+            patchComposerDrafts: patch => { Object.assign(memory, patch); },
+            saveComposerDrafts: async patch => {
+                Object.assign(memory, patch);
+                const result = answer();
+                if (result.success) disk.push(structuredClone(memory));
+                return result;
+            },
+        } });
+    try {
+        const hydration = owner.hydrate();
+        input.value = '核心退回的提问';
+        let saved = false;
+        const saving = owner.saveChanges().then(() => { saved = true; });
+        await new Promise(resolve => setTimeout(resolve, 10));
+        assert.deepEqual([memory, disk, saved], [{}, [], false], '旧草稿还没取回：不送、不算存好');
+        resolveDrafts({ drafts: {} });
+        await hydration;
+        await saving;
+        assert.equal(disk.at(-1)['agent:a:topic'].text, '核心退回的提问');
+
+        // 写不成：抛出；之后再存一次就落盘
+        answer = () => ({ success: false, error: '磁盘已满' });
+        input.value = '第二次退回';
+        await assert.rejects(owner.saveChanges(), /磁盘已满/);
+        assert.equal(disk.at(-1)['agent:a:topic'].text, '核心退回的提问');
+        answer = () => ({ success: true });
+        await owner.saveChanges();
+        assert.equal(disk.at(-1)['agent:a:topic'].text, '第二次退回');
+    } finally {
+        owner.dispose();
+    }
+});

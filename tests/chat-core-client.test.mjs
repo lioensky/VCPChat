@@ -52,7 +52,7 @@ function fakeServer(t) {
     return { connections, failures };
 }
 
-function harness(t, { scope = scopeA, gates = {}, confirm = () => false, commandResult = { success: true } } = {}) {
+function harness(t, { scope = scopeA, gates = {}, confirm = () => false, commandResult = { success: true }, flush = () => {} } = {}) {
     const server = fakeServer(t);
     const log = [];
     const errors = [];
@@ -81,7 +81,7 @@ function harness(t, { scope = scopeA, gates = {}, confirm = () => false, command
             remove: id => record('remove', id),
         },
         queue: { set: (target, entries) => record('queue', target, entries) },
-        returned: { restore: (items, target) => record('restore', items, target), flush: () => record('flush') },
+        returned: { restore: (items, target) => record('restore', items, target), flush: () => { record('flush'); return flush(); } },
         onActivity: event => record('activity', event),
         onChange: () => record('change'),
         reportError: (...args) => errors.push(args),
@@ -288,6 +288,36 @@ test('退回的消息只放回一次，草稿落盘后再签收，重连后不�
     assert.deepEqual(h.names().filter(name => ['restore', 'flush', 'command'].includes(name)), ['restore', 'flush', 'command']);
     assert.deepEqual(h.of('command'), [['confirm-returned', { topic: topicA, ids: ['r1', 'r2'] }]]);
     assert.equal(h.errors.length, 0);
+});
+
+test('草稿还没写到磁盘就不签收：此时程序被强行结束，核心仍留着这条，下次启动再退回', async t => {
+    let saved;
+    const saving = new Promise(resolve => { saved = resolve; });
+    const h = harness(t, { flush: () => saving });
+    const connection = await h.open();
+    connection.send({ queues: [{ topic: topicA, queue: [], returned: [{ id: 'r1', message: { id: 'm1' } }] }] });
+    await until(() => h.of('flush').length === 1);
+    await settle();
+    assert.deepEqual(h.of('command'), [], '草稿还在写，不能签收');
+    saved();
+    await until(() => h.of('command').length === 1);
+    assert.deepEqual(h.of('command'), [['confirm-returned', { topic: topicA, ids: ['r1'] }]]);
+});
+
+test('草稿没存成：不签收并报错；核心再给出时不重复放回，只重新存、重新签收', async t => {
+    const results = [() => Promise.reject(new Error('磁盘已满')), () => Promise.resolve()];
+    const h = harness(t, { flush: () => results.shift()() });
+    const connection = await h.open();
+    const queues = [{ topic: topicA, queue: [], returned: [{ id: 'r1', message: { id: 'm1' } }] }];
+    connection.send({ queues });
+    await until(() => h.errors.length === 1);
+    assert.equal(h.errors[0][1].message, '磁盘已满');
+    assert.deepEqual(h.of('command'), []);
+    connection.send({ queues });
+    await until(() => h.of('command').length === 1);
+    assert.equal(h.of('restore').length, 1, '输入框里已经有了，不放第二遍');
+    assert.equal(h.of('flush').length, 2);
+    assert.deepEqual(h.of('command'), [['confirm-returned', { topic: topicA, ids: ['r1'] }]]);
 });
 
 test('签收失败要报错', async t => {
@@ -505,4 +535,64 @@ test('视图断开（核心退出）：进行中的气泡与“正在回复”�
     assert.deepEqual(h.of('discard'), [['reply-1']]);
     assert.deepEqual(h.of('activity').map(([event]) => event.type), ['start', 'end']);
     assert.equal(h.log.at(-1)[0], 'change', '发送键要跟着刷新');
+});
+
+// 核心进程在回复途中被结束、自行重启：那条回复补存为失败，重连后的第一帧里不再有它。
+test('回复正在显示时视图断开，重连后的第一帧里没有它：拿掉留下的气泡并按历史重画，发送键随之复原，不重复', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = harness(t);
+    const first = await h.open();
+    first.send({ reset: true, turns: [reply({ append: [{ part: 0, text: '窗口内存里较长的那份' }] })], activity: [reply()] });
+    await until(() => h.of('append').length === 1);
+    assert.equal(h.client.isReplying(scopeA), true);
+    h.log.length = 0;
+
+    first.close();
+    await settle();
+    t.mock.timers.tick(200);
+    await until(() => h.server.connections.length === 2 && h.server.connections[1].send, '重连');
+    assert.deepEqual(h.of('discard'), [['reply-1']]);
+    assert.deepEqual(h.of('remove'), [], '还不知道它是否接着来，先不动画面');
+    assert.equal(h.client.isReplying(scopeA), false);
+
+    h.log.length = 0;
+    h.server.connections[1].send({ reset: true, turns: [], activity: [], queues: [{ topic: topicA, queue: [], returned: [], paused: null }] });
+    await until(() => h.of('sync').length === 1);
+    await settle();
+    assert.deepEqual(h.names().filter(name => ['remove', 'sync', 'start'].includes(name)), ['remove', 'sync'], '先拿掉旧气泡，再按历史画');
+    assert.deepEqual(h.of('remove'), [['reply-1']]);
+    assert.equal(h.log.at(-1)[0], 'change', '最后通知一次，发送键照现状重摆');
+    assert.equal(h.errors.length, 0);
+
+    // 之后再来的重置不会再动它
+    h.log.length = 0;
+    h.server.connections[1].send({ reset: true, turns: [] });
+    await until(() => h.of('sync').length === 1);
+    assert.deepEqual(h.of('remove'), []);
+});
+
+test('重连后的第一帧里回复还在进行：接着画，不拿掉气泡；同一条连接上的重置同样处理', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = harness(t);
+    const first = await h.open();
+    first.send({ reset: true, turns: [reply({ append: [{ part: 0, text: '前半' }] })] });
+    await until(() => h.of('append').length === 1);
+    first.close();
+    await settle();
+    t.mock.timers.tick(200);
+    await until(() => h.server.connections.length === 2 && h.server.connections[1].send, '重连');
+    const second = h.server.connections[1];
+    second.send({ reset: true, turns: [reply({ append: [{ part: 0, text: '前半后半' }] })] });
+    await until(() => h.of('append').length === 2);
+    assert.deepEqual(h.of('remove'), []);
+    assert.equal(h.of('start').length, 2);
+
+    // 同一条连接上核心说“从头来”，而回复已不在其中
+    h.log.length = 0;
+    second.send({ reset: true, turns: [{ id: 'reply-1', topic: topicA, phase: 'failed' }] });
+    await until(() => h.of('sync').length === 1);
+    await settle();
+    assert.deepEqual(h.of('discard'), [['reply-1']]);
+    assert.deepEqual(h.of('remove'), [['reply-1']]);
+    assert.equal(h.of('start').length, 0, '已经结束的不再起气泡');
 });

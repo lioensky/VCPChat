@@ -592,7 +592,6 @@
     let mountRetryTimer = 0;
     let headerObserver = null;
     let paneObserver = null;
-    let unsubStream = null;
     let unsubCoreFinished = null;
     let groupEl = null;
     let refs = null;
@@ -2431,12 +2430,7 @@
             detailCache.delete(currentChatName);
             scheduleRefresh(STREAM_DEBOUNCE_MS, true);
         };
-        if (typeof window.chatAPI?.onVCPStreamEvent === 'function') {
-            unsubStream = window.chatAPI.onVCPStreamEvent((evt) => {
-                if (evt?.type === 'end') onReplyEnd();
-            });
-        }
-        // 单聊回复由聊天核心结束，不经过上面的流事件
+        // 回复由聊天核心结束（chat-core:finished）
         unsubCoreFinished = window.chatAPI?.onChatCoreFinished?.((evt) => {
             if (evt?.phase !== 'failed') onReplyEnd();
         });
@@ -2507,12 +2501,6 @@
         headerObserver = null;
         paneObserver?.disconnect();
         paneObserver = null;
-        if (typeof unsubStream === 'function') {
-            try { unsubStream(); } catch { /* ignore */ }
-        } else if (typeof unsubStream?.dispose === 'function') {
-            try { unsubStream.dispose(); } catch { /* ignore */ }
-        }
-        unsubStream = null;
         unsubCoreFinished?.();
         unsubCoreFinished = null;
         groupEl?.remove();

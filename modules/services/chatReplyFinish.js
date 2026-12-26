@@ -2,8 +2,13 @@
 
 // 一条回复结束之后的事，全在主进程：系统通知、单聊话题的自动命名、心流锁的下一步，最后才是通知窗口刷新显示。
 // 由聊天核心的结束帧触发（chatCoreHost.onFinished），窗口在不在、是否正在刷新都一样做。
-// 每条回复只做一次：先在落盘的账上认领（replyEffectsLedger），认领到了才做；程序重启后既不重做，
-// 上次运行没来得及处理的（见过开头、没等到结局）也会从历史里找回结局补做。
+// 每条回复只做一次，账落在盘上（replyEffectsLedger），一步一记；程序在任何一步被强行结束，重启后接着做：
+// - 系统通知不能重做（用户会看到两条）：先记后做。记完没来得及弹就退出的，少这一条，不补。
+// - 自动命名可以重做（只在话题仍是默认名时才写）：先做后记。没记上的重启后再做一次。
+// - 心流锁可以重做（认领按请求的状态走，见 flowlockClaims.js）：先做后记。
+// - 给窗口的刷新只管显示，每次都发，不记账。
+// 上次运行见过开头、没等到结局的回复，也会从历史里找回结局补做。
+// 账写不成（磁盘满、被占用）时账本自己重试并记日志；仍不成，这一步照做一次，本次运行内不会重复，重启后可能再做。
 
 const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 const SIDE_CHAT_TOPIC = /^sidechat_/;
@@ -48,7 +53,13 @@ function createChatReplyFinish({ core, ledger, flowlock, autoTitle, notify, read
                 if (phase !== 'failed') error = null;
             }
         }
-        if (!await ledger.claim(id)) return;
+        const began = await ledger.begin(id, topic, { phase, error }).catch(failure => {
+            logger.error('[ChatReplyFinish] ledger write failed, effects run once in this session', failure);
+            return new Set();
+        });
+        if (!began) return;
+        const record = step => ledger.step(id, step)
+            .catch(failure => logger.error(`[ChatReplyFinish] ledger write failed (${step})`, failure));
 
         const outcome = { id, topic, phase, error, message, pressure };
         // 窗口只刷新显示（话题列表、条数、表情收尾、上下文读数）；不在就不发，重新载入时它自己读现状。
@@ -60,19 +71,22 @@ function createChatReplyFinish({ core, ledger, flowlock, autoTitle, notify, read
             const finishReason = message?.finishReason || phase;
             // 被停止与撤回的回复不通知。
             if (phase !== 'cancelled' && phase !== 'retracted' && finishReason !== 'cancelled') {
-                effects.push(guarded('notification failed', () => notify({
+                if (!began.has('notify')) effects.push(record('notify').then(() => guarded('notification failed', () => notify({
                     status: phase === 'failed' ? 'failed' : 'completed',
                     messageId: message?.id || id,
                     context: { agentId, topicId },
                     content: typeof message?.content === 'string' ? message.content : '',
                     error,
                     isActiveTopic: viewing?.ownerType === 'agent' && viewing.ownerId === agentId && viewing.topicId === topicId,
-                })));
+                }))));
             }
-            if (phase === 'completed') effects.push(guarded('auto title failed', () => autoTitle.attempt({ agentId, topicId })));
+            if (phase === 'completed' && !began.has('title')) {
+                effects.push(guarded('auto title failed', () => autoTitle.attempt({ agentId, topicId })).then(() => record('title')));
+            }
         }
-        effects.push(guarded('flowlock failed', () => flowlock.settle(outcome)));
+        if (!began.has('flowlock')) effects.push(guarded('flowlock failed', () => flowlock.settle(outcome)).then(() => record('flowlock')));
         await Promise.all(effects);
+        await ledger.complete(id).catch(failure => logger.error('[ChatReplyFinish] ledger write failed (complete)', failure));
     }
 
     function track(promise) {
@@ -88,6 +102,8 @@ function createChatReplyFinish({ core, ledger, flowlock, autoTitle, notify, read
             if (alive.has(entry.id) || ledger.isDone(entry.id)) continue;
             const saved = await guarded('history lookup failed', () => findSaved(entry.topic, entry.id));
             if (saved) await finish({ id: entry.id, topic: entry.topic, phase: phaseOfSaved(saved), message: saved });
+            // 结局处理到一半就退出的（账上记着结局）：没存进历史的（撤回、没发出就停）按记下的结局接着做。
+            else if (entry.phase) await finish({ id: entry.id, topic: entry.topic, phase: entry.phase, error: entry.error ?? null });
         }
     }
 
@@ -146,7 +162,9 @@ function installChatReplyFinish({
     const readHistory = topic => historyMutationQueue.read({ itemId: topic.ownerId, itemType: topic.ownerType, topicId: topic.topicId });
 
     const flowlock = createFlowlockService({
-        submit: (topic, prompt) => core.command('submit', { topic, trigger: 'reply', prompt, immediate: true }),
+        submit: (topic, prompt, receipt) => core.command('submit', {
+            topic, trigger: 'reply', prompt, immediate: true, ...(receipt ? { receipt } : {}),
+        }),
         claims: createFlowlockClaims({ agentConfigManager, historyMutationQueue, USER_DATA_DIR, AGENT_DIR, getChatCore: () => core }),
         readSettings, readAgentConfig,
         readHistory: (agentId, topicId) => readHistory({ ownerType: 'agent', ownerId: agentId, topicId }),

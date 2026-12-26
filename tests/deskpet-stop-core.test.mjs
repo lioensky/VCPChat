@@ -22,7 +22,13 @@ test('桌宠停止：核心回复发 stop，别的请求发中止接口', async 
         },
         refs: {}, sendMessageBtn: { dataset: { mode: 'send' } },
     });
+    const groupTopic = { ownerType: 'group', ownerId: 'g', topicId: 'gt' };
+    window.chatCoreClient.topicOf = id => ({ reply_1: topic, member_1: groupTopic })[id] || null;
     await interrupt({ messageId: 'reply_1' });
     await interrupt({ messageId: 'group_1' });
-    assert.deepEqual(calls, [['stop', { topic }], ['interrupt', { messageId: 'group_1' }]]);
+    await interrupt({ messageId: 'member_1' });
+    // 单聊带上桌宠上那条回复的标识：迟到的停止不会误停话题里的下一条回复
+    assert.deepEqual(calls, [
+        ['stop', { topic, reply: 'reply_1' }], ['interrupt', { messageId: 'group_1' }], ['stop', { topic: groupTopic }],
+    ]);
 });

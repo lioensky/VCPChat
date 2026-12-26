@@ -35,7 +35,7 @@ function fixture(options = {}) {
                     };
                     child.ready = fields => child.stdout.write(`${JSON.stringify({
                         type: 'ready', protocolVersion: 3, schemaVersion: 3,
-                        port: 12345, authToken: 'test-only', instanceId: 'fixture', ...fields
+                        port: 12345, authToken: 'test-only', viewToken: 'view-only', instanceId: 'fixture', ...fields
                     })}\n`);
                     child.crash = () => child.emit('exit', 1, null);
                     children.push(child);
@@ -45,7 +45,10 @@ function fixture(options = {}) {
             };
             if (name === './client') return {
                 ...realClient,
-                ChatDataServiceClient: class { async health() {} }
+                ChatDataServiceClient: class {
+                    async health() {}
+                    async chat(...args) { return options.chat ? options.chat(...args) : { ok: true, waiting: [] }; }
+                }
             };
             return require(name);
         },
@@ -142,6 +145,46 @@ test('程序版本不符：停下并写明原因，不循环；重试后可恢�
     assert.equal(f.children.length, 2);
     assert.equal(f.lifecycle.state.status, 'ready');
     assert.equal(f.lifecycle.blocked, null);
+});
+
+test('协议号相同却没有聊天核心的旧程序（握手里没有只读令牌）：不当作就绪，停下并写明原因', async t => {
+    let old = true;
+    const f = fixture({
+        onSpawn: child => queueMicrotask(() => child.ready(old ? { viewToken: undefined } : {})),
+    });
+    t.after(() => f.cleanup());
+    await assert.rejects(f.lifecycle.start(), { code: 'CORE_INCOMPATIBLE' });
+    await delay(40);
+    assert.equal(f.children.length, 1, '重启也是同一个程序，不循环');
+    assert.equal(f.lifecycle.state.status, 'blocked');
+    assert.equal(f.lifecycle.state.code, 'CORE_INCOMPATIBLE');
+    assert.match(f.lifecycle.state.message, /缺少本应用需要的功能/);
+    assert.equal(f.lifecycle.client, null);
+
+    old = false;
+    assert.ok(await f.lifecycle.retry());
+    assert.equal(f.lifecycle.state.status, 'ready');
+});
+
+test('握手齐全但没有聊天命令的路由：同样停下说明；路由一时问不到的照常重启', async t => {
+    const answers = [
+        () => { throw new realClient.ChatDataServiceError('not found', { code: 'HTTP_ERROR', status: 404 }); },
+    ];
+    const asked = [];
+    const f = fixture({
+        onSpawn: child => queueMicrotask(() => child.ready()),
+        chat: (...args) => { asked.push(args); return (answers.shift() || (() => ({ ok: true, waiting: [] })))(); },
+    });
+    t.after(() => f.cleanup());
+    await assert.rejects(f.lifecycle.start(), { code: 'CORE_INCOMPATIBLE' });
+    assert.equal(JSON.stringify(asked), JSON.stringify([['waiting', {}]]));
+    assert.equal(f.lifecycle.state.status, 'blocked');
+    assert.equal(f.lifecycle.restartTimer, null);
+
+    // 超时之类的瞬态故障不算版本问题：按退避重启，随后就绪
+    answers.push(() => { throw new realClient.ChatDataServiceError('timed out', { code: 'TIMEOUT', retryable: true }); });
+    await assert.rejects(f.lifecycle.retry(), { code: 'TIMEOUT' });
+    await until(() => f.lifecycle.state.status === 'ready', '重启后就绪');
 });
 
 test('找不到程序：同样停下说明，不排重启', async t => {

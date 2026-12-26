@@ -108,6 +108,9 @@ GET /v1/chat/attachments/5f1c…?thumb=200
 - 插件回信与派工、桌宠闲聊统一走 `modules/services/topicSubmission.js`，单聊与群聊话题都交给 `submit`（群话题的 `ownerType` 为 `group`，不带 `prompt`）。窗口里的发送、重新回复、续写、心跳、停止，以及群聊的邀请、JEV 开场与继续、重做，都是 `chatCoreCommand`。
 - 群话题的 `prepare`（`kind:"plan"`，JEV 裁决）由主进程的 `modules/services/chatCoreGroup.js` 答复，不转给窗口；它同时照事件流做一轮结束后的自动命名。成员的请求体由核心组装，调用轨迹由 `chatCoreEffects.js` 照 `sent` 记录。
 - 派工的幂等凭据是话题配置里的 `taskDispatch` 与固定的首条消息标识；核心按标识去重，重发不重复写入、不重复回复。
+- 主进程交出去的 `submit` 一律带回执（调用方没给的由 `chatCoreHost` 生成）：没等到答复（超时、连接断开）时带着同一份回执再问，核心已经收下的原样答复（`replayed`），只有明确被拒或根本没发出去才算失败；始终问不到的以 `SUBMIT_UNCONFIRMED` 如实说明。会在占住的话题上等着的 `submit`、`import`、`history` 等 45 秒，比核心替持有方占的 30 秒久。
+- 心流锁的派工请求一步一记：`pending` →（认领）`claimed` →（第一轮心跳已交给核心）`consumed`。第一轮心跳带回执 `flowlock:<requestId>`；停在 `claimed` 的请求下次启动时接着做，不漏也不多发一轮。
+- 退回的消息放回输入框后，草稿写到磁盘（`composer-drafts:save`）才 `confirm-returned`；没存成不签收，核心下次给出排队时再试，输入框里不放第二遍。
 - 派工另带回执（`receipt`），首条留言由核心认出重发。归档、搬移前向核心 `hold`，做完 `release`。旧版 `TopicMessageQueue/pending.json` 里的单聊与群聊排队在启动时经 `import` 交给核心（`modules/services/legacyQueueImport.js`），交成的才从日志去掉。
 - 排队中、待退回消息的附件读取与改写经 `coreHistoryWriter.js` 的 `createQueuedMessageSource`（`waiting` 加 `upsert`）。
 - 聊天回复的停止是 `stop`；`interrupt-vcp-request` 只用于中止不经核心的直接请求（上下文压缩）。
@@ -134,7 +137,7 @@ GET /v1/chat/attachments/5f1c…?thumb=200
   - 窗口一侧：`chatCoreClient.onTurn` 给出 `{ type: 'checkpoint', checkpoint }` 与 `{ type: 'usage', usage, inputAudit }`，`chatCoreFinishEffects.js` 照后端分片的形状交给 `composerContextPressure.js` 的 `acceptPressureEvent`，取舍与“上下文存档已生效”的提示仍由它决定。
 - `phase`：`waiting`、`streaming`、`completed`、`cancelled`、`failed`、`retracted`、`unsaved`。`retracted` 表示回复随提问一起撤回，不在历史里。
 - 主进程的事件流里，回复结束并存好的那一帧另带 `settled: { message, usage?, lastUsage?, finishReason?, model? }`：`message` 是存入历史的消息；`usage` 是第一轮的用量（`inputTokens`、`outputTokens`、`totalTokens`、`cachedInputTokens`、`reasoningTokens`，没有的省略），`lastUsage` 是之后的轮次最后报告的用量；`finishReason` 与 `model` 是上游给出的原值。窗口的视图不带这一项。重连后 30 秒内结束的回复会再次给出，主进程按标识去重。
-- 回复结束之后的事在主进程做（`modules/services/chatReplyFinish.js`，订阅 `chatCoreHost.onFinished`）：系统通知、话题自动命名、心流锁的下一轮。窗口不在或正在刷新都照做，每条回复只做一次：做之前先把回复标识记进 `AppData/ChatCoreEffects/ledger.json`，重连、程序重启后再给出的同一条不重做；见过开头、没等到结局就退出的回复，下次启动时到历史里按标识找回结局补做。`chat-core:finished` 只给窗口刷新显示用，错过不补，窗口载入时各处从现状读起。
+- 回复结束之后的事在主进程做（`modules/services/chatReplyFinish.js`，订阅 `chatCoreHost.onFinished`）：系统通知、话题自动命名、心流锁的下一轮。窗口不在或正在刷新都照做，每条回复只做一次，账记在 `AppData/ChatCoreEffects/ledger.json`，一步一记：通知不能重做，先记后做（记完没弹出就退出的不补）；自动命名与心流锁可以重做，先做后记，没记上的重启后补做一次。重连、程序重启后再给出的同一条不重做；见过开头、没等到结局就退出的回复，下次启动时到历史里按标识找回结局补做，结局处理到一半的按账上记的结局接着做。账写不成时记日志并重试，不吞掉。`chat-core:finished` 只给窗口刷新显示用，错过不补，窗口载入时各处从现状读起。
 - `activity`：全部进行中的回复，供侧栏使用。
 - 视图只说“是什么”，不含 HTML 与样式。`intervalMs` 由窗口的渲染调度决定。
 
