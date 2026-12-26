@@ -1,18 +1,19 @@
 /**
- * AgentSoulSideCard · VCPChat Right-Sidebar Home Soul Card (v1.0.0)
+ * TimeGrainSideCard · VCPChat Right-Sidebar Home Soul Card (v1.0.0)
  * pluginType: renderer | Zero core VCPChat file changes.
  *
  * Mounts into #sidePaneViewLauncher -> section[data-launcher-section="tools"] as the
  * first native .side-pane-launcher-group right below the [ 工具 | 应用 | 通知 ] tabs.
- * Auto-hides cleanly when AgentSoul 8.0 is disabled or unreachable.
+ * Auto-hides cleanly when TimeGrain 1.0.0 · 岁月有痕 is disabled or unreachable.
  */
 (() => {
     'use strict';
 
-    const PLUGIN_ID = 'AgentSoulSideCard';
+    const PLUGIN_ID = 'TimeGrainSideCard';
     if (window.VCPFrontendPlugins?.get(PLUGIN_ID)) return;
 
-    const EXPAND_KEY = 'vcpAgentSoulSideCard.expanded.v1';
+    const EXPAND_KEY = 'vcpTimeGrainSideCard.expanded.v1';
+    const LEGACY_EXPAND_KEY = 'vcpAgentSoulSideCard.expanded.v1';
     const DETAIL_TTL_MS = 12_000;
     const STALE_VISIBLE_MS = 20_000;
     const STREAM_DEBOUNCE_MS = 1_800;
@@ -556,7 +557,7 @@
 
     function readExpandedPref() {
         try {
-            return localStorage.getItem(EXPAND_KEY) === '1';
+            return (localStorage.getItem(EXPAND_KEY) ?? localStorage.getItem(LEGACY_EXPAND_KEY)) === '1';
         } catch {
             return false;
         }
@@ -645,7 +646,7 @@
         if (agent) params.set('agent', agent);
         if (tab) params.set('tab', tab);
         const qs = params.toString();
-        return `${serverOrigin}/AdminPanel/agent-soul-manager${qs ? `?${qs}` : ''}`;
+        return `${serverOrigin}/AdminPanel/time-grain-manager${qs ? `?${qs}` : ''}`;
     }
 
     function openExternalManager(agent, tab = 'mood') {
@@ -659,6 +660,14 @@
             return;
         }
         window.open(url, '_blank', 'noopener');
+    }
+
+    async function fetchWithLegacyFallback(primaryUrl, legacyUrl, options, timeoutMs) {
+        const res = await fetchJsonWithTimeout(primaryUrl, options, timeoutMs);
+        if (!res.ok && res.status === 404 && legacyUrl) {
+            return fetchJsonWithTimeout(legacyUrl, options, timeoutMs);
+        }
+        return res;
     }
 
     async function fetchJsonWithTimeout(url, headers = {}, timeoutMs = 4500) {
@@ -799,7 +808,7 @@
             // Path A: Zero-config Bearer vcpApiKey route on /v1/agentsoul/status
             if (apiKey && preferredPath !== 'admin') {
                 const qs = targetHint ? `?agent=${encodeURIComponent(targetHint)}` : '';
-                const res = await fetchJsonWithTimeout(`${origin}/v1/agentsoul/status${qs}`, {
+                const res = await fetchWithLegacyFallback(`${origin}/v1/timegrain/status${qs}`, `${origin}/v1/agentsoul/status${qs}`, {
                     Authorization: `Bearer ${apiKey}`,
                 });
                 if (res.ok && res.data?.status === 'success' && Array.isArray(res.data.agents)) {
@@ -810,7 +819,8 @@
                     if (res.data.focus && (!resolved || res.data.focus.agentId === resolved)) {
                         rawFocus = res.data.focus;
                     } else if (resolved) {
-                        const second = await fetchJsonWithTimeout(
+                        const second = await fetchWithLegacyFallback(
+                            `${origin}/v1/timegrain/status?agent=${encodeURIComponent(resolved)}`,
                             `${origin}/v1/agentsoul/status?agent=${encodeURIComponent(resolved)}`,
                             { Authorization: `Bearer ${apiKey}` },
                         );
@@ -829,7 +839,8 @@
                         if (lacksAstro) {
                             const basic = await loadForumAuth();
                             if (basic) {
-                                const detRes = await fetchJsonWithTimeout(
+                                const detRes = await fetchWithLegacyFallback(
+                                    `${origin}/admin_api/time-grain/agent/${encodeURIComponent(rawFocus.agentId)}`,
                                     `${origin}/admin_api/agent-soul-v8/agent/${encodeURIComponent(rawFocus.agentId)}`,
                                     { Authorization: basic },
                                 );
@@ -859,9 +870,11 @@
                 hideCard();
                 return;
             }
-            const ovRes = await fetchJsonWithTimeout(`${origin}/admin_api/agent-soul-v8/overview`, {
-                Authorization: basic,
-            });
+            const ovRes = await fetchWithLegacyFallback(
+                `${origin}/admin_api/time-grain/overview`,
+                `${origin}/admin_api/agent-soul-v8/overview`,
+                { Authorization: basic },
+            );
             if (!ovRes.ok || ovRes.data?.status !== 'success' || !Array.isArray(ovRes.data.agents)) {
                 hideCard();
                 return;
@@ -873,7 +886,8 @@
                 hideCard();
                 return;
             }
-            const detRes = await fetchJsonWithTimeout(
+            const detRes = await fetchWithLegacyFallback(
+                `${origin}/admin_api/time-grain/agent/${encodeURIComponent(resolved)}`,
                 `${origin}/admin_api/agent-soul-v8/agent/${encodeURIComponent(resolved)}`,
                 { Authorization: basic },
             );
@@ -901,9 +915,9 @@
     }
 
     function buildDom() {
-        const group = el('div', 'side-pane-launcher-group vcp-agentsoul-side-group');
+        const group = el('div', 'side-pane-launcher-group vcp-timegrain-side-group');
         group.hidden = true;
-        group.setAttribute('data-launcher-group', 'agentsoul');
+        group.setAttribute('data-launcher-group', 'timegrain');
 
         const header = el('div', 'side-pane-launcher-group-header');
         const headLeft = el('div', 'vcp-as-head-left');
@@ -933,8 +947,8 @@
 
         const openBtn = el('button', 'vcp-as-icon-btn');
         openBtn.type = 'button';
-        openBtn.title = '打开 AgentSoul 管理端';
-        openBtn.setAttribute('aria-label', '打开 AgentSoul 管理端');
+        openBtn.title = '打开 TimeGrain 管理端';
+        openBtn.setAttribute('aria-label', '打开 TimeGrain 管理端');
         openBtn.appendChild(svgIcon([
             { d: 'M7 17 17 7' },
             { d: 'M7 7h10v10' },
@@ -1584,7 +1598,7 @@
         ctx.font = isCockpit ? '11px monospace' : '10px monospace';
         ctx.textAlign = 'left';
         ctx.fillStyle = 'rgba(251, 191, 36, 0.90)';
-        ctx.fillText(isCockpit ? `AST-V8 // T+${hrs.toFixed(1)}H` : `T+${hrs.toFixed(0)}H`, isCockpit ? 18 : 14, isCockpit ? 24 : 18);
+        ctx.fillText(isCockpit ? `TG-1.0 // T+${hrs.toFixed(1)}H` : `T+${hrs.toFixed(0)}H`, isCockpit ? 18 : 14, isCockpit ? 24 : 18);
         ctx.textAlign = 'right';
         ctx.fillStyle = 'rgba(186, 230, 253, 0.86)';
         const vStr = `${tel.vAvg >= 0 ? '+' : ''}${tel.vAvg.toFixed(2)}`;
@@ -2445,7 +2459,7 @@
             }
             return;
         }
-        if (toolsSection.querySelector('.vcp-agentsoul-side-group')) return;
+        if (toolsSection.querySelector('.vcp-timegrain-side-group')) return;
 
         groupEl = buildDom();
         toolsSection.insertBefore(groupEl, toolsSection.firstChild);
@@ -2467,11 +2481,11 @@
 
     function registerCommands() {
         const commands = window.VCPContributions?.commands;
-        if (!commands?.register || commands.get?.('agentsoul.open-cockpit')) return;
+        if (!commands?.register || commands.get?.('timegrain.open-cockpit')) return;
         try {
             commands.register({
-                id: 'agentsoul.open-cockpit',
-                title: '打开 AgentSoul 全息星舱',
+                id: 'timegrain.open-cockpit',
+                title: '打开岁月有痕全息星舱',
                 handler: () => openCockpitModal(),
             });
             registeredCommand = true;
@@ -2484,7 +2498,7 @@
         disposed = true;
         if (registeredCommand) {
             try {
-                window.VCPContributions?.commands?.unregister?.('agentsoul.open-cockpit');
+                window.VCPContributions?.commands?.unregister?.('timegrain.open-cockpit');
             } catch { /* ignore */ }
             registeredCommand = false;
         }
