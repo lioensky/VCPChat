@@ -4,6 +4,7 @@ import { createStreamTransientHistory } from './modules/chat/streamTransientHist
 import { createMessageRenderer } from './modules/messageRenderer.js';
 import { applyUserMessageLayoutState } from './modules/renderer/domBuilder.js';
 import { createStreamProjection } from './modules/renderer/streamManager.js';
+import { unconfirmedSubmits } from './modules/renderer/unconfirmedSubmits.js';
 import { createOwnedPreloadSubscription } from './modules/renderer/ownedPreloadSubscription.js';
 import { createTopicSelectionReadiness } from './modules/renderer/topicSelectionReadiness.js';
 import { createTtsSurfaceOwner } from './modules/renderer/ttsSurfaceOwner.js';
@@ -1005,6 +1006,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 displaySettingsForItem: () => window.settingsManager ? window.settingsManager.displaySettingsForItem() : console.error('[GroupRenderer] settingsManager not available'),
                 loadTopicList: () => window.topicListManager ? window.topicListManager.loadTopicList() : console.error('[GroupRenderer] topicListManager not available'),
                 getAttachedFiles: mainChatAttachmentOwner.get,
+                unconfirmedSubmits: unconfirmedSubmits(),
                 clearAttachedFiles: mainChatAttachmentOwner.clear,
                 updateAttachmentPreview: mainChatAttachmentOwner.syncPreview,
                 setCroppedFile: uiHelperFunctions.setCroppedFile,

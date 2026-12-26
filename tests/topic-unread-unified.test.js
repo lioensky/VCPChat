@@ -326,6 +326,7 @@ test('ChatManager auto-clears non-manual unread topics on open while preserving 
         ...await import('../modules/chat/historyJsonEquality.js'),
         ...await import('../modules/chat/outgoingUserMessage.js'),
         ...await import('../modules/renderer/attachmentSortable.js'),
+        ...await import('../modules/renderer/unconfirmedSubmits.js'),
     };
     const dom = new JSDOM(`<!doctype html><html data-ui-mode="next"><body>
         <main class="main-content"><div class="chat-messages-container"><div id="chatMessages"></div></div>
@@ -349,6 +350,7 @@ test('ChatManager auto-clears non-manual unread topics on open while preserving 
         .replace(/import\s*\{\s*createOutgoingUserMessage\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{\s*unconfirmedSubmits\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
     window.eval(`const publishConversationSelection = () => {};\n${chatManagerSource}\nwindow.__cm = chatManager;`);
 
@@ -600,6 +602,7 @@ test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigati
         ...await import('../modules/chat/historyJsonEquality.js'),
         ...await import('../modules/chat/outgoingUserMessage.js'),
         ...await import('../modules/renderer/attachmentSortable.js'),
+        ...await import('../modules/renderer/unconfirmedSubmits.js'),
     };
     const dom = new JSDOM(`<!doctype html><html data-ui-mode="next"><body>
         <main class="main-content"><div class="chat-messages-container"><div id="chatMessages"></div></div>
@@ -623,6 +626,7 @@ test('ChatKernelV2 deep races: selectItem stale config sync, superseded navigati
         .replace(/import\s*\{\s*createOutgoingUserMessage\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{\s*unconfirmedSubmits\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
     window.eval(`const publishConversationSelection = () => {};\n${chatManagerSource}\nwindow.__cm = chatManager;`);
 

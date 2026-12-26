@@ -21,6 +21,7 @@ import { createSideChatBranchRail } from './side-chat/branch-rail.js';
 import { buildBranchNote } from './side-chat/note-exporter.js';
 import { createChatSurface } from '../chat/chatSurface.js';
 import { createSideChatCoreSession } from './side-chat/core-session.js';
+import { unconfirmedSubmits } from './unconfirmedSubmits.js';
 import { createOutgoingUserMessage, toComposerAttachments } from '../chat/outgoingUserMessage.js';
 import { createChatHistoryMutationAuthority } from '../chat/chatHistoryMutationAuthority.js';
 import { validateReferenceList } from '../ui-system/side-pane/selection-reference.js';
@@ -779,13 +780,20 @@ export async function mountSideChatSurface(container, {
             message = createOutgoingUserMessage({
                 content: payload, files, userName: chatCapabilities?.getUserName?.(),
             });
+            // 上次提交没等到答复、草稿留在了输入框：原样重发时沿用那次的消息标识与回执，核心已经收下的不会多出一条。
+            const coreTopic = coreSession.topic();
+            const earlier = unconfirmedSubmits().take(coreTopic, message);
+            if (earlier) message.id = earlier.id;
             // 话题空闲时先出气泡；回复进行中或有排队时由核心排在后面，显示在排队那一行
             if (!coreSession.isBusy()) {
                 await coreSession.showOptimistic(message);
                 updateEmptyState();
                 pinToBottomIfSticky();
             }
-            const accepted = await coreSession.submit({ message, trigger: 'reply', options: coreOptions() });
+            const accepted = await coreSession.submit({
+                message, trigger: 'reply', options: coreOptions(), ...(earlier ? { receipt: earlier.receipt } : {}),
+            });
+            unconfirmedSubmits().note(coreTopic, message, accepted);
             if (!accepted?.success) throw new Error(accepted?.error || accepted?.code || '消息未能提交');
             updateStatus('就绪');
         } catch (error) {

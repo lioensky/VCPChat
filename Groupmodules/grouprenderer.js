@@ -1510,17 +1510,25 @@ window.GroupRenderer = (() => {
 
         try {
             // 交给聊天核心：话题空闲就入场并选人，一轮进行中则排队
+            // 上次提交没等到答复、草稿留在了输入框：原样重发时沿用那次的消息标识与回执，核心已经收下的不会多出一条。
+            const coreTopic = groupTopic(currentSelected.id, currentTopic);
+            const outgoing = {
+                ...userMessageForUI,
+                content,
+                isGroupMessage: true,
+                groupId: currentSelected.id,
+                topicId: currentTopic,
+            };
+            const unconfirmed = mainRendererFunctions.unconfirmedSubmits;
+            const earlier = unconfirmed?.take(coreTopic, outgoing);
+            if (earlier) outgoing.id = earlier.id;
             const result = await electronAPI.chatCoreCommand('submit', {
-                topic: groupTopic(currentSelected.id, currentTopic),
-                message: {
-                    ...userMessageForUI,
-                    content,
-                    isGroupMessage: true,
-                    groupId: currentSelected.id,
-                    topicId: currentTopic,
-                },
+                topic: coreTopic,
+                message: outgoing,
                 trigger: 'reply',
+                ...(earlier ? { receipt: earlier.receipt } : {}),
             });
+            unconfirmed?.note(coreTopic, outgoing, result);
             if (!result?.success) throw new Error(result?.error || result?.code || '群聊消息入队失败');
             const selectedNow = currentSelectedItemRef.get();
             if (selectedNow?.type === 'group' && selectedNow.id === currentSelected.id

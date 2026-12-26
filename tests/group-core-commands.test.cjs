@@ -20,7 +20,7 @@ const body = [
 ].join('\n');
 const topic = { ownerType: 'group', ownerId: 'g1', topicId: 't1' };
 
-function fixture({ answer = { success: true, id: 'e1', queued: false } } = {}) {
+function fixture({ answer = { success: true, id: 'e1', queued: false }, unconfirmed = undefined } = {}) {
     let selected = { type: 'group', id: 'g1' };
     let topicId = 't1';
     let files = [{ file: { type: 'text/plain', size: 12 }, originalName: 'a.txt', isLiveReference: true,
@@ -41,6 +41,7 @@ function fixture({ answer = { success: true, id: 'e1', queued: false } } = {}) {
         globalSettings: { get: () => ({ vcpServerUrl: 'http://fixture.invalid', userName: 'Ryan' }) },
         mainRendererFunctions: {
             getAttachedFiles: () => files,
+            unconfirmedSubmits: unconfirmed,
             clearAttachedFiles: () => { clears++; files = []; },
             updateAttachmentPreview: () => {},
         },
@@ -51,7 +52,7 @@ function fixture({ answer = { success: true, id: 'e1', queued: false } } = {}) {
                 commands.push([name, structuredClone(payload)]);
                 if (answer === 'held') return new Promise(resolve => { release = resolve; });
                 if (answer instanceof Error) return Promise.reject(answer);
-                return Promise.resolve(answer);
+                return Promise.resolve(typeof answer === 'function' ? answer(payload) : answer);
             },
             getAgentConfig: async id => (id === 'gone' ? { error: 'missing' }
                 : { name: `名字-${id}`, avatarUrl: `file:///${id}.png`, avatarCalculatedColor: 'rgb(1,2,3)', systemPrompt: '不应带出' }),
@@ -101,6 +102,30 @@ test('核心没有接受（游戏群、群配置读不到）：正文与附件�
     assert.equal(f.input.value, ' hello ');
     assert.equal(f.clears, 0);
     assert.match(f.notices[0][0], /游戏会话不经聊天核心发言/);
+});
+
+test('提交没等到答复：草稿留着，原样重发带着同一份回执和同一个消息标识', async () => {
+    const { createUnconfirmedSubmits } = await import('../modules/renderer/unconfirmedSubmits.js');
+    const data = new Map();
+    const unconfirmed = createUnconfirmedSubmits({
+        storage: { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) },
+    });
+    const receipt = { key: 'host:1', fingerprint: 'f1' };
+    let first = true;
+    const f = fixture({
+        unconfirmed,
+        answer: () => (first
+            ? (first = false, { success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true, receipt, error: '聊天核心没有答复' })
+            : { success: true, id: 'e1', replayed: true, queued: false }),
+    });
+    await f.api.handleSendGroupMessage();
+    assert.equal(f.input.value, ' hello ', '草稿留在输入框');
+    assert.equal(f.commands[0][1].receipt, undefined);
+    const result = await f.api.handleSendGroupMessage();
+    assert.equal(result.replayed, true);
+    assert.deepEqual(f.commands[1][1].receipt, receipt);
+    assert.equal(f.commands[1][1].message.id, f.commands[0][1].message.id);
+    assert.equal(f.input.value, '', '核心确认收下后清空');
 });
 
 test('答复来迟：已切走话题、改过草稿或换过附件的，不清空', async () => {

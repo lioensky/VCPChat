@@ -203,6 +203,8 @@ export function createSideChatCoreSession({
         pausedReason: () => queued.find(entry => entry.state === 'failed')?.error || '',
         isBusy: () => isReplying() || queued.length > 0,
         sync,
+        /** 这个子话题在核心里的地址。 */
+        topic: () => topic,
         submit: body => command('submit', body),
         /** 带上此刻显示着的那条回复：停止到达核心时它若已经结束，不会误停下一条。没有回复在显示时（只清排队）不带。 */
         stopReply(body) {

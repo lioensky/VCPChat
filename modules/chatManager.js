@@ -3,6 +3,7 @@ import { equalHistoryJson } from './chat/historyJsonEquality.js';
 import { createOutgoingUserMessage } from './chat/outgoingUserMessage.js';
 import { publishConversationSelection } from './ui-system/sources/conversation-current.js';
 import { createContextCompactionService } from './chat/contextCompactionService.js';
+import { unconfirmedSubmits } from './renderer/unconfirmedSubmits.js';
 import {
     ensureAttachmentClientEditUid,
     getAttachmentIdentityKey,
@@ -2081,6 +2082,10 @@ export const chatManager = (() => {
         });
 
         const sendScope = { itemId: sendContext.agentId, itemType: sendContext.itemType, topicId: sendContext.topicId };
+        const coreTopic = { ownerType: 'agent', ownerId: sendContext.agentId, topicId: sendContext.topicId };
+        // 上次提交没等到答复、草稿留在了输入框：原样重发时沿用那次的消息标识与回执，核心已经收下的不会多出一条。
+        const earlier = unconfirmedSubmits().take(coreTopic, userMessage);
+        if (earlier) userMessage.id = earlier.id;
         const historyBeforeSend = currentChatHistoryRef.get();
         // 主输入框发送且话题空闲时先出气泡、清空输入框；回复进行中的仍走暂挂队列。
         let sentOptimistically = false;
@@ -2091,7 +2096,8 @@ export const chatManager = (() => {
         };
         if (!request && messageRenderer && typeof electronAPI.chatCoreCommand === 'function'
             && isSendContextCurrent() && messageInput.value === rawInputSnapshot && attachedFilesRef.get() === attachedFiles
-            && !historyBeforeSend.some(message => message.isThinking || optimisticSends.has(message.id))
+            // 那次其实已被收下的，气泡已经在了，不再先画一个
+            && !historyBeforeSend.some(message => message.isThinking || optimisticSends.has(message.id) || message.id === userMessage.id)
             && !streamProjection?.snapshotConversation?.(sendScope)?.length) {
             sentOptimistically = true;
             optimisticSends.set(userMessage.id, sendScope);
@@ -2142,10 +2148,12 @@ export const chatManager = (() => {
         try {
             // 交给聊天核心：入场、排队、请求与保存都由它负责，这里只等它确认收下。
             const accepted = await electronAPI.chatCoreCommand('submit', {
-                topic: { ownerType: 'agent', ownerId: sendContext.agentId, topicId: sendContext.topicId },
+                topic: coreTopic,
                 message: userMessage,
                 trigger: 'reply',
+                ...(earlier ? { receipt: earlier.receipt } : {}),
             });
+            unconfirmedSubmits().note(coreTopic, userMessage, accepted);
             if (!accepted?.success) {
                 throw new Error(accepted?.error || accepted?.code || '消息暂挂失败');
             }

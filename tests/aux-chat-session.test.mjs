@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { createAuxChatSession, mountAuxChatNotice } from '../modules/renderer/auxChatSession.js';
+import { createUnconfirmedSubmits } from '../modules/renderer/unconfirmedSubmits.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 async function until(ready, what = '条件') {
@@ -85,12 +86,13 @@ function fakeCore(t) {
     return core;
 }
 
-function harness(t, { summarize = null } = {}) {
+function harness(t, { summarize = null, unconfirmed = undefined } = {}) {
     const core = fakeCore(t);
     const log = [];
     const state = { history: [], shown: [], composer: [], input: '', states: [], topics: [], errors: [], agent };
     const record = (...entry) => log.push(entry);
     const session = createAuxChatSession({
+        ...(unconfirmed ? { unconfirmed } : {}),
         api: core.api,
         getAgent: () => state.agent,
         topicTitle: () => '语音通话 测试',
@@ -483,4 +485,32 @@ test('关窗时有回复在进行：带着那条回复的标识停下；刚提�
     await early.session.send(user('u1'));
     await early.session.close();
     assert.deepEqual(early.core.commands.filter(([name]) => name === 'stop'), [['stop', { topic: early.core.topic('topic_1') }]]);
+});
+
+test('提交没等到答复：文字留在输入框，原样重发带着同一份回执和同一个消息标识', async t => {
+    const data = new Map();
+    const unconfirmed = createUnconfirmedSubmits({
+        storage: { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) },
+    });
+    const h = harness(t, { unconfirmed });
+    const receipt = { key: 'host:1', fingerprint: 'f1' };
+    h.core.refuse = name => (name === 'submit'
+        ? { success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true, receipt, error: '聊天核心没有答复' } : null);
+    await assert.rejects(h.session.send(user('u1', '在吗')), /没有答复/);
+    assert.equal(h.core.commands.at(-1)[1].receipt, undefined, '第一次由主进程自己生成回执');
+    // 用户原样再发一次：窗口给了新标识，会话换回那次的
+    h.core.refuse = null;
+    await h.session.send(user('u2', '在吗'));
+    const [, resent] = h.core.commands.at(-1);
+    assert.deepEqual(resent.receipt, receipt);
+    assert.equal(resent.message.id, 'u1');
+    // 有了明确答复：之后的发送是新消息
+    const view = await h.core.view('topic_1');
+    view.send({ reset: true, turns: [], queues: [], activity: [] });
+    h.core.admit(view, 'topic_1', user('u1', '在吗'));
+    h.core.reply(view, 'topic_1', 'reply_1', '在');
+    await until(() => h.busy() === false, '回复结束');
+    await h.session.send(user('u3', '在吗'));
+    assert.equal(h.core.commands.at(-1)[1].receipt, undefined);
+    assert.equal(h.core.commands.at(-1)[1].message.id, 'u3');
 });

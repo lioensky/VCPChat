@@ -155,6 +155,7 @@ function createComposerFixture() {
     window.createContextCompactionService = () => ({ isBusy: () => false, dispose() {} });
     window.eval(`
         const publishConversationSelection = () => {};
+        const unconfirmedSubmits = () => ({ take: () => null, note() {} });
         const buildDefaultMessageContent = async () => [];
         const updateFirstTextPart = parts => parts;
         const shouldCompactContext = () => false;

@@ -391,6 +391,13 @@ test('提交超时后核心明确拒绝才算失败；调用方自带的回执�
     assert.equal(unknown.unconfirmed, true);
     assert.match(unknown.error, /尚不确定/);
     assert.equal(silent.client.commands.length, 4);
+    // 答复里带着这次用的回执：草稿放回输入框后，用户原样重发时带上它，核心已经收下的原样答复，不多出一条
+    assert.deepEqual(unknown.receipt, silent.client.commands[0][1].receipt);
+    assert.ok(unknown.receipt.key && unknown.receipt.fingerprint);
+    const resent = submitHarness(t, [body => ({ ok: true, id: 'q1', message_id: 'u1', replayed: true, queued: false, sawReceipt: body.receipt })]);
+    const again = await resent.host.command('submit', { topic: agentTopic, message: { id: 'u1', role: 'user', content: '在吗' }, trigger: 'reply', receipt: unknown.receipt });
+    assert.equal(again.replayed, true);
+    assert.deepEqual(again.sawReceipt, unknown.receipt, '重发带着同一份回执到达核心');
 
     // 一上来就被明确拒绝的不重试
     const direct = submitHarness(t, [() => { throw Object.assign(new Error('话题正忙'), { code: 'CONFLICT' }); }]);

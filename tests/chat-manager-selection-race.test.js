@@ -12,6 +12,7 @@ test.before(async () => {
         ...await import('../modules/chat/historyJsonEquality.js'),
         ...await import('../modules/chat/outgoingUserMessage.js'),
         ...await import('../modules/renderer/attachmentSortable.js'),
+        ...await import('../modules/renderer/unconfirmedSubmits.js'),
     };
 });
 
@@ -47,12 +48,21 @@ function createFixture(options = {}) {
     };
     Object.assign(window, compactionDependencies);
     if (options.compactionService) window.createContextCompactionService = () => options.compactionService;
+    // 没等到答复的提交记在哪：每个夹具一份内存存储，等同一个窗口的 localStorage
+    const unconfirmedData = new Map();
+    const unconfirmedStore = compactionDependencies.createUnconfirmedSubmits({ storage: {
+        getItem: key => unconfirmedData.get(key) ?? null,
+        setItem: (key, value) => unconfirmedData.set(key, value),
+        removeItem: key => unconfirmedData.delete(key),
+    } });
+    window.unconfirmedSubmits = () => unconfirmedStore;
     const chatManagerSource = fs.readFileSync('modules/chatManager.js', 'utf8')
         .replace(/import\s*\{\s*equalHistoryJson\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{\s*createOutgoingUserMessage\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{[^}]*\}\s*from\s*['"]\.\/chat\/contextCompaction(?:Service|State)\.js['"];\s*/g, '')
         .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
+        .replace(/import\s*\{\s*unconfirmedSubmits\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
     // 切换完成时发出去的会话，记下来给断言用
     window.__publishedSelections = [];
@@ -1269,6 +1279,49 @@ test('发送没成功：撤回气泡，草稿和附件放回，期间写的新�
             assert.match(notices.at(-1)[0], /发送失败，草稿已保留/, scenario);
         } finally { fixture.dom.window.close(); }
     }
+});
+
+test('提交没等到答复：草稿放回，原样重发带着同一份回执和同一个消息标识；改过的草稿是新消息', async () => {
+    const receipt = { key: 'host:1', fingerprint: 'f1' };
+    const requests = [];
+    let answer = () => ({ success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true, receipt, error: '聊天核心没有答复' });
+    const fixture = createFixture({
+        showToastNotification() {},
+        coreSubmit: async request => { requests.push(structuredClone(request)); return answer(request); },
+    });
+    try {
+        await selectAdmissionFixture(fixture);
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = '在吗';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(input.value, '在吗', '草稿放回输入框');
+        assert.equal(requests[0].receipt, undefined, '第一次由主进程自己生成回执');
+        // 原样重发，仍没等到答复：回执接着留着
+        await fixture.chatManager.handleSendMessage();
+        assert.deepEqual(requests[1].receipt, receipt);
+        assert.equal(requests[1].message.id, requests[0].message.id);
+        assert.equal(input.value, '在吗');
+        // 再发一次，核心说那次已经收下
+        answer = () => ({ success: true, id: 'entry-1', replayed: true, queued: false });
+        await fixture.chatManager.handleSendMessage();
+        assert.deepEqual(requests[2].receipt, receipt);
+        assert.equal(requests[2].message.id, requests[0].message.id);
+        // 之后的发送是新消息
+        input.value = '在吗';
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(requests[3].receipt, undefined);
+        assert.notEqual(requests[3].message.id, requests[0].message.id);
+
+        // 改过字的草稿不带那份回执
+        answer = () => ({ success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true, receipt: { key: 'host:2', fingerprint: 'f2' }, error: '聊天核心没有答复' });
+        input.value = '第二句';
+        await fixture.chatManager.handleSendMessage();
+        input.value = '第二句，改过了';
+        answer = () => ({ success: true, id: 'entry-2', replayed: false, queued: false });
+        await fixture.chatManager.handleSendMessage();
+        assert.equal(requests.at(-1).receipt, undefined);
+        assert.notEqual(requests.at(-1).message.id, requests.at(-2).message.id);
+    } finally { fixture.dom.window.close(); }
 });
 
 test('发出后立刻切走话题：照常发出；没成功时放回原话题的草稿，不动当前输入框', async () => {

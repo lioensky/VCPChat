@@ -4,6 +4,7 @@
  * 历史由核心写入，窗口不再整段保存：直接关窗或崩溃也不丢。
  */
 import { createChatCoreClient, toTopic } from './chatCoreClient.js';
+import { unconfirmedSubmits } from './unconfirmedSubmits.js';
 
 const EXPECT_MS = 5000;
 const SPEECH_GRACE_MS = 1500;
@@ -27,6 +28,7 @@ const sameScope = (a, b) => (!a && !b) || Boolean(a && b && a.itemId === b.itemI
  */
 export function createAuxChatSession({
     api, getAgent, topicTitle, submitOptions = () => undefined, stream, speech = null, view, composer,
+    unconfirmed = unconfirmedSubmits(),
     onState = () => {}, onTopic = () => {}, summarize = null,
     createClient = createChatCoreClient, reportError = console.error,
 }) {
@@ -259,6 +261,9 @@ export function createAuxChatSession({
         notify();
         try {
             const topic = await ensureTopic(agent);
+            // 上次提交没等到答复、文字留在了输入框：原样重发时沿用那次的消息标识与回执，核心已经收下的不会多出一条。
+            const earlier = unconfirmed.take(topic, message);
+            if (earlier) message = { ...message, id: earlier.id };
             optimistic.add(message.id);
             view.setHistory([...view.getHistory(), message]);
             await view.render(message);
@@ -266,7 +271,11 @@ export function createAuxChatSession({
                 retract(message.id);
                 throw new Error('会话已关闭或消息投递已过期');
             }
-            const accepted = await command('submit', { topic, message, trigger: 'reply', immediate: true, ...options() });
+            const accepted = await command('submit', {
+                topic, message, trigger: 'reply', immediate: true, ...options(),
+                ...(earlier ? { receipt: earlier.receipt } : {}),
+            });
+            unconfirmed.note(topic, message, accepted);
             if (!accepted?.success) {
                 retract(message.id);
                 throw new Error(accepted?.error || accepted?.code || '消息未能发出');

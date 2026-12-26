@@ -147,9 +147,11 @@ function createChatCoreHost({
                 }
                 if (stopped || attempt >= submitRetryMs.length) {
                     logger.error('[ChatCore] submit unconfirmed', receipt.key, error?.message || error);
+                    // 带上这次用的回执：窗口把草稿放回输入框时记下它，用户原样重发时带着同一份，
+                    // 核心已经收下的原样答复（replayed），不会多出一条（modules/renderer/unconfirmedSubmits.js）。
                     return {
-                        success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true,
-                        error: '聊天核心没有答复，这次提交是否已被收下尚不确定。请先查看话题里有没有这条消息，再决定是否重发。',
+                        success: false, code: 'SUBMIT_UNCONFIRMED', unconfirmed: true, receipt,
+                        error: '聊天核心没有答复，这次提交是否已被收下尚不确定。草稿已保留，原样重发不会重复。',
                     };
                 }
                 logger.warn(`[ChatCore] submit got no answer (${error?.code}), asking again with the same receipt`, receipt.key);
