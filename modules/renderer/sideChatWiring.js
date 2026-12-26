@@ -466,6 +466,7 @@ export function createSideChatWiring({
             getUserName: () => settingsRef?.get?.()?.userName,
             // 标签不可见时不订阅核心的视图：忙不忙问主窗口那条视图，它带着全部话题进行中的回复
             isTopicReplying: scope => win.chatCoreClient?.isReplying?.(scope) === true,
+            replyOfTopic: scope => win.chatCoreClient?.replyOf?.(scope) || null,
             // 与主聊天同一个设置：发出后这段时间内按停止，连同提问撤回到输入框
             getStopRetractMs: () => {
                 const seconds = Number(settingsRef?.get?.()?.stopRetractSeconds);

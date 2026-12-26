@@ -183,6 +183,14 @@ test('关标签先请核心停下回复；只是卸载视图不停止', async t 
     assert.deepEqual(await f.handle.requestClose(), { closed: true });
     assert.deepEqual(f.core.commands.at(-1), ['stop', { topic: TOPIC, reply: 'r1' }]);
 
+    // 标签不可见时自己没有视图：那条回复的标识问主窗口的视图，停止照样指明是哪一条
+    const hidden = await fixture(t, {
+        seed: [user('u1', '问')], visible: false, showConfirmDialog: async () => true,
+        isTopicReplying: () => true, replyOfTopic: scope => (scope.topicId === TOPIC.topicId ? 'r9' : null),
+    });
+    assert.deepEqual(await hidden.handle.requestClose(), { closed: true });
+    assert.deepEqual(hidden.core.commands.at(-1), ['stop', { topic: TOPIC, reply: 'r9' }]);
+
     const g = await fixture(t, { seed: [user('u1', '问')] });
     await g.frame({ reset: true, turns: [{ id: 'r1', topic: TOPIC, phase: 'streaming' }], activity: [{ id: 'r1', topic: TOPIC }] });
     await g.handle.dispose();

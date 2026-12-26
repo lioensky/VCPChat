@@ -94,11 +94,15 @@ function showContextMenu(event, messageItem, message) {
                 return;
             }
 
-            // 只停后续：当前回复说完，这一轮余下的发言取消
+            // 只停后续：当前回复说完，这一轮余下的发言取消。带上窗口看着的这一轮，迟到的停止不动后来的一轮。
             try {
+                const round = ownerWindow?.chatCoreClient?.roundOf?.({
+                    itemType: 'group', itemId: currentSelectedItemVal.id, topicId: currentTopicIdVal,
+                })?.id;
                 const result = await mainRefs.electronAPI.chatCoreCommand('stop', {
                     topic: { ownerType: 'group', ownerId: currentSelectedItemVal.id, topicId: currentTopicIdVal },
                     scope: 'round',
+                    ...(round ? { round } : {}),
                 });
                 if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
                 uiHelper.showToastNotification('已停止本轮后续发言。', 'success');
@@ -131,8 +135,8 @@ function showContextMenu(event, messageItem, message) {
                 topicId: message.context?.topicId || message.topicId || currentTopicIdVal,
             };
             try {
-                // 单聊带上这条回复的标识：停止到达核心时它若已经结束，不会误停话题里的下一条回复。
-                const result = await electronAPI.chatCoreCommand('stop', message.isGroupMessage ? { topic } : { topic, reply: activeMessageId });
+                // 带上点的这条回复的标识：停止到达核心时它若已经结束，不会误停话题里的下一条回复（群聊里是下一位成员）。
+                const result = await electronAPI.chatCoreCommand('stop', { topic, reply: activeMessageId });
                 if (!result?.success) throw new Error(result?.error || result?.code || '未知错误');
             } catch (error) {
                 uiHelper.showToastNotification(`中止未确认：${error.message}`, 'error');

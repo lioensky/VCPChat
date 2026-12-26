@@ -134,9 +134,10 @@ test('取消正在进行的回复时停止话题，退回的消息不在这里�
     await until(() => app.connection(), '订阅');
     await app.send('你好');
     app.connection().send({ reset: true, turns: [reply()] });
-    await until(() => app.status() === '正在回复', '回复');
+    await until(() => app.status() === '正在回复' && app.log.some(entry => entry[0] === 'start'), '回复');
     await app.cancel();
-    assert.deepEqual(app.commands().at(-1).slice(1), ['stop', { topic }]);
+    // 带上本页看着的那条回复：迟到的停止不会误停话题里的下一条
+    assert.deepEqual(app.commands().at(-1).slice(1), ['stop', { topic, reply: 'reply-1' }]);
     app.connection().send({
         ...queueFrame([], [{ id: 'e9', message: { id: 'other', content: '别处的' } }]),
         turns: [reply({ phase: 'cancelled' })],

@@ -63,8 +63,8 @@ export function installDeskPetBridge({ chatAPI, refs, itemListManager, chatManag
         try {
             const topic = window.chatCoreClient?.topicOf(messageId);
             if (topic) {
-                // 桌宠上点的是这一条回复：单聊带上它的标识，迟到的停止不会误停下一条。
-                const result = await window.chatCoreClient.command('stop', topic.ownerType === 'agent' ? { topic, reply: messageId } : { topic });
+                // 桌宠上点的是这一条回复：带上它的标识，迟到的停止不会误停下一条（群聊里是下一位成员）。
+                const result = await window.chatCoreClient.command('stop', { topic, reply: messageId });
                 if (!result?.success) throw new Error(result?.error || '中止未确认');
                 return;
             }

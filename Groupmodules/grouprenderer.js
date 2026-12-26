@@ -1384,8 +1384,10 @@ window.GroupRenderer = (() => {
             return { success: false, error: 'missing-group-context' };
         }
         try {
+            // 带上窗口看着的这一轮：停止到达核心时它若已经结束，后来的一轮不受影响。
+            const round = shownRound?.groupId === effectiveGroupId && shownRound.topicId === effectiveTopicId ? shownRound.round?.id : null;
             const result = await electronAPI.chatCoreCommand('stop', {
-                topic: groupTopic(effectiveGroupId, effectiveTopicId), scope: 'round',
+                topic: groupTopic(effectiveGroupId, effectiveTopicId), scope: 'round', ...(round ? { round } : {}),
             });
             if (result?.success) uiHelper?.showToastNotification?.('已停止本轮后续发言。', 'success');
             else uiHelper?.showToastNotification?.(`中止群聊失败：${result?.error || '未知错误'}`, 'error');

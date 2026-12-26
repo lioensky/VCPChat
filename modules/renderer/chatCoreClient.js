@@ -181,7 +181,7 @@ export function createChatCoreClient({
             // 群聊的一轮停着而没有排队（成员的请求没组装成、裁决失败、重启后）：原因与“继续”也要有一行可看可点。
             if (item.paused && !entries.length && item.topic.ownerType === 'group') {
                 entries.push({
-                    entryId: `paused:${item.round?.id || ''}`, core: true, round: true, scope, topic: item.topic,
+                    entryId: `paused:${item.round?.id || ''}`, core: true, round: true, roundId: item.round?.id || null, scope, topic: item.topic,
                     committed: false, deferred: true, state: 'failed', error: item.paused,
                     message: { name: '本轮发言', content: item.paused },
                 });

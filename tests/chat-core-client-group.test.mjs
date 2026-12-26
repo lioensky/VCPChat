@@ -171,8 +171,8 @@ test('一轮群聊停着而没有排队：给出一行说明原因，可继续�
     h.send({ queues: [{ topic, queue: [], returned: [], paused: '成员的请求没有组装成', round }] });
     await settle();
     const [, entries] = h.of('queue')[0];
-    assert.deepEqual(entries.map(entry => [entry.entryId, entry.round, entry.state, entry.error, entry.topic]),
-        [['paused:round_p', true, 'failed', '成员的请求没有组装成', topic]]);
+    assert.deepEqual(entries.map(entry => [entry.entryId, entry.round, entry.roundId, entry.state, entry.error, entry.topic]),
+        [['paused:round_p', true, 'round_p', 'failed', '成员的请求没有组装成', topic]]);
     h.send({ queues: [{ topic: { ownerType: 'agent', ownerId: 'a1', topicId: 't9' }, queue: [], returned: [], paused: '失败', round: null }] });
     await settle();
     assert.deepEqual(h.of('queue')[1][1], []);

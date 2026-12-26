@@ -146,9 +146,13 @@ test('只停后续：stop scope round', async () => {
     assert.equal(result.success, true);
     assert.deepEqual(f.commands, [['stop', { topic, scope: 'round' }]]);
     assert.equal(f.notices[0][1], 'success');
-    // 不给群与话题时用当前选中的
+    // 不给群与话题时用当前选中的；窗口知道是哪一轮时带上它，迟到的停止不会停掉后来的一轮
+    f.api.showRound({ itemId: 'g1', topicId: 't1' }, { id: 'round_7', mode: 'sequential', speaking: 'a1', plan: ['a2'], deciding: false, closing: false });
     await f.api.interruptGroupChatQueue();
-    assert.deepEqual(f.commands[1], ['stop', { topic, scope: 'round' }]);
+    assert.deepEqual(f.commands[1], ['stop', { topic, scope: 'round', round: 'round_7' }]);
+    // 别的话题的一轮不算
+    await f.api.interruptGroupChatQueue('g1', 't2');
+    assert.deepEqual(f.commands[2], ['stop', { topic: { ...topic, topicId: 't2' }, scope: 'round' }]);
 });
 
 test('回复气泡上的成员：只取名字与头像；配置读不到时交回 null', async () => {

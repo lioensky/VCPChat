@@ -90,10 +90,11 @@ test('停着的排队有“继续”；停着的一轮群聊可以继续，也�
     assert.deepEqual(buttons().map(button => button.textContent), ['继续', '×']);
     buttons()[0].click();
     await tick();
-    view.setCore(scope, [row('paused:r1', scope, { round: true, state: 'failed', error: '成员的请求没有组装成' })]);
+    view.setCore(scope, [row('paused:r1', scope, { round: true, roundId: 'r1', state: 'failed', error: '成员的请求没有组装成' })]);
     buttons()[0].click();
     await tick();
     root.querySelector('[aria-label="结束这一轮发言"]').click();
     await tick();
-    assert.deepEqual(calls, [['resume', { topic }], ['resume', { topic }], ['stop', { topic }]]);
+    // 结束的是这一行说的那一轮
+    assert.deepEqual(calls, [['resume', { topic }], ['resume', { topic }], ['stop', { topic, round: 'r1' }]]);
 });

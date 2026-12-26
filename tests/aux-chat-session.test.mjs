@@ -293,7 +293,7 @@ test('停止只发命令；已收到的部分由核心收尾', async t => {
     view.send({ turns: [{ id: 'reply_1', topic: h.core.topic('topic_1'), phase: 'streaming', append: [{ part: 0, text: '说到一半' }] }] });
     await until(() => h.names('append').length === 1, '正文');
     await h.session.stop();
-    assert.deepEqual(h.core.commands.at(-1), ['stop', { topic: h.core.topic('topic_1') }]);
+    assert.deepEqual(h.core.commands.at(-1), ['stop', { topic: h.core.topic('topic_1'), reply: 'reply_1' }], '带上正在显示的那条回复');
     const saved = { id: 'reply_1', role: 'assistant', content: '说到一半', timestamp: 5, finishReason: 'cancelled' };
     h.core.histories.get('topic_1').push(saved);
     view.send({ changes: [{ topic: h.core.topic('topic_1'), upsert: saved, after: null }], turns: [{ id: 'reply_1', phase: 'cancelled' }] });
@@ -339,7 +339,7 @@ test('窗口复用：停下旧话题、清空画面，下一次发送另建话�
 
     await h.session.reset();
     assert.equal(h.session.topicId(), null);
-    assert.ok(h.core.commands.some(([name, body]) => name === 'stop' && body.topic.topicId === 'topic_1'), '旧话题的回复被停下');
+    assert.deepEqual(h.core.commands.filter(([name]) => name === 'stop'), [['stop', { topic: h.core.topic('topic_1'), reply: 'reply_1' }]], '旧话题里那条回复被停下');
     assert.equal(first.aborted, true, '旧话题退订');
     assert.deepEqual(h.state.shown, []);
     assert.deepEqual(h.state.history, []);
@@ -365,7 +365,7 @@ test('关窗：停下回复，按核心存好的历史起名；之后不再接�
     await until(() => h.busy() === false && h.names('terminal').length === 1, '回复结束');
 
     await h.session.close();
-    assert.deepEqual(h.core.commands.at(-1), ['stop', { topic: h.core.topic('topic_1') }]);
+    assert.ok(!h.core.commands.some(([name]) => name === 'stop'), '没有回复在进行：不发停止，免得停掉话题里后来的回复');
     assert.deepEqual(titles, [[['u1', 'reply_1'], '助手甲']]);
     assert.deepEqual(h.core.titles, [['agent-a', 'topic_1', '问候']]);
     assert.equal(view.aborted, true);
@@ -420,4 +420,21 @@ test('提示行：暂停时显示原因与两个按钮，按钮各发一条命�
     assert.match(row.querySelector('.aux-chat-notice-text').textContent, /已不在排队中/);
     update({ busy: false, pending: null });
     assert.equal(row.hidden, true);
+});
+
+test('关窗时有回复在进行：带着那条回复的标识停下；刚提交、气泡还没出来的照旧停话题', async t => {
+    const h = harness(t);
+    await h.session.send(user('u1'));
+    const view = await h.core.view('topic_1');
+    view.send({ reset: true, turns: [], queues: [], activity: [] });
+    h.core.admit(view, 'topic_1', user('u1'));
+    view.send({ turns: [{ id: 'reply_1', topic: h.core.topic('topic_1'), phase: 'streaming', append: [{ part: 0, text: '说到一半' }] }] });
+    await until(() => h.names('append').length === 1, '正文');
+    await h.session.close();
+    assert.deepEqual(h.core.commands.filter(([name]) => name === 'stop'), [['stop', { topic: h.core.topic('topic_1'), reply: 'reply_1' }]]);
+
+    const early = harness(t);
+    await early.session.send(user('u1'));
+    await early.session.close();
+    assert.deepEqual(early.core.commands.filter(([name]) => name === 'stop'), [['stop', { topic: early.core.topic('topic_1') }]]);
 });

@@ -235,9 +235,13 @@ export function createMainChatSendOwner({
     };
 
     // 群聊的停止：中止当前这位的回复、清空这一轮余下的发言，排队里的用户消息退回输入框。群聊不撤回提问。
+    // 带上用户看着的这一轮：停止到达核心时它若已经结束、话题里已是后来的一轮，核心不动那一轮。
     const stopGroupNow = async (groupId, topicId) => {
         try {
-            const result = await chatAPI.chatCoreCommand('stop', { topic: { ownerType: 'group', ownerId: groupId, topicId } });
+            const round = getGroupRound(groupId, topicId)?.id;
+            const result = await chatAPI.chatCoreCommand('stop', {
+                topic: { ownerType: 'group', ownerId: groupId, topicId }, ...(round ? { round } : {}),
+            });
             if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
             return Boolean(result?.success);
         } catch (error) {

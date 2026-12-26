@@ -93,10 +93,18 @@ const groupTopic = { ownerType: 'group', ownerId: 'group-a', topicId: 'topic-a' 
 test('group Stop goes to the core for the whole round and never asks for a retract', async () => {
     const message = { id: 'message-g', role: 'assistant', isThinking: true, isGroupMessage: true, groupId: 'group-a' };
     const element = { isConnected: true, classList: { contains: () => true }, dataset: { messageId: 'message-g' } };
-    const { owner, historyRef, core } = groupOwner({ history: [message], element });
+    const { owner, historyRef, core, state } = groupOwner({
+        history: [message], element,
+        round: { id: 'round_a', mode: 'sequential', speaking: 'a1', plan: ['a2'], deciding: false, closing: false },
+    });
     assert.equal(await owner.interrupt(), true);
-    assert.deepEqual(core(), [['core', 'stop', { topic: groupTopic }]]);
+    // 停的是用户看着的这一轮：停止到达核心时它若已经结束、换了一轮，核心不动后来的那一轮
+    assert.deepEqual(core(), [['core', 'stop', { topic: groupTopic, round: 'round_a' }]]);
     assert.deepEqual(historyRef.get(), [message], '保留已收到的内容，由核心的终稿收尾');
+    // 窗口还不知道是哪一轮（视图没到）：照旧只带话题
+    state.round = null;
+    assert.equal(await owner.interrupt(), true);
+    assert.deepEqual(core().at(-1), ['core', 'stop', { topic: groupTopic }]);
     owner.dispose();
 });
 
@@ -107,7 +115,7 @@ test('a group round between two speakers keeps the button on Stop and stops thro
     owner.update();
     assert.equal(sendButton.dataset.mode, 'interrupt');
     assert.equal(await owner.handleAction(), true);
-    assert.deepEqual(core(), [['core', 'stop', { topic: groupTopic }]]);
+    assert.deepEqual(core(), [['core', 'stop', { topic: groupTopic, round: 'round_x' }]]);
     state.round = null;
     owner.update();
     assert.equal(sendButton.dataset.mode, 'send', '这一轮结束后回到发送');

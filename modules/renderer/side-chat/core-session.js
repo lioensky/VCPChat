@@ -26,6 +26,8 @@ export function createSideChatCoreSession({
     whenLoaded = () => Promise.resolve(),
     // 没在看的时候（标签不可见）问主窗口的视图：它带着全部话题进行中的回复
     isReplyingElsewhere = () => false,
+    // 同上：那条回复的标识（停止时带上）；不知道时为 null
+    replyElsewhere = () => null,
     restoreReturned,
     flushDraft = () => {},
     onChange = () => {},
@@ -204,7 +206,7 @@ export function createSideChatCoreSession({
         submit: body => command('submit', body),
         /** 带上此刻显示着的那条回复：停止到达核心时它若已经结束，不会误停下一条。没有回复在显示时（只清排队）不带。 */
         stopReply(body) {
-            const reply = [...live].at(-1) || client?.replyOf?.(scope) || null;
+            const reply = [...live].at(-1) || (client ? client.replyOf?.(scope) : replyElsewhere(scope)) || null;
             return command('stop', { ...body, ...(reply ? { reply } : {}) });
         },
         /** 话题空闲时先把提问画出来；核心确认入场后换成存下的那条。 */

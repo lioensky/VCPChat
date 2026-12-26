@@ -386,6 +386,7 @@ export async function mountSideChatSurface(container, {
         notify: (message, type) => chatCapabilities?.uiHelper?.showToastNotification?.(message, type),
         whenLoaded: () => loadPromise,
         isReplyingElsewhere: target => chatCapabilities?.isTopicReplying?.(target) === true,
+        replyElsewhere: target => chatCapabilities?.replyOfTopic?.(target) || null,
         restoreReturned: messages => restoreReturnedMessages(messages),
         flushDraft: () => flushInputSave(),
         onChange: () => onCoreChange(),

@@ -34,9 +34,9 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
         render();
         try {
             const topic = entry.topic || { ownerType: 'agent', ownerId: entry.scope.itemId, topicId: entry.scope.topicId };
-            // 停着的一轮群聊不是一条排队：“×”是结束这一轮
+            // 停着的一轮群聊不是一条排队：“×”是结束这一行说的那一轮（已经换了一轮的话核心不动）
             const result = resume ? await api.chatCoreCommand('resume', { topic })
-                : entry.round ? await api.chatCoreCommand('stop', { topic })
+                : entry.round ? await api.chatCoreCommand('stop', { topic, ...(entry.roundId ? { round: entry.roundId } : {}) })
                     : await api.chatCoreCommand('withdraw', { topic, id: entry.entryId });
             if (!result?.success) throw new Error(result?.error || result?.code || '操作失败');
         } catch (error) {

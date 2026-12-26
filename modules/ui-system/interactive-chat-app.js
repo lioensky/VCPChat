@@ -163,7 +163,10 @@ export function mountInteractiveChat(container, context = {}) {
         // 本页的消息还在排队时只撤回它，不打断话题里别处发起的回复。
         const withdrawing = mine?.state === 'queued';
         if (!withdrawing && !awaiting && !client.isReplying(agentScope)) return;
-        const result = await api.chatCoreCommand(withdrawing ? 'withdraw' : 'stop', withdrawing ? { topic, id: mine.entryId } : { topic });
+        // 停止带上本页看着的那条回复：到达核心时它若已经结束，不会误停话题里的下一条。
+        const reply = withdrawing ? null : client.replyOf(agentScope);
+        const result = await api.chatCoreCommand(withdrawing ? 'withdraw' : 'stop',
+            withdrawing ? { topic, id: mine.entryId } : { topic, ...(reply ? { reply } : {}) });
         if (disposed) return;
         if (!result?.success) {
             status.textContent = `取消失败：${result?.error || '未知错误'}`;

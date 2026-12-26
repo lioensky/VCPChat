@@ -47,7 +47,7 @@ export function fakeCore(t, { onCommand = null } = {}) {
 
 export async function fixture(t, {
     seed = [], model = 'fixture', contextMode = 'references-only', onCommand = null, visible = true,
-    toasts = [], capabilities = {}, showConfirmDialog = undefined, isTopicReplying = undefined,
+    toasts = [], capabilities = {}, showConfirmDialog = undefined, isTopicReplying = undefined, replyOfTopic = undefined,
 } = {}) {
     const dom = new JSDOM('<div id="mount"></div>', { pretendToBeVisual: true, url: 'http://localhost/' });
     const oldWindow = globalThis.window;
@@ -77,6 +77,7 @@ export async function fixture(t, {
             uiHelper: { showToastNotification: (message, type) => toasts.push([message, type]), showConfirmDialog },
             getUserName: () => '用户',
             ...(isTopicReplying ? { isTopicReplying } : {}),
+            ...(replyOfTopic ? { replyOfTopic } : {}),
             createRenderer(options) {
                 const root = options.root;
                 const find = id => root.querySelector(`[data-message-id="${id}"]`);

@@ -278,11 +278,27 @@ export function createAuxChatSession({
         if (!target) return { success: true };
         return command(name, { topic: toTopic(target), ...extra() });
     };
-    const stop = onTopicCommand('stop');
+    // 停止带上窗口看着的那条回复：到达核心时它若已经结束，不会误停话题里后来的回复。
+    const replyNow = () => [...active].at(-1) || (topicId ? client.replyOf(scope()) : null);
+    const stop = onTopicCommand('stop', () => {
+        const reply = replyNow();
+        return reply ? { reply } : {};
+    });
+    /**
+     * 窗口要离开这个话题（复用、关窗）：有回复在进行就停下它；刚提交、气泡还没出来的不知道标识，停话题。
+     * 什么都没在进行时不发：话题留在列表里，之后别处在它里面发起的回复不该被这一下停掉。
+     * 停着的排队也不动，留在话题里，主窗口打开时可以继续或撤回。
+     */
+    async function leave(target, reply, expected) {
+        if (!reply && !expected) return;
+        const stopped = await command('stop', { topic: toTopic(target), ...(reply ? { reply } : {}) });
+        if (!stopped?.success) reportError('[AuxChat] stop failed', stopped?.error);
+    }
 
     /** 窗口复用（再次划词）：停下旧话题的回复，旧话题留在话题列表里；下一次发送另建话题。 */
     async function reset() {
         const target = scope();
+        const [reply, expected] = [target ? replyNow() : null, submitting || Boolean(expecting)];
         topicId = null;
         pending = null;
         stale = false;
@@ -293,10 +309,7 @@ export function createAuxChatSession({
         active.clear();
         try { onTopic(null); }
         catch (error) { reportError('[AuxChat] topic listener failed', error); }
-        if (target) {
-            const stopped = await command('stop', { topic: toTopic(target) });
-            if (!stopped?.success) reportError('[AuxChat] stop failed', stopped?.error);
-        }
+        if (target) await leave(target, reply, expected);
         await view.redraw([]);
         notify();
     }
@@ -308,8 +321,7 @@ export function createAuxChatSession({
         const target = scope();
         try {
             if (!target) return;
-            const stopped = await command('stop', { topic: toTopic(target) });
-            if (!stopped?.success) reportError('[AuxChat] stop failed', stopped?.error);
+            await leave(target, replyNow(), submitting || Boolean(expecting));
             if (typeof summarize !== 'function') return;
             const history = await api.getChatHistory(target.itemId, target.topicId);
             if (!Array.isArray(history) || !history.length) return;
