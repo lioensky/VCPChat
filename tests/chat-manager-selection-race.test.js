@@ -1128,32 +1128,17 @@ test('deleting the current assistant tells selection followers that nothing is s
     fixture.dom.window.close();
 });
 
-test('a side conversation send leaves the main topic unread state and item list alone', async () => {
+// 侧聊自己走聊天核心（sideChatController），不再借主窗口的发送函数；这里只留主话题这一半。
+test('a main topic send goes to the chat core once and clears that topic unread mark', async () => {
     const fixture = createFixture();
     const selectedA = fixture.chatManager.selectItem('agent-a', 'agent', 'Agent A', null, fixture.configs['agent-a']);
     await new Promise(resolve => setImmediate(resolve));
     fixture.topicRequests.get('agent-a').resolve(fixture.configs['agent-a'].topics);
     await selectedA;
 
-    let sideHistory = [];
-    const sideInput = fixture.window.document.createElement('textarea');
-    await fixture.chatManager.handleSendMessage({
-        content: 'side question',
-        attachments: [],
-        input: sideInput,
-        conversation: {
-            selectedItemRef: { get: () => ({ ...fixture.configs['agent-a'], type: 'agent', config: fixture.configs['agent-a'] }) },
-            topicIdRef: { get: () => 'topic-side' },
-            historyRef: { get: () => sideHistory, set: value => { sideHistory = value; } },
-        },
-    });
-    assert.equal(fixture.sentRequests.length, 1, 'the side message was sent');
-    assert.deepEqual(fixture.unreadMarks, []);
-    assert.equal(fixture.unreadRefreshes(), 0);
-
     fixture.window.document.getElementById('messageInput').value = 'main question';
     await fixture.chatManager.handleSendMessage();
-    assert.equal(fixture.sentRequests.length, 1);
+    assert.equal(fixture.sentRequests.length, 0, '窗口不再自己向 VCP 发请求');
     assert.equal(fixture.submits.length, 1);
     assert.deepEqual(fixture.unreadMarks, [['agent-a', 'topic-a', false]]);
     assert.equal(fixture.unreadRefreshes(), 1);

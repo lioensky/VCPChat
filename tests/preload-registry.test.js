@@ -89,22 +89,22 @@ test('使用角色 preload 的窗口都显式设置了 sandbox: false', () => {
     assert.equal(checked, 22, '角色 preload 窗口数量变化，请同步更新本测试的文件清单');
 });
 
-test('real stream subscription cleanup releases only its own callback registration', () => {
+test('real subscription cleanup releases only its own callback registration', () => {
     const { EventEmitter } = require('node:events');
     const { loadRegistry } = require('../preloads/core/registry');
-    const definition = [...loadRegistry().values()].find(value => value.entry.kind === 'subscription' && value.entry.channel === 'vcp-stream-event');
+    const definition = [...loadRegistry().values()].find(value => value.entry.kind === 'subscription' && value.entry.channel === 'chat-core:finished');
     assert.ok(definition);
     const ipcRenderer = new EventEmitter();
     const subscribe = definition.entry.build({ ipcRenderer });
     const seen = []; const callback = payload => seen.push(payload);
     const closeOld = subscribe(callback), closeNew = subscribe(callback);
-    ipcRenderer.emit('vcp-stream-event', {}, 'first');
+    ipcRenderer.emit('chat-core:finished', {}, 'first');
     assert.deepEqual(seen, ['first', 'first']);
     closeOld(); closeOld();
-    ipcRenderer.emit('vcp-stream-event', {}, 'second');
+    ipcRenderer.emit('chat-core:finished', {}, 'second');
     assert.deepEqual(seen, ['first', 'first', 'second']);
     closeNew();
-    assert.equal(ipcRenderer.listenerCount('vcp-stream-event'), 0);
+    assert.equal(ipcRenderer.listenerCount('chat-core:finished'), 0);
 });
 
 test('real multi-argument and signal subscriptions preserve their declared payload shapes', () => {

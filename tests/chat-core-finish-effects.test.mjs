@@ -101,7 +101,7 @@ test('the portrait gets live text and ends only after the visible reply has sett
         end: () => portrait.push('end'), fail: () => portrait.push('fail'), activeMessageId: null,
     };
     createAgentEmotionFeed({
-        chatAPI: { onVCPStreamEvent: () => () => {} }, director, getAgentId: () => 'Nova', coreEvents: h.target,
+        director, getAgentId: () => 'Nova', coreEvents: h.target,
     });
     const context = { agentId: 'Nova', topicId: 't1' };
     h.effects.onLive({ type: 'start', messageId: 'r1', context });

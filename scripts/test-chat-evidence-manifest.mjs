@@ -50,15 +50,12 @@ assert.deepEqual(manifest.checks.transcriptSnapshots, [
 ]);
 assert.deepEqual(manifest.commands, [
     'node scripts/check-chat-contracts.mjs',
-    'node scripts/run-chat-contract-invariants.mjs',
-    'node scripts/test-chat-contract-invalid.mjs',
     'node scripts/test-facade-registry-invalid.mjs',
     'node scripts/test-artifact-plane-invalid.mjs',
     'node scripts/test-packaged-artifact-invalid.mjs',
     'node scripts/check-artifact-plane.mjs',
     'node scripts/test-built-artifact-smoke.mjs',
     'node scripts/test-packaged-artifact-smoke.mjs',
-    'node scripts/test-chat-transcript-snapshot.mjs',
 ]);
 for (const command of manifest.commands) {
     const script = command.split(' ')[1];

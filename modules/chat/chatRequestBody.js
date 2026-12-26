@@ -1,8 +1,8 @@
 'use strict';
 // 发给 VCP 的请求体的最后一段加工：消息规范化、音乐信息、思维链与隐藏工具结果清理、
 // 上下文净化、vcpchatExtensions、话题首页、原生函数调用。
-// 聊天核心的组装（chatHandlers 的 sendToVCP）与一次性请求（services/vcpComplete.js）共用，
-// 两边发出的字节由同一份代码决定；tests/core-request-fixtures.test.mjs 逐字节验收。
+// 只有一次性请求（services/vcpComplete.js）用它；聊天回复的请求体由聊天核心（Rust）组装，
+// 群聊成员的请求体在 Groupmodules/groupRequest.js。话题首页的读取与订阅另供主进程推给核心。
 const path = require('path');
 const crypto = require('crypto');
 const contextSanitizer = require('../contextSanitizer');
@@ -148,7 +148,7 @@ function omitUnsetOptionalModelParams(modelConfig = {}) {
 function normalizeRequestMessages(messages) {
     return messages.map(msg => {
         if (!msg || typeof msg !== 'object') {
-            console.error('[Main - sendToVCP] Invalid message object:', msg);
+            console.error('[chatRequestBody] Invalid message object:', msg);
             return { role: 'system', content: '[Invalid message]' };
         }
 
@@ -168,7 +168,7 @@ function normalizeRequestMessages(messages) {
                 }
             } else {
                 // 否则转为JSON字符串
-                console.warn('[Main - sendToVCP] Message content is object without text field, stringifying:', msg.content);
+                console.warn('[chatRequestBody] Message content is object without text field, stringifying:', msg.content);
                 processedContent = JSON.stringify(msg.content);
             }
         }
@@ -350,7 +350,7 @@ function cleanRequestMessages(messages, settings) {
  * 返回的 modelConfig 已去掉未设置的可选参数，messages 是请求体里的那一份。
  */
 async function buildChatRequestBody({
-    messages, modelConfig, requestId, context = null, settings = {}, isGroupCall = false,
+    messages, modelConfig, requestId, context = null, settings = {},
     getMusicState = null, appDataRoot = null,
 }) {
     await injectMusicInfo(messages, { settings, getMusicState, appDataRoot });
@@ -358,9 +358,7 @@ async function buildChatRequestBody({
 
     modelConfig = omitUnsetOptionalModelParams(modelConfig);
 
-    const vcpchatExtensions = buildVcpChatExtensionsFromMessages(messages, context, requestId, {
-        allowPluginIntent: !isGroupCall
-    });
+    const vcpchatExtensions = buildVcpChatExtensionsFromMessages(messages, context, requestId);
     messages = stripInternalMessageMetadata(messages);
 
     const body = {
@@ -372,11 +370,11 @@ async function buildChatRequestBody({
     if (vcpchatExtensions) {
         body.vcpchatExtensions = vcpchatExtensions;
     }
-    const projectHome = isGroupCall ? null : await readTopicProjectHome(context);
+    const projectHome = await readTopicProjectHome(context);
     if (projectHome) {
         body.vcpchatExtensions = { schemaVersion: 1, ...body.vcpchatExtensions, projectHome };
     }
-    if (!isGroupCall && context?.agentId && (context.hostedNativeFc === true || typeof context.hostedNativeFc === 'string')) {
+    if (context?.agentId && (context.hostedNativeFc === true || typeof context.hostedNativeFc === 'string')) {
         applyHostedNativeFc(body, context.hostedNativeFc);
     }
     return { body, messages, modelConfig };
@@ -384,13 +382,7 @@ async function buildChatRequestBody({
 
 module.exports = {
     normalizeRequestMessages,
-    injectMusicInfo,
-    cleanRequestMessages,
     buildChatRequestBody,
     readTopicProjectHome,
     watchProjectForge,
-    buildVcpChatExtensionsFromMessages,
-    buildRequestContext,
-    stripInternalMessageMetadata,
-    omitUnsetOptionalModelParams,
 };

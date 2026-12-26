@@ -15,7 +15,6 @@ import {
     mountComposerContextPressure,
     resolvePressureLevel,
 } from '../modules/renderer/composerContextPressure.js';
-import { preflightContextSend } from '../modules/chat/contextCompactionService.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 const tick = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
@@ -134,12 +133,8 @@ test('消息窗口采用发送预检的截窗规则：不使用旧锚点，草�
         const snapshot = computeContextPressureSnapshot({
             selectedItem, topicId, history, draft: { text: pendingMessage.content },
         });
-        const preflight = await preflightContextSend({
-            electronAPI: {}, agentConfig, context: { agentId: selectedItem.id, topicId }, history, pendingMessage,
-        });
         assert.equal(snapshot.source, 'estimate');
-        assert.equal(snapshot.totalTokens, preflight.tokens);
-        assert.equal(preflight.shouldCompact, false);
+        assert.ok(snapshot.totalTokens < agentConfig.contextTokenLimit * 0.85, '窗口外的大消息与旧锚点不计入');
         assert.equal(snapshot.effectiveMessageCount, index === 2 ? 0 : 1);
     }
     const withoutDraft = computeContextPressureSnapshot({ selectedItem, topicId, history: fixtures[0] });
@@ -371,17 +366,17 @@ test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天�
     const renderer = fs.readFileSync(path.join(REPO_ROOT, 'renderer.js'), 'utf8');
     const authority = fs.readFileSync(path.join(REPO_ROOT, 'modules/chat/mainChatStateAuthority.js'), 'utf8');
     const composition = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/mainChatComposition.js'), 'utf8');
-    const surface = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/mainChatSurfaceAdapter.js'), 'utf8');
+    const effects = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/chatCoreFinishEffects.js'), 'utf8');
 
     assert.match(mainHtml, /id="contextPressureBtn"/);
     assert.match(css, /\.chat-context-pressure-button/);
     assert.match(css, /\.vcp-context-pressure-popover/);
     assert.match(renderer, /mountComposerContextPressure/);
-    assert.match(renderer, /onLiveStreamPressure/);
+    assert.match(renderer, /getPressure: \(\) => composerContextPressureController/);
     assert.match(renderer, /getContextCompactionBlockReason/);
     assert.match(authority, /onSelectionChange/);
-    assert.match(composition, /onLiveStreamPressure/);
-    assert.match(surface, /onLiveStreamPressure/);
+    assert.doesNotMatch(composition, /onLiveStreamPressure/, '流式读数改由聊天核心的回复事件驱动');
+    assert.match(effects, /setLiveStream\(\{ messageId, context, text: reply\.text, active: true \}\)/);
 });
 
 test('工具轮逐次覆盖，存档先回落、复用不重复提示，后续实报接管', t => {

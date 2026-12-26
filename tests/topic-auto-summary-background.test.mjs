@@ -11,99 +11,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.join(__dirname, '..');
 const topicTitleInput = require('../modules/shared/topicTitleInput');
 
-function loadCreateStreamCapabilities() {
-    const source = fs.readFileSync(path.join(rootDir, 'modules/renderer/mainChatSurfaceAdapter.js'), 'utf8');
-    const begin = source.indexOf('function createStreamCapabilities(');
-    const end = source.indexOf('/** Main-window composition owner.', begin);
-    assert.ok(begin >= 0 && end > begin);
-    return vm.runInNewContext(
-        `${source.slice(begin, end)}; createStreamCapabilities`,
-        {
-            console,
-            isSideChatChildTopicId: id => typeof id === 'string' && id.startsWith('sidechat_'),
-        },
-    );
-}
-
-test('streaming afterPersist triggers background single-chat summary without blocking', async () => {
-    const createCapabilities = loadCreateStreamCapabilities();
-    const summaryCalls = [];
-    const reports = [];
-    let resolveSummary;
-    const pendingSummary = new Promise(resolve => { resolveSummary = resolve; });
-
-    const root = { ownerDocument: { defaultView: { chatAPI: {} } } };
-    const capabilities = createCapabilities(root, {
-        streamProjection: {},
-        historyPersistence: {},
-        messageRenderer: {},
-        getSelection: () => ({ type: 'agent', id: 'agent-active' }),
-        getTopicId: () => 'topic-active',
-        reportError: (...args) => reports.push(args),
-        chatManager: {
-            attemptTopicSummarizationIfNeeded(target) {
-                summaryCalls.push(target);
-                return pendingSummary;
-            },
-        },
-    });
-
-    await capabilities.afterPersist({
-        messageId: 'm1',
-        terminal: { kind: 'completed' },
-        finalized: { context: { agentId: 'agent-bg', topicId: 'topic-bg', isGroupMessage: false } },
-    });
-
-    assert.deepEqual(structuredClone(summaryCalls), [{ agentId: 'agent-bg', topicId: 'topic-bg' }]);
-    assert.equal(reports.length, 0);
-
-    resolveSummary();
-
-    // Side chat & group chat never trigger single-chat summary
-    await capabilities.afterPersist({
-        messageId: 'm2',
-        terminal: { kind: 'completed' },
-        finalized: { context: { agentId: 'agent-bg', topicId: 'sidechat_parent_1', isGroupMessage: false } },
-    });
-    await capabilities.afterPersist({
-        messageId: 'm3',
-        terminal: { kind: 'completed' },
-        finalized: { context: { groupId: 'g1', agentId: 'agent-bg', topicId: 't-group', isGroupMessage: true } },
-    });
-    assert.equal(summaryCalls.length, 1);
-});
-
-test('streaming afterPersist catches summary rejection and sync throw cleanly', async () => {
-    const createCapabilities = loadCreateStreamCapabilities();
-    const reports = [];
-    const root = { ownerDocument: { defaultView: { chatAPI: {} } } };
-
-    for (const mode of ['throw', 'reject']) {
-        const capabilities = createCapabilities(root, {
-            streamProjection: {},
-            historyPersistence: {},
-            messageRenderer: {},
-            getSelection: () => ({ type: 'agent', id: 'a1' }),
-            getTopicId: () => 't1',
-            reportError: (...args) => reports.push(args),
-            chatManager: {
-                    attemptTopicSummarizationIfNeeded() {
-                    if (mode === 'throw') throw new Error('sync boom');
-                    return Promise.reject(new Error('async boom'));
-                },
-                async finishStreamContextCompaction() {},
-            },
-        });
-        await capabilities.afterPersist({
-            messageId: `m-${mode}`,
-            terminal: { kind: 'completed' },
-            finalized: { context: { agentId: 'a1', topicId: 't1', isGroupMessage: false } },
-        });
-    }
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(reports.length, 2);
-});
-
 test('preload exposes optional options parameter on saveAgentTopicTitle', () => {
     const preloadSource = fs.readFileSync(path.join(rootDir, 'preloads/api/chat.js'), 'utf8');
     assert.match(preloadSource, /saveAgentTopicTitle:\s*invoke\('save-agent-topic-title',\s*'agentId',\s*'topicId',\s*'newTitle',\s*'options'\)/);
@@ -320,7 +227,7 @@ test('topicSummarizer returns null on failure/timeout/untitled instead of fallba
 test('chatManager attemptTopicSummarizationIfNeeded deduplicates, avoids cross-talk, and preserves item shape', async () => {
     const source = fs.readFileSync(path.join(rootDir, 'modules/chatManager.js'), 'utf8');
     const begin = source.indexOf('    async function attemptTopicSummarizationIfNeeded(');
-    const end = source.indexOf('    function createRequestTextOptions(', begin);
+    const end = source.indexOf('    // 新话题还没建好或附件还在处理时按发送', begin);
     assert.ok(begin >= 0 && end > begin);
 
     const makeHistory = () => [
@@ -433,7 +340,7 @@ test('chatManager attemptTopicSummarizationIfNeeded deduplicates, avoids cross-t
 test('chatManager filters system notices, blocks sidechat topics, and circuit-breaks repeated summary failures', async () => {
     const source = fs.readFileSync(path.join(rootDir, 'modules/chatManager.js'), 'utf8');
     const begin = source.indexOf('    async function attemptTopicSummarizationIfNeeded(');
-    const end = source.indexOf('    function createRequestTextOptions(', begin);
+    const end = source.indexOf('    // 新话题还没建好或附件还在处理时按发送', begin);
     assert.ok(begin >= 0 && end > begin);
 
     let summarizeCalls = 0;
@@ -506,7 +413,7 @@ test('chatManager filters system notices, blocks sidechat topics, and circuit-br
 test('stream-end title checks skip named topics before reading history and recheck before summarizing', async () => {
     const source = fs.readFileSync(path.join(rootDir, 'modules/chatManager.js'), 'utf8');
     const start = source.indexOf('    async function attemptTopicSummarizationIfNeeded(');
-    const end = source.indexOf('    function createRequestTextOptions(', start);
+    const end = source.indexOf('    // 新话题还没建好或附件还在处理时按发送', start);
     assert.ok(start >= 0 && end > start);
     const target = { agentId: 'bg', topicId: 't' };
     const history = [{ role: 'user' }, { role: 'assistant' }, { role: 'user' }, { role: 'assistant' }];

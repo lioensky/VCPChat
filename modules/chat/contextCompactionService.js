@@ -1,6 +1,6 @@
 import { stripHiddenToolResults } from '../renderer/toolResultRegions.js';
 import { effectiveContextHistory, isContextCheckpoint, prepareCompactionState } from './contextCompactionState.js';
-import { assembleRequestMessages, buildDefaultMessageContent, normalizeAgentContextWindowSize } from './chatContextPipeline.js';
+import { normalizeAgentContextWindowSize } from './chatContextPipeline.js';
 import { readCompactionResponse } from './contextCompactionStream.js';
 import { compactionSettings, buildCompactionMessages, createCheckpointMessage } from './contextCompactionPrompts.js';
 import { vcpChatUrl } from '../utils/vcpServerRoutes.mjs';
@@ -214,57 +214,6 @@ export function assertContextWithinLimit(history, agentConfig, pendingText = '')
     }
 }
 
-/**
- * Estimate assembled text only; encoded media bytes are not text tokens.
- * The assembled request only contains what this client expands. Whatever the
- * server adds (expanded prompt variables, memory, tool definitions) is known
- * from the latest provider usage, so the larger of the two counts is used.
- */
-export async function preflightContextSend({
-    electronAPI, agentConfig, context, history, pendingMessage,
-    extraContextHistory = [], createRequestTextOptions, afterCompaction = false,
-}) {
-    const limit = Number(agentConfig?.contextTokenLimit);
-    if (!Number.isFinite(limit) || limit <= 0) return { shouldCompact: false };
-
-    const assemble = (messages, conversationSnapshot) => assembleRequestMessages({
-        ...createRequestTextOptions?.(agentConfig, messages, pendingMessage.id),
-        electronAPI, agentConfig, context, history: messages, conversationSnapshot,
-        currentUserMessageId: pendingMessage.id,
-        buildMessageContent: args => buildDefaultMessageContent({ ...args, includeAttachmentFrames: false }),
-    });
-    const estimate = ({ messagesForVCP }) => estimateContextTokens(messagesForVCP.map(message => ({
-        ...message,
-        content: Array.isArray(message.content)
-            ? message.content.filter(part => part?.type === 'text')
-            : message.content,
-    })));
-    const full = await assemble([...extraContextHistory, ...history, pendingMessage]);
-    // A message window sends only part of the history, so the usage-anchored count of the whole topic does not apply.
-    const measured = normalizeAgentContextWindowSize(agentConfig.contextMessageWindowSize) === null
-        ? measureContextTokens([...extraContextHistory, ...history, pendingMessage], agentConfig.systemPrompt || '')
-        : { source: 'estimate', total: 0, fixed: 0 };
-    const anchored = measured.source === 'provider_usage';
-    const tokens = Math.max(estimate(full), anchored ? measured.total : 0);
-    if (tokens < limit * 0.85) return { shouldCompact: false, tokens };
-
-    const oldHistory = new Set(history);
-    const canCompact = !afterCompaction && full.retainedHistory.some(message =>
-        oldHistory.has(message) && !isContextCheckpoint(message));
-    if (canCompact) {
-        // Do not spend a compaction request if the new turn cannot fit even on its own.
-        const minimum = Math.max(
-            estimate(await assemble([pendingMessage], full.conversationSnapshot)),
-            anchored ? measured.fixed + estimateMessageTokens(pendingMessage) : 0);
-        if (minimum <= limit) return { shouldCompact: true, tokens };
-        throw new Error(`本轮内容（含展开附件）与提示词估算 ${minimum} token，超过上限 ${limit}；请缩短内容、移除附件或调整上限。`);
-    }
-    if (tokens > limit) {
-        const subject = afterCompaction ? '压缩后的请求' : '当前请求（含展开附件）';
-        throw new Error(`${subject}估算 ${tokens} token，超过上限 ${limit}；请缩短内容、移除附件或调整上限。`);
-    }
-    return { shouldCompact: false, tokens };
-}
 export async function requestContextCompaction({ settings, state, signal, requestId, fetchImpl = globalThis.fetch, onResponse = () => {} }) {
     const config = compactionSettings(settings);
     let url;

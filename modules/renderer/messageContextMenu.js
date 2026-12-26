@@ -12,15 +12,6 @@ let contextMenuDependencies = {};
 let ownerDocument = null;
 let ownerWindow = null;
 
-async function cancelOwnedStream(messageId, reason) {
-    const outcome = await contextMenuDependencies.cancelStream?.(messageId, reason);
-    if (!outcome) {
-        contextMenuDependencies.discardStreamingMessage?.(messageId);
-        await contextMenuDependencies.removeMessageById?.(messageId, true);
-    }
-    return outcome;
-}
-
 /**
  * Initializes the context menu module with necessary references and dependencies.
  * @param {object} refs - Core references (electronAPI, uiHelper, etc.).
