@@ -1,6 +1,6 @@
 # VChat Core：单聊请求体组装
 
-单聊话题（主聊天、辅助对话、语音、划词、独立聊天）的请求体由核心自己组装并发出（`rust_chat_data_service/src/core/context/`）。窗口只在核心要求压缩上下文时参与（`modules/chat/coreReplyRequest.js`）。群聊成员的请求体仍由主进程组装（`Groupmodules/groupRequest.js`），不在本文范围内。
+单聊话题（主聊天、辅助对话、语音、划词、独立聊天）的请求体由核心自己组装并发出（`rust_chat_data_service/src/core/context/`）。窗口只在核心要求压缩上下文时参与（`modules/chat/coreReplyRequest.js`）。群聊成员的请求体同样由核心组装（`core/context/group.rs`），发送流程、运行态与材料的交法与本文相同，规则、夹具与已知差异见 `docs/VChat-Core-Group.md` §4。
 
 ## 1. 验收夹具
 
@@ -88,6 +88,7 @@ tests/core-request/
 ```json
 {
   "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
+  "agentsRoot": "H:\\VCPChat\\AppData\\Agents",
   "music": { "song": { "title": "雨", "artist": "林", "album": "" } },
   "systemAppend": {
     "agent_lin": [
@@ -106,6 +107,7 @@ tests/core-request/
 | 字段 | 含义 | 对应 `Runtime` |
 |---|---|---|
 | `userDataRoot` | 主进程的 `USER_DATA_DIR`（`path.join` 的结果，分隔符随平台） | `user_data_root` |
+| `agentsRoot` | 主进程的 `AGENT_DIR`。只有群聊用：成员头像的 `file://` 地址按它写。没推过时用核心自己的 `Agents` 目录 | 群聊的 `Scene.agents_root` |
 | `music.song` | 当前曲目的 `title`、`artist`、`album`，原值照发；没有曲目时为 `null`。某一项缺失时按 JS 模板串的写法输出（`undefined`） | `song` |
 | `systemAppend[agentId]` | 这个 Agent 要追加的段落，按顺序。没有桌宠的 Agent 不出现 | 算出 `system_append` |
 | `projectHome[topicId]` | 话题首页，原样放进 `vcpchatExtensions.projectHome`。没有首页的话题不出现；只含主进程经手过 `submit`/`resume` 的话题 | `project_home` |
@@ -157,7 +159,7 @@ tests/core-request/
 |---|---|---|---|---|
 | `attachmentFrames` | `source` | `frames`：base64 数组；读不到为 `null`（该附件跳过，同旧链路） | `attachment_frames.push((source, frames))` | `services/attachmentFrames.js`（原 `get-file-as-base64` 的处理，sharp） |
 | `liveReference` | `key`、`attachment` | `snapshot`：`{ status, text, resolvedPath }`，出错时 `status: "missing"` 并带 `error` | `live_references.push((key, snapshot))` | `fileManager.readLiveReferenceSnapshot` |
-| `workspace` | `text` | `expanded`；展开出错时等于原文 | `workspace.push((text, expanded))` | `conversationContext.resolve({ type: "agent", id: ownerId })` 后 `workspaceHandlers.expandPlaceholders` |
+| `workspace` | `text` | `expanded`；展开出错时等于原文 | `workspace.push((text, expanded))` | `conversationContext.resolve({ type, id: ownerId })`（群话题的 `type` 是 `group`，其余是 `agent`）后 `workspaceHandlers.expandPlaceholders` |
 | `canvas` | — | `canvas`：`{ content, path, errors }` 或 `{ error }` | `canvas = Some(…)` | `canvasHandlers.handleGetLatestCanvasContent` |
 | `sanitize` | `text`、`keepThoughtChains` | `markdown` | `sanitized.push((text, keepThoughtChains, markdown))` | `contextSanitizer.sanitizeContent` |
 
@@ -175,7 +177,7 @@ tests/core-request/
 
 | 结果 | 所有者的处理 |
 |---|---|
-| 发出 | 校验地址与请求体，连接后端；在主进程事件流上给一次 `sent` |
+| 发出 | 校验地址与请求体，连接后端；在主进程事件流上给一次 `sent`（群聊带 `author`） |
 | 缺材料 | 发 `materials` 帧，等 60 秒；答复过的材料仍缺即失败 |
 | 要压缩 | 发 `prepare` 帧 `{ topic, id, kind: "compact", through, replaces }`，等 25 分钟；收到 `compacted` 后丢弃已取的材料重走。一条回复只请求一次 |
 | 失败 | 提问留在历史里，排队暂停并显示原因；重新回复要换掉的消息原样保留 |

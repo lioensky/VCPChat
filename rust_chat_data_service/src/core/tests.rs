@@ -20,7 +20,7 @@ use super::{
     command_routes,
     store::{Entry, Record, Store, Trigger},
     context::wire::parse_json,
-    topic::{MaterialsAnswer, Prepared, StopScope, Submit, Submitted},
+    topic::{MaterialsAnswer, StopScope, Submit, Submitted},
     view::{Cursor, Phase, Scope},
     view_routes, ChatCore,
 };
@@ -189,9 +189,8 @@ impl Rig {
         let frame = self.frame(&mut Cursor::new(Scope::Host));
         let of = |name: &str| frame[name].as_array().cloned().unwrap_or_default().into_iter().find(|ask| ask["topic"]["topicId"] == topic_id);
         let mut ask = of("prepare").or_else(|| of("materials"))?;
-        // 群聊的 prepare 自己带着全部信息。
         if ask["topic"]["ownerType"] == "group" {
-            return Some(ask);
+            return self.gask(ask);
         }
         // 这条回复的来由记在话题记录里。
         let record = Store::new(self.dir.path().join("databases/chat_core")).load(&topic(topic_id))?;
@@ -1744,10 +1743,12 @@ impl Rig {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, value.to_string()).unwrap();
         };
-        let config = json!({ "mode": mode, "members": ["a1", "a2", "a3"], "modeSettings": settings });
+        let config = json!({ "mode": mode, "members": ["a1", "a2", "a3"], "modeSettings": settings, "topics": [{ "id": "t" }] });
         write(self.dir.path().join("AgentGroups/g1/config.json"), config);
+        // 提示词带工作区占位符：每次发言都要先取一次材料，测试借这一步停在“请求还没发出”的时刻。
         for (id, name) in [("a1", "安"), ("a2", "柏"), ("a3", "岑")] {
-            write(self.dir.path().join("Agents").join(id).join("config.json"), json!({ "name": name }));
+            let member = json!({ "name": name, "model": "m1", "streamOutput": true, "avatarCalculatedColor": "rgb(1,2,3)", "systemPrompt": format!("你是{name}。{{{{VCPChatWorkSpace}}}}") });
+            write(self.dir.path().join("Agents").join(id).join("config.json"), member);
         }
     }
 
@@ -1792,35 +1793,47 @@ impl Rig {
         self.gsubmit(topic_id, json!({ "message": said(id, text) })).await.unwrap();
     }
 
-    /// 核心下一次来要的东西（发言或裁决），不是 `not` 那一次。
+    /// 群话题里核心问的事。裁决（`prepare`，`kind: "plan"`）自己带着全部信息；成员的请求由核心组装，
+    /// 问的是材料，这里附上这次发言的来由（记在话题记录里），标成 `kind: "reply"`。
+    fn gask(&self, mut ask: Value) -> Option<Value> {
+        if ask["kind"] == "plan" {
+            return Some(ask);
+        }
+        let key: TopicKey = serde_json::from_value(ask["topic"].clone()).unwrap();
+        let record = serde_json::to_value(Store::new(self.dir.path().join("databases/chat_core")).load(&key)?).unwrap();
+        let reply = &record["reply"];
+        if reply["id"] != ask["id"] {
+            return None;
+        }
+        ask["kind"] = "reply".into();
+        ask["speaker"] = reply["speaker"].clone();
+        ask["answers"] = reply["entry"]["answers"].clone();
+        ask["prompt"] = reply["entry"]["prompt"].clone();
+        ask["invited"] = (!reply["invite"].is_null()).into();
+        ask["round"] = record["round"]["id"].clone();
+        ask["replaces"] = reply.get("replaced").cloned().unwrap_or_else(|| json!([]));
+        Some(ask)
+    }
+
+    /// 核心下一次来问的事（发言或裁决），不是 `not` 那一次。
     async fn next(&self, topic_id: &str, not: &str) -> Value {
         let mut found = Value::Null;
-        self.wait("下一次 prepare", || {
+        self.wait("下一次来问", || {
             let frame = self.frame(&mut Cursor::new(Scope::Host));
-            let all = frame["prepare"].as_array().cloned().unwrap_or_default();
-            found = all.into_iter().find(|prepare| prepare["topic"]["topicId"] == topic_id && prepare["id"] != not).unwrap_or_default();
+            let of = |name: &str| frame[name].as_array().cloned().unwrap_or_default();
+            let mut all = of("prepare").into_iter().chain(of("materials"));
+            found = all.find(|ask| ask["topic"]["topicId"] == topic_id && ask["id"] != not).and_then(|ask| self.gask(ask)).unwrap_or_default();
             !found.is_null()
         })
         .await;
         found
     }
 
-    /// 以这位成员的身份答复请求体，返回回复标识。
-    async fn speak(&self, prepare: &Value) -> String {
-        let (id, speaker) = (prepare["id"].as_str().unwrap(), prepare["speaker"].as_str().unwrap());
-        let prepared: Prepared = serde_json::from_value(json!({
-            "topic": prepare["topic"],
-            "id": id,
-            "request": {
-                "name": format!("名{speaker}"),
-                "transport": { "url": format!("{}/v1/chat/completions", self.base), "interruptUrl": format!("{}/v1/interrupt", self.base), "apiKey": "secret" },
-                "body": { "messages": [], "stream": true, "requestId": id },
-                "author": { "agentId": speaker, "avatarUrl": null, "avatarColor": "rgb(1,2,3)", "model": "m1", "modelSource": "agent" },
-            },
-        }))
-        .unwrap();
-        self.core.topics.prepared(prepared).await.unwrap();
-        id.to_owned()
+    /// 让这位成员的请求发出去（给出展开后的提示词），返回回复标识。
+    async fn speak(&self, ask: &Value) -> String {
+        let prompt = ask["needs"][0]["text"].as_str().unwrap().replace("{{VCPChatWorkSpace}}", "");
+        self.materials(ask, json!({ "materials": [{ "expanded": prompt }] })).await.unwrap();
+        ask["id"].as_str().unwrap().to_owned()
     }
 
     /// 下一位应是 `speaker`：让他说完一句，返回那次请求。
@@ -1855,20 +1868,27 @@ async fn a_group_round_lets_each_member_speak_in_turn() {
     assert_eq!(rig.frame(&mut window)["queues"], json!([{ "topic": gtopic("t"), "queue": [], "returned": [], "paused": null, "round": null }]));
     rig.say("t", "u1", "大家好").await;
     let first = rig.asked("t").await;
-    assert_eq!((&first["speaker"], &first["answers"], &first["invited"], &first["automatic"]), (&json!("a3"), &json!("u1"), &json!(false), &json!(false)));
+    assert_eq!((&first["speaker"], &first["answers"], &first["invited"]), (&json!("a3"), &json!("u1"), &json!(false)));
     let frame = rig.frame(&mut window);
     assert_eq!((&frame["turns"][0]["speaker"], &frame["turns"][0]["phase"], &frame["activity"][0]["speaker"]), (&json!("a3"), &json!("waiting"), &json!("a3")));
     let round = rig.round("t");
     assert_eq!((&round["id"], &round["mode"], &round["speaking"], &round["plan"]), (&first["round"], &json!("sequential"), &json!("a3"), &json!(["a1", "a2"])));
     assert_eq!((&round["deciding"], &round["closing"]), (&json!(false), &json!(false)));
     rig.turn("t", "a3", "三").await;
+    // 请求体是核心按群聊的规则组装的：成员的提示词、带发言者前缀的历史、末尾的邀请指令。
+    let sent = rig.backend.requests.lock()[0].clone();
+    let texts: Vec<&str> = sent["messages"].as_array().unwrap().iter().map(|m| m["content"][0]["text"].as_str().or(m["content"].as_str()).unwrap()).collect();
+    assert_eq!(texts, ["你是岑。", "[用户的发言]: 大家好", "[系统邀请指令:] 现在轮到你 岑 发言了。"]);
+    assert_eq!((&sent["model"], &sent["stream"], &sent["requestId"]), (&json!("m1"), &json!(true), &first["id"]));
+    let context = &sent["vcpchatExtensions"]["requestContext"];
+    assert_eq!((&context["agentId"], &context["groupId"], &context["ownerType"], &context["isGroupMessage"]), (&json!("a3"), &json!("g1"), &json!("group"), &json!(true)));
     let second = rig.turn("t", "a1", "一").await;
     assert_eq!((&second["round"], &second["answers"]), (&first["round"], &json!("u1")));
     rig.turn("t", "a2", "二").await;
     rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
     assert_eq!(rig.authors("t"), ["a3", "a1", "a2"]);
     let saved = &rig.ghistory("t")[1];
-    assert_eq!((&saved["id"], &saved["content"], &saved["name"], &saved["finishReason"]), (&first["id"], &json!("三"), &json!("名a3"), &json!("completed")));
+    assert_eq!((&saved["id"], &saved["content"], &saved["name"], &saved["finishReason"]), (&first["id"], &json!("三"), &json!("岑"), &json!("completed")));
     assert_eq!((&saved["groupId"], &saved["topicId"], &saved["isGroupMessage"]), (&json!("g1"), &json!("t"), &json!(true)));
     assert_eq!((&saved["model"], &saved["modelSource"], &saved["avatarUrl"], &saved["avatarColor"]), (&json!("m1"), &json!("agent"), &Value::Null, &json!("rgb(1,2,3)")));
     assert_eq!(rig.backend.requests.lock().len(), 3);
@@ -1908,8 +1928,7 @@ async fn a_message_during_a_round_replaces_those_who_have_not_spoken() {
     // 来信的成员不回应自己。
     let letter = json!({ "id": "mail", "role": "assistant", "agentId": "a1", "content": "@安 @岑 来信" });
     rig.gsubmit("t", json!({ "message": letter })).await.unwrap();
-    let reply = rig.turn("t", "a3", "收到").await;
-    assert_eq!(reply["automatic"], true);
+    rig.turn("t", "a3", "收到").await;
     rig.wait("这一轮结束", || rig.round("t").is_null()).await;
     assert_eq!(rig.backend.requests.lock().len(), 3);
 }
@@ -1993,7 +2012,8 @@ async fn a_group_can_stop_one_member_the_rest_or_everything() {
     rig.core.topics.stop(&gtopic("t"), None).await.unwrap();
     rig.wait("收场", || rig.round("t").is_null()).await;
     assert_eq!(rig.gids("t").last().unwrap(), "u4");
-    assert!(rig.core.topics.prepared(serde_json::from_value(json!({ "topic": unsent["topic"], "id": unsent["id"], "error": "迟到" })).unwrap()).await.is_err());
+    // 迟到的材料答复收下、不理会。
+    rig.materials(&unsent, json!({ "error": "迟到" })).await.unwrap();
     assert_eq!(rig.backend.requests.lock().len(), 3);
 }
 
@@ -2046,8 +2066,7 @@ async fn a_member_who_fails_does_not_end_the_round() {
     rig.turn("t", "a1", "一").await;
     // 组装失败则暂停，这位成员回到计划最前。
     let third = rig.asked("t").await;
-    let refused = json!({ "topic": third["topic"], "id": third["id"], "error": "找不到模型" });
-    rig.core.topics.prepared(serde_json::from_value(refused).unwrap()).await.unwrap();
+    rig.materials(&third, json!({ "error": "找不到模型" })).await.unwrap();
     rig.wait("暂停", || rig.gqueue("t")["paused"] == "找不到模型").await;
     assert_eq!((rig.gqueue("t")["round"]["plan"].clone(), rig.gqueue("t")["round"]["speaking"].clone()), (json!(["a2"]), Value::Null));
     rig.core.topics.resume(&gtopic("t")).await.unwrap();

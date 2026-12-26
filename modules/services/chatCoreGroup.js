@@ -1,16 +1,15 @@
 'use strict';
 
-// 群聊在主进程的一端：聊天核心决定轮到谁、何时请求；这里替它组装成员的请求体、向 JEV 要下一批发言者，
-// 并照主进程事件流做原来挂在群聊请求代码上的事（调用轨迹、一轮结束后的自动命名）。
-// 全程不经过窗口：没有窗口也能跑完一轮。请求体组装与 JEV 裁决移入核心后，这个文件只剩自动命名。
+// 群聊在主进程的一端：聊天核心决定轮到谁、组装并发出成员的请求；这里替它向 JEV 要下一批发言者，
+// 并照主进程事件流做一轮结束后的自动命名。全程不经过窗口：没有窗口也能跑完一轮。
+// JEV 裁决移入核心后，这个文件只剩自动命名。
 const fs = require('fs-extra');
 const path = require('path');
-const { beginTrajectoryCall, sessionKeyFromContext, sourceFromContext } = require('../modelTrajectory');
 
 const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 const isGroup = topic => topic?.ownerType === 'group' && Boolean(topic.ownerId) && Boolean(topic.topicId);
 const keyOf = topic => `${topic.ownerId}/${topic.topicId}`.toLowerCase();
-const reasonOf = error => String(error?.message || error || '请求组装失败');
+const reasonOf = error => String(error?.message || error || '裁决失败');
 
 async function readHistoryFile(groupConfig, topicId) {
     // 历史由核心写入，直接读文件，不经主进程的缓存。
@@ -21,25 +20,22 @@ async function readHistoryFile(groupConfig, topicId) {
 
 /**
  * @param {object} deps
- * @param {object} deps.core chatCoreHost：onFrame、prepared、track、abandon
+ * @param {object} deps.core chatCoreHost：onFrame、prepared
  * @param {function} deps.loadAgent 成员配置的读取方法（agentId → 配置，读不到时带 error）
  * @param {object} [deps.jevService] 全局 JEV 服务；decide 给出时不用
- * @param {function} [deps.buildRequest] 缺省为 groupRequest.buildGroupSpeakerRequest
  * @param {function} [deps.decide] 缺省为 JevDecisionMode.decide
  * @param {object} [deps.groupChat] 缺省为 groupchat.js（getAgentGroupConfig、maybeSummarizeGroupTopic）
  */
 function createChatCoreGroup({
-    core, loadAgent, jevService = null, buildRequest = null, decide = null, groupChat = null,
-    readHistory = readHistoryFile, beginCall = beginTrajectoryCall, summarize = null, logger = console,
+    core, loadAgent, jevService = null, decide = null, groupChat = null,
+    readHistory = readHistoryFile, summarize = null, logger = console,
 }) {
     if (!core?.onFrame || !core.prepared) throw new TypeError('群聊缺少聊天核心');
-    const building = new Map(); // 请求标识 → { key, kind, controller }：正在组装或裁决
+    const building = new Map(); // 请求标识 → { key, controller }：正在裁决
     const turns = new Map(); // 回复标识 → 话题（只记群话题；后续帧不再带话题）
     const rounds = new Map(); // 话题键 → { topic, id, mode, quiet }：进行中的一轮
 
     const group = () => groupChat || (groupChat = require('../../Groupmodules/groupchat'));
-    const build = request => (buildRequest
-        || (buildRequest = require('../../Groupmodules/groupRequest').buildGroupSpeakerRequest))(request);
     function decideWith(...args) {
         if (!decide) {
             const { JevDecisionMode } = require('../../Groupmodules/modes/jevDecisionMode');
@@ -47,33 +43,6 @@ function createChatCoreGroup({
             decide = (...rest) => mode.decide(...rest);
         }
         return decide(...args);
-    }
-
-    /** 一位成员的一次发言：请求体、地址与作者信息。 */
-    async function reply(request) {
-        const { topic, id, speaker } = request;
-        if (typeof speaker !== 'string' || !speaker) throw new Error('群聊发言请求没有指明成员');
-        const built = await build({
-            groupId: topic.ownerId, topicId: topic.topicId, agentId: speaker, replyId: id,
-            ...(request.answers ? { answers: request.answers } : {}),
-            ...(typeof request.prompt === 'string' && request.prompt.trim() ? { invitePrompt: request.prompt } : {}),
-        });
-        const context = {
-            groupId: topic.ownerId, topicId: topic.topicId, agentId: speaker, agentName: built.name,
-            avatarUrl: built.author?.avatarUrl ?? null, avatarColor: built.author?.avatarColor ?? null,
-            isGroupMessage: true,
-        };
-        // 调用轨迹：请求与响应流都不经过主进程，登记后由 chatCoreEffects 照事件流喂给它。密钥不进记录。
-        const { body } = built;
-        core.track?.(id, context, beginCall({
-            sessionKey: sessionKeyFromContext(context),
-            requestId: id,
-            source: sourceFromContext(context),
-            model: body.model,
-            params: { temperature: body.temperature, max_tokens: body.max_tokens, stream: body.stream },
-            messages: body.messages,
-        }));
-        return { request: { transport: built.transport, body, name: built.name, author: built.author } };
     }
 
     /** JEV 裁决：下一批发言者，或收场。手动邀请的成员由核心自己插到计划最前，这里只把名单告诉裁判。 */
@@ -108,29 +77,24 @@ function createChatCoreGroup({
     function prepare(request) {
         // 重连后，尚未答复的请求核心会再给一遍。
         if (!request?.id || building.has(request.id)) return;
-        const kind = request.kind || 'reply';
-        const job = { key: keyOf(request.topic), kind, controller: new AbortController() };
+        // 成员的请求体由核心自己组装；这里只答裁决。别的请求（单聊的压缩）不是给这里的。
+        if (request.kind !== 'plan') return;
+        const job = { key: keyOf(request.topic), controller: new AbortController() };
         building.set(request.id, job);
         const dropped = () => job.controller.signal.aborted;
         Promise.resolve()
-            .then(() => {
-                if (kind === 'plan') return plan(request, job);
-                if (kind === 'reply') return reply(request);
-                throw new Error(`未知的请求类型：${kind}`);
-            })
+            .then(() => plan(request, job))
             // 失败也要答复：话题暂停并写明原因，不让它等到超时。
             .catch(error => {
-                if (!dropped()) logger.warn(`[ChatCoreGroup] ${kind === 'plan' ? 'JEV 裁决' : '请求组装'}失败`, request.id, reasonOf(error));
+                if (!dropped()) logger.warn('[ChatCoreGroup] JEV 裁决失败', request.id, reasonOf(error));
                 return { error: reasonOf(error) };
             })
             .then(async answer => {
-                // 核心已不再等这份答复（回复被停止、裁决作废）：不必再发，发了也会被当作过期拒绝。
+                // 核心已不再等这份答复（裁决作废）：不必再发，发了也会被当作过期拒绝。
                 const result = dropped()
                     ? { success: false, error: '请求已取消' }
                     : await core.prepared({ topic: request.topic, id: request.id, ...answer });
-                if (result?.success) return;
-                if (kind === 'reply') core.abandon?.(request.id, result?.error);
-                if (!dropped()) logger.warn('[ChatCoreGroup] 核心没有接受答复', request.id, result?.error);
+                if (!result?.success && !dropped()) logger.warn('[ChatCoreGroup] 核心没有接受答复', request.id, result?.error);
             })
             .catch(error => logger.error('[ChatCoreGroup] 答复失败', request.id, error))
             .finally(() => { if (building.get(request.id) === job) building.delete(request.id); });
@@ -186,9 +150,9 @@ function createChatCoreGroup({
                     paused: Boolean(item.paused),
                 });
                 // 等裁决期间有消息入场，核心作废了这次裁决：不再等裁判。
-                if (item.round.deciding === false) cancel((_id, job) => job.kind === 'plan' && job.key === key);
+                if (item.round.deciding === false) cancel((_id, job) => job.key === key);
             } else {
-                cancel((_id, job) => job.kind === 'plan' && job.key === key);
+                cancel((_id, job) => job.key === key);
                 if (before) { rounds.delete(key); ended(before); }
             }
         }
@@ -206,7 +170,7 @@ function createChatCoreGroup({
     const unsubscribe = core.onFrame(accept);
     return {
         accept,
-        /** 正在组装或裁决的请求标识，供测试与排查。 */
+        /** 正在裁决的请求标识，供测试与排查。 */
         building: () => [...building.keys()],
         /** 有没有还在进行的一轮：两位成员之间、等裁决时没有回复在流，退出前同样要问。停着等用户处理的不算。 */
         hasActiveRound: () => [...rounds.values()].some(state => !state.paused),

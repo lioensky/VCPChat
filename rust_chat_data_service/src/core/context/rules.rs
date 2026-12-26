@@ -209,6 +209,15 @@ pub struct Store {
 
 /// 只读的官方基座与个人配置合成运行时的规则表（`combineRuleStores`，再加 `tavernHandlers.combineStores` 的收尾）。
 pub fn combine(official: Option<&Value>, user: Option<&Value>) -> Store {
+    combine_for(official, user, false)
+}
+
+/// 群聊用的规则表：原生 FC 的开关按群聊的作用域可见，只对单聊的规则不生效。
+pub fn combine_group(official: Option<&Value>, user: Option<&Value>) -> Store {
+    combine_for(official, user, true)
+}
+
+fn combine_for(official: Option<&Value>, user: Option<&Value>, group: bool) -> Store {
     let official_rules = normalized(official);
     let user_rules = normalized(user);
     let raw_overrides = user.and_then(|store| store.get("officialOverrides"));
@@ -285,9 +294,9 @@ pub fn combine(official: Option<&Value>, user: Option<&Value>) -> Store {
     let is_switch = |rule: &Rule| rule.id.as_deref().is_some_and(|id| eq(id, FC_RULE_ID));
     let mut rules: Vec<Rule> = entries.into_iter().map(|entry| entry.0).filter(|rule| !is_switch(rule)).collect();
 
-    // 原生 FC 的开关只对它的作用域可见；单聊看得到“全部”和“助手”两种。
+    // 原生 FC 的开关只对它的作用域可见；单聊看得到“全部”和“助手”两种，群聊看得到“全部”和“群聊”。
     let fc_scope = scope_of(user.and_then(|s| s.get("hostedNativeFcScope"))).unwrap_or(Scope::Agent);
-    if fc_scope != Scope::Group {
+    if fc_scope != if group { Scope::Agent } else { Scope::Group } {
         let description = describe_fc(user.and_then(|s| s.get("hostedNativeFcDescription")));
         rules.push(Rule {
             id: Some(u(FC_RULE_ID)),
@@ -305,7 +314,22 @@ pub fn combine(official: Option<&Value>, user: Option<&Value>) -> Store {
             fc_description: Some(description),
         });
     }
+    if group {
+        // 合并之后作用域只用来判断规则生不生效（`active` 排除 Group）：群聊里把两种作用域对调即可。
+        for rule in &mut rules {
+            rule.scope = match rule.scope {
+                Scope::Agent => Scope::Group,
+                Scope::Group => Scope::Agent,
+                Scope::Global => Scope::Global,
+            };
+        }
+    }
     Store { rules }
+}
+
+/// 有没有开着的按深度注入规则，不论它对这个会话生不生效（群聊据此决定是否把系统消息排到最前）。
+pub fn injects(rules: &[Rule]) -> bool {
+    rules.iter().any(|rule| rule.kind == Kind::ContextInject && rule.enabled)
 }
 
 /// `normalizeDescription(value) || DEFAULT_DESCRIPTION`。

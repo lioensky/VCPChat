@@ -1414,6 +1414,7 @@ if (!gotTheLock) {
             // 核心组装请求体要用的运行态，变化时整份推给它
             runtimeSources: {
                 userDataRoot: USER_DATA_DIR,
+                agentsRoot: AGENT_DIR,
                 song: () => musicHandlers.getMusicState().currentSongInfo,
                 systemAppend: () => hostHooks.collect('chat:system-append'),
                 projectHome: topicId => require('./modules/chat/chatRequestBody').readTopicProjectHome({ topicId }),
@@ -1427,8 +1428,7 @@ if (!gotTheLock) {
         });
         musicHandlers.onSongChange(() => { void chatCoreHost.runtime.refresh(); });
         hostHooks.on('chat:runtime-changed', () => { void chatCoreHost.runtime.refresh(); });
-        // 群话题的请求体与 JEV 裁决在主进程答复核心，不经窗口。
-        require('./Groupmodules/groupRequest').configureGroupRequest({ loadAgent: getAgentConfigById, settingsFile: SETTINGS_FILE });
+        // 群话题的 JEV 裁决在主进程答复核心，不经窗口；成员的请求体由核心自己组装。
         const chatCoreGroup = require('./modules/services/chatCoreGroup').createChatCoreGroup({
             core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
         });

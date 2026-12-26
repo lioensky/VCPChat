@@ -1,4 +1,4 @@
-//! 单聊话题的请求由核心自己组装并发出：读文件、核对预算、组装（`context::wire`）。
+//! 请求由核心自己组装并发出：读文件、核对预算、组装（`context::wire`）；群聊按成员组装（`context::group`）。
 //! 只有两件事还要别人帮忙，都在主进程事件流上问：缺材料（`materials` 帧）与先压缩上下文
 //! （`prepare` 帧，`kind: "compact"`）。等待的时限、超时与重连后的补问沿用 `prepare` 的规则。
 //!
@@ -20,7 +20,7 @@ use crate::{
         },
         reply::js::Value,
     },
-    domain::{OwnerType, TopicKey},
+    domain::TopicKey,
     error::ServiceError,
 };
 
@@ -47,15 +47,10 @@ pub(super) struct Build {
 }
 
 impl Owner {
-    /// 群聊的请求仍由主进程组装（`prepare`）。
-    pub(super) fn assembles(&self) -> bool {
-        self.record.topic.owner_type == OwnerType::Agent
-    }
-
     /// 一条回复刚开出来：从头组装。
     pub(super) fn begin_assembly(&mut self, automatic: bool) {
         let reply = self.record.reply.as_ref().expect("a reply was just opened");
-        self.shared.views.open(&reply.id, &self.record.topic, None);
+        self.shared.views.open(&reply.id, &self.record.topic, reply.speaker.as_deref());
         self.shared.views.set_replaces(&reply.id, &reply.replaced);
         let request = Request {
             owner_id: self.record.topic.owner_id.clone(),
@@ -69,7 +64,7 @@ impl Owner {
             replaces: reply.replaced.clone(),
             options: reply.entry.options.as_ref().and_then(|options| parse_json(options.get()).ok()).map(|options| Options::parse(&options)).unwrap_or_default(),
         };
-        self.assembly = Some(Pending::new(Plan { request, compress: reply.entry.compress }));
+        self.assembly = Some(Pending::new(Plan { request, compress: reply.entry.compress, speaker: reply.speaker.clone() }));
         self.assemble(None);
     }
 
@@ -149,7 +144,7 @@ impl Owner {
 
     /// 组装好的请求照 `prepared` 的规矩核对后发出。
     async fn dispatch(&mut self, id: &str, ready: Ready) {
-        let Ready { body, transport, name, prefix_estimate, budget } = ready;
+        let Ready { body, transport, name, prefix_estimate, budget, author } = ready;
         let stream = match transport.validate().and_then(|()| check_body(&body, id)) {
             Ok(stream) => stream,
             Err(error) => {
@@ -159,14 +154,19 @@ impl Owner {
             }
         };
         let quote = |text: &Option<String>| serde_json::to_string(text).unwrap_or_else(|_| "null".into());
-        let sent = format!("{{\"name\":{},\"body\":{}}}", quote(&name), body.get());
+        // 群聊带上作者：主进程的调用记录与挂钩功能要知道这一条是哪位成员说的。
+        let author_json = author.as_ref().and_then(|author| serde_json::to_string(author).ok());
+        let sent = match author_json {
+            Some(author) => format!("{{\"name\":{},\"author\":{author},\"body\":{}}}", quote(&name), body.get()),
+            None => format!("{{\"name\":{},\"body\":{}}}", quote(&name), body.get()),
+        };
         let request = PreparedRequest {
             transport,
             body,
             name,
-            prefix_estimate: Some(prefix_estimate),
+            prefix_estimate,
             budget: budget.map(|(base, limit)| Budget { base, limit }),
-            author: None,
+            author,
         };
         // 发不出去时 `send` 已让排队暂停并说明原因。
         if self.send(id, request, stream).await.is_ok() && self.live.is_some() {
@@ -196,8 +196,14 @@ impl Owner {
         }
     }
 
-    /// 窗口对 `kind: "compact"` 的答复：压缩做完了，或做不了。
+    /// 窗口对 `kind: "compact"` 的答复：压缩做完了，或做不了。JEV 群对 `kind: "plan"` 的答复也从这里进来。
     pub(super) async fn compacted(&mut self, prepared: Prepared, reply: Answer<()>) {
+        if self.record.round.as_ref().is_some_and(|round| round.deciding.as_deref() == Some(prepared.id.as_str())) {
+            let result = self.planned(prepared).await;
+            self.project();
+            let _ = reply.send(result);
+            return;
+        }
         let stale = || ServiceError::Conflict("这条回复不再需要请求".into());
         let current = self.live.is_none() && self.unsaved.is_none() && self.reply_id() == prepared.id && !prepared.id.is_empty();
         let Some(pending) = self.assembly.as_mut().filter(|pending| current && pending.id == prepared.id && pending.compacting) else {

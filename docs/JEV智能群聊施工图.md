@@ -19,8 +19,9 @@
 | 模块 | 职责 |
 |---|---|
 | `rust_chat_data_service/src/core/` | 群聊一轮的调度：发言计划、串行回复、裁决请求、插话、插队、停止与保存 |
-| `modules/services/chatCoreGroup.js` | 主进程一端：组装成员请求、执行 JEV 裁决、自动命名 |
-| `Groupmodules/groupRequest.js` | 群成员一次发言的请求体 |
+| `rust_chat_data_service/src/core/context/group.rs` | 群成员一次发言的请求体（核心自己组装并发出） |
+| `modules/services/chatCoreGroup.js` | 主进程一端：执行 JEV 裁决、自动命名 |
+| `Groupmodules/groupRequest.js` | 游戏对局的决策请求体；群聊请求体验收夹具的录制基准 |
 | `Groupmodules/groupchat.js` | 群组与话题配置、标题 |
 | `Groupmodules/modes/jevDecisionMode.js` | 构造 JEV 请求、解析概率、执行阈值和 Top-K 截断 |
 | `Groupmodules/groupContextWindow.js` | 群成员模型的最近楼层窗口 |

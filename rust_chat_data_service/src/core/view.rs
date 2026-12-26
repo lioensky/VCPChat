@@ -338,7 +338,7 @@ impl Views {
         });
     }
 
-    /// 请主进程组装这条回复的请求。
+    /// 在主进程事件流上问一件事：先压缩上下文，或 JEV 裁决。
     pub fn ask_prepare(&self, id: &str, json: String) {
         self.update(|board| {
             board.serial += 1;
