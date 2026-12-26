@@ -2352,7 +2352,8 @@ export const chatManager = (() => {
         const withdrawOptimisticSend = () => {
             preview?.submitted(local, null);
             if (!retractOptimisticSend(userMessage.id) && !local?.receipt) return false;
-            restoreSentDrafts([userMessage], sendScope);
+            if (local) preview.restore([userMessage], sendScope);
+            else restoreSentDrafts([userMessage], sendScope);
             return true;
         };
         if (!request && messageRenderer && typeof electronAPI.chatCoreCommand === 'function'

@@ -109,7 +109,7 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
 
     function restore(messages, scope) {
         for (const message of messages) admit(message);
-        const state = stopping;
+        const state = messages.some(m => stopping?.previewed.has(m.id)) ? stopping : null;
         undoText(state);
         manager.restoreSentDrafts(messages, scope, state?.edited ? state.previewed : null);
         if (state?.ended) rollback(state);
@@ -148,7 +148,8 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
         }
         if (state.node) delete state.node.dataset.stopPending;
         // 退回项和终帧可能分开到达。核心没有退回提问时撤掉预测的那一段。
-        if (!state.text || (!state.rows.length && turn.phase !== 'retracted')) rollback(state);
+        const pendingReturn = state.rows.some(id => state.previewed.has(id));
+        if (!state.text || (!pendingReturn && turn.phase !== 'retracted')) rollback(state);
     }
 
     async function stop(body) {
@@ -157,7 +158,7 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
         const id = target?.message?.id || source?.question;
         const question = id && performance.now() - source.at <= body.retractWithinMs
             ? target?.message || history().find(m => m.id === id) : null;
-        const queued = [...rows, ...pending.values()].map(row => row.message).filter(m => m.id);
+        const queued = [...rows, ...pending.values()].map(row => row.message).filter(m => m.id && m.role === 'user');
         const messages = question ? [question, ...queued] : queued;
         const node = bubble(body.reply);
         const state = stopping = {

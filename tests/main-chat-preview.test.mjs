@@ -75,7 +75,7 @@ test('普通停止与退回排队不等命令，迟到的退回帧不覆盖编�
     preview.begin(message);
     preview.start({ ...turn, questionAgeMs: 5000 }, { id: turn.id });
     root.lastChild.className = 'streaming';
-    preview.setRows([{ entryId: 'e', message: { id: 'q', content: '截断' } }]);
+    preview.setRows([{ entryId: 'e', message: { id: 'q', role: 'user', content: '截断' } }]);
     const stopping = preview.stop(stop);
     assert.equal(root.lastChild.className, '');
     assert.equal(input.value, '完整排队原文');
@@ -86,6 +86,32 @@ test('普通停止与退回排队不等命令，迟到的退回帧不覆盖编�
     preview.setRows([]);
     preview.restore([{ id: 'q', content: '完整排队原文' }], {});
     assert.equal(input.value, '完整排队原文，接着写');
+});
+
+test('首帧之前已点停止，随后提交被拒，原文只放回一次并保留编辑', async t => {
+    for (const edit of ['', '补写']) {
+        const { preview, input, calls } = fixture(t);
+        const local = preview.begin(message);
+        const stopping = preview.stop({ ...stop, reply: local.id });
+        input.value += edit;
+        preview.submitted(local, null);
+        preview.restore([message], {});
+        await stopping;
+        assert.equal(input.value, '提问' + edit);
+        assert.equal(calls.length, 0);
+    }
+});
+
+test('排队只有来信，核心改做普通停止时不等退回帧', async t => {
+    const { preview, input } = fixture(t);
+    preview.begin(message);
+    preview.start(turn, { id: turn.id });
+    preview.setRows([{ entryId: 'letter', message: { id: 'q', role: 'assistant' } }]);
+    await preview.stop(stop);
+    assert.equal(input.value, '提问');
+    preview.end({ id: 'reply', phase: 'cancelled' });
+    assert.equal(input.value, '');
+    assert.equal(preview.stopping('reply'), false);
 });
 
 test('续写被拒、排队没收下或核心只做普通停止时，撤掉对应预览', async t => {
