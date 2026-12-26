@@ -135,3 +135,51 @@ fn a_response_that_is_not_a_stream_is_read_whole() {
     broken.expect_whole();
     assert!(broken.end(&mut out).is_err());
 }
+
+fn meter(out: &[Event]) -> Vec<String> {
+    let note = |event: &Event| match event {
+        Event::Usage { input, output, at } => Some(format!("usage {input}+{output}@{at}")),
+        Event::InputAudit(audit) => Some(format!("audit {}", audit.as_deref().unwrap_or("-"))),
+        Event::Checkpoint(notice) => Some(format!("checkpoint {notice}")),
+        _ => None,
+    };
+    out.iter().filter_map(note).collect()
+}
+
+fn facts(reply: &Reply) -> serde_json::Value {
+    let mut out = String::new();
+    reply.write_facts(&mut out);
+    serde_json::from_str(&format!("{{{}}}", out.trim_start_matches(','))).unwrap()
+}
+
+#[test]
+fn the_meter_follows_the_latest_request_and_its_input_audit() {
+    let audit = r#"{"items":[{"kind":"system","count":1,"chars":40,"tokensEstimate":12,"secret":"x"},{"kind":"tool","source":"消息 3","round":1,"name":"Search-1","chars":9,"tokensEstimate":4},{"kind":"tool","source":"随便写","name":"坏 名字"},{"kind":"nope"}],"truncated":true}"#;
+    let first = format!(r#"{{"choices":[{{"index":0,"delta":{{"content":"好"}},"finish_reason":"tool_calls"}}],"usage":{{"prompt_tokens":100,"completion_tokens":7}},"vcp_input_audit":{audit}}}"#);
+    let tail = r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":9}}"#;
+    let guess = r#"{"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":1,"estimated":true}}"#;
+    let second = r#"{"choices":[],"usage":{"input_tokens":260,"output_tokens":3}}"#;
+    let (reply, out) = run(&[&text("前文"), &first, tail, guess, &text("第二轮"), second]);
+    let kept = r#"{"items":[{"kind":"system","count":1,"chars":40,"tokensEstimate":12},{"kind":"tool","round":1,"chars":9,"tokensEstimate":4,"source":"消息 3","name":"Search-1"},{"kind":"tool"}],"truncated":true}"#;
+    assert_eq!(
+        meter(&out),
+        [format!("audit {kept}"), "usage 100+7@3".into(), "usage 100+9@3".into(), "audit -".into(), "usage 260+3@6".into()],
+        "同一片里的正文算在报告之前；只带输出的尾帧并入同一次请求；估算的不算；换了一次请求就不再沿用上一次的明细"
+    );
+    assert_eq!(facts(&reply)["pressure"], serde_json::json!({ "usage": { "inputTokens": 260, "outputTokens": 3 } }));
+}
+
+#[test]
+fn a_checkpoint_notice_voids_the_usage_before_it_and_is_told_once() {
+    let notice = r#"{"choices":[{"index":0,"delta":{},"finish_reason":null}],"vcp_checkpoint":{"tokensBefore":9000,"tokensAfter":3000,"triggerTokens":8000,"waitTokens":0,"tokenParts":{"system":1000,"archive":500,"retained":1200,"tail":300},"extra":1}}"#;
+    let usage = r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":7},"vcp_input_audit":{"items":[{"kind":"message","count":2}]}}"#;
+    let broken = r#"{"choices":[],"vcp_checkpoint":{"tokensBefore":9000}}"#;
+    let (reply, out) = run(&[usage, notice, notice, broken]);
+    let kept = r#"{"tokensBefore":9000,"tokensAfter":3000,"triggerTokens":8000,"tokenParts":{"system":1000,"archive":500,"retained":1200,"tail":300}}"#;
+    assert_eq!(meter(&out)[2..], [format!("checkpoint {kept}")]);
+    assert_eq!(facts(&reply)["pressure"], serde_json::json!({ "checkpoint": serde_json::from_str::<serde_json::Value>(kept).unwrap() }));
+    // 存档之后同样的输入量也是另一次请求：明细不沿用。
+    let (reply, out) = run(&[usage, notice, r#"{"choices":[],"usage":{"prompt_tokens":100}}"#]);
+    assert_eq!(meter(&out)[3..], ["usage 100+0@0"]);
+    assert!(facts(&reply)["pressure"].get("inputAudit").is_none() && facts(&reply)["pressure"]["checkpoint"]["tokensAfter"] == 3000);
+}

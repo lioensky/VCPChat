@@ -137,11 +137,12 @@ function createChatCoreEffects({
         if (reply) finishEffects(id, reply, 'failed', error);
     }
 
-    // usage：这条回复最后一次请求的用量（核心的写法），窗口的上下文读数用；没有报告时为 null。
+    // pressure：窗口的上下文读数用，核心在回复结束时的那一份（最后一次请求的用量、它的输入来源明细、
+    // 存档生效的通知，各项没有就省略）；什么都没有时为 null。没在看这个话题的窗口靠它补上读数。
     function finished(id, reply, phase, error, settled = null) {
         send('chat-core:finished', {
             id, topic: reply.topic, phase, error: error || null, message: reply.message,
-            usage: settled?.lastUsage || settled?.usage || null,
+            pressure: settled?.pressure || null,
         });
     }
 

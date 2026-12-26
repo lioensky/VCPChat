@@ -99,6 +99,12 @@
 - `reread`：这些话题的改动已过保留期（30 秒），应重读历史。
 - `queues`：`{ topic, queue, returned, paused }`，每次给出全部。排队项含标识、消息标识、正文开头（`preview`）、`continuation`，群聊另有 `speakers` 与 `redo`；退回项含完整消息。马上入场的消息不算排队。空闲的话题核心不一直记着（所有者退出 30 秒后清除，`discard` 的当场清除）：刚订阅的窗口对它订阅的每个话题都会得到一项，没有记着的就是空的那一份；落后的订阅者没看到它空了的，也补一份空的。
 - `turns`：`{ id, topic?, replaces?, append?, draft?, phase?, error?, gone? }`。`replaces` 随 `topic` 一起、只在请求还没发出时给出：这条回复发出请求时会换掉的消息标识，此刻它们还在历史里；发出后另有 `remove` 改动，没发出就结束的则什么都没换。`append` 的每项是 `{ part, text | reasoning | calls }`；`draft` 每次给出完整草稿，`null` 表示清除；`gone` 表示应重读历史。
+- `turns` 项里的上下文读数（输入框的上下文压力计用；不是正文，不进历史，也不整片转发后端的分片）。三样各只留最新的一份，订阅者没看过才给，落后或中途订阅的只拿到当前的：
+  - `usage: { inputTokens, outputTokens, at }`：这条回复最近一次请求的用量，后端一报告就给（多轮工具调用时每轮一次，不等回复结束）。只带输出的尾帧并入同一次请求；标为估算的不算。`at` 是报告时这条回复已有正文的长度（UTF-16 单元），窗口只把它之后的正文算作增量。
+  - `inputAudit: { items: [{ kind, round?, count?, chars?, tokensEstimate?, width?, height?, source?, name? }], truncated? }`：这次请求的输入来源明细（后端 `vcp_input_audit`，只留这些字段，至多 200 项），随它所属的 `usage` 一起给；换了一次请求而新的没有明细时不再给，窗口按输入量变了自行作废旧的。
+  - `checkpoint: { tokensBefore, tokensAfter, triggerTokens?, waitTokens?, tokenParts?: { system, archive, retained, tail } }`：后端的上下文存档已生效（`vcp_checkpoint`）。它之前报告的 `usage` 与 `inputAudit` 随之作废；同一帧里另有 `usage` 时，那是存档之后的请求，窗口先处理 `checkpoint`。只有读数的帧不把 `phase` 改成 `streaming`。
+  - 主进程事件流的 `settled` 另带 `pressure: { usage?: { inputTokens, outputTokens }, inputAudit?, checkpoint? }`：回复结束时的这三样，经 `chat-core:finished` 的 `pressure` 交给窗口，没在看这个话题的窗口靠它补上读数。
+  - 窗口一侧：`chatCoreClient.onTurn` 给出 `{ type: 'checkpoint', checkpoint }` 与 `{ type: 'usage', usage, inputAudit }`，`chatCoreFinishEffects.js` 照后端分片的形状交给 `composerContextPressure.js` 的 `acceptPressureEvent`，取舍与“上下文存档已生效”的提示仍由它决定。
 - `phase`：`waiting`、`streaming`、`completed`、`cancelled`、`failed`、`retracted`、`unsaved`。`retracted` 表示回复随提问一起撤回，不在历史里。
 - 主进程的事件流里，回复结束并存好的那一帧另带 `settled: { message, usage?, lastUsage?, finishReason?, model? }`：`message` 是存入历史的消息；`usage` 是第一轮的用量（`inputTokens`、`outputTokens`、`totalTokens`、`cachedInputTokens`、`reasoningTokens`，没有的省略），`lastUsage` 是之后的轮次最后报告的用量；`finishReason` 与 `model` 是上游给出的原值。窗口的视图不带这一项。重连后 30 秒内结束的回复会再次给出，主进程按标识去重。
 - `activity`：全部进行中的回复，供侧栏使用。

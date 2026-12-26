@@ -480,3 +480,61 @@ test('分帧 usage 合并、同步分片水位防双计、草稿隐藏过滤与�
     send('m-other', { usage: { output_tokens: 888 } });
     assert.equal(meter.getSnapshot().totalTokens, 4120);
 });
+
+test('聊天核心的回复途中：每次请求的用量一到就更新读数与“最近输入”，存档生效提示一次，合并成一帧时不把后续正文算进偏移', async t => {
+    const { createChatCoreFinishEffects } = await import('../modules/renderer/chatCoreFinishEffects.js');
+    const dom = new JSDOM('<div><button></button></div>', { url: 'https://example.test/' });
+    const { document } = dom.window;
+    const notices = [];
+    const context = { agentId: 'a', topicId: 't' };
+    const meter = mountComposerContextPressure({
+        button: document.querySelector('button'), composerCard: document.querySelector('div'),
+        getSelectedItem: () => ({ type: 'agent', id: 'a', config: { contextTokenLimit: 10000 } }),
+        getHistory: () => [], getTopicId: () => 't',
+        getSettings: () => ({ enableContextCompaction: true }), notify: text => notices.push(text),
+        streamThrottleMs: 0,
+    });
+    const errors = [];
+    const effects = createChatCoreFinishEffects({
+        api: {}, chatManager: {}, repository: {}, getSelectedItem: () => ({ type: 'agent', id: 'a' }), getTopicId: () => 't',
+        getFlowlock: () => null, getTopicList: () => null, getPressure: () => meter,
+        target: new EventTarget(), reportError: (...args) => errors.push(args),
+    });
+    t.after(() => { effects.dispose(); meter.dispose(); dom.window.close(); });
+    meter.openPopover();
+    const live = event => effects.onLive({ messageId: 'r', context, ...event });
+    const checkpoint = { tokensBefore: 8200, tokensAfter: 3200, triggerTokens: 8000,
+        tokenParts: { system: 2000, archive: 600, retained: 450, tail: 150 } };
+
+    live({ type: 'start' });
+    // 正文之前的存档通知：读数回落到存档后的估算，提示一次。
+    live({ type: 'checkpoint', checkpoint });
+    assert.equal(meter.getSnapshot().totalTokens, 3200);
+    assert.deepEqual(notices, ['上下文存档已生效']);
+    assert.match(document.body.textContent, /存档生效后/);
+
+    // 第一次请求的用量在工具执行前到：读数改为实报，明细显示出来。
+    const first = '第一轮的话';
+    live({ type: 'data', chunk: first });
+    live({ type: 'usage', usage: { inputTokens: 3400, outputTokens: 20, at: first.length },
+        inputAudit: { items: [{ kind: 'system', count: 1, tokensEstimate: 1700 }, { kind: 'tool', name: 'Search', round: 1, tokensEstimate: 850 }] } });
+    assert.equal(meter.getSnapshot().totalTokens, 3420);
+    assert.equal(meter.getSnapshot().source, 'provider_usage');
+    assert.match(document.body.textContent, /最近输入/);
+    assert.match(document.querySelector('.vcp-pressure-sources summary').parentElement.textContent, /Search.*第1轮/);
+
+    // 第二次请求的用量与它之后的正文合在一帧里到达：之后的正文仍算增量，之前的不重复算。
+    const later = '第二轮的话'.repeat(40);
+    live({ type: 'data', chunk: later });
+    live({ type: 'usage', usage: { inputTokens: 5000, outputTokens: 30, at: first.length }, inputAudit: null });
+    const merged = meter.getSnapshot();
+    assert.ok(merged.totalTokens > 5030 + 100, `报告之后的正文算作增量：${merged.totalTokens}`);
+    assert.doesNotMatch(document.body.textContent, /Search/, '换了一次请求，上一次的明细不再显示');
+
+    // 同一份存档通知再来（重新订阅的首帧）：不再提示。
+    live({ type: 'checkpoint', checkpoint });
+    live({ type: 'usage', usage: { inputTokens: 5000, outputTokens: 30, at: first.length }, inputAudit: null });
+    assert.equal(notices.length, 1);
+    assert.equal(meter.getSnapshot().totalTokens, merged.totalTokens);
+    assert.deepEqual(errors, []);
+});

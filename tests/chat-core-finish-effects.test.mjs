@@ -62,19 +62,44 @@ test('a completed reply runs naming, flowlock, notification and count refresh', 
     assert.equal(h.subscribed, false);
 });
 
-test('the reply usage reaches the context meter in the stream chunk shape, before the refresh', async () => {
+test('the reading at the end of a reply reaches the context meter in the stream chunk shape, before the refresh', async () => {
     const h = setup();
-    h.finish(reply({ usage: { inputTokens: 1200, outputTokens: 30, totalTokens: 1230 } }));
-    h.finish(reply({ id: 'r2', message: { id: 'r2', content: '' }, usage: { outputTokens: 4, totalTokens: 4 } }));
+    const inputAudit = { items: [{ kind: 'system', tokensEstimate: 400 }] };
+    const checkpoint = { tokensBefore: 9000, tokensAfter: 3000 };
+    h.finish(reply({ pressure: { usage: { inputTokens: 1200, outputTokens: 30 }, inputAudit, checkpoint } }));
+    h.finish(reply({ id: 'r2', message: { id: 'r2', content: '' }, pressure: { checkpoint } }));
     h.finish(reply({ id: 'r3', message: { id: 'r3', content: '' } }));
     await settle();
     const context = { agentId: 'Nova', topicId: 't1' };
     assert.deepEqual(h.named('usage'), [
-        [{ type: 'data', messageId: 'r1', context, chunk: { usage: { prompt_tokens: 1200, completion_tokens: 30 } } }],
+        [{ type: 'data', messageId: 'r1', context, chunk: { vcp_checkpoint: checkpoint } }],
+        [{ type: 'data', messageId: 'r1', context, chunk: { usage: { prompt_tokens: 1200, completion_tokens: 30 }, vcp_input_audit: inputAudit } }],
         [{ type: 'end', messageId: 'r1', context }],
+        [{ type: 'data', messageId: 'r2', context, chunk: { vcp_checkpoint: checkpoint } }],
+        [{ type: 'end', messageId: 'r2', context }],
     ]);
     const order = h.calls.map(call => call[0]).filter(name => name === 'usage' || name === 'refresh');
-    assert.deepEqual(order.slice(0, 3), ['usage', 'usage', 'refresh']);
+    assert.deepEqual(order.slice(0, 4), ['usage', 'usage', 'usage', 'refresh']);
+});
+
+test('usage and checkpoint notices during a reply reach the meter at once and are not taken for the end', () => {
+    const h = setup();
+    const context = { agentId: 'Nova', topicId: 't1' };
+    const checkpoint = { tokensBefore: 9000, tokensAfter: 3000 };
+    const inputAudit = { items: [{ kind: 'tool', name: 'Search', tokensEstimate: 90 }] };
+    h.effects.onLive({ type: 'start', messageId: 'r1', context });
+    h.effects.onLive({ type: 'checkpoint', messageId: 'r1', context, checkpoint });
+    h.effects.onLive({ type: 'data', messageId: 'r1', context, chunk: '查一下' });
+    h.effects.onLive({ type: 'usage', messageId: 'r1', context, usage: { inputTokens: 3100, outputTokens: 20, at: 3 }, inputAudit });
+    h.effects.onLive({ type: 'usage', messageId: 'r1', context, usage: { inputTokens: 3400, outputTokens: 8, at: 3 }, inputAudit: null });
+    assert.deepEqual(h.named('usage'), [
+        [{ type: 'data', messageId: 'r1', context, chunk: { vcp_checkpoint: checkpoint } }],
+        [{ type: 'data', messageId: 'r1', context, textLength: 3, chunk: { usage: { prompt_tokens: 3100, completion_tokens: 20 }, vcp_input_audit: inputAudit } }],
+        [{ type: 'data', messageId: 'r1', context, textLength: 3, chunk: { usage: { prompt_tokens: 3400, completion_tokens: 8 } } }],
+    ]);
+    assert.deepEqual(h.events.map(e => e.type), ['start', 'data'], '读数不是正文，也不是收尾');
+    h.effects.onLive({ type: 'data', messageId: 'r1', context, chunk: '好' });
+    assert.equal(h.named('live').at(-1)[0].text, '查一下好', '回复还在继续');
 });
 
 test('a background topic is named and notified as inactive without reading its history', async () => {

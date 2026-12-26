@@ -3,6 +3,7 @@
 
 mod fc;
 pub mod js;
+mod meter;
 mod regions;
 mod relay;
 mod segments;
@@ -13,6 +14,7 @@ use fc::{write_calls, CallAssembler, Drafts, Piece};
 use js::{get, parse, trim, u, write_str, JsStr, Value};
 use segments::{Segment, Session};
 use sse::{data_of, LineReader};
+pub use meter::usage_json;
 pub use relay::Boundary;
 pub use usage::Usage;
 
@@ -29,6 +31,12 @@ pub enum Event {
     Calls(String),
     /// 正在生成的调用草稿（JSON 数组）；None 表示草稿已作废或已成为正式调用。
     Draft(Option<String>),
+    /// 最近一次请求的用量；`at` 是报告时这条回复已有正文的长度（UTF-16 单元）。
+    Usage { input: f64, output: f64, at: usize },
+    /// 这次请求的输入来源明细（JSON 对象）；None 表示这次请求没有明细。
+    InputAudit(Option<String>),
+    /// 后端的上下文存档已生效（JSON 对象）。在它之前报告的用量随之作废。
+    Checkpoint(String),
 }
 
 pub enum Outcome<'a> {
@@ -44,6 +52,7 @@ pub struct Reply {
     native: CallAssembler,
     drafts: Drafts,
     usage: usage::FirstRound,
+    meter: meter::Meter,
     relay: relay::Scanner,
     done: bool,
     /// 非流式响应：整个响应体是一份 JSON，收齐后一次解析。
@@ -159,7 +168,7 @@ impl Reply {
         if let Some(text) = reasoning.and_then(Value::as_str).filter(|text| !text.is_empty()) {
             push_text(out, text, true);
         }
-        match self.native.push(chunk) {
+        let pushed = match self.native.push(chunk) {
             Ok(pieces) => {
                 for piece in pieces {
                     self.push(piece, out);
@@ -168,7 +177,10 @@ impl Reply {
             }
             Err(fc::Reject::Malformed) => Ok(()),
             Err(fc::Reject::TooDeep) => Err("工具参数嵌套过深".into()),
-        }
+        };
+        // 放在正文之后：同一片里的正文算在这次报告之前。
+        self.meter.observe(chunk, self.session.text.len(), out);
+        pushed
     }
 
     fn push(&mut self, piece: Piece, out: &mut Vec<Event>) {
@@ -219,7 +231,7 @@ impl Reply {
         self.usage.usage()
     }
 
-    /// 回复结束后交给主进程的事实：`"usage":…,"lastUsage":…,"finishReason":…,"model":…`，没有的省略。
+    /// 回复结束后交给主进程的事实：`"usage":…,"lastUsage":…,"finishReason":…,"model":…,"pressure":…`，没有的省略。
     pub fn write_facts(&self, out: &mut String) {
         for (key, usage) in [("usage", self.usage.first()), ("lastUsage", self.usage.last())] {
             if let Some(usage) = usage {
@@ -233,6 +245,7 @@ impl Reply {
                 write_str(out, &u(value));
             }
         }
+        self.meter.write_facts(out);
     }
 
     /// 把 `"content":…`（以及需要时的 `"assistantSegments":…`）写入消息对象。

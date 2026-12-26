@@ -40,7 +40,8 @@ test('正文、思考、工具调用转成上游分片，保存的消息早到�
     ] }] });
     effects.accept({ changes: [{ topic, upsert: saved, after: null }], turns: [{ id: 'r1', append: [{ part: 3, text: '好' }] }] });
     assert.equal(sent.length, 0);
-    effects.accept({ turns: [{ id: 'r1', phase: 'completed', settled: { usage: { input: 9, output: 3 }, finishReason: 'stop' } }] });
+    const pressure = { usage: { inputTokens: 9, outputTokens: 3 }, inputAudit: { items: [{ kind: 'system' }] } };
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed', settled: { usage: { input: 9, output: 3 }, pressure, finishReason: 'stop' } }] });
 
     assert.deepEqual(delta(chunks[0]), { reasoning_content: '想' });
     assert.deepEqual(delta(chunks[1]), { content: '你' });
@@ -52,7 +53,7 @@ test('正文、思考、工具调用转成上游分片，保存的消息早到�
     assert.deepEqual(payloads[0].context, contextOf('r1'));
     assert.deepEqual(payloads.map(payload => payload.type), ['data', 'data', 'data', 'data', 'end']);
     assert.equal(payloads.at(-1).usage.inputTokens, 9);
-    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved, usage: { input: 9, output: 3 } }]]);
+    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved, pressure }]]);
 });
 
 test('请求发出时：通知挂钩、记一次模型使用、开始调用记录；重连后再给的 sent 不重来', async () => {
@@ -182,7 +183,7 @@ test('主进程端把事件流接到挂钩与主窗口', async () => {
 
 test('重连后再给一遍的结束事实按回复标识去重：挂钩、调用记录与结束通知都只有一次', () => {
     const { effects, payloads, sent, finishes, chunks } = setup();
-    const settled = { message: saved, usage: { inputTokens: 9, outputTokens: 3 }, finishReason: 'stop' };
+    const settled = { message: saved, usage: { inputTokens: 9, outputTokens: 3 }, pressure: { usage: { inputTokens: 9, outputTokens: 3 } }, finishReason: 'stop' };
     effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'waiting', sent: sentFact }] });
     effects.accept({ turns: [{ id: 'r1', phase: 'completed', append: [{ part: 0, text: '你好' }], settled }] });
     const once = { payloads: payloads.length, chunks: chunks.length };
@@ -193,7 +194,7 @@ test('重连后再给一遍的结束事实按回复标识去重：挂钩、调�
     effects.accept({ turns: [{ id: 'r1', topic, phase: 'completed', settled }] });
     assert.deepEqual({ payloads: payloads.length, chunks: chunks.length }, once);
     assert.equal(finishes.length, 1);
-    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved, usage: settled.usage }]]);
+    assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved, pressure: settled.pressure }]]);
     // 断线期间结束的回复，重连后第一次见到：通知一次。
     effects.accept({ reset: true, turns: [
         { id: 'r1', topic, phase: 'completed', settled },
@@ -203,12 +204,13 @@ test('重连后再给一遍的结束事实按回复标识去重：挂钩、调�
     assert.deepEqual(sent.map(([, event]) => event.id), ['r1', 'r2']);
 });
 
-test('结束通知带最后一次请求的用量：多轮时取 lastUsage，没有报告时为 null', () => {
+test('结束通知带核心结束时的上下文读数（最后一次请求的用量、明细、存档通知），没有时为 null', () => {
     const { effects, sent } = setup();
     const first = { inputTokens: 9, outputTokens: 3 };
     const last = { inputTokens: 40, outputTokens: 5 };
+    const pressure = { usage: last, checkpoint: { tokensBefore: 90, tokensAfter: 30 } };
     effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'waiting' }, { id: 'r2', topic, phase: 'waiting' }] });
-    effects.accept({ turns: [{ id: 'r1', phase: 'completed', settled: { message: saved, usage: first, lastUsage: last } }] });
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed', settled: { message: saved, usage: first, lastUsage: last, pressure } }] });
     effects.accept({ turns: [{ id: 'r2', phase: 'cancelled' }] });
-    assert.deepEqual(sent.map(([, payload]) => payload.usage), [last, null]);
+    assert.deepEqual(sent.map(([, payload]) => payload.pressure), [pressure, null]);
 });

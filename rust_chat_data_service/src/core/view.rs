@@ -13,7 +13,7 @@ use tokio::{sync::watch, time::Instant};
 use super::{
     reply::{
         js::{write_str, JsStr},
-        Event,
+        usage_json, Event,
     },
     store::topic_key,
 };
@@ -45,6 +45,26 @@ impl Phase {
     }
 }
 
+/// 上下文读数用的三样，每样只留最新的一份；下标同这里的次序，也是一帧里给出的次序。
+const NOTES: [&str; 3] = ["checkpoint", "usage", "inputAudit"];
+const CHECKPOINT: usize = 0;
+const USAGE: usize = 1;
+const INPUT_AUDIT: usize = 2;
+
+/// 一样读数：改过几次与当前的内容（JSON）。订阅者记着看到第几次，落后的只拿最新的。
+#[derive(Default)]
+struct Note {
+    revision: u64,
+    json: Option<String>,
+}
+
+impl Note {
+    fn set(&mut self, json: Option<String>) {
+        self.revision += 1;
+        self.json = json;
+    }
+}
+
 enum Part {
     Text(JsStr),
     Reasoning(JsStr),
@@ -58,6 +78,7 @@ struct Turn {
     parts: Vec<Part>,
     draft: Option<String>,
     draft_revision: u64,
+    notes: [Note; 3],
     error: Option<String>,
     /// 结束后的事实（JSON 对象），只给主进程。
     facts: Option<String>,
@@ -120,6 +141,7 @@ struct Seen {
     part: usize,
     offset: usize,
     draft: u64,
+    notes: [u64; 3],
     sent: bool,
 }
 
@@ -200,6 +222,7 @@ impl Views {
                     parts: vec![],
                     draft: None,
                     draft_revision: 0,
+                    notes: Default::default(),
                     error: None,
                     facts: None,
                     replaces: None,
@@ -341,7 +364,10 @@ impl Views {
             return;
         }
         self.turn(id, |turn| {
-            turn.phase = Phase::Streaming;
+            // 只有读数（例如正文之前的存档通知）不算开始生成。
+            if events.iter().any(|event| !matches!(event, Event::Usage { .. } | Event::InputAudit(_) | Event::Checkpoint(_))) {
+                turn.phase = Phase::Streaming;
+            }
             for event in events {
                 match event {
                     Event::Text(text) => match turn.parts.last_mut() {
@@ -356,6 +382,14 @@ impl Views {
                     Event::Draft(draft) => {
                         turn.draft = draft;
                         turn.draft_revision += 1;
+                    }
+                    Event::Usage { input, output, at } => turn.notes[USAGE].set(Some(usage_json(input, output, Some(at)))),
+                    Event::InputAudit(audit) => turn.notes[INPUT_AUDIT].set(audit),
+                    Event::Checkpoint(notice) => {
+                        // 存档之前那次请求的用量不再作数：之后才订阅的窗口不该再拿到它。
+                        turn.notes[USAGE].set(None);
+                        turn.notes[INPUT_AUDIT].set(None);
+                        turn.notes[CHECKPOINT].set(Some(notice));
                     }
                 }
             }
@@ -428,7 +462,8 @@ impl Views {
             }
             if first && !cursor.host && turn.phase.settled() {
                 // 结果已在历史里，窗口不必再看一遍。
-                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.draft_revision, sent: true };
+                let notes = [CHECKPOINT, USAGE, INPUT_AUDIT].map(|note| turn.notes[note].revision);
+                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.draft_revision, notes, sent: true };
                 cursor.seen.insert(id.clone(), seen);
                 continue;
             }
@@ -529,6 +564,13 @@ impl Turn {
             self.sent_given.get_or_insert_with(Instant::now);
         }
         self.append(&mut out, seen);
+        for (index, note) in self.notes.iter().enumerate() {
+            if std::mem::replace(&mut seen.notes[index], note.revision) != note.revision {
+                if let Some(json) = &note.json {
+                    out.push_str(&format!(",\"{}\":{json}", NOTES[index]));
+                }
+            }
+        }
         if seen.draft != self.draft_revision {
             seen.draft = self.draft_revision;
             out.push_str(",\"draft\":");
