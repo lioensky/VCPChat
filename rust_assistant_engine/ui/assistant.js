@@ -231,6 +231,8 @@ window.electronAPI.onAssistantData(async (data) => {
                             updateAttachmentPreview();
                         }
                     },
+                    // 放回的字与附件只在这个窗口里：用户发出去或清掉之后，会话才向核心签收。
+                    isEmpty: () => !messageInput.value.trim() && attachedFiles.length === 0,
                 },
                 onState: applySessionState,
                 summarize: window.summarizeTopicFromMessages || null,
@@ -299,6 +301,7 @@ window.electronAPI.onAssistantData(async (data) => {
             removeBtn.onclick = () => {
                 attachedFiles.splice(index, 1);
                 updateAttachmentPreview();
+                session?.composerChanged();
             };
             item.appendChild(removeBtn);
             attachmentPreviewArea.appendChild(item);
@@ -373,6 +376,7 @@ window.electronAPI.onAssistantData(async (data) => {
     }
 
     sendMessageBtn.addEventListener('click', () => sendMessage(messageInput.value));
+    messageInput.addEventListener('input', () => session?.composerChanged());
     messageInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();

@@ -19,7 +19,8 @@ const sameScope = (a, b) => (!a && !b) || Boolean(a && b && a.itemId === b.itemI
  * @param {object} options.stream 本窗口的流式投影（streamManager）
  * @param {object} [options.speech] 边收边读
  * @param {{ getHistory: Function, setHistory: Function, render: Function, remove: Function, redraw: Function, settled?: Function }} options.view
- * @param {{ restore: (message: object) => void }} options.composer 退回的提问放回输入框
+ * @param {{ restore: (message: object) => void, isEmpty?: () => boolean }} options.composer 退回的提问放回输入框；
+ *   isEmpty 说明输入框此刻是否空着（文字与附件都没有），签收退回的提问要靠它，见 holdReturned
  * @param {(state: { busy: boolean, replying: string | null, pending: object | null }) => void} [options.onState]
  * @param {(topicId: string | null) => void} [options.onTopic]
  * @param {(history: object[], agentName: string) => Promise<string>} [options.summarize] 关闭时为话题起名
@@ -39,6 +40,24 @@ export function createAuxChatSession({
     const active = new Set(); // 正在显示的回复
     const optimistic = new Set(); // 已放出气泡、核心还没确认入场的提问
     const heard = new Map(); // 回复标识 -> { total, skip, timer }：重连后核心从头给全文，已经念过的不再念
+    // 放回输入框的提问只在窗口内存里：这类窗口没有草稿文件，下次打开又是新话题，存了草稿也没处取。
+    // 所以用户把它发出去或清掉之后才向核心签收；没处理就关窗的不签收，核心继续留着，
+    // 主窗口打开这个话题时放回它的输入框并写进草稿文件，再签收。
+    let held = null; // { promise, release }
+    function holdReturned() {
+        if (!held) {
+            let release;
+            const promise = new Promise(resolve => { release = resolve; });
+            held = { promise, release };
+        }
+        return held.promise;
+    }
+    /** 输入框的内容变了（用户改动、发送后清空）：空了就可以签收。窗口在输入事件里调用。 */
+    function composerChanged() {
+        if (!held || closed || typeof composer.isEmpty !== 'function' || composer.isEmpty() !== true) return;
+        held.release();
+        held = null;
+    }
 
     const scope = () => (topicId ? { itemType: 'agent', itemId: agentId, topicId } : null);
     const command = async (name, body) => {
@@ -176,8 +195,9 @@ export function createAuxChatSession({
             restore(messages, target) {
                 if (!sameScope(target, scope())) return;
                 for (const message of messages) composer.restore(message);
+                if (messages.length) holdReturned();
             },
-            flush() {},
+            flush: () => held?.promise,
         },
         onActivity: notify,
         onChange: notify,
@@ -252,6 +272,7 @@ export function createAuxChatSession({
                 throw new Error(accepted?.error || accepted?.code || '消息未能发出');
             }
             expectReply();
+            composerChanged(); // 发出去的若正是放回的那条，输入框此刻已空
             return accepted;
         } finally {
             submitting = false;
@@ -346,6 +367,7 @@ export function createAuxChatSession({
         withdraw: onTopicCommand('withdraw', () => ({ id: pending?.id })),
         reset,
         close,
+        composerChanged,
         submitOptions: () => submitOptions(),
         topicId: () => topicId,
         isCurrent: context => Boolean(topicId && context?.agentId === agentId && context?.topicId === topicId),

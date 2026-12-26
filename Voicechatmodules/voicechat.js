@@ -148,6 +148,7 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     };
     sendMessageBtn.addEventListener('click', sendComposer);
+    messageInput.addEventListener('input', () => session?.composerChanged());
     messageInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
@@ -395,6 +396,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         const text = typeof message?.content === 'string' ? message.content : '';
                         if (text) messageInput.value = messageInput.value ? `${text} ${messageInput.value}` : text;
                     },
+                    // 放回的字只在这个输入框里：用户发出去或清掉之后，会话才向核心签收。
+                    isEmpty: () => !messageInput.value.trim(),
                 },
                 onState: applySessionState,
                 // 桌宠据此认出哪个话题属于语音窗口

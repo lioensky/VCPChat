@@ -88,7 +88,7 @@ function fakeCore(t) {
 function harness(t, { summarize = null } = {}) {
     const core = fakeCore(t);
     const log = [];
-    const state = { history: [], shown: [], composer: [], states: [], topics: [], errors: [], agent };
+    const state = { history: [], shown: [], composer: [], input: '', states: [], topics: [], errors: [], agent };
     const record = (...entry) => log.push(entry);
     const session = createAuxChatSession({
         api: core.api,
@@ -133,7 +133,11 @@ function harness(t, { summarize = null } = {}) {
                 state.shown = history.map(message => message.id);
             },
         },
-        composer: { restore: message => state.composer.push(message.content) },
+        // 输入框：放回的字只在窗口内存里，state.input 是此刻框里的内容
+        composer: {
+            restore: message => { state.composer.push(message.content); state.input = message.content; },
+            isEmpty: () => !state.input,
+        },
         onState: value => state.states.push(value),
         onTopic: topicId => state.topics.push(topicId),
         summarize,
@@ -274,13 +278,55 @@ test('请求没能发出：提问不丢，显示原因；继续与撤回都交�
     view.send({ queues: [{ topic: h.core.topic('topic_1'), queue: [], returned: [{ id: 'entry-1', message: user('u1', '这句别丢') }], paused: null }] });
     await until(() => h.state.composer.length === 1, '提问退回');
     assert.deepEqual(h.state.composer, ['这句别丢']);
-    await until(() => h.core.commands.at(-1)[0] === 'confirm-returned', '签收');
-    assert.deepEqual(h.core.commands.at(-1), ['confirm-returned', { topic: h.core.topic('topic_1'), ids: ['entry-1'] }]);
     assert.equal(h.busy(), false);
-    // 同一批退回再给一遍不重复放回
+    // 这个窗口没有草稿文件：字只在输入框里，关窗就没了。所以先不签收，核心继续留着这条。
+    await settle();
+    assert.ok(!h.core.commands.some(([name]) => name === 'confirm-returned'), '字还在输入框里：不签收');
+    // 同一批退回再给一遍不重复放回，也不签收
     view.send({ queues: [{ topic: h.core.topic('topic_1'), queue: [], returned: [{ id: 'entry-1', message: user('u1', '这句别丢') }], paused: null }] });
     await settle();
     assert.equal(h.state.composer.length, 1);
+    assert.ok(!h.core.commands.some(([name]) => name === 'confirm-returned'));
+    // 用户改了几个字：还在框里，仍不签收；清空了才签收
+    h.state.input = '这句别丢了';
+    h.session.composerChanged();
+    await settle();
+    assert.ok(!h.core.commands.some(([name]) => name === 'confirm-returned'));
+    h.state.input = '';
+    h.session.composerChanged();
+    await until(() => h.core.commands.at(-1)[0] === 'confirm-returned', '签收');
+    assert.deepEqual(h.core.commands.at(-1), ['confirm-returned', { topic: h.core.topic('topic_1'), ids: ['entry-1'] }]);
+});
+
+test('退回的提问由用户重新发出后才签收；没处理就关窗的不签收，留在核心里', async t => {
+    const returned = h => ({ queues: [{ topic: h.core.topic('topic_1'), queue: [], returned: [{ id: 'entry-1', message: user('u1', '这句别丢') }], paused: null }] });
+    const h = harness(t);
+    await h.session.send(user('u1', '这句别丢'));
+    const view = await h.core.view('topic_1');
+    view.send({ reset: true, turns: [], activity: [], ...returned(h) });
+    await until(() => h.state.composer.length === 1, '提问退回');
+    // 别处代发的一条（桌宠）不动输入框：发成了也不算用户处理过
+    await h.session.send(user('pet', '桌宠的话'));
+    await settle();
+    assert.ok(!h.core.commands.some(([name]) => name === 'confirm-returned'));
+    view.send({ queues: [{ topic: h.core.topic('topic_1'), queue: [], returned: returned(h).queues[0].returned, paused: null }], turns: [] });
+    h.core.admit(view, 'topic_1', user('pet', '桌宠的话'));
+    h.core.reply(view, 'topic_1', 'reply_1', '好');
+    await until(() => h.busy() === false, '回复结束');
+    // 用户把放回的字发出去：窗口先清空输入框再提交，核心收下后签收
+    h.state.input = '';
+    await h.session.send(user('u2', '这句别丢'));
+    await until(() => h.core.commands.at(-1)[0] === 'confirm-returned', '签收');
+    assert.deepEqual(h.core.commands.at(-1), ['confirm-returned', { topic: h.core.topic('topic_1'), ids: ['entry-1'] }]);
+
+    const closing = harness(t);
+    await closing.session.send(user('u1', '这句别丢'));
+    const other = await closing.core.view('topic_1');
+    other.send({ reset: true, turns: [], activity: [], ...returned(closing) });
+    await until(() => closing.state.composer.length === 1, '提问退回');
+    await closing.session.close();
+    await settle();
+    assert.ok(!closing.core.commands.some(([name]) => name === 'confirm-returned'), '关窗不签收：主窗口打开这个话题时放回它的输入框并存草稿');
 });
 
 test('停止只发命令；已收到的部分由核心收尾', async t => {
