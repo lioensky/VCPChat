@@ -356,7 +356,7 @@
     html .vcp-ui-scope.next-ui-tooltip-layer .next-ui-tooltip-bubble {
         position: relative;
         width: max-content;
-        max-width: min(280px, calc(100vw - 16px));
+        max-width: min(460px, calc(100vw - 16px));
         padding: 6px 10px;
         border: 0.5px solid var(--vcp-ui-border);
         border-radius: var(--vcp-ui-radius-md);
@@ -368,6 +368,7 @@
         font: 400 var(--vcp-ui-font-caption) / var(--vcp-ui-line-compact) var(--vcp-ui-font-family);
         text-align: left;
         white-space: normal;
+        overflow-wrap: anywhere;
         animation: next-ui-tooltip-in var(--vcp-ui-transition-fast) cubic-bezier(0.16, 1, 0.3, 1) both;
     }
 

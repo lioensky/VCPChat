@@ -1841,9 +1841,10 @@ test('7. 虚框选择器契约、毛玻璃完整浮卡脱离作用域保真、�
 
 test('8. 主输入框 DropZone 变量作用域、Sortable _nulling 异常隔离防锁死、右键取消续拖活性与长文件名外框宽度收敛', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '..');
-    const [rendererJs, chatCss] = await Promise.all([
+    const [rendererJs, chatCss, shellCss] = await Promise.all([
         fs.readFile(path.join(repoRoot, 'renderer.js'), 'utf8'),
         fs.readFile(path.join(repoRoot, 'styles/chat.css'), 'utf8'),
+        fs.readFile(path.join(repoRoot, 'styles/ui-system/shell.css'), 'utf8'),
     ]);
 
     // 8A. renderer.js 主输入框 DropZone 必须在读取 selected?.id 前显式获取 currentSelectedItemRef.get()
@@ -1860,6 +1861,11 @@ test('8. 主输入框 DropZone 变量作用域、Sortable _nulling 异常隔离�
         chatCss,
         /\.message-attachment-wrapper:has\(>\s*\.message-attachment-file\)\s*\{\s*max-width:\s*min\(260px,\s*100%\);/,
         '附件外层 wrapper 必须在 Flex 项本层约束 min(260px, 100%) 使小眼睛与虚影框贴合卡片右缘'
+    );
+    assert.match(
+        shellCss,
+        /\.next-ui-tooltip-bubble\s*\{[\s\S]*?max-width:\s*min\(460px,\s*calc\(100vw\s*-\s*16px\)\);[\s\S]*?overflow-wrap:\s*anywhere;/,
+        '全局悬浮 Tooltip 卡片必须支持随路径伸展至 460px 并在超长无空格路径时框内自动断行'
     );
 
     // 8B. 真实 SortableJS 1.15.6 故障注入 & 取消续拖活性验证：即便首个 DropZone 抛错或中途按 Esc / 右键取消，_nulling 绝不跳过，同一卡片可连续多次起拖
