@@ -34,12 +34,13 @@ pub fn mentioned(members: &[Member], text: &str) -> Vec<String> {
         .collect()
 }
 
-/// 邀请的成员插到计划最前，原有的同一位去掉。
+/// 邀请的成员排在没受邀的人之前、已受邀的人之后（先点的先说），原有的同一位去掉。
 /// 他还没做的重做留着：每项重做换的是不同的消息，去掉就是悄悄丢了一项。同一条消息的重做只留这一次。
 pub fn invite(plan: &mut Vec<Speaker>, agent_id: &str, invite: Invite) {
     let another_redo = |waiting: &Speaker| waiting.invite.as_ref().is_some_and(|kept| kept.replaces.is_some() && kept.replaces != invite.replaces);
     plan.retain(|waiting| waiting.agent_id != agent_id || another_redo(waiting));
-    plan.insert(0, Speaker { agent_id: agent_id.to_owned(), invited: true, invite: Some(invite) });
+    let at = plan.iter().take_while(|waiting| waiting.invited).count();
+    plan.insert(at, Speaker { agent_id: agent_id.to_owned(), invited: true, invite: Some(invite) });
 }
 
 /// JEV 随机开场：任选一位。没有活跃成员时不抽签。
@@ -304,6 +305,11 @@ mod tests {
 
     #[test]
     fn invite_moves_to_the_front_once() {
+        // 先点的先说：后一位受邀的排在前一位受邀的后面，仍在没受邀的人之前。
+        let mut order = vec![Speaker { agent_id: "a1".into(), invited: false, invite: None }];
+        invite(&mut order, "a2", Invite::default());
+        invite(&mut order, "a3", Invite::default());
+        assert_eq!(order.iter().map(|waiting| waiting.agent_id.as_str()).collect::<Vec<_>>(), ["a2", "a3", "a1"]);
         let waiting = |id: &str| Speaker { agent_id: id.into(), invited: false, invite: None };
         let invited = |id: &str, invite: &Invite| Speaker { agent_id: id.into(), invited: true, invite: Some(invite.clone()) };
         let mut plan = vec![waiting("a1"), waiting("a2")];
@@ -323,6 +329,6 @@ mod tests {
         // 同一条消息再重做一次不多占一位；随后的普通邀请也不挤掉重做。
         invite(&mut plan, "a2", redo("m2"));
         invite(&mut plan, "a2", Invite::default());
-        assert_eq!(plan, [slot(Invite::default()), slot(redo("m2")), slot(redo("m1"))]);
+        assert_eq!(plan, [slot(redo("m1")), slot(redo("m2")), slot(Invite::default())]);
     }
 }

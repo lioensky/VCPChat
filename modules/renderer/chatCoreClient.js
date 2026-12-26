@@ -154,11 +154,17 @@ export function createChatCoreClient({
                     catch (error) { reportError('[ChatCore] round listener failed', error); }
                 }
             }
-            const entries = item.queue.map((entry, index) => ({
-                entryId: entry.id, core: true, scope, topic: item.topic, committed: false, deferred: true,
-                state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
-                message: { id: entry.messageId, content: entry.preview || (entry.continuation ? '继续未完成的任务' : '') },
-            }));
+            const entries = item.queue.map((entry, index) => {
+                // 没有正文的点名（邀请发言、重新回复）：写明是谁、做什么。
+                const invited = !entry.preview && entry.speakers?.length
+                    ? { ...describe?.(scope, entry.speakers[0]), content: entry.redo ? '重新回复' : '邀请发言' } : null;
+                return {
+                    entryId: entry.id, core: true, scope, topic: item.topic, committed: false, deferred: true,
+                    state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
+                    message: invited ? { id: entry.messageId, name: invited.name || '成员', avatarUrl: invited.avatarUrl, content: invited.content }
+                        : { id: entry.messageId, content: entry.preview || (entry.continuation ? '继续未完成的任务' : '') },
+                };
+            });
             // 群聊的一轮停着而没有排队（成员的请求没组装成、裁决失败、重启后）：原因与“继续”也要有一行可看可点。
             if (item.paused && !entries.length && item.topic.ownerType === 'group') {
                 entries.push({
@@ -188,9 +194,11 @@ export function createChatCoreClient({
                 ? { groupId: item.topic.ownerId, topicId: item.topic.topicId, agentId: item.speaker, isGroupMessage: true }
                 : { agentId: item.topic.ownerId, topicId: item.topic.topicId },
         });
-        for (const [id, item] of speaking) if (!next.has(id)) event('end', item);
-        for (const [id, item] of next) if (!speaking.has(id)) event('start', item);
+        // 先换成新的名单再通知：收到通知的一方马上来问“还在回复吗”，要拿到新的答案。
+        const before = speaking;
         speaking = next;
+        for (const [id, item] of before) if (!next.has(id)) event('end', item);
+        for (const [id, item] of next) if (!before.has(id)) event('start', item);
     }
 
     // 窗口自己做的改动（发送、编辑、删除）画面上已经是这样了，不必为它重读历史。

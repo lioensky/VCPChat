@@ -851,6 +851,12 @@ impl Owner {
             #[serde(skip_serializing_if = "Option::is_none")]
             preview: Option<&'a str>,
             continuation: bool,
+            /// 群聊里点名的成员；没有正文的一项靠它说明是什么。
+            #[serde(skip_serializing_if = "Option::is_none")]
+            speakers: Option<&'a [String]>,
+            /// 这一项是重做（换掉一条旧回复）。
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            redo: bool,
         }
         // 排队只给开头；退回的要放回输入框，给全文。
         fn items(entries: &[Entry], whole: bool) -> Vec<Item<'_>> {
@@ -862,6 +868,8 @@ impl Owner {
                     message_id: entry.message.as_deref().and_then(message_id),
                     preview: entry.preview.as_deref(),
                     continuation: entry.continuation,
+                    speakers: entry.speakers.as_deref(),
+                    redo: entry.remove.is_some(),
                 })
                 .collect()
         }

@@ -122,8 +122,8 @@ async fn two_redos_of_one_member_both_happen() {
         rig.until(&last, Phase::Completed).await;
     }
     rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
-    // 后到的先做。
-    assert_eq!(replaced, ["old2", "old1"]);
+    // 先点的先做。
+    assert_eq!(replaced, ["old1", "old2"]);
     let ids = rig.gids("t");
     assert!(!ids.contains(&"old1".to_owned()) && !ids.contains(&"old2".to_owned()), "两项重做都要换掉各自的消息，历史是 {ids:?}");
     assert_eq!(rig.authors("t"), ["a1", "a2", "a2"]);
