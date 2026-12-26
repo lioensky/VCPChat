@@ -34,6 +34,9 @@ export function createChatCoreClient({
     const rounds = new Map(); // 群话题 -> 进行中的一轮（queues.round）
     const members = new Map(); // 成员标识 -> { name, avatarUrl }，排队行上的点名用
     const shownQueue = new Map(); // 话题 -> 当前显示的那一批排队行
+    // 视图断开或重置时丢下的回复：流式状态清了，气泡还留在画面上（重连后多半接着画）。
+    // 重连后的第一帧里没有接着来的（核心重启后补存为失败、或早已结束），要按历史重画，见 accept。
+    const orphans = new Set();
     let speaking = new Map();
     let controller = null;
     let watched = null;
@@ -67,6 +70,7 @@ export function createChatCoreClient({
         for (const [id, state] of turns) {
             if (!state.started) continue;
             stream.discardStreamingMessage(id);
+            orphans.add(id);
             emitTurn({ type: 'discard', messageId: id });
         }
         turns.clear();
@@ -77,6 +81,7 @@ export function createChatCoreClient({
         if (turn.gone) {
             if (turns.get(id)?.started) {
                 stream.discardStreamingMessage(id);
+                history.remove(id); // 留下的气泡还是“正在回复”的样子：拿掉，由下面的重读按历史画
                 emitTurn({ type: 'discard', messageId: id });
             }
             turns.delete(id);
@@ -250,9 +255,20 @@ export function createChatCoreClient({
         if (scope) await history.ready?.(scope);
         if (!live()) return;
         let sync = false;
+        let settledOrphans = false;
         if (frame.reset) {
             forget();
             sync = Boolean(scope); // 订阅之前的改动不会再给
+            // 重置之前正在显示的回复：这一帧里还在进行的，下面接着画。不在了的，气泡还停在“正在回复”，
+            // 内容是窗口内存里的那份，可能比存下的长。拿掉它，随后的重读按历史把存下的那条画出来（没存下的就没有）。
+            const continuing = new Set((frame.turns || [])
+                .filter(turn => turn.topic && !turn.gone && !SETTLED.has(turn.phase)).map(turn => turn.id));
+            for (const id of orphans) {
+                if (continuing.has(id)) continue;
+                history.remove(id);
+                settledOrphans = true;
+            }
+            orphans.clear();
         }
         if (frame.reread?.length) sync = true;
         for (const turn of frame.turns || []) {
@@ -270,6 +286,7 @@ export function createChatCoreClient({
             onChange?.(); // 群聊的一轮在两位成员之间没有回复在流，发送按钮照 round 显示
         }
         if (sync && scope) await history.sync(scope);
+        if (settledOrphans) onChange?.(); // 发送键不再是“中止”
         // 处理期间可能换了话题：旧帧余下的部分作废，不然会在新订阅里留下没人收尾的回复。
         for (const turn of frame.turns || []) {
             if (!live()) return;
@@ -320,6 +337,7 @@ export function createChatCoreClient({
         if (controller && sameScope(next, watched)) return;
         controller?.abort();
         forget();
+        orphans.clear(); // 换了话题，画面整个重建
         watched = next;
         controller = new AbortController();
         void run(++generation, controller.signal, next);
