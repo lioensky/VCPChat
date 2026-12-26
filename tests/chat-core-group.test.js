@@ -109,9 +109,8 @@ test('群话题的发言请求在主进程组装并答复，不转给窗口', as
         topic: G, id: 'reply_ab12',
         request: { transport: TRANSPORT, body: { messages: [], model: 'm', stream: true, requestId: 'reply_ab12' }, name: 'Nova', author: AUTHOR },
     });
-    // 单聊的仍转给窗口，群聊的不转、也不算窗口要答复的等待项。
+    // 单聊的仍转给窗口，群聊的不转。
     assert.deepEqual(h.sent.filter(([channel]) => channel === 'chat-core:prepare').map(([, request]) => request.id), ['r_agent']);
-    assert.equal(h.host.isWaiting('reply_ab12'), false);
     assert.deepEqual(h.group.building(), []);
 });
 

@@ -367,7 +367,6 @@ let distributedServerStartPromise = null;
 let chatDataService = null; // Optional VCP-CDS shadow service.
 let topicArchiveStartup = Promise.resolve();
 let historyMutationQueue = null;
-let topicAdmissionHost = null;
 let topicSubmission = null;
 let chatCoreHost = null;
 let topicConversationResolver = null;
@@ -864,8 +863,6 @@ async function performQuitCleanup() {
 
         workspaceHandlers.dispose();
         chatCoreHost?.stop();
-        await topicAdmissionHost?.dispose?.();
-        topicAdmissionHost = null;
         topicConversationResolver = null;
         await historyMutationQueue?.dispose?.();
         historyMutationQueue = null;
@@ -1407,7 +1404,6 @@ if (!gotTheLock) {
             logger: console
         });
         const { createTopicConversationResolver } = require('./modules/services/topicConversationResolver');
-        const { createTopicMessageAdmissionHost } = require('./modules/services/topicMessageAdmissionHost');
         topicConversationResolver = createTopicConversationResolver({
             agentDir: AGENT_DIR,
             groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
@@ -1436,14 +1432,10 @@ if (!gotTheLock) {
         const chatCoreGroup = require('./modules/services/chatCoreGroup').createChatCoreGroup({
             core: chatCoreHost, loadAgent: getAgentConfigById, jevService: globalJevService,
         });
-        // 单聊与群聊的投递（窗口、来信、派工、桌宠）一律交给聊天核心；旧排队服务只剩一个历史写入口。
+        // 删辅助对话的子话题（单独删、随父话题删、随归档清除）之前，先让核心丢掉它的事务。
+        require('./modules/ipc/sideChatHandlers').useChatCore(() => chatCoreHost);
+        // 单聊与群聊的投递（窗口、来信、派工、桌宠）一律交给聊天核心。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
-        topicAdmissionHost = await createTopicMessageAdmissionHost({
-            historyQueue: historyMutationQueue,
-            validate: scope => topicConversationResolver.validate(scope),
-            getMainWindow: () => mainWindow,
-            ipcMain,
-        });
         topicSubmission = createTopicSubmission({ getChatCore: () => chatCoreHost });
         // 旧版本留在 TopicMessageQueue/pending.json 里的排队（单聊与群聊）交给聊天核心，接收成功的才从日志去掉；
         // 核心按消息标识认，重复交不会多出一份。没交成的留在日志里，下次启动再交。
@@ -1972,7 +1964,6 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             composerDraftStore,
             historyMutationQueue,
-            topicAdmission: topicAdmissionHost.service,
             chatCore: chatCoreHost
         });
         scholarAgent = require('./modules/ipc/scholarHandlers').initializeScholar({

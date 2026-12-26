@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { JSDOM } from 'jsdom';
 import queueModule from '../modules/services/historyMutationQueue.js';
+import { coreStub } from './helpers/side-chat-core-stub.mjs';
 import { mountSideChatSurface } from '../modules/renderer/sideChatSurfaceOwner.js';
 
 import { waitFor } from './helpers/wait-for.mjs';
@@ -42,7 +43,7 @@ async function fixture(t) {
             repository,
             uiHelper: { showConfirmDialog: async message => { confirms.push(message); return confirmAnswer; },
                 showToastNotification: (message, type) => toasts.push({ message, type }) },
-            manager: { sendMessage() { sends++; throw new Error('Unexpected generation'); } },
+            ...coreStub({ onCommand: name => { if (name === 'submit') sends++; return null; } }).capabilities,
             createRenderer({ root: list, conversation }) {
                 const renderHistory = async messages => {
                     list.querySelectorAll('.message-item').forEach(item => item.remove());

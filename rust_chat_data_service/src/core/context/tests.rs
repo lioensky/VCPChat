@@ -88,11 +88,13 @@ fn run(dir: &Path) -> Result<(), String> {
         automatic: is_true(asked.get("automatic")),
         continuation: is_true(asked.get("continuation")),
         prompt: string(asked.get("prompt")),
+        replaces: Vec::new(),
+        options: Default::default(),
     };
     // 话题创建时间按本机时区写进系统提示词；夹具钉住了时区。
-    let utc_offset_minutes: fn(f64) -> i32 = match string(fixture.get("tz")).as_deref() {
-        Some("Asia/Shanghai") | None => |_| 480,
-        Some("UTC") => |_| 0,
+    let utc_offset_minutes: std::sync::Arc<dyn Fn(f64) -> i32 + Send + Sync> = match string(fixture.get("tz")).as_deref() {
+        Some("Asia/Shanghai") | None => std::sync::Arc::new(|_| 480),
+        Some("UTC") => std::sync::Arc::new(|_| 0),
         Some(other) => return Err(format!("测试不认识时区 {other}")),
     };
     let topic_id: JsStr = u(&request.topic_id);
@@ -101,6 +103,7 @@ fn run(dir: &Path) -> Result<(), String> {
         song: runtime.get("music").and_then(|music| music.get("currentSongInfo")).cloned(),
         // 挂钩追加的那段文字由真实的 petStream 算出，重放时录了下来。
         system_append: str_of(recorded.get("systemAppend")).map(<[u16]>::to_vec),
+        append_rules: Vec::new(),
         project_home: entry(runtime.get("projectHome"), &topic_id).cloned(),
         utc_offset_minutes,
     };
@@ -180,9 +183,11 @@ fn a_request_without_special_content_needs_no_materials() {
         automatic: false,
         continuation: false,
         prompt: None,
+        replaces: Vec::new(),
+        options: Default::default(),
     };
     let inputs = inputs::load(&dir.join("app-data"), request).unwrap();
-    let runtime = Runtime { user_data_root: u("/data"), song: None, system_append: None, project_home: None, utc_offset_minutes: |_| 0 };
+    let runtime = Runtime { user_data_root: u("/data"), song: None, system_append: None, append_rules: Vec::new(), project_home: None, utc_offset_minutes: std::sync::Arc::new(|_| 0) };
     let built = build(&inputs, &runtime, &Materials::default()).unwrap();
     let body = parse(&u(std::str::from_utf8(&built.body).unwrap())).unwrap();
     assert!(is(body.get("requestId"), "reply_x"));

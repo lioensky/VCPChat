@@ -1,7 +1,7 @@
 'use strict';
 
-// 聊天核心在主进程的一端：窗口的意图交给核心；核心要发请求时，转给主窗口组装请求体。
-// 请求体的组装移入核心后，这里只剩命令转发与事件订阅。
+// 聊天核心在主进程的一端：窗口的意图交给核心，并订阅核心的事件流。
+// 单聊的请求体由核心自己组装、发出；只有“先压缩上下文”（prepare 的 kind: compact）还要主窗口来做。
 const { createChatCoreEffects } = require('./chatCoreEffects');
 const { createChatCoreRuntime } = require('./chatCoreRuntime');
 const { createChatCoreMaterials } = require('./chatCoreMaterials');
@@ -14,7 +14,7 @@ const RECONNECT_MS = 1000;
 const STARTS_REPLY = new Set(['submit', 'resume']);
 
 function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = () => [], hooks, runtimeSources = null, materialSources, logger = console }) {
-    const waiting = new Map(); // 核心在等请求体的回复
+    const waiting = new Map(); // 核心在等主窗口答复的 prepare（单聊只有压缩）
     const listeners = new Set();
     // 核心事件流里各话题的现状：进行中的回复、还有排队或待退回的话题。只供主进程判断“忙不忙”。
     const replying = new Map(); // 回复标识 → 话题键
@@ -29,10 +29,11 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         if (!ready) throw Object.assign(new Error('聊天核心未启动'), { code: 'CORE_UNAVAILABLE' });
         return service.client;
     }
-    const toWindow = (channel, payload) => {
+    const liveContents = () => {
         const contents = getWindow()?.webContents;
-        if (contents && !contents.isDestroyed()) contents.send(channel, payload);
+        return contents && !contents.isDestroyed() ? contents : null;
     };
+    const toWindow = (channel, payload) => liveContents()?.send(channel, payload);
     const effects = createChatCoreEffects({ hooks, send: toWindow });
     listeners.add(effects.accept);
     // 核心自己组装请求体要用的两样：推送的运行态、按需取的材料。都只在主进程，不经窗口。
@@ -51,15 +52,19 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
             else pending.delete(keyOf(item.topic));
         }
         for (const turn of frame.turns || []) {
-            // gone：核心已不再保留这条回复，它的请求也不必再组装。
+            // gone：核心已不再保留这条回复，它等的答复也不必再给。
             if (turn.gone || (turn.phase && turn.phase !== 'waiting')) waiting.delete(turn.id);
         }
-        // 请求体一律由主窗口组装，语音、划词窗口的话题也是：它们是普通的 Agent 话题，组装只读磁盘上的配置与历史，
-        // 加上随提交带来的 options。主窗口刷新期间到的请求留在 waiting 里，页面起来后经 chat-core:waiting 取走；
-        // 核心等 60 秒，等不到就暂停排队并说明原因，由提交的窗口显示“继续”。组装移入核心后这一段取消。
+        // 单聊话题（主聊天、辅助对话、语音、划词）的请求体由核心自己组装，到这里的只有“先压缩上下文”。
+        // 主窗口刷新期间到的留在 waiting 里，页面起来后经 chat-core:waiting 取走。
         for (const request of frame.prepare || []) {
             // 群话题的请求在主进程组装与裁决（chatCoreGroup 订阅同一帧），不转给窗口。
             if (request.topic?.ownerType === 'group') continue;
+            // 压缩只有主窗口能做：没有窗口就当场答复，免得核心一直等到超时。
+            if (request.kind === 'compact' && !liveContents()) {
+                void prepared({ topic: request.topic, id: request.id, error: '上下文需要先压缩，但没有可用的窗口' });
+                continue;
+            }
             waiting.set(request.id, request);
             toWindow('chat-core:prepare', request);
         }
@@ -108,7 +113,7 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         (isMain(event) ? COMMANDS : AUX_COMMANDS).has(name) ? command(name, body) : { success: false, error: '未知命令' }
     )));
     ipcMain.handle('chat-core:prepare-failed', fromWindow((topic, id, error) => prepared({ topic, id, error: String(error || '请求组装失败') })));
-    ipcMain.handle('chat-core:preparing', fromWindow((topic, id) => command('preparing', { topic, id })));
+    ipcMain.handle('chat-core:compacted', fromWindow((topic, id) => prepared({ topic, id, compacted: true })));
     ipcMain.handle('chat-core:waiting', fromWindow(() => [...waiting.values()]));
     // 窗口用只读令牌直接订阅视图，正文不经主进程转发。
     ipcMain.handle('chat-core:view', fromChatWindow(async () => {
@@ -127,9 +132,9 @@ function createChatCoreHost({ ipcMain, getService, getWindow, getAuxWindows = ()
         discard: topic => command('discard', { topic }),
         /** 推给核心的运行态；来源变了调 refresh()。没有配置来源时为 null。 */
         runtime,
+        // 群聊的请求仍在主进程组装：它的调用记录由组装方登记（单聊的从事件流里的 sent 开始）。
         track: effects.track,
         abandon: effects.abandon,
-        isWaiting: id => waiting.has(id),
         /** 话题正在回复，或还有排队、待退回的消息。scope 是主进程通用的 { itemId, topicId }。 */
         isBusy(scope) {
             const key = keyOf({ ownerId: scope?.itemId, topicId: scope?.topicId });

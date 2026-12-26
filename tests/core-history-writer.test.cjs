@@ -203,7 +203,7 @@ test('话题已删除：HISTORY_DELETED，不重建目录', async t => {
     assert.equal(h.core.commands.length, 0);
 });
 
-test('分界：辅助对话和写入第一份历史仍由队列写文件，不经核心；群聊话题与单聊一样归核心', async t => {
+test('分界：写入第一份历史仍由队列写文件，不经核心；群聊话题、辅助对话的子话题有了历史文件之后归核心', async t => {
     const h = await fixture(t);
     const group = { itemId: 'group-a', itemType: 'group', topicId: 'topic-g' };
     await h.queue.replace(group, [m('g1')]);
@@ -214,13 +214,17 @@ test('分界：辅助对话和写入第一份历史仍由队列写文件，不�
     h.core.commands.length = 0;
     const side = { itemId: 'agent-a', itemType: 'agent', topicId: 'sidechat_1_abc' };
     await fs.ensureDir(path.join(h.root, 'agent-a', 'topics', side.topicId));
-    await h.queue.replace(side, [m('s1')]);
-    await h.queue.mutate(side, history => [...history, m('s2')]);
+    await h.queue.replace(side, []);
     const fresh = { itemId: 'agent-a', itemType: 'agent', topicId: 'topic-new' };
     await h.queue.replace(fresh, []);
     assert.equal(h.core.commands.length, 0);
     assert.deepEqual((await h.queue.read(group)).map(item => item.id), ['g1', 'g2']);
-    assert.deepEqual((await h.queue.read(side)).map(item => item.id), ['s1', 's2']);
+    await h.queue.mutate(side, history => [...history, m('s1')]);
+    assert.deepEqual(h.edits(), [{
+        topic: { ownerType: 'agent', ownerId: 'agent-a', topicId: 'sidechat_1_abc' },
+        expect: sha(Buffer.from('[]\n')), upsert: [m('s1')],
+    }]);
+    assert.deepEqual((await h.queue.read(side)).map(item => item.id), ['s1']);
     h.core.commands.length = 0;
     // 新话题有了第一份历史之后，再写就归核心
     await h.queue.replace(fresh, [m('first')]);

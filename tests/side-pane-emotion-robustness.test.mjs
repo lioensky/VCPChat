@@ -150,7 +150,7 @@ test('the emotion tag prompt is decided in one place and regenerate uses it too'
 
     const source = fs.readFileSync(new URL('../modules/renderer/messageContextMenu.js', import.meta.url), 'utf8');
     const pipeline = fs.readFileSync(new URL('../modules/chat/chatContextPipeline.js', import.meta.url), 'utf8');
-    // 重新回复交给聊天核心，请求由 coreReplyRequest 经同一条管线组装
+    // 重新回复交给聊天核心，请求由核心自己组装
     assert.doesNotMatch(source, /assembleRequestMessages|sendToVCP/);
     assert.match(pipeline, /resolveEmotionTagPrompt\(api, agentId, agentConfig\)/);
     assert.doesNotMatch(source, /systemPromptContent/);

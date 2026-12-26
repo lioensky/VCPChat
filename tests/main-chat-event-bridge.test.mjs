@@ -9,15 +9,14 @@ test('routes stream events to the owned consumer and disposes the preload subscr
     const bridge = createMainChatEventBridge({
         chatAPI: { onVCPStreamEvent(handler) { listener = handler; return () => { unsubscribed += 1; }; } },
         acceptStreamEvent(event) { calls.push(['stream', event]); return event.type === 'data'; },
-        consumeNonStreamingEvent(event) { calls.push(['non-stream', event]); return event.type === 'full_response'; },
         onUnhandled(message, event) { calls.push(['unhandled', message, event]); },
     });
     assert.equal(await listener({ type: 'data', messageId: 'm1' }), true);
-    assert.equal(await listener({ type: 'full_response', messageId: 'm1' }), true);
+    assert.equal(await listener({ type: 'full_response', messageId: 'm1' }), false);
     assert.equal(await listener({ type: 'unknown', messageId: 'm1' }), false);
     assert.equal(calls[0][0], 'stream');
     assert.equal(calls[1][0], 'stream');
-    assert.equal(calls[2][0], 'non-stream');
+    assert.equal(calls[2][0], 'unhandled');
     assert.equal(calls.at(-1)[0], 'unhandled');
     bridge.dispose();
     assert.equal(unsubscribed, 1);

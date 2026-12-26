@@ -30,9 +30,8 @@ async function runStream(chunks, { cancel = false } = {}) {
     const settled = new Promise(resolve => { notify = resolve; });
     const repository = {
         getHistory: async () => [],
-        saveHistory: async () => assert.fail('must use the assistant transaction'),
-        persistAssistant: async (_scope, terminal) => {
-            saved = JSON.parse(JSON.stringify(terminal));
+        saveHistory: async (_id, _type, _topic, history) => {
+            saved = JSON.parse(JSON.stringify(history.find(message => message.id === messageId)));
             return { success: true };
         },
     };

@@ -78,7 +78,7 @@ test('辅助窗口不能改历史、读排队全文，也不能答复或查询�
     for (const name of ['history', 'waiting', 'prepared', 'discard']) {
         assert.deepEqual(await h.handlers.get('chat-core:command')(event, name, { topic }), { success: false, error: '未知命令' }, name);
     }
-    for (const channel of ['chat-core:prepare-failed', 'chat-core:preparing', 'chat-core:waiting']) {
+    for (const channel of ['chat-core:prepare-failed', 'chat-core:compacted', 'chat-core:waiting']) {
         assert.deepEqual(await h.handlers.get(channel)(event, topic, 'r1', 'x'), { success: false, error: '仅主窗口可用' }, channel);
     }
     assert.equal(h.commands.length, 0);

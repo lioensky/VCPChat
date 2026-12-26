@@ -48,7 +48,7 @@ function fakeClient() {
     };
 }
 
-function harness(t, { service, client = fakeClient() } = {}) {
+function harness(t, { service, client = fakeClient(), hooks } = {}) {
     const handlers = new Map();
     const sent = [];
     const warnings = [];
@@ -62,54 +62,91 @@ function harness(t, { service, client = fakeClient() } = {}) {
         ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
         getService: () => current,
         getWindow: () => ({ webContents: contents }),
+        hooks,
         logger: { warn: (...args) => warnings.push(args), error: (...args) => failures.push(args) },
     });
     t.after(() => host.stop());
     const invoke = async (channel, ...args) => handlers.get(channel)({ sender: contents }, ...args);
+    // 主进程手里还在等窗口答复的 prepare（窗口刷新后就是照这份接着做）。
+    const waitingIds = async () => (await invoke('chat-core:waiting')).map(request => request.id);
+    const untilWaiting = async (id, expected = true) => {
+        for (let i = 0; i < 500; i++) {
+            if ((await waitingIds()).includes(id) === expected) return;
+            await tick();
+        }
+        assert.fail(`等不到：${id} ${expected ? '进入' : '离开'}等待`);
+    };
     const open = async () => {
         await until(() => client.streams.length, '事件流建立');
         return client.streams.at(-1);
     };
-    return { host, client, handlers, sent, warnings, failures, invoke, open, destroy: () => { destroyed = true; } };
+    return { host, client, handlers, sent, warnings, failures, invoke, open, waitingIds, untilWaiting, destroy: () => { destroyed = true; } };
 }
 
-test('prepare 转给主窗口并记为等待中；窗口可再次取到', async t => {
+const agentTopic = { ownerType: 'agent', ownerId: 'a', topicId: 't' };
+const compact = (id, extra = {}) => ({ topic: agentTopic, id, kind: 'compact', through: null, replaces: [], ...extra });
+
+test('压缩请求转给主窗口并记为等待中；窗口可再次取到', async t => {
     const h = harness(t);
     const stream = await h.open();
-    stream.send({ reset: true, prepare: [{ id: 'r1', topic: { topicId: 't' } }, { id: 'r2' }] });
+    stream.send({ reset: true, prepare: [compact('r1', { through: 'u3', replaces: ['a1'] }), compact('r2')] });
     await until(() => h.sent.length === 2);
-    assert.deepEqual(h.sent.map(([channel, request]) => [channel, request.id]), [['chat-core:prepare', 'r1'], ['chat-core:prepare', 'r2']]);
-    assert.equal(h.host.isWaiting('r1'), true);
-    assert.deepEqual((await h.invoke('chat-core:waiting')).map(request => request.id), ['r1', 'r2']);
+    assert.deepEqual(h.sent, [
+        ['chat-core:prepare', compact('r1', { through: 'u3', replaces: ['a1'] })],
+        ['chat-core:prepare', compact('r2')],
+    ]);
+    assert.deepEqual(await h.waitingIds(), ['r1', 'r2']);
+    assert.equal(h.client.commands.length, 0);
+});
+
+test('群话题的 prepare 在主进程答复，不转给窗口，也不算窗口的等待项', async t => {
+    const h = harness(t);
+    const stream = await h.open();
+    stream.send({ prepare: [{ id: 'g1', topic: { ownerType: 'group', ownerId: 'g', topicId: 't' } }, compact('r1')] });
+    await h.untilWaiting('r1');
+    assert.deepEqual(h.sent.map(([channel, request]) => [channel, request.id]), [['chat-core:prepare', 'r1']]);
+    assert.deepEqual(await h.waitingIds(), ['r1']);
 });
 
 test('回复离开 waiting 或事件流重置时清掉等待项', async t => {
     const h = harness(t);
     const stream = await h.open();
-    stream.send({ prepare: [{ id: 'r1' }, { id: 'r2' }, { id: 'r3' }] });
-    await until(() => h.host.isWaiting('r3'));
+    stream.send({ prepare: [compact('r1'), compact('r2'), compact('r3')] });
+    await h.untilWaiting('r3');
     stream.send({ turns: [{ id: 'r1', phase: 'streaming' }, { id: 'r2', phase: 'waiting' }, { id: 'r3' }] });
-    await until(() => !h.host.isWaiting('r1'));
-    assert.equal(h.host.isWaiting('r2'), true);
-    assert.equal(h.host.isWaiting('r3'), true, '没有状态变化的帧不清');
+    await h.untilWaiting('r1', false);
+    assert.deepEqual(await h.waitingIds(), ['r2', 'r3'], '没有状态变化的帧不清');
     stream.send({ turns: [{ id: 'r2', phase: 'failed' }] });
-    await until(() => !h.host.isWaiting('r2'));
-    stream.send({ reset: true, prepare: [{ id: 'r4' }] });
-    await until(() => h.host.isWaiting('r4'));
-    assert.equal(h.host.isWaiting('r3'), false);
+    await h.untilWaiting('r2', false);
+    stream.send({ reset: true, prepare: [compact('r4')] });
+    await h.untilWaiting('r4');
+    assert.deepEqual(await h.waitingIds(), ['r4']);
 });
 
-test('窗口已销毁时仍记录等待项，监听者出错不影响事件流', async t => {
+test('要压缩却没有可用的窗口：当场把原因答复核心，不留等待项', async t => {
+    const h = harness(t);
+    const stream = await h.open();
+    const seen = [];
+    h.host.onFrame(frame => seen.push(frame));
+    h.destroy();
+    stream.send({ prepare: [compact('r1'), { id: 'g1' }] });
+    await until(() => h.client.commands.length === 1);
+    assert.deepEqual(h.client.commands, [['prepared', { topic: agentTopic, id: 'r1', error: '上下文需要先压缩，但没有可用的窗口' }]]);
+    assert.equal(h.sent.length, 0);
+    assert.equal(seen.length, 1);
+    // 不是压缩的 prepare 不归这里答复，照旧留着等窗口。
+    assert.deepEqual(await h.waitingIds(), ['g1']);
+});
+
+test('监听者出错不影响事件流', async t => {
     const h = harness(t);
     const stream = await h.open();
     const seen = [];
     h.host.onFrame(() => { throw new Error('坏监听'); });
     const stop = h.host.onFrame(frame => seen.push(frame));
-    h.destroy();
-    stream.send({ prepare: [{ id: 'r1' }] });
+    stream.send({ prepare: [compact('r1')] });
     await until(() => seen.length === 1);
-    assert.equal(h.sent.length, 0);
-    assert.equal(h.host.isWaiting('r1'), true);
+    assert.deepEqual(await h.waitingIds(), ['r1']);
     assert.equal(h.failures.length, 1);
     stop();
     stream.send({});
@@ -117,18 +154,37 @@ test('窗口已销毁时仍记录等待项，监听者出错不影响事件流',
     assert.equal(seen.length, 1);
 });
 
-test('prepared 与组装失败都经核心答复，并结束等待', async t => {
+test('压缩完成与失败都经核心答复，并结束等待', async t => {
     const h = harness(t);
     const stream = await h.open();
-    stream.send({ prepare: [{ id: 'r1' }, { id: 'r2' }] });
-    await until(() => h.host.isWaiting('r2'));
-    assert.deepEqual(await h.host.prepared({ id: 'r1', request: {} }), { success: true, ok: true });
-    await h.invoke('chat-core:prepare-failed', { topicId: 't' }, 'r2', '');
+    stream.send({ prepare: [compact('r1'), compact('r2')] });
+    await h.untilWaiting('r2');
+    assert.deepEqual(await h.invoke('chat-core:compacted', agentTopic, 'r1'), { success: true, ok: true });
+    await h.invoke('chat-core:prepare-failed', agentTopic, 'r2', '');
     assert.deepEqual(h.client.commands, [
-        ['prepared', { id: 'r1', request: {} }],
-        ['prepared', { topic: { topicId: 't' }, id: 'r2', error: '请求组装失败' }],
+        ['prepared', { topic: agentTopic, id: 'r1', compacted: true }],
+        ['prepared', { topic: agentTopic, id: 'r2', error: '请求组装失败' }],
     ]);
     assert.deepEqual(await h.invoke('chat-core:waiting'), []);
+});
+
+test('请求发出的事实（sent）交给附带功能：挂钩得知请求开始，内容随后转出', async t => {
+    const { createHostHooks } = require('../modules/hostHooks');
+    const hooks = createHostHooks();
+    const starts = [], payloads = [];
+    hooks.on('chat:request-start', (...args) => starts.push(args));
+    hooks.on('chat:stream-payload', payload => payloads.push(payload));
+    const h = harness(t, { hooks });
+    const stream = await h.open();
+    const body = { messages: [{ role: 'user', content: '在吗' }], stream: true };
+    stream.send({ turns: [{ id: 'r1', topic: agentTopic, phase: 'streaming', sent: { name: '甲', body }, append: [{ part: 0, text: '在' }] }] });
+    await until(() => payloads.length === 1);
+    assert.deepEqual(starts, [['r1', { agentId: 'a', topicId: 't', itemType: 'agent', agentName: '甲', coreReply: 'r1' }]]);
+    assert.equal(payloads[0].chunk.choices[0].delta.content, '在');
+    stream.send({ turns: [{ id: 'r1', phase: 'completed' }] });
+    await until(() => h.sent.length === 1);
+    assert.equal(h.sent[0][0], 'chat-core:finished');
+    assert.equal(starts.length, 1);
 });
 
 test('只放行主窗口', async t => {
@@ -139,7 +195,7 @@ test('只放行主窗口', async t => {
     for (const channel of ['chat-core:command', 'chat-core:view']) {
         assert.deepEqual(await h.handlers.get(channel)(stranger, 'submit', {}), { success: false, error: '仅聊天窗口可用' }, channel);
     }
-    for (const channel of ['chat-core:prepare-failed', 'chat-core:preparing', 'chat-core:waiting']) {
+    for (const channel of ['chat-core:prepare-failed', 'chat-core:compacted', 'chat-core:waiting']) {
         assert.deepEqual(await h.handlers.get(channel)(stranger, 'submit', {}), { success: false, error: '仅主窗口可用' }, channel);
     }
     assert.equal(h.client.commands.length, 0);
@@ -150,7 +206,7 @@ test('只接受固定的命令；prepared 不向窗口开放', async t => {
     for (const name of ['submit', 'stop', 'withdraw', 'resume', 'confirm-returned']) {
         assert.equal((await h.invoke('chat-core:command', name, { name })).success, true, name);
     }
-    for (const name of ['prepared', 'host', '../submit', undefined]) {
+    for (const name of ['prepared', 'preparing', 'host', '../submit', undefined]) {
         assert.deepEqual(await h.invoke('chat-core:command', name, {}), { success: false, error: '未知命令' });
     }
     assert.equal(h.client.commands.length, 5);
@@ -208,24 +264,20 @@ test('事件流出错或结束后隔一秒重连，停止后不再重连', async
 test('核心不再保留的回复（gone）清掉它的等待项', async t => {
     const h = harness(t);
     const stream = await h.open();
-    stream.send({ prepare: [{ id: 'r1' }, { id: 'r2' }] });
-    await until(() => h.host.isWaiting('r2'));
+    stream.send({ prepare: [compact('r1'), compact('r2')] });
+    await h.untilWaiting('r2');
     stream.send({ turns: [{ id: 'r1', gone: true }] });
-    await until(() => !h.host.isWaiting('r1'));
-    assert.equal(h.host.isWaiting('r2'), true);
-    assert.deepEqual((await h.invoke('chat-core:waiting')).map(request => request.id), ['r2']);
+    await h.untilWaiting('r1', false);
+    assert.deepEqual(await h.waitingIds(), ['r2']);
 });
 
-test('提交带的 options 原样交给核心，prepare 带回的原样交给主窗口', async t => {
+test('提交带的 options 原样交给核心', async t => {
     const h = harness(t);
-    const stream = await h.open();
+    await h.open();
     const options = { model: 'm-2', systemPromptAppend: '口语一点' };
-    const body = { topic: { ownerType: 'agent', ownerId: 'a', topicId: 't' }, message: { id: 'u1', role: 'user' }, options };
+    const body = { topic: agentTopic, message: { id: 'u1', role: 'user' }, options };
     assert.equal((await h.invoke('chat-core:command', 'submit', body)).success, true);
     assert.deepEqual(h.client.commands.at(-1), ['submit', body]);
-    stream.send({ prepare: [{ id: 'r1', topic: body.topic, options, replaces: ['a1'] }] });
-    await until(() => h.sent.length === 1);
-    assert.deepEqual(h.sent[0], ['chat-core:prepare', { id: 'r1', topic: body.topic, options, replaces: ['a1'] }]);
 });
 
 test('丢弃话题只在主进程可用', async t => {

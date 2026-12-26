@@ -27,9 +27,10 @@ import { mountInputOptimization } from './modules/renderer/inputOptimization.js'
 import { mountComposerContextPressure } from './modules/renderer/composerContextPressure.js';
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
-import { prepareCoreReply, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
+import { compactForCore, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
 import { createChatCoreClient } from './modules/renderer/chatCoreClient.js';
 import { createChatCoreFinishEffects } from './modules/renderer/chatCoreFinishEffects.js';
+import { isSideChatChildTopicId } from './modules/chat/sideChatSessionService.js';
 import { createConversationTurnNavigator } from './modules/ui-system/conversation-turn-navigator.js';
 import { createChatBackToBottom } from './modules/ui-system/chat-back-to-bottom.js';
 import { createChatComposerInset } from './modules/ui-system/chat-composer-inset.js';
@@ -1927,7 +1928,10 @@ mainChatSettingsPresentationOwner.configureStartup({
         },
         queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },
         returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
-        onActivity: event => window.itemListManager?.consumeStreamActivityEvent?.(event),
+        // 辅助对话的子话题不在话题列表里，它的回复不点亮列表上的活动标记
+        onActivity: event => {
+            if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);
+        },
         onChange: () => mainChatSendOwner.update(),
         onRound: (scope, round) => window.GroupRenderer?.showRound?.(scope, round),
     });
@@ -1942,18 +1946,14 @@ mainChatSettingsPresentationOwner.configureStartup({
     });
     ownedRendererSubscriptions.add(chatCoreFinishEffects);
     chatCoreClient.onTurn(chatCoreFinishEffects.onLive);
-    // 组装前由 prepareCoreReply 核对上下文预算，需要时先压缩；话题不在前台也照常进行。
+    // 请求体由核心自己组装；它判断上下文放不下时让窗口先压缩，话题不在前台也照常进行。
     const answerCorePrepare = createCorePrepareResponder({
         api: chatAPI,
         reportError: (label, error) => console.error(label, error),
-        prepare: request => prepareCoreReply({
-            request, api: chatAPI, settings: mainChatSettingsOwner.get(),
-            createRequestTextOptions: chatManager.createRequestTextOptions,
-            compact: chatManager.compactForCoreReply,
-        }),
+        prepare: request => compactForCore({ request, api: chatAPI, compact: chatManager.compactForCoreReply }),
     });
     const stopCorePrepare = chatAPI.onChatCorePrepare(answerCorePrepare);
-    // 刷新窗口前核心已经在等的请求，这里接着组装。
+    // 刷新窗口前核心已经在等的压缩，这里接着做。
     chatAPI.chatCoreWaiting().then(requests => requests?.forEach?.(answerCorePrepare))
         .catch(error => console.error('[ChatCore] waiting requests', error));
     const stopAdmissionAdvance = () => { stopCorePrepare?.(); chatCoreClient.dispose(); };

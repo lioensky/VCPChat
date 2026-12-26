@@ -23,7 +23,6 @@ async function waitFor(predicate) {
 function route(fetchResponse, { settings = null, abortSignal = AbortSignal, admission = null, token = null, managed = false } = {}) {
     const handlers = new Map(), module = { exports: {} }, sent = [], warnings = [];
     const dependencies = new Map([
-        ['../services/chatStreamLane', require('../modules/services/chatStreamLane.js')],
         ['electron', { ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} }, dialog: {}, BrowserWindow: {} }],
         ['fs-extra', { pathExists: async () => settings !== null, readJson: async () => settings }],
         ['path', require('node:path')], ['crypto', require('node:crypto')],
@@ -433,66 +432,6 @@ test('the streamed request body does not ask the server for stream usage', async
         assert.equal('stream_options' in requestBody, false);
     } finally { f.close(); }
 });
-for (const supported of [false, true]) {
-    test(`real IPC handoff demand uses capability and actual request ID: ${supported}`, async () => {
-        let publish, controller;
-        const calls = [];
-        const body = new ReadableStream({ start(value) { controller = value; } });
-        const f = route(async (url, options) => {
-            if (url.endsWith('/v1/interrupt')) {
-                calls.push(JSON.parse(options.body));
-                return { ok: true, json: async () => ({ success: true }) };
-            }
-            return { ok: true, body, headers: { get: () => supported ? '1' : null } };
-        }, {
-            token: 'lease-not-request-id',
-            admission: { subscribe(fn) { publish = fn; fn([]); } },
-        });
-        const scope = { itemType: 'agent', itemId: 'fixture-agent', topicId: 'fixture-topic' };
-        const pending = id => ({ scope, entryId: id, state: 'queued' });
-        try {
-            await f.start();
-            publish([pending('a')]); await tick(); await tick();
-            if (!supported) {
-                assert.equal(calls.length, 0);
-            } else {
-                await waitFor(() => calls.length === 1);
-                publish([pending('a'), pending('b')]);
-                publish([pending('b')]); await tick();
-                assert.equal(calls.length, 1);
-                assert.equal(f.compression(true, {}).code, 'STALE_REQUEST');
-                assert.equal(f.compression(true).success, true);
-                publish([]); await tick(); await tick();
-                assert.equal(calls.length, 1);
-                assert.equal(f.compression(false).success, true);
-                await waitFor(() => calls.length === 2);
-                assert.deepEqual(calls.map(x => x.action), ['prepare_handoff', 'cancel_handoff']);
-                assert.ok(calls.every(x => x.requestId === 'same-message'));
-                assert.equal(f.tasks().length, 1);
-            }
-            controller.enqueue(encode('data: [DONE]\n\n'));
-            await waitFor(() => !f.tasks().length);
-            assert.equal(f.compression(true).code, 'STALE_REQUEST');
-        } finally { f.close(); if (!body.locked) await body.cancel().catch(() => {}); }
-    });
-}
-test('failed ready control never invokes local stream cancellation', async () => {
-    let publish, controller, controls = 0;
-    const body = new ReadableStream({ start(value) { controller = value; } });
-    const f = route(async (url) => {
-        if (url.endsWith('/v1/interrupt')) { controls++; throw new Error('control offline'); }
-        return { ok: true, body, headers: { get: () => '1' } };
-    }, { token: 'lease', admission: { subscribe(fn) { publish = fn; fn([]); } } });
-    try {
-        await f.start();
-        publish([{ scope: { itemType: 'agent', itemId: 'fixture-agent', topicId: 'fixture-topic' }, state: 'queued' }]);
-        await waitFor(() => controls === 1); await tick();
-        assert.equal(f.tasks().length, 1);
-        controller.enqueue(encode('data: [DONE]\n\n'));
-        await waitFor(() => !f.tasks().length);
-    } finally { f.close(); if (!body.locked) await body.cancel().catch(() => {}); }
-});
-
 test('the stream end event carries the first upstream usage of a tool loop', async () => {
     let controller;
     const body = new ReadableStream({ start(value) { controller = value; } });
@@ -509,111 +448,4 @@ test('the stream end event carries the first upstream usage of a tool loop', asy
         assert.equal(end.usage.inputTokens, 1000);
         assert.equal(end.usage.outputTokens, 5);
     } finally { f.close(); if (!body.locked) await body.cancel().catch(() => {}); }
-});
-
-const managedOptions = () => ({ managed: true, token: 'lease', settings: { enableContextCompaction: true, vcpServerUrl: 'http://controlled.invalid' }, admission: { queuePreview: () => [] } });
-test('Main lane batches real IPC route and preload delivers ordered facts and authoritative terminal', async () => {
-    const controls = [];
-    let controller;
-    const body = new ReadableStream({ start(c) { controller = c; } });
-    const f = route(async (url, opts) => {
-        if (url.endsWith('/interrupt')) { controls.push(JSON.parse(opts.body)); return Response.json({success:true}); }
-        return new Response(body,{headers:{'x-vcp-tool-loop-handoff':'1'}});
-    }, managedOptions());
-    const emit = chunk => controller.enqueue(encode(`data: ${JSON.stringify(chunk)}\n\n`));
-    try {
-        assert.equal((await f.start()).streamingStarted, true);
-        assert.equal((await f.interrupt({id:999})).code,'STALE_REQUEST');
-        for (let i=0;i<70;i++) emit({choices:[{delta:{content:'x'}}]});
-        const receipt = '\n[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]';
-        emit({content:receipt});
-        await waitFor(()=>controls.some(c=>c.action==='prepare_handoff') && controls.some(c=>!c.action));
-        assert.equal(controls.filter(c=>!c.action).length, 1);
-        emit({choices:[],usage:{prompt_tokens:42}});
-        controller.enqueue(encode('data: [DONE]\n\n'));
-        await waitFor(()=>!f.tasks().length);
-        const end=f.sent.at(-1).event;
-        assert.equal(end.terminalMessage.content,'x'.repeat(70)+receipt);
-        assert.equal(end.terminalMessage.contextUsage.inputTokens,42);
-        assert.ok(f.sent.length<10);
-        const ipcRenderer = new EventEmitter();
-        const events=[];
-        const unsubscribe=require('../preloads/api/chat').api.onVCPStreamEvent.build({ipcRenderer})(e=>events.push(e));
-        for(const {channel,event} of f.sent) ipcRenderer.emit(channel,{},event);
-        unsubscribe();
-        assert.equal(events.length,73);
-        const {createVcpStreamBridge}=await import('../modules/chat/vcpStreamBridge.js');
-        const {createMainChatStreamConsumer}=await import('../modules/renderer/mainChatStreamConsumer.js');
-        const saved=[];
-        const bridge=createVcpStreamBridge({createConsumer:e=>createMainChatStreamConsumer(e,{
-            start(){},append(){},
-            projectTerminal:(_id,_reason,_context,p)=>p.terminalMessage,
-            persistTerminal:m=>saved.push(m),
-        })});
-        for(const event of events) bridge.accept(event);
-        await tick(); await bridge.dispose();
-        assert.deepEqual(saved,[end.terminalMessage]);
-    } finally { f.close(); }
-});
-
-test('Main lane revokes pending delivery on navigation and releases observer',async()=>{
-    const f=route(async(_,opts)=>new Response(new ReadableStream({start(c){
-        c.enqueue(encode('data: {"content":"first"}\n\ndata: {"content":"late"}\n\n'));
-        opts.signal.addEventListener('abort',()=>c.error(new Error('closed')),{once:true});
-    }})),managedOptions());
-    try {
-        await f.start(); await tick();
-        f.sender.emit('did-start-navigation',{},'file:///other',false,true);
-        await waitFor(()=>!f.tasks().length);
-        assert.equal(f.sent.length,1); assert.equal(f.sent[0].event.chunks[0].content,'first');
-        assert.equal(f.sender.listenerCount('destroyed'),0);
-    } finally {f.close();}
-});
-
-test('Main lane Stop rejects stale generation and includes buffered suffix and FC draft exactly once',async()=>{
-    const f=route(async(_,opts)=>new Response(new ReadableStream({start(c){
-        c.enqueue(encode('data: {"content":"first"}\n\ndata: {"content":"suffix"}\n\ndata: {"vcp_fc_preview":{"parts":[{"index":0,"name":"demo"}]}}\n\n'));
-        opts.signal.addEventListener('abort',()=>c.error(new Error('closed')),{once:true});
-    }})),managedOptions());
-    try {
-        await f.start(); await tick();
-        assert.equal((await f.stop('stale')).code,'STALE_REQUEST');
-        const op=f.sent[0].event.streamOperationId;
-        const {snapshot}=await f.stop(op);
-        assert.equal(snapshot.terminalMessage.content,'firstsuffix');
-        assert.equal(snapshot.terminalMessage.assistantSegments.at(-1).tool_call_draft[0].name,'demo');
-        assert.equal(snapshot.terminalMessage.finishReason,'cancelled');
-        await waitFor(()=>!f.tasks().length);
-        assert.equal((await f.stop(op)).success,false);
-        assert.equal(f.sent.filter(p=>p.event.type==='end').length,0);
-    } finally { f.close(); }
-});
-
-for (const mode of ['stop','forged-relay','handoff']) test(`managed original endpoint and single close: ${mode}`, async () => {
-    const requests=[];
-    const opts=managedOptions();
-    opts.settings.vcpServerUrl='http://changed.invalid';
-    opts.settings.enableContextCompaction=false;
-    opts.admission.queuePreview=scope=>[{scope,state:'queued'}];
-    const f=route(async (url, options)=>{
-        if (url.endsWith('/interrupt')) {
-            requests.push(url);
-            return Response.json({error:'rejected'}, {status:409});
-        }
-        return new Response(new ReadableStream({start(c){
-            const content=mode==='handoff'?'[[VCP调用结果信息汇总:\nok\nVCP调用结果结束]]':'prefix';
-            c.enqueue(encode(`data: ${JSON.stringify({content})}\n\n`));
-            options.signal.addEventListener('abort',()=>c.error(new Error('closed')),{once:true});
-        }}));
-    },opts);
-    try {
-        await f.start(); await waitFor(()=>f.sent.length>0);
-        const streamOperationId=f.sent[0].event.streamOperationId;
-        if (mode==='stop') assert.equal((await f.stop(streamOperationId)).success,true);
-        if (mode==='forged-relay') assert.equal((await f.control({streamOperationId,relay:true})).success,false);
-        await waitFor(()=>!f.tasks().length); await tick();
-        assert.equal((await f.control({streamOperationId})).code,'STALE_REQUEST');
-        assert.deepEqual(requests,['http://controlled.invalid/v1/interrupt']);
-        assert.equal(f.sent.filter(({event})=>['end','error'].includes(event.type)).length,mode==='handoff'?1:0);
-    } finally {f.close();}
 });

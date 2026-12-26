@@ -7,7 +7,7 @@ use super::content::{strip_hidden_main, strip_thought_chains};
 use super::jsx::{
     blank, has, is, is_true, iso_string, number_of, obj, parse_float, parse_int, same, set, str_of, text, write_value,
 };
-use super::{system, Failure, Inputs, Materials, Need, Needs, Runtime};
+use super::{regex_rules, system, AppendRule, Failure, Inputs, Materials, Need, Needs, Runtime};
 use crate::core::reply::js::{trim, u, JsStr, Value};
 use crate::core::upstream::Transport;
 
@@ -227,6 +227,21 @@ fn message_value(message: Message) -> Value {
     obj(out)
 }
 
+/// 运行态里的追加段落，按此刻的系统提示词决定加哪几段（取代 `chat:request-messages` 挂钩里的函数）：
+/// 条件为空或对提示词不匹配的保留，用换行连起来。
+fn system_append(rules: &[AppendRule], messages: &[Message]) -> Option<JsStr> {
+    let prompt = match messages.first().filter(|first| first.is_role("system")).map(|first| &first.content) {
+        Some(Value::Str(prompt)) => &prompt[..],
+        _ => &[],
+    };
+    let kept: Vec<&[u16]> = rules
+        .iter()
+        .filter(|rule| !rule.unless.as_ref().is_some_and(|(source, flags)| regex_rules::test(prompt, source, flags) == Some(true)))
+        .map(|rule| &rule.text[..])
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(&10))
+}
+
 /// 窗口组装好的消息 → 请求体的全部字节。
 pub fn finish(
     mut messages: Vec<Message>,
@@ -239,7 +254,8 @@ pub fn finish(
     let (request, settings) = (&inputs.request, &inputs.settings);
 
     // 运行态追加的系统提示（桌宠等），接在系统提示词后面；没有系统消息就新建一条。
-    if let Some(append) = runtime.system_append.as_ref().filter(|append| !append.is_empty()) {
+    let append = runtime.system_append.clone().or_else(|| system_append(&runtime.append_rules, &messages));
+    if let Some(append) = append.as_ref().filter(|append| !append.is_empty()) {
         match messages.first_mut().filter(|first| first.is_role("system")).map(|first| &mut first.content) {
             Some(Value::Str(prompt)) => {
                 prompt.extend([10, 10]);

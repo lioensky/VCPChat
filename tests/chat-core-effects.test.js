@@ -7,24 +7,34 @@ const { createChatCoreHost } = require('../modules/services/chatCoreHost');
 const { createHostHooks } = require('../modules/hostHooks');
 
 const topic = { ownerType: 'agent', ownerId: 'a', topicId: 't' };
-const context = { agentId: 'a', topicId: 't', agentName: '甲' };
+// 核心发出请求那一刻给的事实；附带功能由它开始。
+const body = { messages: [{ role: 'user', content: '在吗' }], model: 'm-1', stream: true, temperature: 0.7, requestId: 'r1' };
+const sentFact = { name: '甲', body };
+const contextOf = id => ({ agentId: 'a', topicId: 't', itemType: 'agent', agentName: '甲', coreReply: id });
 const saved = { id: 'r1', role: 'assistant', content: '你好', finishReason: 'completed', contextUsage: { inputTokens: 7, outputTokens: 2 } };
 
 function setup() {
     const hooks = createHostHooks();
-    const payloads = [], sent = [], chunks = [], finishes = [];
+    const payloads = [], sent = [], chunks = [], finishes = [], starts = [], begun = [], models = [];
     hooks.on('chat:stream-payload', payload => payloads.push(payload));
-    const effects = createChatCoreEffects({ hooks, send: (...args) => sent.push(args) });
-    const call = { chunk: chunk => chunks.push(chunk), finish: result => finishes.push(result) };
-    return { effects, call, payloads, sent, chunks, finishes };
+    hooks.on('chat:request-start', (...args) => starts.push(args));
+    const effects = createChatCoreEffects({
+        hooks, send: (...args) => sent.push(args),
+        beginCall: args => {
+            begun.push(args);
+            return { chunk: chunk => chunks.push(chunk), finish: result => finishes.push(result) };
+        },
+        recordModelUsage: async model => { models.push(model); },
+    });
+    return { effects, payloads, sent, chunks, finishes, starts, begun, models };
 }
 const delta = chunk => chunk.choices[0].delta;
 
 test('正文、思考、工具调用转成上游分片，保存的消息早到也随结束通知带出', () => {
-    const { effects, call, payloads, sent, chunks, finishes } = setup();
+    const { effects, payloads, sent, chunks, finishes } = setup();
     effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'waiting' }] });
-    effects.track('r1', context, call);
-    effects.accept({ turns: [{ id: 'r1', phase: 'streaming', append: [
+    // sent 与头几段内容同一帧到：先开始，这几段也要转出去。
+    effects.accept({ turns: [{ id: 'r1', phase: 'streaming', sent: sentFact, append: [
         { part: 0, reasoning: '想' }, { part: 1, text: '你' },
         { part: 2, calls: [{ id: 'c', type: 'function', function: { name: 'f', arguments: '{}' } }] },
     ] }] });
@@ -38,29 +48,91 @@ test('正文、思考、工具调用转成上游分片，保存的消息早到�
     assert.equal(chunks.at(-1).choices[0].finish_reason, 'stop');
     assert.deepEqual(chunks.at(-1).usage, { prompt_tokens: 9, completion_tokens: 3 });
     assert.deepEqual(finishes, [undefined]);
-    assert.ok(payloads.every(payload => payload.messageId === 'r1' && payload.context === context));
+    assert.ok(payloads.every(payload => payload.messageId === 'r1'));
+    assert.deepEqual(payloads[0].context, contextOf('r1'));
     assert.deepEqual(payloads.map(payload => payload.type), ['data', 'data', 'data', 'data', 'end']);
     assert.equal(payloads.at(-1).usage.inputTokens, 9);
     assert.deepEqual(sent, [['chat-core:finished', { id: 'r1', topic, phase: 'completed', error: null, message: saved }]]);
 });
 
-test('停止与失败的收尾；没登记的回复也发结束通知', () => {
-    const { effects, call, payloads, sent, finishes } = setup();
+test('请求发出时：通知挂钩、记一次模型使用、开始调用记录；重连后再给的 sent 不重来', async () => {
+    const { effects, starts, begun, models, chunks, finishes } = setup();
+    effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting' }] });
+    assert.deepEqual([starts, begun, models], [[], [], []], '请求还没发出');
+    effects.accept({ turns: [{ id: 'r1', sent: sentFact }] });
+    assert.deepEqual(starts, [['r1', contextOf('r1')]]);
+    assert.deepEqual(begun, [{ id: 'r1', context: contextOf('r1'), body }]);
+    assert.deepEqual(models, ['m-1']);
+    // 事件流断开重连：回复还在进行，第一帧再带一遍 sent 和至今的全部内容。
+    effects.accept({ turns: [{ id: 'r1', append: [{ part: 0, text: '你' }] }] });
+    effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'streaming', sent: sentFact, append: [{ part: 0, text: '你好' }] }] });
+    effects.accept({ turns: [{ id: 'r1', sent: sentFact }] });
+    assert.equal(starts.length, 1);
+    assert.equal(begun.length, 1);
+    assert.deepEqual(models, ['m-1']);
+    assert.deepEqual(chunks.map(chunk => delta(chunk).content), ['你', '好']);
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed' }] });
+    assert.deepEqual(finishes, [undefined]);
+    // 结束之后再出现的 sent（重连后补给的结束帧）不会重新开始。
+    effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'completed', sent: sentFact }] });
+    assert.equal(starts.length, 1);
+    assert.equal(begun.length, 1);
+});
+
+test('默认接到真实的调用记录：请求体去掉 messages 作为参数，回复内容记进同一条', async t => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const trajectory = require('../modules/modelTrajectory');
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-core-effects-'));
+    const recorder = trajectory.configureSharedRecorder({ rootDir });
+    t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+    const effects = createChatCoreEffects({ hooks: createHostHooks(), send() {}, recordModelUsage: async () => {} });
+    effects.accept({ turns: [{ id: 'r9', topic, phase: 'streaming', sent: sentFact, append: [{ part: 0, text: '好' }] }] });
+    effects.accept({ turns: [{ id: 'r9', phase: 'completed' }] });
+    const { records } = await recorder.list('a__t');
+    assert.equal(records.length, 1);
+    const [record] = records;
+    assert.equal(record.requestId, 'r9');
+    assert.equal(record.status, 'completed');
+    assert.deepEqual(record.model, { modelId: 'm-1', params: { model: 'm-1', stream: true, temperature: 0.7 } });
+    assert.deepEqual(record.source, { kind: 'main', agentId: 'a', agentName: '甲', topicId: 't' });
+    assert.equal(record.request.messages.length, 1);
+    assert.match(JSON.stringify(record.response), /好/);
+});
+
+test('附带功能出错不打断事件流，结束通知照发', async () => {
+    const hooks = createHostHooks({ logger: { error() {}, warn() {} } });
+    const sent = [], errors = [];
+    hooks.on('chat:request-start', () => { throw new Error('坏挂钩'); });
+    const effects = createChatCoreEffects({
+        hooks, send: (...args) => sent.push(args), logger: { error: (...args) => errors.push(args) },
+        beginCall: () => { throw new Error('记录器坏了'); },
+        recordModelUsage: async () => { throw new Error('写不了'); },
+    });
+    effects.accept({ turns: [{ id: 'r1', topic, phase: 'streaming', sent: sentFact, append: [{ part: 0, text: '你' }] }] });
+    effects.accept({ turns: [{ id: 'r1', phase: 'completed' }] });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(sent.map(([, event]) => [event.id, event.phase]), [['r1', 'completed']]);
+    assert.deepEqual(errors.map(([label]) => label), ['[ChatCore] call record not started', '[ChatCore] model usage not recorded']);
+});
+
+test('停止与失败的收尾；请求没发出去的回复也发结束通知', () => {
+    const { effects, payloads, sent, finishes, starts } = setup();
     effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting' }, { id: 'r2', topic, phase: 'waiting' }, { id: 'r3', topic, phase: 'waiting' }] });
-    effects.track('r1', context, call);
-    effects.track('r2', context, call);
+    effects.accept({ turns: [{ id: 'r1', sent: sentFact }, { id: 'r2', sent: sentFact }] });
     effects.accept({ turns: [{ id: 'r1', phase: 'cancelled' }, { id: 'r2', phase: 'failed', error: '超时' }, { id: 'r3', phase: 'failed', error: '组装失败' }] });
 
     assert.deepEqual(finishes, [{ aborted: true }, { error: { name: 'Error', message: '超时' } }]);
     assert.deepEqual(payloads.map(({ type, aborted, error }) => [type, aborted, error]), [['end', true, undefined], ['error', undefined, '超时']]);
     assert.deepEqual(sent.map(([, event]) => [event.id, event.phase, event.message]), [['r1', 'cancelled', null], ['r2', 'failed', null], ['r3', 'failed', null]]);
+    assert.deepEqual(starts.map(([id]) => id), ['r1', 'r2'], 'r3 的请求从没发出');
 });
 
 test('重连后的完整内容只转新增部分，结束通知不重发', () => {
-    const { effects, call, chunks, sent } = setup();
+    const { effects, chunks, sent } = setup();
     effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting' }] });
-    effects.track('r1', context, call);
-    effects.accept({ turns: [{ id: 'r1', append: [{ part: 0, text: '你' }] }] });
+    effects.accept({ turns: [{ id: 'r1', sent: sentFact, append: [{ part: 0, text: '你' }] }] });
     effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'streaming', append: [{ part: 0, text: '你好' }] }] });
     assert.deepEqual(chunks.map(chunk => delta(chunk).content), ['你', '好']);
     effects.accept({ turns: [{ id: 'r1', phase: 'completed' }] });
@@ -68,30 +140,26 @@ test('重连后的完整内容只转新增部分，结束通知不重发', () =>
     assert.equal(sent.length, 1);
 });
 
-test('核心重启或请求没交出去时收掉已开始的功能', () => {
-    const { effects, call, payloads, finishes, sent } = setup();
-    effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting' }] });
-    effects.track('r1', context, call);
+test('核心重启后第一帧里没有的回复：收掉已开始的功能，并告诉主窗口', () => {
+    const { effects, payloads, finishes, sent } = setup();
+    effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting', sent: sentFact }, { id: 'r2', topic, phase: 'waiting' }] });
     effects.accept({ reset: true });
-    effects.track('r2', context, call);
-    effects.abandon('r2', '这条回复不再需要请求');
-    effects.abandon('r2', '重复');
-    assert.deepEqual(payloads.map(payload => payload.type), ['error', 'error']);
-    assert.equal(finishes.length, 2);
-    // 重启丢掉的 r1 也要告诉主窗口；r2 只是请求没交出去，结局仍由核心给。
-    assert.deepEqual(sent.map(([channel, event]) => [channel, event.id, event.phase]), [['chat-core:finished', 'r1', 'failed']]);
+    assert.deepEqual(payloads.map(({ messageId, type, error }) => [messageId, type, error]), [['r1', 'error', '聊天核心已重启']]);
+    assert.deepEqual(finishes, [{ error: { name: 'Error', message: '聊天核心已重启' } }]);
+    // r2 的请求没发出去，没有要收的功能，但主窗口同样要知道它没有结局了。
+    assert.deepEqual(sent.map(([channel, event]) => [channel, event.id, event.phase]),
+        [['chat-core:finished', 'r1', 'failed'], ['chat-core:finished', 'r2', 'failed']]);
 });
 
-test('结局看不到的回复给主窗口发失败；组装完成前就结束的回复当场收尾', () => {
-    const { effects, call, payloads, sent, finishes } = setup();
-    effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting' }, { id: 'r2', topic, phase: 'waiting' }] });
-    effects.track('r1', context, call);
+test('结局看不到的回复（gone）给主窗口发失败；已经结束的回复再来 sent 不理会', () => {
+    const { effects, payloads, sent, finishes, starts } = setup();
+    effects.accept({ turns: [{ id: 'r1', topic, phase: 'waiting', sent: sentFact }, { id: 'r2', topic, phase: 'waiting' }] });
     effects.accept({ turns: [{ id: 'r1', gone: true }, { id: 'r2', phase: 'cancelled' }] });
     assert.deepEqual(sent.map(([, event]) => [event.id, event.phase, event.topic]), [['r1', 'failed', topic], ['r2', 'cancelled', topic]]);
-    effects.track('r2', context, call);
-    effects.abandon('r2', '这条回复不再需要请求');
-    assert.deepEqual(payloads.map(({ messageId, type, aborted }) => [messageId, type, aborted]), [['r1', 'error', undefined], ['r2', 'end', true]]);
-    assert.deepEqual(finishes.at(-1), { aborted: true });
+    effects.accept({ turns: [{ id: 'r2', topic, sent: sentFact }] });
+    assert.deepEqual(starts.map(([id]) => id), ['r1']);
+    assert.deepEqual(payloads.map(({ messageId, type }) => [messageId, type]), [['r1', 'error']]);
+    assert.equal(finishes.length, 1);
 });
 
 test('主进程端把事件流接到挂钩与主窗口', async () => {
@@ -113,10 +181,9 @@ test('主进程端把事件流接到挂钩与主窗口', async () => {
 });
 
 test('重连后再给一遍的结束事实按回复标识去重：挂钩、调用记录与结束通知都只有一次', () => {
-    const { effects, call, payloads, sent, finishes, chunks } = setup();
+    const { effects, payloads, sent, finishes, chunks } = setup();
     const settled = { message: saved, usage: { inputTokens: 9, outputTokens: 3 }, finishReason: 'stop' };
-    effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'waiting' }] });
-    effects.track('r1', context, call);
+    effects.accept({ reset: true, turns: [{ id: 'r1', topic, phase: 'waiting', sent: sentFact }] });
     effects.accept({ turns: [{ id: 'r1', phase: 'completed', append: [{ part: 0, text: '你好' }], settled }] });
     const once = { payloads: payloads.length, chunks: chunks.length };
     // 事件流断开重连：30 秒内结束的回复连同 settled 再给一遍，之后的普通帧里也可能再出现。

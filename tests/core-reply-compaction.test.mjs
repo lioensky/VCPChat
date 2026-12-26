@@ -1,117 +1,112 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { prepareCoreReply, createCorePrepareResponder, CONTINUE_TASK_PROMPT } from '../modules/chat/coreReplyRequest.js';
+import { compactForCore, createCorePrepareResponder } from '../modules/chat/coreReplyRequest.js';
 
 const topic = { ownerType: 'agent', ownerId: 'a', topicId: 't' };
-const checkpoint = { id: 'cp', role: 'user', content: '摘要', contextCompaction: { checkpoint: '摘要' } };
-const long = (id, role = 'assistant') => ({ id, role, content: '旧'.repeat(900) });
+const history = [
+    { id: 'u1', role: 'user', content: '开始' },
+    { id: 'r1', role: 'assistant', content: '旧回复' },
+    { id: 'r1_thinking', role: 'assistant', content: '', isThinking: true },
+    { id: 'u2', role: 'user', content: '接着' },
+];
 
-// 假的窗口接口：历史放在内存里，压缩把截止楼层之前的内容换成一条快照；sendToVCP 记下交给核心的请求。
-function fixture({ history, limit = 500, compaction = true, fail = null, compacts = true }) {
-    const state = { history: structuredClone(history), sent: [], compactions: [], extended: [], failures: [] };
+// 假的窗口接口：历史放在内存里；记下压缩收到的参数与答复核心的内容。
+function fixture({ stored = history, fail = null, compacts = true, acknowledged = { success: true } } = {}) {
+    const state = { compactions: [], compacted: [], failures: [], errors: [] };
     const api = {
-        async getAgentConfig() { return { name: 'A', model: 'm', contextTokenLimit: limit, systemPrompt: '' }; },
-        async getChatHistory() { return structuredClone(state.history); },
-        async sendToVCP(...args) { state.sent.push(args); return { streamingStarted: true }; },
-        async chatCorePreparing(...args) { state.extended.push(args); },
+        async getChatHistory(...args) { state.read = args; return structuredClone(stored); },
+        async chatCoreCompacted(...args) { state.compacted.push(args); return acknowledged; },
         async chatCorePrepareFailed(...args) { state.failures.push(args); },
     };
-    const compact = async ({ agentId, topicId, history: given, throughMessageId }) => {
+    const compact = compacts ? async ({ agentId, topicId, history: given, throughMessageId }) => {
         state.compactions.push({ agentId, topicId, throughMessageId, ids: given.map(message => message.id) });
         if (fail) throw new Error(fail);
-        if (!compacts) return;
-        const through = throughMessageId === null ? state.history.length
-            : state.history.findIndex(message => message.id === throughMessageId) + 1;
-        state.history = [checkpoint, ...state.history.slice(through)];
-    };
-    const settings = { vcpServerUrl: 'http://vcp.test', enableContextCompaction: compaction };
-    const prepare = request => prepareCoreReply({ request: { topic, ...request }, api, settings, compact });
-    return { state, api, prepare };
-}
-const sentMessages = state => state.sent[0].find(Array.isArray);
-const sentText = state => JSON.stringify(sentMessages(state));
-
-test('核心要求压缩的接续：先压缩整段历史，再用快照组装请求', async () => {
-    const { state, prepare } = fixture({ history: [{ id: 'u1', role: 'user', content: '开始' }, long('r1')], limit: 100000 });
-    await prepare({ id: 'reply_1', continuation: true, compress: true });
-    assert.deepEqual(state.compactions, [{ agentId: 'a', topicId: 't', throughMessageId: null, ids: ['u1', 'r1'] }]);
-    // 核心已经给了 15 分钟，不必再申请。
-    assert.equal(state.extended.length, 0);
-    assert.equal(state.sent.length, 1);
-    const text = sentText(state);
-    assert.ok(text.includes('摘要') && text.includes(CONTINUE_TASK_PROMPT));
-    assert.ok(!text.includes('旧旧旧'));
-});
-
-test('核心要求压缩而队首是用户消息：只压缩到它之前，用户消息原样发出', async () => {
-    const { state, prepare } = fixture({
-        history: [{ id: 'u1', role: 'user', content: '开始' }, long('r1'), { id: 'u2', role: 'user', content: '插话' }],
-        limit: 100000,
-    });
-    await prepare({ id: 'reply_2', answers: 'u2', compress: true });
-    assert.equal(state.compactions[0].throughMessageId, 'r1');
-    assert.deepEqual(state.history.map(message => message.id), ['cp', 'u2']);
-    const text = sentText(state);
-    assert.ok(text.includes('摘要') && text.includes('插话') && !text.includes('旧旧旧'));
-});
-
-test('普通请求在组装时核对预算：接近上限先申请延时、压缩，再组装', async () => {
-    const { state, prepare } = fixture({ history: [long('r0'), { id: 'u1', role: 'user', content: '你好' }] });
-    await prepare({ id: 'reply_3', answers: 'u1' });
-    assert.deepEqual(state.extended, [[topic, 'reply_3']]);
-    assert.equal(state.compactions[0].throughMessageId, 'r0');
-    assert.ok(sentText(state).includes('你好') && !sentText(state).includes('旧旧旧'));
-});
-
-test('预算充足或未开启压缩时不压缩', async () => {
-    const roomy = fixture({ history: [{ id: 'r0', role: 'assistant', content: '短' }, { id: 'u1', role: 'user', content: '你好' }] });
-    await roomy.prepare({ id: 'reply_4', answers: 'u1' });
-    assert.equal(roomy.state.compactions.length, 0);
-    assert.equal(roomy.state.sent.length, 1);
-
-    const off = fixture({ history: [long('r0'), { id: 'u1', role: 'user', content: '你好' }], compaction: false });
-    await off.prepare({ id: 'reply_5', answers: 'u1', compress: true });
-    assert.equal(off.state.compactions.length, 0);
-    assert.ok(sentText(off.state).includes('旧旧旧'));
-});
-
-test('压缩失败、压缩后仍超限、本轮单独就超限：都不发请求并给出原因', async () => {
-    const failed = fixture({ history: [long('r0')], fail: '压缩模型不可用' });
-    await assert.rejects(failed.prepare({ id: 'reply_6', continuation: true, compress: true }), /自动压缩失败：压缩模型不可用/);
-    assert.equal(failed.state.sent.length, 0);
-
-    const useless = fixture({ history: [long('r0'), long('r1')], compacts: false });
-    await assert.rejects(useless.prepare({ id: 'reply_7', continuation: true, compress: true }), /压缩后的请求估算 \d+ token，超过上限 500/);
-    assert.equal(useless.state.sent.length, 0);
-
-    const huge = fixture({ history: [long('r0'), long('u1', 'user')] });
-    await assert.rejects(huge.prepare({ id: 'reply_8', answers: 'u1' }), /本轮内容.*超过上限 500/);
-    assert.equal(huge.state.compactions.length, 0);
-});
-
-test('答复 prepare：失败报给核心；同一请求在压缩期间重复给出只做一次', async () => {
-    const failures = [];
-    const api = { async chatCorePrepareFailed(...args) { failures.push(args); } };
-    let release;
-    const runs = [];
+    } : undefined;
     const answer = createCorePrepareResponder({
         api,
-        prepare: request => {
-            runs.push(request.id);
-            return new Promise((_, reject) => { release = () => reject(new Error('自动压缩失败：超时')); });
-        },
+        reportError: (label, error) => state.errors.push([label, error.message]),
+        prepare: request => compactForCore({ request, api, compact }),
     });
-    const request = { topic, id: 'reply_9', compress: true };
+    return { state, answer };
+}
+
+test('压缩到核心指定的消息为止：思考占位不算，做完告诉核心', async () => {
+    const { state, answer } = fixture();
+    await answer({ topic, id: 'reply_1', kind: 'compact', through: 'r1', replaces: [] });
+    assert.deepEqual(state.read, ['a', 't']);
+    assert.deepEqual(state.compactions, [{ agentId: 'a', topicId: 't', throughMessageId: 'r1', ids: ['u1', 'r1', 'u2'] }]);
+    assert.deepEqual(state.compacted, [[topic, 'reply_1']]);
+    assert.deepEqual(state.failures, []);
+});
+
+test('through 为 null 或没给：压缩整段历史', async () => {
+    for (const request of [{ through: null }, {}]) {
+        const { state, answer } = fixture();
+        await answer({ topic, id: 'reply_1', kind: 'compact', ...request });
+        assert.equal(state.compactions[0].throughMessageId, null);
+        assert.equal(state.compacted.length, 1);
+    }
+});
+
+test('重新回复要换掉的消息当作不存在', async () => {
+    const { state, answer } = fixture();
+    await answer({ topic, id: 'reply_1', kind: 'compact', through: 'u1', replaces: ['r1', 'u2'] });
+    assert.deepEqual(state.compactions[0].ids, ['u1']);
+    assert.equal(state.compactions[0].throughMessageId, 'u1');
+});
+
+test('压缩失败：原因报给核心，不说压缩好了', async () => {
+    const { state, answer } = fixture({ fail: '摘要模型不可用' });
+    await answer({ topic, id: 'reply_1', kind: 'compact', through: null });
+    assert.deepEqual(state.compacted, []);
+    assert.deepEqual(state.failures, [[topic, 'reply_1', '自动压缩失败：摘要模型不可用']]);
+    assert.deepEqual(state.errors, [['[ChatCore] context not compacted', '自动压缩失败：摘要模型不可用']]);
+});
+
+test('窗口没有压缩能力或读不到历史：同样报给核心', async () => {
+    const without = fixture({ compacts: false });
+    await without.answer({ topic, id: 'reply_1', kind: 'compact', through: null });
+    assert.deepEqual(without.state.failures, [[topic, 'reply_1', '上下文需要先压缩，但当前窗口无法压缩']]);
+
+    const unreadable = fixture({ stored: { error: '话题不存在' } });
+    await unreadable.answer({ topic, id: 'reply_2', kind: 'compact', through: null });
+    assert.deepEqual(unreadable.state.compactions, []);
+    assert.deepEqual(unreadable.state.failures, [[topic, 'reply_2', '话题不存在']]);
+});
+
+test('不是压缩的 prepare 不归这里：不读历史、不答复', async () => {
+    const { state, answer } = fixture();
+    assert.equal(answer({ topic, id: 'reply_1' }), undefined);
+    assert.equal(answer({ topic, id: 'reply_2', kind: 'build' }), undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(state.read, undefined);
+    assert.deepEqual([state.compactions, state.compacted, state.failures], [[], [], []]);
+});
+
+test('同一请求在压缩期间被再次给出：只压缩一次、只答复一次；做完后可以再来', async () => {
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const calls = [];
+    const compacted = [];
+    const api = {
+        async getChatHistory() { return structuredClone(history); },
+        async chatCoreCompacted(...args) { compacted.push(args); return { success: true }; },
+        async chatCorePrepareFailed() { assert.fail('不该报失败'); },
+    };
+    const answer = createCorePrepareResponder({
+        api,
+        prepare: request => compactForCore({ request, api, compact: async () => { calls.push(request.id); await gate; } }),
+    });
+    const request = { topic, id: 'reply_1', kind: 'compact', through: null };
     const first = answer(request);
-    const second = answer({ ...request });
-    await Promise.resolve();
-    assert.deepEqual(runs, ['reply_9']);
+    // 重连后核心再给一遍，刷新窗口后也会从主进程补问一遍。
+    assert.equal(answer({ ...request }), first);
+    const other = answer({ ...request, id: 'reply_2' });
+    assert.notEqual(other, first);
     release();
-    await Promise.all([first, second]);
-    assert.deepEqual(failures, [[topic, 'reply_9', '自动压缩失败：超时']]);
-    // 核心暂停后用户继续，会带着同一标识或新标识再来：上一轮结束后照常重做。
-    answer(request);
-    await Promise.resolve();
-    assert.equal(runs.length, 2);
-    release();
+    await Promise.all([first, other]);
+    assert.deepEqual(calls, ['reply_1', 'reply_2']);
+    assert.deepEqual(compacted, [[topic, 'reply_1'], [topic, 'reply_2']]);
+    await answer(request);
+    assert.deepEqual(calls, ['reply_1', 'reply_2', 'reply_1']);
 });

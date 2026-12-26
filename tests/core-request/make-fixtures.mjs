@@ -1,6 +1,7 @@
 // 生成 fixtures/ 下的全部合成夹具（输入部分）。内容都是编的，不含任何真实数据。
-// 用法：node tests/core-request/make-fixtures.mjs     之后对每个目录跑 record.mjs --write 录下期望。
-// 改了这里就要重录；期望文件是 Rust 移植的验收标准，重录后要看一眼差异是不是自己想要的。
+// 用法：node tests/core-request/make-fixtures.mjs
+// 期望文件（expected.*、recorded.*）是当初用 JS 组装链路录下的；那条链路已随请求体移入核心而删除，
+// 现在由 Rust 的 request_bodies_match_the_recorded_fixtures_byte_for_byte 对着它们验收。改了输入，期望要对着核心的输出重新核定。
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

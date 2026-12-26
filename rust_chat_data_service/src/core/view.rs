@@ -61,6 +61,8 @@ struct Turn {
     facts: Option<String>,
     /// 请求发出后将被这条回复换掉的消息标识（JSON 数组）。
     replaces: Option<String>,
+    /// 请求发出时的事实（JSON 对象：署名与请求体），只给主进程；回复结束后不再保留。
+    sent: Option<String>,
     /// 群聊：发言的成员。
     speaker: Option<String>,
     settled_at: Option<Instant>,
@@ -84,6 +86,8 @@ struct Prepare {
     serial: u64,
     id: String,
     json: String,
+    /// 要的是组装材料（`materials` 帧），不是 `prepare`。
+    materials: bool,
 }
 
 #[derive(Default)]
@@ -103,6 +107,7 @@ struct Seen {
     part: usize,
     offset: usize,
     draft: u64,
+    sent: bool,
 }
 
 pub enum Scope {
@@ -185,6 +190,7 @@ impl Views {
                     error: None,
                     facts: None,
                     replaces: None,
+                    sent: None,
                     speaker: speaker.map(str::to_owned),
                     settled_at: None,
                 },
@@ -202,6 +208,9 @@ impl Views {
             turn.phase = phase;
             turn.error = error;
             turn.settled_at = phase.settled().then(Instant::now);
+            if phase.settled() {
+                turn.sent = None;
+            }
         });
     }
 
@@ -222,6 +231,11 @@ impl Views {
     /// 回复结束后的事实，随结束的那一帧交给主进程。
     pub fn set_facts(&self, id: &str, facts: String) {
         self.turn(id, |turn| turn.facts = Some(facts));
+    }
+
+    /// 请求已发出：署名与请求体交给主进程，供调用记录等附带功能使用。
+    pub fn set_sent(&self, id: &str, sent: String) {
+        self.turn(id, |turn| turn.sent = Some(sent));
     }
 
     /// 这条回复发出请求时会换掉这些消息；此前历史不动，窗口可以先按换掉后的样子显示。
@@ -272,7 +286,16 @@ impl Views {
     pub fn ask_prepare(&self, id: &str, json: String) {
         self.update(|board| {
             board.serial += 1;
-            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json });
+            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json, materials: false });
+        });
+    }
+
+    /// 向主进程要这条回复的组装材料。同一条回复再问时取代上一次。
+    pub fn ask_materials(&self, id: &str, json: String) {
+        self.update(|board| {
+            board.serial += 1;
+            board.prepares.retain(|prepare| !(prepare.materials && prepare.id == id));
+            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json, materials: true });
         });
     }
 
@@ -359,7 +382,7 @@ impl Views {
             }
             if first && !cursor.host && turn.phase.settled() {
                 // 结果已在历史里，窗口不必再看一遍。
-                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.draft_revision };
+                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.draft_revision, sent: true };
                 cursor.seen.insert(id.clone(), seen);
                 continue;
             }
@@ -381,9 +404,12 @@ impl Views {
 
         if cursor.host {
             let fresh = board.prepares.iter().filter(|prepare| prepare.serial > cursor.prepares);
-            let prepares: Vec<_> = fresh.map(|prepare| prepare.json.as_str()).collect();
-            if !prepares.is_empty() {
-                fields.push(format!("\"prepare\":[{}]", prepares.join(",")));
+            let (materials, prepares): (Vec<_>, Vec<_>) = fresh.partition(|prepare| prepare.materials);
+            for (name, asks) in [("prepare", prepares), ("materials", materials)] {
+                if !asks.is_empty() {
+                    let asks: Vec<_> = asks.iter().map(|ask| ask.json.as_str()).collect();
+                    fields.push(format!("\"{name}\":[{}]", asks.join(",")));
+                }
             }
             cursor.prepares = board.serial;
         }
@@ -442,6 +468,11 @@ impl Turn {
                 out.push_str(",\"replaces\":");
                 out.push_str(replaces);
             }
+        }
+        if let (true, false, Some(sent)) = (host, seen.sent, &self.sent) {
+            seen.sent = true;
+            out.push_str(",\"sent\":");
+            out.push_str(sent);
         }
         self.append(&mut out, seen);
         if seen.draft != self.draft_revision {

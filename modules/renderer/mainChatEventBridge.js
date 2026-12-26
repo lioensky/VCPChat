@@ -6,7 +6,6 @@
 export function createMainChatEventBridge({
     chatAPI,
     acceptStreamEvent,
-    consumeNonStreamingEvent,
     onUnhandled = console.warn,
 } = {}) {
     if (!chatAPI || typeof chatAPI.onVCPStreamEvent !== 'function') {
@@ -24,7 +23,6 @@ export function createMainChatEventBridge({
             return false;
         }
         if (acceptStreamEvent(eventData)) return true;
-        if (await consumeNonStreamingEvent?.(eventData)) return true;
         onUnhandled('[MainChatEventBridge] Unhandled stream event', eventData);
         return false;
     });

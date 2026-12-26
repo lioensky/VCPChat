@@ -88,7 +88,7 @@ export function branchMetaToReopenArgs(meta) {
 
 export function createSideChatWiring({
     doc, win, chatAPI, chatRepository, chatManager, uiHelper, createRenderer,
-    selectedItemRef, topicIdRef, historyRef, getController
+    selectedItemRef, topicIdRef, historyRef, settingsRef = null, createCoreClient = undefined, getController
 }) {
     const notify = (message, type) => uiHelper?.showToastNotification?.(message, type);
     const previousSelectionEntry = win.openSideChatWithSelection;
@@ -460,9 +460,17 @@ export function createSideChatWiring({
         chatCapabilities: {
             repository: chatRepository,
             createRenderer,
-            manager: chatManager,
             uiHelper,
             electronAPI: chatAPI,
+            createCoreClient,
+            getUserName: () => settingsRef?.get?.()?.userName,
+            // 标签不可见时不订阅核心的视图：忙不忙问主窗口那条视图，它带着全部话题进行中的回复
+            isTopicReplying: scope => win.chatCoreClient?.isReplying?.(scope) === true,
+            // 与主聊天同一个设置：发出后这段时间内按停止，连同提问撤回到输入框
+            getStopRetractMs: () => {
+                const seconds = Number(settingsRef?.get?.()?.stopRetractSeconds);
+                return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 3000;
+            },
             saveSideChatMetadata: (metadata) => saveSideChatMetadata({ electronAPI: chatAPI, metadata }),
             resolveAgentConfig: async (agentId) => {
                 const current = selectedItemRef.get();

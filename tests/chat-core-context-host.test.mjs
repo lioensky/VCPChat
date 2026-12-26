@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { createWorkspaceIndex } from './core-request/pipeline.mjs';
+import { createWorkspaceIndex } from './core-request/workspace-index.mjs';
 import * as emotionPrompt from '../modules/emotion/emotionPrompt.js';
 
 const require = createRequire(import.meta.url);
