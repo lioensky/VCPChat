@@ -3360,6 +3360,7 @@ function initializeMessageRenderer(refs) {
         streamManager,
         toggleEditMode: contextMenu.toggleEditMode,
         handleRegenerateResponse: contextMenu.handleRegenerateResponse,
+        handleGroupRedo: contextMenu.handleGroupRedo,
         showForwardModal: mainRendererReferences.showForwardModal,
         ensureAudioContext: mainRendererReferences.ensureAudioContext,
         extractSpeakableTextFromContentElement,

@@ -176,8 +176,13 @@ test('邀请栏照 round 标出正在发言与等着发言的成员；一轮结�
 test('菜单与中键的重做、两种停止都发给聊天核心', () => {
     const menu = read('modules/renderer/messageContextMenu.js');
     const middle = read('modules/renderer/middleClickHandler.js');
+    // 重做只有一条路：菜单里的 handleGroupRedo，中键经回调走同一个函数，自己不再提交
+    assert.equal(menu.match(/remove: message\.id, speakers: \[message\.agentId\]/g).length, 1);
+    assert.match(menu, /chatCoreCommand\('submit', \{\s*topic: \{ ownerType: 'group', ownerId: selected\.id, topicId \},\s*trigger: 'reply', remove: message\.id, speakers: \[message\.agentId\],/);
+    assert.match(middle, /callbacks\.handleGroupRedo\(message\)/);
+    assert.doesNotMatch(middle, /chatCoreCommand\('submit'/);
+    assert.match(read('modules/messageRenderer.js'), /handleGroupRedo: contextMenu\.handleGroupRedo/);
     for (const text of [menu, middle]) {
-        assert.match(text, /chatCoreCommand\('submit', \{\s*topic: \{ ownerType: 'group', ownerId: currentSelectedItem\.id, topicId: currentTopicId \},\s*trigger: 'reply', remove: message\.id, speakers: \[message\.agentId\],/);
         assert.doesNotMatch(text, /redoGroupChatMessage|interruptGroupRequest|interruptGroupChatQueue/);
     }
     assert.match(menu, /scope: 'round'/);
