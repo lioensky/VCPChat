@@ -11,14 +11,14 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 
 use super::body::{self, Message, Meta};
-use super::content::{live_label, origin, strip_thought_chains};
+use super::content::{apply_text, live_label, origin, strip_thought_chains, text_source};
 use super::inputs::read_json;
 use super::jsx::{
     blank, has, is, is_true, iso_string, merge, number_of, obj, parse_float, parse_int, replace_literal_all, set, spread, starts, str_of,
     string_of, text, truthy, write_value,
 };
 use super::{canvas_text, rules, select, Failure, Materials, Need, Needs, CANVAS_PLACEHOLDER, WORKSPACE_HINT};
-use crate::core::reply::js::{trim, trim_start, u, JsStr, Value};
+use crate::core::reply::js::{eq, trim, trim_start, u, JsStr, Value};
 use crate::core::topic::Author;
 use crate::core::upstream::Transport;
 
@@ -396,6 +396,28 @@ fn live_block(facts: &Facts, shown: &[u16], extracted: Option<&Value>, materials
     cat(&[&head, &live_label(&merged), &u(")]\n"), &body, &close])
 }
 
+/// 文档附件在历史里没有正文（上传来的，或旧版本留下的乱码）：与单聊同一种取法，向主进程取一次（`Need::AttachmentText`）。
+/// 答复到了的，把正文并进附件再往下拼；所有者随后把同一份写回历史（`topic/attachment_text.rs`），下一次不再问。
+fn with_text(attachment: &Value, materials: &Materials, needs: &mut Needs) -> Option<Value> {
+    let data = merge(spread(Some(attachment)), spread(attachment.get("_fileManagerData")));
+    let (source, kind) = text_source(attachment, &data)?;
+    let Some((_, answer)) = materials.attachment_texts.iter().find(|(key, _)| *key == source) else {
+        let name = first(&[attachment.get("name"), data.get("name")]).map(|name| string_of(Some(name))).unwrap_or_default();
+        needs.push(Need::AttachmentText { source, kind, name });
+        return None;
+    };
+    let mut filled = attachment.clone();
+    let inner = match &mut filled {
+        Value::Obj(own) => own.iter_mut().find(|(key, value)| eq(key, "_fileManagerData") && matches!(value, Value::Obj(_))).map(|(_, inner)| inner),
+        _ => None,
+    };
+    match inner {
+        Some(inner) => apply_text(inner, answer, 0.0),
+        None => apply_text(&mut filled, answer, 0.0),
+    }
+    Some(filled)
+}
+
 /// `attachmentText`：一件附件在正文里的文字说明。
 fn attachment_text(attachment: &Value, materials: &Materials, needs: &mut Needs) -> JsStr {
     let facts = Facts::of(attachment);
@@ -414,6 +436,10 @@ fn attachment_text(attachment: &Value, materials: &Materials, needs: &mut Needs)
     if let Some(body) = str_of(extracted).filter(|body| !blank(body)) {
         let name = facts.own("name").filter(|name| name.truthy()).map_or_else(|| u("未知文件"), |name| string_of(Some(name)));
         return cat(&[&lead, &u("[附加文件: "), &shown, &u("]\n"), body, &u("\n[/附加文件结束: "), &name, &u("]")]);
+    }
+    // 取过正文而没取到：照实写明（同单聊），不留一行只有路径的说明。
+    if let Some(reason) = facts.either("extractionError") {
+        return cat(&[&lead, &u("[附加文件: "), &shown, &u(" (正文提取失败："), &string_of(Some(reason)), &u(")]")]);
     }
     let kind = facts.kind();
     for (prefix, label) in [("audio/", "[附加音频: "), ("video/", "[附加视频: "), ("image/", "[附加图片: ")] {
@@ -677,6 +703,9 @@ pub fn build(loaded: &Loaded, scene: &Scene, materials: &Materials) -> Result<Bu
             Some(Value::Arr(list)) => list.iter().filter(|attachment| !is_true(attachment.get("hiddenInContext"))).collect(),
             Some(_) => return invalid("群聊消息的附件不是列表"),
         };
+        // 刚取到正文的附件用补上正文的那一份；其余原样。
+        let filled: Vec<Option<Value>> = attachments.iter().map(|attachment| with_text(attachment, materials, &mut needs)).collect();
+        let attachments: Vec<&Value> = attachments.iter().zip(&filled).map(|(stored, filled)| filled.as_ref().unwrap_or(stored)).collect();
         // 正文一律由历史重拼，同一条消息在每次请求里都相同。
         let stored = match source.get("content") {
             Some(Value::Str(content)) => Some(content.clone()),

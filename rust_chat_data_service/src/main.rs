@@ -205,6 +205,7 @@ async fn run() -> Result<()> {
             auth_token,
             view_token,
             topic_archive_v1: true,
+            capabilities: core::CAPABILITIES,
         })?
     );
     std::io::stdout().flush()?;

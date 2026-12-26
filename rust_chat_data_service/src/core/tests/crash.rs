@@ -455,16 +455,16 @@ async fn a_late_stop_does_not_reach_the_next_reply() {
     send_all(&second, &["第二条"]).await;
     rig.until(&two, Phase::Streaming).await;
     rig.send("t", "u3").await;
-    let stale = rig.core.topics.stop_reply(&topic("t"), StopScope::All, QUICK, Some(one.clone())).await.unwrap();
+    let stale = rig.core.topics.stop_reply(&topic("t"), StopScope::All, QUICK, Some(one.clone()), None).await.unwrap();
     assert!(stale, "那条回复已经结束");
     assert_eq!((rig.core.topics.views().phase(&two), rig.queue("t")["queue"][0]["messageId"].clone()), (Some(Phase::Streaming), json!("u3")));
     assert_eq!(rig.backend.interrupts.lock().len(), 0);
-    let stale = rig.core.topics.stop_reply(&topic("t"), StopScope::All, None, Some(two.clone())).await.unwrap();
+    let stale = rig.core.topics.stop_reply(&topic("t"), StopScope::All, None, Some(two.clone()), None).await.unwrap();
     assert!(!stale);
     rig.until(&two, Phase::Cancelled).await;
     assert_eq!(rig.queue("t")["returned"][0]["messageId"], "u3");
     // 话题空闲时带着旧标识来的停止同样不动排队。
-    assert!(rig.core.topics.stop_reply(&topic("t"), StopScope::All, None, Some(two)).await.unwrap());
+    assert!(rig.core.topics.stop_reply(&topic("t"), StopScope::All, None, Some(two), None).await.unwrap());
     assert_eq!(rig.queue("t")["returned"][0]["messageId"], "u3");
 }
 

@@ -44,6 +44,26 @@ use crate::{
 use topic::{Edit, Import, Prepared, StopScope, Submit, Topics};
 use view::{Cursor, Scope};
 
+/// 就绪握手里给出的能力清单，主进程照它判断这个程序够不够新（`chatDataService/lifecycle.js` 的 `REQUIRED_CAPABILITIES`）。
+/// 只增不改：一项能力的含义变了就换个名字。
+pub const CAPABILITIES: &[&str] = &[
+    // 窗口直连的视图（`/v1/chat/view`，握手里的 `viewToken`）。
+    "view",
+    // 附件库的上传与下载（`/v1/chat/attachments`）。
+    "attachments",
+    // 文档附件的正文在组装时向主进程取（`materials` 的 `attachmentText`），单聊与群聊都是。
+    "attachments.text",
+    // `stop` 认 `reply`、`round`，迟到的停止以 `stale: true` 作罢。
+    "stop.reply",
+    "stop.round",
+    // `materials` 帧带 `ask`，答复原样带回。
+    "materials.ask",
+    // `submit` 的回执。
+    "submit.receipt",
+    // `history` 的 `expect`。
+    "history.expect",
+];
+
 /// 带消息的请求体含图片等附件的内联数据。
 const MAX_SUBMIT_BYTES: usize = 256 * 1024 * 1024;
 /// 运行态：追加的提示词、话题首页、时区表。
@@ -175,6 +195,10 @@ struct Stop {
     /// 迟到的停止不会停掉后来的回复、清掉后来的排队。不给则停当前的。
     #[serde(default)]
     reply: Option<String>,
+    /// 群聊：要停的是哪一轮（视图里 `queues[].round.id`）。规则同 `reply`：那一轮已经结束或换了一轮时什么都不做，
+    /// 答复带 `stale: true`。两样都给时都得对得上。
+    #[serde(default)]
+    round: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -222,7 +246,7 @@ async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> An
 }
 
 async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
-    let stale = core.topics.stop_reply(&target.topic, target.scope, target.retract_within_ms.map(Duration::from_millis), target.reply).await?;
+    let stale = core.topics.stop_reply(&target.topic, target.scope, target.retract_within_ms.map(Duration::from_millis), target.reply, target.round).await?;
     Ok(Json(Accepted { stale: stale.then_some(true), ..OK.0 }))
 }
 

@@ -74,6 +74,8 @@ pub struct ReadyHandshake {
     pub auth_token: String,
     pub view_token: String,
     pub topic_archive_v1: bool,
+    /// 聊天核心会做的事，见 `core::CAPABILITIES`。
+    pub capabilities: &'static [&'static str],
 }
 
 #[derive(Debug, Serialize)]

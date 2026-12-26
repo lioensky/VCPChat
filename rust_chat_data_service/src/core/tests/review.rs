@@ -174,3 +174,96 @@ async fn a_new_subscriber_learns_what_it_needs_from_a_trimmed_view() {
     assert_eq!(rig.queue("t"), json!({ "topic": topic("t"), "queue": [], "returned": [], "paused": null }));
     assert_eq!(rig.queue("never"), json!({ "topic": topic("never"), "queue": [], "returned": [], "paused": null }));
 }
+
+/// 已在历史里的消息带着“从它自己起移除”再提交：照做会删掉它和后面的全部内容，却什么都不发。拒绝，什么都不动。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_not_replaced_from_itself() {
+    let rig = rig().await;
+    rig.write("t", r#"[{"id":"u1","role":"user","content":{"text":"你好"},"timestamp":1},{"id":"a1","role":"assistant","content":"答","timestamp":2},{"id":"u2","role":"user","content":"后面的","timestamp":3}]"#);
+    let before = std::fs::read(rig.path("t")).unwrap();
+    let invalid = |result: ServiceResult<crate::core::topic::Submitted>| matches!(result, Err(ServiceError::InvalidRequest(_)));
+    let own = |id: &str| rig.submit_as("t", json!({ "message": message(id, "user"), "removeFrom": id, "trigger": "reply" }));
+    assert!(invalid(rig.core.topics.submit(own("u1")).await), "已在历史里的那条");
+    assert!(invalid(rig.core.topics.submit(own("u9")).await), "还没入场的也一样：没有可以从自己起移除的东西");
+    // 带回执的同样被拒，回执不记：改对了再交不会被当成重复。
+    let mut receipted = own("u1");
+    receipted.receipt = Some(serde_json::from_value(json!({ "key": "k1", "fingerprint": "f1" })).unwrap());
+    assert!(invalid(rig.core.topics.submit(receipted).await));
+    assert_eq!(std::fs::read(rig.path("t")).unwrap(), before, "历史一个字节都没动");
+    assert_eq!(rig.records(), 0);
+    assert!(rig.asked_within("t", 10).await.is_none(), "没有引出回复");
+    assert_eq!(rig.queue("t")["queue"], json!([]));
+    // 忙时也当场拒绝，不排进队里等到入场才发现。
+    let feed = rig.feed();
+    rig.send("t", "u3").await;
+    let id = rig.dispatch("t").await;
+    assert!(invalid(rig.core.topics.submit(own("u1")).await));
+    assert_eq!(rig.queue("t")["queue"], json!([]));
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&id, Phase::Completed).await;
+    assert_eq!(rig.ids("t"), ["u1", "a1", "u2", "u3", &id]);
+}
+
+/// 迟到的群聊停止带着它要停的那一轮：那一轮已经结束、换了一轮时什么都不做，不会停掉后来的一轮。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_group_stop_does_not_reach_the_next_round() {
+    let rig = rig().await;
+    rig.group("sequential", sequential());
+    rig.gwrite("t", "[]");
+    let stop = |scope: StopScope, reply: Option<&str>, round: Option<&str>| {
+        let (reply, round) = (reply.map(str::to_owned), round.map(str::to_owned));
+        let topics = rig.core.topics.clone();
+        async move { topics.stop_reply(&gtopic("t"), scope, None, reply, round).await }
+    };
+    rig.say("t", "u1", "开始").await;
+    let first = rig.asked("t").await;
+    let old = first["round"].as_str().unwrap().to_owned();
+    assert!(!stop(StopScope::All, None, Some(&old)).await.unwrap(), "当前这一轮：照停");
+    rig.wait("第一轮收场", || rig.round("t").is_null()).await;
+    // 第二轮：一位正在说，后面还有人，排队里还有一条消息。
+    rig.say("t", "u2", "再来").await;
+    let feed = rig.feed();
+    let ask = rig.next("t", first["id"].as_str().unwrap()).await;
+    let (new, speaking) = (ask["round"].as_str().unwrap().to_owned(), rig.speak(&ask).await);
+    assert_ne!(new, old);
+    send_all(&feed, &["说到一半"]).await;
+    rig.until(&speaking, Phase::Streaming).await;
+    rig.say("t", "u3", "等等").await;
+    let before = rig.gqueue("t");
+    for scope in [StopScope::All, StopScope::Round] {
+        assert!(stop(scope, None, Some(&old)).await.unwrap(), "{scope:?}：那一轮早已结束");
+    }
+    // 两样都给时都得对得上：回复是当前的、轮次不是，同样不动。
+    assert!(stop(StopScope::Reply, Some(&speaking), Some(&old)).await.unwrap());
+    assert_eq!((rig.gqueue("t"), rig.core.topics.views().phase(&speaking)), (before, Some(Phase::Streaming)), "后来的一轮、它的计划与排队都没动");
+    assert_eq!(rig.backend.interrupts.lock().len(), 0);
+    // 指的正是这一轮：照停。
+    assert!(!stop(StopScope::All, Some(&speaking), Some(&new)).await.unwrap());
+    rig.until(&speaking, Phase::Cancelled).await;
+    rig.wait("第二轮收场", || rig.round("t").is_null()).await;
+    assert_eq!(rig.gqueue("t")["returned"][0]["messageId"], "u3");
+    // 没有进行中的一轮时，带着旧轮次来的停止不动排队里退回的消息。
+    assert!(stop(StopScope::All, None, Some(&new)).await.unwrap());
+    assert_eq!(rig.gqueue("t")["returned"][0]["messageId"], "u3");
+    // 单聊话题没有轮次。
+    rig.write("solo", "[]");
+    assert!(matches!(rig.core.topics.stop_reply(&topic("solo"), StopScope::All, None, None, Some(old)).await, Err(ServiceError::InvalidRequest(_))));
+}
+
+/// 就绪握手里写明核心会做的事：主进程照这份清单判断程序够不够新，不靠试探路由。
+#[test]
+fn the_ready_handshake_lists_what_the_core_can_do() {
+    let handshake = serde_json::to_value(crate::protocol::ReadyHandshake {
+        message_type: "ready",
+        protocol_version: crate::config::PROTOCOL_VERSION,
+        schema_version: 3,
+        port: 1,
+        instance_id: uuid::Uuid::nil(),
+        auth_token: "a".into(),
+        view_token: "v".into(),
+        topic_archive_v1: true,
+        capabilities: crate::core::CAPABILITIES,
+    })
+    .unwrap();
+    assert_eq!(handshake["capabilities"], json!(["view", "attachments", "attachments.text", "stop.reply", "stop.round", "materials.ask", "submit.receipt", "history.expect"]));
+}

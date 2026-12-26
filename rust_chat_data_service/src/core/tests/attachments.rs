@@ -619,3 +619,50 @@ async fn the_thumbnail_cache_is_bounded_and_drops_the_oldest_first() {
     rig.core.attachments.set_thumb_budget(u64::MAX);
     assert_eq!(rig.fetch(&format!("{hash}?thumb=64"), &[]).await.body.len() as u64, sizes[0]);
 }
+
+/// 群聊与单聊用同一种取法：历史里没有正文的文档附件向主进程取一次，写回历史；取不到的在请求里写明。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_member_reads_a_document_whose_text_is_fetched_once_and_kept() {
+    let rig = rig().await;
+    rig.group("sequential", sequential());
+    rig.gwrite("t", "[]");
+    let file = |name: &str| json!({ "type": "text/plain", "src": format!("file:///s/{name}"), "name": name, "size": 9,
+        "_fileManagerData": { "hash": "cd".repeat(32), "internalPath": format!("file:///s/{name}"), "type": "text/plain", "extractedText": null } });
+    let mut asked = said("u1", "看看");
+    asked["attachments"] = json!([file("笔记.txt"), file("坏的.txt")]);
+    rig.gsubmit("t", json!({ "message": asked })).await.unwrap();
+    let feed = rig.feed();
+    let ask = rig.asked("t").await;
+    let prompt = ask["needs"][0]["text"].as_str().unwrap().replace("{{VCPChatWorkSpace}}", "");
+    assert_eq!(ask["needs"].as_array().unwrap()[1..], [
+        json!({ "kind": "attachmentText", "source": "file:///s/笔记.txt", "type": "text/plain", "name": "笔记.txt" }),
+        json!({ "kind": "attachmentText", "source": "file:///s/坏的.txt", "type": "text/plain", "name": "坏的.txt" }),
+    ]);
+    rig.materials(&ask, json!({ "materials": [{ "expanded": prompt }, { "text": "第一行" }, { "text": null, "error": "文件已损坏" }] })).await.unwrap();
+    let said_to = |count: usize| {
+        let request = rig.backend.requests.lock()[count - 1].clone();
+        let content = &request["messages"][1]["content"];
+        content[0]["text"].as_str().or(content.as_str()).unwrap().to_owned()
+    };
+    rig.wait("请求到达后端", || rig.backend.requests.lock().len() == 1).await;
+    let expected = "[用户的发言]: 看看\n\n[附加文件: file:///s/笔记.txt]\n第一行\n[/附加文件结束: 笔记.txt]\n\n[附加文件: file:///s/坏的.txt (正文提取失败：文件已损坏)]";
+    assert_eq!(said_to(1), expected);
+    // 取到的写回了历史，字段同单聊；没问的字段原样。
+    let kept = rig.ghistory("t")[0]["attachments"].clone();
+    assert_eq!(kept[0]["_fileManagerData"]["extractedText"], "第一行");
+    assert!(kept[0]["_fileManagerData"]["textExtractedAt"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!((&kept[1]["_fileManagerData"]["extractionError"], &kept[1]["_fileManagerData"]["extractedText"]), (&json!("文件已损坏"), &Value::Null));
+    let first = ask["id"].as_str().unwrap().to_owned();
+    send_all(&feed, &["三"]).await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&first, Phase::Completed).await;
+    // 下一位成员的请求直接用历史里的那份：只问工作区，不再问正文；没取到的仍写明没取到。
+    let feed = rig.feed();
+    let next = rig.next("t", &first).await;
+    assert_eq!(next["needs"].as_array().unwrap().iter().map(|need| need["kind"].clone()).collect::<Vec<_>>(), [json!("workspace")]);
+    let second = rig.speak(&next).await;
+    rig.wait("请求到达后端", || rig.backend.requests.lock().len() == 2).await;
+    assert_eq!(said_to(2), expected);
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&second, Phase::Completed).await;
+}

@@ -260,7 +260,7 @@ type Answer<T> = oneshot::Sender<ServiceResult<T>>;
 
 enum Command {
     Submit(Submit, Answer<Submitted>),
-    Stop(StopScope, Option<Duration>, Option<String>, Answer<bool>),
+    Stop(StopScope, Option<Duration>, Option<String>, Option<String>, Answer<bool>),
     Discard(Answer<()>),
     Hold(Answer<String>),
     Release(String, Answer<()>),
@@ -503,15 +503,23 @@ impl Topics {
 
     #[cfg(test)]
     pub async fn stop_within(&self, topic: &TopicKey, scope: StopScope, retract_within: Option<Duration>) -> ServiceResult<()> {
-        self.stop_reply(topic, scope, retract_within, None).await.map(|_| ())
+        self.stop_reply(topic, scope, retract_within, None, None).await.map(|_| ())
     }
 
     /// 群聊另有两种范围：只停后续（`Round`）、只停当前这一位（`Reply`）。
     ///
     /// `reply`：这次停止要停的是哪一条回复。给了而它已不是当前这一条（停止来晚了，那条早已结束），
     /// 就什么都不做，返回 `true`；不给则停当前的，同旧行为。
-    pub async fn stop_reply(&self, topic: &TopicKey, scope: StopScope, retract_within: Option<Duration>, reply: Option<String>) -> ServiceResult<bool> {
-        self.ask(topic, |answer| Command::Stop(scope, retract_within, reply, answer)).await
+    /// `round`：群聊里这次停止要停的是哪一轮，规则相同：那一轮已经结束（或换了一轮）时什么都不做。
+    pub async fn stop_reply(
+        &self,
+        topic: &TopicKey,
+        scope: StopScope,
+        retract_within: Option<Duration>,
+        reply: Option<String>,
+        round: Option<String>,
+    ) -> ServiceResult<bool> {
+        self.ask(topic, |answer| Command::Stop(scope, retract_within, reply, round, answer)).await
     }
 
     /// 测试里让选人的抽签可重复。
@@ -1061,8 +1069,8 @@ impl Owner {
                 }
                 let _ = answer.send(Ok(()));
             }
-            Command::Stop(scope, retract_within, only, answer) => {
-                let result = self.stop(scope, retract_within, only).await;
+            Command::Stop(scope, retract_within, only, round, answer) => {
+                let result = self.stop(scope, retract_within, only, round).await;
                 self.project();
                 let _ = answer.send(result);
             }
@@ -1273,6 +1281,10 @@ impl Owner {
         }
         let message = submit.message.as_deref();
         let id = message.and_then(message_id);
+        // 照做就是删掉这条消息和它后面的全部内容，却什么都不发：重新回复不带消息，改写走 `history`。
+        if id.is_some() && id == submit.remove_from {
+            return Err(ServiceError::InvalidRequest("removeFrom 不能指向这次提交的消息自己".into()));
+        }
         let again = |entry: Option<&str>| Submitted { id: entry.map(str::to_owned), message_id: id.clone(), replayed: true, queued: busy };
         // 同一条消息重复提交不会入队两次。
         if let Some(entry) = self
@@ -1350,13 +1362,20 @@ impl Owner {
     /// 停止当前回复；没入场的用户消息退回输入框，别处来的消息照常入场但不再触发回复。
     ///
     /// 群聊另有两种范围：`Round` 让当前这位说完、后面的不再说；`Reply` 只中止当前这一位，计划照常继续。
-    async fn stop(&mut self, scope: StopScope, retract_within: Option<Duration>, only: Option<String>) -> ServiceResult<bool> {
+    async fn stop(&mut self, scope: StopScope, retract_within: Option<Duration>, only: Option<String>, round: Option<String>) -> ServiceResult<bool> {
         let group = self.group();
         if !group && scope != StopScope::All {
             return Err(ServiceError::InvalidRequest("单聊话题只能整体停止".into()));
         }
+        if !group && round.is_some() {
+            return Err(ServiceError::InvalidRequest("round 只用于群话题".into()));
+        }
         // 指明了要停哪一条、而它已不是当前这一条：这次停止来晚了，不去动后来的回复与排队。
         if only.is_some_and(|only| only != self.reply_id()) {
+            return Ok(true);
+        }
+        // 群聊指明了要停哪一轮：那一轮已经结束或换了一轮，同样作罢。
+        if round.is_some_and(|round| self.record.round.as_ref().is_none_or(|current| current.id != round)) {
             return Ok(true);
         }
         let in_flight = self.unsaved.is_none() && self.record.reply.is_some();
