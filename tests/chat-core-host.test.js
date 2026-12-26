@@ -281,7 +281,9 @@ test('提交带的 options 原样交给核心', async t => {
     const options = { model: 'm-2', systemPromptAppend: '口语一点' };
     const body = { topic: agentTopic, message: { id: 'u1', role: 'user' }, options };
     assert.equal((await h.invoke('chat-core:command', 'submit', body)).success, true);
-    assert.deepEqual(h.client.commands.at(-1), ['submit', body]);
+    const sent = h.client.commands.at(-1)[1];
+    assert.deepEqual(h.client.commands.at(-1), ['submit', { ...body, receipt: sent.receipt }]);
+    assert.match(sent.receipt.key, /^host:/);
 });
 
 test('丢弃话题只在主进程可用', async t => {
@@ -331,4 +333,79 @@ test('助手名下有回复在进行或排队马上开始时算忙；正在收�
     await until(() => h.host.isAgentReplying('a'), '排队恢复');
     stream.send({ reset: true });
     await until(() => !h.host.isAgentReplying('a'), '重置');
+});
+
+// 提交没等到答复时，核心可能已经收下（话题被占住时它会等上 30 秒再照发）：不能就此说“失败”。
+const lost = code => Object.assign(new Error(code === 'TIMEOUT' ? 'VCP-CDS request timed out.' : 'Unable to connect to VCP-CDS.'), { code });
+function submitHarness(t, answers, options = {}) {
+    const client = fakeClient();
+    client.reply = async (name, body) => {
+        const answer = answers.shift();
+        if (!answer) throw new Error('多问了一次');
+        return answer(body);
+    };
+    const handlers = new Map();
+    const contents = { send() {}, isDestroyed: () => false };
+    const host = createChatCoreHost({
+        ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) },
+        getService: () => ({ client, lifecycle: { handshake: { port: 1, viewToken: 'v' }, start: async () => true } }),
+        getWindow: () => ({ webContents: contents }),
+        logger: { warn() {}, error() {} },
+        submitRetryMs: [1, 1, 1],
+        ...options,
+    });
+    t.after(() => host.stop());
+    return { host, client };
+}
+
+test('提交超时：带着同一份回执再问，核心说已经收下（replayed）就是成功，不报失败', async t => {
+    const h = submitHarness(t, [
+        () => { throw lost('TIMEOUT'); },
+        () => { throw lost('UNAVAILABLE'); },
+        () => ({ ok: true, id: 'q1', message_id: 'u1', replayed: true, queued: true }),
+    ]);
+    const body = { topic: agentTopic, message: { id: 'u1', role: 'user', content: '在吗' }, trigger: 'reply' };
+    const result = await h.host.command('submit', body);
+    assert.deepEqual(result, { success: true, ok: true, id: 'q1', message_id: 'u1', replayed: true, queued: true });
+    const receipts = h.client.commands.map(([, sent]) => sent.receipt);
+    assert.equal(receipts.length, 3);
+    assert.deepEqual(receipts[1], receipts[0]);
+    assert.deepEqual(receipts[2], receipts[0]);
+    assert.ok(receipts[0].key && receipts[0].fingerprint);
+});
+
+test('提交超时后核心明确拒绝才算失败；调用方自带的回执原样使用；始终问不到的如实说不确定', async t => {
+    const mine = { key: 'dispatch:1', fingerprint: 'f' };
+    const refused = submitHarness(t, [
+        () => { throw lost('TIMEOUT'); },
+        () => { throw Object.assign(new Error('话题已删除'), { code: 'NOT_FOUND' }); },
+    ]);
+    assert.deepEqual(await refused.host.command('submit', { topic: agentTopic, trigger: 'reply', receipt: mine }),
+        { success: false, error: '话题已删除', code: 'NOT_FOUND' });
+    assert.deepEqual(refused.client.commands.map(([, sent]) => sent.receipt), [mine, mine]);
+
+    const silent = submitHarness(t, [1, 2, 3, 4].map(() => () => { throw lost('TIMEOUT'); }));
+    const unknown = await silent.host.command('submit', { topic: agentTopic, trigger: 'reply' });
+    assert.equal(unknown.success, false);
+    assert.equal(unknown.code, 'SUBMIT_UNCONFIRMED');
+    assert.equal(unknown.unconfirmed, true);
+    assert.match(unknown.error, /尚不确定/);
+    assert.equal(silent.client.commands.length, 4);
+
+    // 一上来就被明确拒绝的不重试
+    const direct = submitHarness(t, [() => { throw Object.assign(new Error('话题正忙'), { code: 'CONFLICT' }); }]);
+    assert.deepEqual(await direct.host.command('submit', { topic: agentTopic }), { success: false, error: '话题正忙', code: 'CONFLICT' });
+    assert.equal(direct.client.commands.length, 1);
+});
+
+test('会在占住的话题上等着的命令（submit、import、history）等得比核心的 30 秒久；其余仍是 15 秒', async t => {
+    const { ChatDataServiceClient } = require('../modules/services/chatDataService/client.js');
+    const client = new ChatDataServiceClient({ port: 1, authToken: 'x' });
+    const asked = [];
+    client.request = async (method, pathname, body, options = {}) => { asked.push([pathname, options.timeoutMs ?? client.timeoutMs]); return {}; };
+    for (const name of ['submit', 'import', 'history', 'stop', 'waiting']) await client.chat(name, {});
+    assert.deepEqual(asked, [
+        ['/v1/chat/submit', 45000], ['/v1/chat/import', 45000], ['/v1/chat/history', 45000],
+        ['/v1/chat/stop', 15000], ['/v1/chat/waiting', 15000],
+    ]);
 });
