@@ -75,6 +75,33 @@
 - 后端支持在工具返回处让出时（响应头 `x-vcp-tool-loop-handoff: 1`），预约与撤销逐个发送，前一个有了答复才发下一个：后端按 `revision` 与 `handoffId` 判断新旧，撤销若抢在它对应的预约之前到会被拒绝，预约随后生效，后端就在下一个工具返回处空等。中止不排在它们后面，立刻发出。
 - 桌宠、心情、通知、自动命名、调用记录等附带功能订阅主进程事件流，不再挂在请求代码上。
 
+## 附件（服务令牌）
+
+不在消息里内嵌图片数据的客户端，先把原始字节交给核心，消息里只带返回的附件对象（`core/attachments.rs`）。文件进 `UserData/attachments/`，与桌面端 `fileManager.storeFile` 是同一处、同一种写法：文件名是“内容的 SHA-256 + 原扩展名”，同样的内容只存一份；两边对同一份用例核对（`rust_chat_data_service/tests/fixtures/attachment-parity.json`）。模型收到的仍是 base64：组装请求时照旧向主进程取 `attachmentFrames`。
+
+```
+POST /v1/chat/attachments?name=%E7%8C%AB.png        正文是原始字节，不是 JSON 或表单
+Content-Type: image/png
+→ 200 {"ok":true,"existing":false,"textExtraction":"notApplicable","attachment":{
+    "type":"image/png","src":"file://D:\\…\\UserData\\attachments\\5f1c….png","name":"猫.png","size":48213,
+    "_fileManagerData":{"id":"attachment_5f1c…","name":"猫.png","internalFileName":"5f1c….png",
+      "internalPath":"file://D:\\…\\5f1c….png","type":"image/png","size":48213,"hash":"5f1c…",
+      "createdAt":1798261247000,"extractedText":null,"imageFrames":null,"pdfMeta":null}}}
+
+GET /v1/chat/attachments/5f1c…            （或 5f1c….png，即 internalFileName）
+Range: bytes=0-1023
+→ 206  Content-Type: image/png  Content-Length: 1024  Content-Range: bytes 0-1023/48213  ETag: "5f1c…"
+
+GET /v1/chat/attachments/5f1c…?thumb=200
+→ 200  Content-Type: image/jpeg  ETag: "5f1c…-t256"
+```
+
+- 上传：文件名在查询参数 `name` 或请求头 `x-attachment-name`（百分号编码的 UTF-8），类型在 `Content-Type` 或查询参数 `type`；没给类型时按扩展名补（同 `storeFile` 的那张表，`.webp` 等不在表里的要自己给）。边收边写边算哈希，至多 64 MiB（`MAX_UPLOAD_BYTES`），超出以 413 `PAYLOAD_TOO_LARGE` 拒绝。文件名不收路径分隔符、控制字符与 `: * ? " < > |`，扩展名只能是字母、数字、`_`、`-`（400）。声明为图片的，文件头须对得上（415 `TYPE_MISMATCH`）。同样的内容再传一次得到同一个对象，`existing: true`。
+- `attachment` 原样放进消息的 `attachments`，与窗口发出的消息同形。`submit` 的消息里，带哈希且路径指向附件库的附件须已在库里，否则以 `INVALID_REQUEST` 拒绝并写明是哪一个；实时引用、没有哈希或路径在别处的附件不核对。
+- 正文不在这里取：桌面端附加文本、PDF、docx 时会取出 `extractedText`（PDF 另有页面图像），上传的没有，答复里 `textExtraction: "notExtracted"`；这样的附件发给模型时只有一行 `[附加文件: 路径]`，没有内容。图片、音频、视频不受影响（`notApplicable`）。
+- 下载：整份或单段 `Range`（多段按整份给），`ETag` 是哈希，支持 `If-None-Match`；类型按文件头，认不出的按扩展名。`thumb` 是缩略图的边长，向上取到 64、128、256、512、1024 中的一档，给出不超过这个边长的 JPEG（不放大，按拍摄方向摆正，透明处垫白），存在 `attachments/.thumbs/` 里；只做 PNG、JPEG、GIF、WebP、BMP，别的以 415 `NOT_AN_IMAGE` 拒绝，文件头里的尺寸超过 5000 万像素的以 422 `IMAGE_TOO_LARGE` 拒绝，不去解码。
+- 这两条接口与其他命令一样只认服务令牌、只在本机回环地址上；远端客户端怎样接入是另一项尚未确定的设计。
+
 ## 主进程里的投递
 
 - 插件回信与派工、桌宠闲聊统一走 `modules/services/topicSubmission.js`，单聊与群聊话题都交给 `submit`（群话题的 `ownerType` 为 `group`，不带 `prompt`）。窗口里的发送、重新回复、续写、心跳、停止，以及群聊的邀请、JEV 开场与继续、重做，都是 `chatCoreCommand`。

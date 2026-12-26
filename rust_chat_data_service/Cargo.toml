@@ -15,6 +15,7 @@ fs2 = "0.4"
 futures = "0.3"
 hex = "0.4"
 html-escape = "0.2"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 jieba-rs = "0.7"
 notify = "8"
 parking_lot = "0.12"
