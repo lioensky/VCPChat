@@ -200,6 +200,10 @@ export function createChatCoreClient({
         || (Array.isArray(change.remove) && history.drop?.(target, change.remove)));
 
     async function accept(frame, scope, live) {
+        // 刚选中的话题历史首批还没上屏：先等，免得回复气泡被随后的清屏和历史渲染重复或排错位置。
+        // 核心在窗口取下一帧之前会合并内容，等待期间不丢正文。
+        if (scope) await history.ready?.(scope);
+        if (!live()) return;
         let sync = false;
         if (frame.reset) {
             forget();

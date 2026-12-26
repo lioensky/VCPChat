@@ -1,10 +1,11 @@
 import { createChatOperations } from '../chat/chatOperation.js';
-import { createMainChatSurfaceAdapter } from './mainChatSurfaceAdapter.js';
+import { createChatSurface } from '../chat/chatSurface.js';
 
 /**
  * Owns the main chat Surface composition. This module deliberately receives
  * already-created providers; it does not discover renderer globals or bind
- * application services itself.
+ * application services itself. Replies are projected by the chat core client
+ * (chatCoreClient → streamProjection); nothing here sends or receives them.
  */
 export function createMainChatComposition({
     root,
@@ -12,17 +13,12 @@ export function createMainChatComposition({
     messageRenderer,
     streamProjection,
     chatRepository,
-    historyPersistence,
     presentationState,
     renderDependencies,
     chatManager,
-    flowlockManager,
     currentSelection,
     currentTopicId,
     chatWindow,
-    dispatchTerminal,
-    notifySendStateChanged,
-    onLiveStreamPressure = null,
     interrupt,
     showForwardModal,
     provideCapabilities,
@@ -31,6 +27,9 @@ export function createMainChatComposition({
     createInternalRenderer,
     disposeCapabilities,
 }) {
+    if (!root || !messageRenderer || !chatRepository) {
+        throw new TypeError('MainChatComposition requires root, renderer and repository');
+    }
     let focusRecoveryGeneration = 0;
     const recoverFocusedConversation = () => {
         const selection = currentSelection?.();
@@ -48,41 +47,40 @@ export function createMainChatComposition({
             });
     };
     chatWindow?.addEventListener?.('focus', recoverFocusedConversation);
-    const adapter = createMainChatSurfaceAdapter({
+    const surface = createChatSurface({
         root,
         renderer: messageRenderer,
         repository: chatRepository,
         focusTarget: messageInput,
+        mode: 'interactive',
         operations: createChatOperations({
             send: request => chatManager?.sendMessage?.(request),
             cancel: () => interrupt(),
         }),
         presentationState,
-        renderDependencies,
-        streamServices: {
-            streamProjection,
-            historyPersistence,
-            messageRenderer,
-            chatManager,
-            flowlockManager,
-            getSelection: currentSelection,
-            getTopicId: currentTopicId,
-            dispatchTerminal,
-            notifySendStateChanged,
-            onLiveStreamPressure,
-        },
         disposeRenderer: async () => {
             await messageRenderer.disposeRootResources(root);
             messageRenderer.disposeRendererResources();
             await streamProjection?.dispose?.();
         },
-        ownerWindow: chatWindow,
-        onDispose: async () => {
-            focusRecoveryGeneration += 1;
-            chatWindow?.removeEventListener?.('focus', recoverFocusedConversation);
-            await disposeCapabilities?.();
-        },
     });
+    messageRenderer.initializeMessageRenderer({
+        ...renderDependencies,
+        chatDomRenderer: surface.renderer,
+    });
+
+    let disposed = false;
+    const dispose = async () => {
+        if (disposed) return;
+        disposed = true;
+        chatWindow?.removeEventListener?.('beforeunload', unloadHandler);
+        await surface.dispose();
+        focusRecoveryGeneration += 1;
+        chatWindow?.removeEventListener?.('focus', recoverFocusedConversation);
+        await disposeCapabilities?.();
+    };
+    const unloadHandler = () => { void dispose(); };
+    chatWindow?.addEventListener?.('beforeunload', unloadHandler, { once: true });
 
     const release = provideCapabilities?.({
         repository: chatRepository,
@@ -93,15 +91,12 @@ export function createMainChatComposition({
         settings,
     }) || null;
 
-    messageRenderer.setContextMenuDependencies({
-        showForwardModal,
-        cancelStream: (messageId, reason) => adapter.cancelStream(messageId, reason),
-    });
+    messageRenderer.setContextMenuDependencies({ showForwardModal });
 
     return Object.freeze({
-        adapter,
-        surface: adapter.surface,
-        domRenderer: adapter.domRenderer,
+        surface,
+        domRenderer: surface.renderer,
         releaseCapabilities: release,
+        dispose,
     });
 }

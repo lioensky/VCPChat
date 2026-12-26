@@ -1,8 +1,8 @@
 'use strict';
 
-// 单聊：话题、聊天记录、发送与流式事件、附件（粘贴/拖拽/选择）、聊天记录文件监听。
+// 单聊：话题、聊天记录、聊天核心的命令与视图、附件（粘贴/拖拽/选择）、聊天记录文件监听。
 // 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown、watcher:*）、modules/ipc/musicHandlers.js（add-file-to-input）
-const { invoke, on, send, custom } = require('../core/define');
+const { invoke, on, send } = require('../core/define');
 
 module.exports = {
     handlers: ['modules/ipc/chatHandlers.js', 'modules/ipc/topicLibraryHandlers.js', 'main.js'],
@@ -55,17 +55,7 @@ module.exports = {
         onChatCorePrepare: on('chat-core:prepare'),
         onChatCoreFinished: on('chat-core:finished'),
 
-        // 发送与流式响应
-        sendToVCP: invoke('send-to-vcp', 'vcpUrl', 'vcpApiKey', 'messages', 'modelConfig', 'messageId', 'isGroupCall', 'context'),
-        onVCPStreamEvent: custom('subscription', 'vcp-stream-event', ({ ipcRenderer }) => callback => {
-            const listener = (_event, packet) => {
-                if (packet?.type !== 'stream-batch') return callback(packet);
-                const { chunks, ...header } = packet;
-                for (const chunk of chunks) callback({ ...header, type: 'data', chunk });
-            };
-            ipcRenderer.on('vcp-stream-event', listener);
-            return () => ipcRenderer.removeListener('vcp-stream-event', listener);
-        }),
+        // 中止窗口自己直接发给 VCP 的请求（上下文压缩）；聊天回复的停止走 chatCoreCommand('stop')
         interruptVcpRequest: invoke('interrupt-vcp-request', 'data'),
 
         // 附件与按话题草稿

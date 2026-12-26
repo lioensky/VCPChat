@@ -21,10 +21,7 @@ export function createMainChatSendOwner({
     topicIdRef,
     streamProjection,
     chatAPI,
-    getAdapter,
-    onLocalStreamStop,
     getChatManager,
-    messageRenderer,
     notify,
     hasDraft = () => false,
     getGroupRound = () => null, // 群话题进行中的一轮（聊天核心的 queues.round），没有时为 null

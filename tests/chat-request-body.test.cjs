@@ -110,16 +110,6 @@ test('settings decide what is stripped; a checkpoint is never touched', async ()
     assert.equal(on.messages[1].content, chain);
 });
 
-test('group calls get neither plugin intent nor native function calling', async () => {
-    const { body } = await quiet(() => buildChatRequestBody({
-        messages: [{ role: 'assistant', content: 'a', __vcpchatTimestampMeta: { messageId: 'a1', timestamp: 5, isPluginIntent: true } }],
-        modelConfig: { model: 'm' }, requestId: 'g1', isGroupCall: true,
-        context: { agentId: 'yan', topicId: 't', hostedNativeFc: true },
-    }));
-    assert.equal(Object.hasOwn(body.vcpchatExtensions.messageTimestampBindings[0], 'isPluginIntent'), false);
-    assert.equal(Object.hasOwn(body, 'tools'), false);
-});
-
 test('music control puts the playlist above and the controller below the system prompt', async t => {
     const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'vcp-request-body-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -138,5 +128,6 @@ test('chatHandlers no longer carries its own copy of the body code', () => {
     for (const gone of ['stripThoughtChains', 'VCPMusicController', 'applyHostedNativeFc', 'backgroundTransport', 'backgroundSignal', 'messageTimestampBindings']) {
         assert.equal(source.includes(gone), false, gone);
     }
-    assert.equal(source.match(/buildChatRequestBody\(/g).length, 1);
+    // 聊天回复的请求由聊天核心组装并发出，这里不再有发送入口
+    assert.equal(/buildChatRequestBody|send-to-vcp/.test(source), false);
 });

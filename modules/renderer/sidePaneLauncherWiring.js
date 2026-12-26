@@ -119,8 +119,8 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
         else if (unbindMood?.dispose) subscriptions.add(unbindMood);
     }
     const emotionFeed = createAgentEmotionFeed({
-        chatAPI: chatAPI || win.electronAPI,
         director: emotionDirector,
+        coreEvents: win,
         getAgentId: () => emotionAgentId,
         isActive: () => PORTRAIT_EXPRESSIONS_ENABLED && hasPortraitVariants(portraitCache.get(emotionAgentId)?.portraits),
     });

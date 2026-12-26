@@ -3305,7 +3305,6 @@ function initializeMessageRenderer(refs) {
     if (features.contextMenu) contextMenu.initializeContextMenu(mainRendererReferences, {
         removeMessageById: removeMessageById,
         renderMessage: renderMessage,
-        cancelStream: mainRendererReferences.cancelStreamCapability,
         discardStreamingMessage: streamManager.discardStreamingMessage,
         setContentAndProcessImages,
         processRenderedContent: wrappedProcessRenderedContent,
@@ -5350,6 +5349,8 @@ async function renderHistory(history, options = {}) {
                 // Commit the starting viewport before any first-batch hot-zone decision.
                 mainRendererReferences.uiHelper.scrollToBottom({ immediate: true });
                 await revealFirstBatch();
+                // 首批已在画面上：告诉调用方可以往后面接内容了（进行中的回复）。
+                options.onFirstBatchMounted?.();
                 // A second frame gives the revealed base content a paint
                 // opportunity before formula compilation starts in microtasks.
                 await renderTaskOwner.animationFrame(renderRoot, () => {});

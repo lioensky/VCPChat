@@ -296,12 +296,19 @@ const kernelFiles = [
     'modules/chat/chatSurfaceSlots.js',
     'modules/chat/chatThemePlugin.js',
     'modules/chat/chatPluginManifest.js',
+    'modules/chat/streamTransientHistory.js',
+];
+// 收流、终态与落盘归聊天核心（Rust）；窗口侧的旧收流内核不得回来。
+for (const file of [
     'modules/chat/streamSession.js',
     'modules/chat/streamCoordinator.js',
-    'modules/chat/streamTransientHistory.js',
     'modules/chat/streamConsumerRegistry.js',
     'modules/chat/vcpStreamBridge.js',
-];
+    'modules/chat/chatHistoryPersistence.js',
+    'modules/renderer/mainChatEventBridge.js',
+    'modules/renderer/mainChatSurfaceAdapter.js',
+    'modules/renderer/mainChatStreamConsumer.js',
+]) assert.equal(exists(file), false, `${file} was replaced by the chat core and must stay deleted`);
 // ChatRepository is the intentional transport adapter; the pure-runtime rule
 // applies to the domain, content, renderer and plugin contracts around it.
 const pureKernelFiles = kernelFiles.filter(file => file !== 'modules/chat/chatRepository.js');
@@ -354,13 +361,12 @@ const report = {
         'retired renderer globals have zero production definitions and consumers',
         'each retained public facade is frozen, has production consumers, a dynamic smoke and a retirement decision',
         'all direct production window facade publications are inventoried with definitions and consumers',
-        'main-window start/data/end/error events have one coordinator authority',
+        'main-window reply frames come only from the chat core view subscription',
     ],
 };
 const rendererSource = source('renderer.js');
 const settingsPresentationOwnerSource = source('modules/renderer/mainChatSettingsPresentationOwner.js');
 const messageRendererSource = source('modules/messageRenderer.js');
-const mainChatEventBridgeSource = source('modules/renderer/mainChatEventBridge.js');
 const contentProcessorSource = source('modules/renderer/contentProcessor.js');
 const chatManagerSource = source('modules/chatManager.js');
 const settingsOwnerSource = source('modules/renderer/mainChatSettingsOwner.js');
@@ -374,18 +380,15 @@ assert.match(messageRendererSource, /const ownedStyleElements = new Set\(\)/,
     'MessageRenderer must own injected style nodes per renderer instance');
 assert.match(messageRendererSource, /for \(const styleElement of ownedStyleElements\)/,
     'MessageRenderer style cleanup must use instance-owned nodes');
-const streamHandlerStart = rendererSource.indexOf('chatAPI.onVCPStreamEvent');
-const streamHandlerEnd = rendererSource.indexOf('chatAPI.onVCPGroupTopicUpdated', streamHandlerStart);
-const streamHandlerSource = rendererSource.slice(streamHandlerStart, streamHandlerEnd < 0 ? undefined : streamHandlerEnd);
-assert.doesNotMatch(streamHandlerSource, /messageRenderer\.appendStreamChunk\(messageId/, 'renderer must not retain direct stream chunk dispatch');
-assert.doesNotMatch(streamHandlerSource, /messageRenderer\.finalizeStreamedMessage\(\s*messageId/, 'renderer must not retain direct stream terminal dispatch');
-assert.match(rendererSource, /mainChatAdapter\?\.acceptStreamEvent\(eventData\)/, 'main window must route VCP events through MainChatSurfaceAdapter');
+assert.doesNotMatch(rendererSource, /onVCPStreamEvent|sendToVCP|acceptStreamEvent/, 'renderer must not regain the window-side send or stream path');
+assert.doesNotMatch(source('preloads/api/chat.js'), /send-to-vcp|vcp-stream-event/, 'preload must not expose the retired send and stream channels');
+assert.match(rendererSource, /createChatCoreClient\(/, 'main window must receive replies through the chat core client');
 assert.match(rendererSource, /createMainChatSettingsPresentationOwner/, 'renderer must construct the settings presentation owner');
 assert.match(rendererSource, /createMainChatAttachmentOwner/, 'renderer must construct the attachment state owner');
 assert.match(rendererSource, /createMainChatSendOwner/, 'renderer must construct the send and interrupt owner');
 assert.match(rendererSource, /attachedFilesRef: mainChatAttachmentOwner\.ref/, 'ChatManager must receive the owned attachment ref');
 assert.match(rendererSource, /sendButtonAction: mainChatSendOwner\.handleAction/, 'event listeners must receive the owned send action');
-assert.match(rendererSource, /notifySendStateChanged: mainChatSendOwner\.update/, 'stream composition must receive the owned send projection');
+assert.match(rendererSource, /notifySendStateChanged: mainChatSendOwner\.update/, 'ChatManager must receive the owned send projection');
 assert.match(rendererSource, /currentSelectedItemRef = mainChatStateAuthority\.selectedItemRef/, 'renderer must consume the selection authority ref');
 assert.match(rendererSource, /currentTopicIdRef = mainChatStateAuthority\.topicIdRef/, 'renderer must consume the topic authority ref');
 assert.doesNotMatch(rendererSource, /\blet\s+(?:attachedFiles|currentSelectedItem|currentTopicId)\b/,
@@ -446,12 +449,9 @@ assert.match(settingsPresentationOwnerSource, /async function loadAndApply\(\)/,
 assert.doesNotMatch(rendererSource, /window\.(?:globalSettings|applyChatPresentationMode|normalizeChatPresentationMode|checkMessageFilter|applyChatBubbleLayoutSettings)/,
     'renderer must not republish retired ambient settings and presentation globals');
 // These assertions require production composition evidence; test-only imports cannot satisfy them.
-assert.match(rendererSource, /createMainChatEventBridge/, 'renderer must construct the main chat event bridge');
-assert.match(mainChatEventBridgeSource, /chatAPI\.onVCPStreamEvent/, 'event bridge must consume the preload producer');
-assert.match(mainChatEventBridgeSource, /subscription\?\.dispose|subscription\(\)/, 'event bridge must retain a producer disposer');
 assert.match(contentProcessorSource, /mainRefs\.messageCommands\?\.handleSendMessage/, 'content processor must use an injected Surface send capability');
 assert.doesNotMatch(contentProcessorSource, /getElementById\(['"]messageInput['"]\)/, 'content processor must not discover the main input by global DOM id');
-assert.match(chatManagerSource, /renderTarget\?\.removeMessage(?:ById)?/, 'ChatManager must remove placeholders through the initiating render target');
+assert.doesNotMatch(chatManagerSource, /sendToVCP|request\.conversation/, 'ChatManager must hand every send to the chat core');
 assert.doesNotMatch(chatManagerSource, /window\.updateSendButtonState/, 'ChatManager must use the injected send-state capability');
 assert.doesNotMatch(source('modules/event-listeners.js'), /window\.handleSendButtonAction|window\.__vcpCancelActiveResponse/, 'event listeners must use the injected send-button capability');
 assert.match(messageRendererSource, /vcp-\$\{surfaceId\}-chat-\$\{message\.id\}/, 'message styles must be namespaced by Surface and message');

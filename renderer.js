@@ -1,11 +1,9 @@
-import { createChatHistoryPersistence } from './modules/chat/chatHistoryPersistence.js';
 import { createChatHistoryMutationAuthority } from './modules/chat/chatHistoryMutationAuthority.js';
 import { createSurfaceConversation } from './modules/chat/surfaceConversation.js';
 import { createStreamTransientHistory } from './modules/chat/streamTransientHistory.js';
 import { createMessageRenderer } from './modules/messageRenderer.js';
 import { applyUserMessageLayoutState } from './modules/renderer/domBuilder.js';
 import { createStreamProjection } from './modules/renderer/streamManager.js';
-import { createMainChatEventBridge } from './modules/renderer/mainChatEventBridge.js';
 import { createOwnedPreloadSubscription } from './modules/renderer/ownedPreloadSubscription.js';
 import { createTopicSelectionReadiness } from './modules/renderer/topicSelectionReadiness.js';
 import { createTtsSurfaceOwner } from './modules/renderer/ttsSurfaceOwner.js';
@@ -233,9 +231,6 @@ const chatRepository = createChatRepository(chatAPI);
 const historyMutationAuthority = createChatHistoryMutationAuthority({ repository: chatRepository });
 const presentationState = createChatPresentationState({ theme: document.body.classList.contains('dark-theme') ? 'dark' : 'light', activeSurface: 'main' });
 let mainChatDomRenderer = null;
-let mainChatSurface = null;
-let mainChatAdapter = null;
-let mainChatEventBridge = null;
 let chatCoreClient = null;
 const ownedRendererSubscriptions = new Set();
 const mainChatDomListenerOwner = createDomListenerOwner();
@@ -479,10 +474,7 @@ const mainChatSendOwner = createMainChatSendOwner({
     topicIdRef: currentTopicIdRef,
     streamProjection: streamManager,
     chatAPI,
-    getAdapter: () => mainChatAdapter,
-    onLocalStreamStop: (id, agentId, topicId) => window.itemListManager?.stopStreamActivity?.(id, agentId, topicId),
     getChatManager: () => chatManager,
-    messageRenderer,
     notify: (message, type) => uiHelperFunctions?.showToastNotification?.(message, type),
     // 群聊进行中的一轮（聊天核心的 queues.round）：两位成员之间没有回复在流时，按钮仍是“停止”
     getGroupRound: (groupId, topicId) => chatCoreClient?.roundOf({ itemType: 'group', itemId: groupId, topicId }) || null,
@@ -1024,7 +1016,6 @@ mainChatSettingsPresentationOwner.configureStartup({
     if (messageRenderer) {
         interruptHandler.initialize(chatAPI);
 
-        const historyPersistence = createChatHistoryPersistence(chatRepository);
         const transientStreamHistory = createStreamTransientHistory({
             repository: chatRepository,
             currentHistory: { get: mainHistoryRef.get, replace: mainHistoryRef.set },
@@ -1071,22 +1062,13 @@ mainChatSettingsPresentationOwner.configureStartup({
             messageRenderer,
             streamProjection: streamManager,
             chatRepository,
-            historyPersistence,
             presentationState,
             renderDependencies,
             chatManager,
-            flowlockManager: window.flowlockManager,
             currentSelection: currentSelectedItemRef.get,
             currentTopicId: currentTopicIdRef.get,
             chatWindow: window,
             interrupt: mainChatSendOwner.interrupt,
-            dispatchTerminal: detail => window.dispatchEvent(new CustomEvent('vcp-chat-stream-terminal', { detail })),
-            notifySendStateChanged: (...args) => {
-                mainChatSendOwner.update(...args);
-                composerContextPressureController?.refresh?.();
-            },
-            onLiveStreamPressure: payload => composerContextPressureController?.setLiveStream?.(payload),
-
             showForwardModal,
             provideCapabilities: window.VCPNextShellController?.provideChatCapabilities,
             capabilitySnapshot: () => Object.freeze({
@@ -1096,8 +1078,6 @@ mainChatSettingsPresentationOwner.configureStartup({
             settings: mainChatSettingsOwner,
             createInternalRenderer: createOwnedInternalChatRenderer,
             disposeCapabilities: async () => {
-                await mainChatEventBridge?.dispose?.();
-                mainChatEventBridge = null;
                 releaseNextUiChatCapabilities?.();
                 releaseNextUiChatCapabilities = null;
                 const subscriptions = [...ownedRendererSubscriptions].reverse();
@@ -1111,9 +1091,7 @@ mainChatSettingsPresentationOwner.configureStartup({
                 }
             },
         });
-        mainChatAdapter = mainComposition.adapter;
-        mainChatSurface = mainChatAdapter.surface;
-        mainChatDomRenderer = mainChatAdapter.domRenderer;
+        mainChatDomRenderer = mainComposition.domRenderer;
         releaseNextUiChatCapabilities = mainComposition.releaseCapabilities;
 
     } else {
@@ -1374,20 +1352,6 @@ mainChatSettingsPresentationOwner.configureStartup({
     auxiliaryEventOwner.mount();
     ownedRendererSubscriptions.add(auxiliaryEventOwner);
 
-    mainChatEventBridge = createMainChatEventBridge({
-        chatAPI,
-        acceptStreamEvent: eventData => {
-            // 侧栏说话状态必须先于当前会话路由更新，后台 Agent/群聊也能保持可见。
-            window.itemListManager?.consumeStreamActivityEvent?.(eventData);
-            try {
-                composerContextPressureController?.acceptPressureEvent(eventData);
-            } catch (error) {
-                console.warn('[ContextPressure] 更新读数失败', error);
-            }
-            return mainChatAdapter?.acceptStreamEvent(eventData) === true;
-        },
-    });
-
     // Initialize TopicListManager
     if (window.topicListManager) {
         window.topicListManager.init({
@@ -1445,7 +1409,6 @@ mainChatSettingsPresentationOwner.configureStartup({
             chatRepository,
             historyMutationAuthority,
             flowlockManager: window.flowlockManager,
-            streamConsumerRegistry: mainChatAdapter?.streamRoutes,
             chatDomRenderer: mainChatDomRenderer,
             electronAPI: chatAPI,
             uiHelper: uiHelperFunctions,
@@ -1599,6 +1562,117 @@ mainChatSettingsPresentationOwner.configureStartup({
         console.error('[RENDERER_INIT] settingsManager module not found!');
     }
 
+    // 聊天核心的视图订阅、排队行与回复后的附带效果。在恢复上次话题之前调用：
+    // 这样选中话题的那一刻就能订阅，进行中的回复不用等整段历史渲染完。
+    const startChatCore = () => {
+        const admissionQueueView = createTopicAdmissionQueueView({
+            parent: chatInputCard,
+            before: chatInputCard.firstChild,
+            api: chatAPI,
+            getScope: () => {
+                const selected = currentSelectedItemRef.get();
+                return selected?.id && currentTopicIdRef.get() ? {
+                    itemType: selected.type, itemId: selected.id, topicId: currentTopicIdRef.get(),
+                } : null;
+            },
+            notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
+        });
+        const syncAdmissionHistory = async (scope, syncOptions = undefined) => {
+            const selected = currentSelectedItemRef.get();
+            if (selected?.id === scope.itemId && selected.type === scope.itemType
+                && currentTopicIdRef.get() === scope.topicId) {
+                await chatManager.syncHistoryFromFile(scope.itemId, scope.itemType, scope.topicId, syncOptions);
+            }
+        };
+        // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，并在核心要发单聊请求时为它组装请求体。
+        chatCoreClient = createChatCoreClient({
+            api: chatAPI,
+            getScope: currentChatScope,
+            describe: (scope, speaker) => {
+                // 群聊的发言成员：名字与头像取成员自己的配置
+                if (speaker && scope?.itemType === 'group') return window.GroupRenderer?.describeMember?.(speaker) || null;
+                const selected = currentSelectedItemRef.get();
+                const config = selected?.config || selected || {};
+                return {
+                    name: config.name || selected?.name,
+                    avatarUrl: config.avatarUrl || selected?.avatarUrl,
+                    avatarColor: config.avatarCalculatedColor || config.avatarColor,
+                };
+            },
+            stream: streamManager,
+            history: {
+                sync: scope => syncAdmissionHistory(scope),
+                confirm: (scope, message) => chatManager.confirmOptimisticSend(scope, message),
+                shows: (scope, change) => chatManager.showsHistoryChange(scope, change),
+                reconcile: entries => chatManager.reconcileOptimisticSends(entries),
+                // 刚选中的话题：历史首批上屏后才接回复气泡
+                ready: () => chatManager.whenHistoryAttachable(),
+                remove: id => messageRenderer.removeMessageById(id, false),
+                // 核心按标识删掉的消息（群聊重做换下的那一条）：在前台就地拿掉，不在前台的下次进入时读到的已是新历史
+                drop(scope, ids) {
+                    const now = currentChatScope();
+                    if (now?.itemId === scope.itemId && now.itemType === scope.itemType && now.topicId === scope.topicId) {
+                        for (const id of ids) messageRenderer.removeMessageById(id, false);
+                    }
+                    return true;
+                },
+                settled(id) {
+                    const item = document.querySelector(`.message-item[data-message-id="${CSS.escape(id)}"]`);
+                    if (!item) return;
+                    item.dataset.vcpPersistenceState = 'saved';
+                    delete item.dataset.vcpTerminalPersisting;
+                    item.dispatchEvent(new CustomEvent('vcp:persistence-settled', { detail: { state: 'saved' } }));
+                },
+            },
+            queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },
+            returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
+            // 辅助对话的子话题不在话题列表里，它的回复不点亮列表上的活动标记
+            onActivity: event => {
+                if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);
+            },
+            onChange: () => mainChatSendOwner.update(),
+            onRound: (scope, round) => window.GroupRenderer?.showRound?.(scope, round),
+        });
+        window.chatCoreClient = chatCoreClient;
+        // 回复结束后的命名、心流锁、通知、表情、话题条数与上下文读数。
+        const chatCoreFinishEffects = createChatCoreFinishEffects({
+            api: chatAPI, chatManager, repository: chatRepository,
+            getSelectedItem: currentSelectedItemRef.get, getTopicId: currentTopicIdRef.get,
+            getFlowlock: () => window.flowlockManager,
+            getTopicList: () => window.topicListManager,
+            getPressure: () => composerContextPressureController,
+        });
+        ownedRendererSubscriptions.add(chatCoreFinishEffects);
+        chatCoreClient.onTurn(chatCoreFinishEffects.onLive);
+        // 请求体由核心自己组装；它判断上下文放不下时让窗口先压缩，话题不在前台也照常进行。
+        const answerCorePrepare = createCorePrepareResponder({
+            api: chatAPI,
+            reportError: (label, error) => console.error(label, error),
+            prepare: request => compactForCore({ request, api: chatAPI, compact: chatManager.compactForCoreReply }),
+        });
+        const stopCorePrepare = chatAPI.onChatCorePrepare(answerCorePrepare);
+        // 刷新窗口前核心已经在等的压缩，这里接着做。
+        chatAPI.chatCoreWaiting().then(requests => requests?.forEach?.(answerCorePrepare))
+            .catch(error => console.error('[ChatCore] waiting requests', error));
+        const stopAdmissionAdvance = () => { stopCorePrepare?.(); chatCoreClient.dispose(); };
+        chatCoreClient.watch();
+        const followSelection = () => {
+            admissionQueueView.selectionChanged();
+            chatCoreClient.watch();
+        };
+        // 选中话题的那一刻就换订阅，不等历史渲染完：几百条消息的话题要好几秒，进行中的回复不该等那么久才出现。
+        const stopAdmissionIntent = chatManager.onSelectionIntent(followSelection);
+        const stopAdmissionSelection = chatManager.onSelectionChange(followSelection);
+        ownedRendererSubscriptions.add({
+            dispose() {
+                stopAdmissionIntent();
+                stopAdmissionSelection();
+                stopAdmissionAdvance();
+                admissionQueueView.dispose();
+            },
+        });
+    };
+
     try {
         setupChatPresentationQuickSwitcher();
         try {
@@ -1610,6 +1684,7 @@ mainChatSettingsPresentationOwner.configureStartup({
         }
         await window.itemListManager.loadItems(); // Load both agents and groups
         await mainChatDraftOwner.hydrate();
+        startChatCore();
         await chatManager.restoreLastOpenState(getGlobalSettings());
 
         // Initialize UI Manager after settings are loaded to ensure correct theme, widths, etc.
@@ -1869,106 +1944,8 @@ mainChatSettingsPresentationOwner.configureStartup({
         },
     }));
 
-    const admissionQueueView = createTopicAdmissionQueueView({
-        parent: chatInputCard,
-        before: chatInputCard.firstChild,
-        api: chatAPI,
-        getScope: () => {
-            const selected = currentSelectedItemRef.get();
-            return selected?.id && currentTopicIdRef.get() ? {
-                itemType: selected.type, itemId: selected.id, topicId: currentTopicIdRef.get(),
-            } : null;
-        },
-        notify: (message, type) => uiHelperFunctions.showToastNotification(message, type),
-    });
-    const syncAdmissionHistory = async (scope, syncOptions = undefined) => {
-        const selected = currentSelectedItemRef.get();
-        if (selected?.id === scope.itemId && selected.type === scope.itemType
-            && currentTopicIdRef.get() === scope.topicId) {
-            await chatManager.syncHistoryFromFile(scope.itemId, scope.itemType, scope.topicId, syncOptions);
-        }
-    };
-    // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，并在核心要发单聊请求时为它组装请求体。
-    chatCoreClient = createChatCoreClient({
-        api: chatAPI,
-        getScope: currentChatScope,
-        describe: (scope, speaker) => {
-            // 群聊的发言成员：名字与头像取成员自己的配置
-            if (speaker && scope?.itemType === 'group') return window.GroupRenderer?.describeMember?.(speaker) || null;
-            const selected = currentSelectedItemRef.get();
-            const config = selected?.config || selected || {};
-            return {
-                name: config.name || selected?.name,
-                avatarUrl: config.avatarUrl || selected?.avatarUrl,
-                avatarColor: config.avatarCalculatedColor || config.avatarColor,
-            };
-        },
-        stream: streamManager,
-        history: {
-            sync: scope => syncAdmissionHistory(scope),
-            confirm: (scope, message) => chatManager.confirmOptimisticSend(scope, message),
-            shows: (scope, change) => chatManager.showsHistoryChange(scope, change),
-            reconcile: entries => chatManager.reconcileOptimisticSends(entries),
-            remove: id => messageRenderer.removeMessageById(id, false),
-            // 核心按标识删掉的消息（群聊重做换下的那一条）：在前台就地拿掉，不在前台的下次进入时读到的已是新历史
-            drop(scope, ids) {
-                const now = currentChatScope();
-                if (now?.itemId === scope.itemId && now.itemType === scope.itemType && now.topicId === scope.topicId) {
-                    for (const id of ids) messageRenderer.removeMessageById(id, false);
-                }
-                return true;
-            },
-            settled(id) {
-                const item = document.querySelector(`.message-item[data-message-id="${CSS.escape(id)}"]`);
-                if (!item) return;
-                item.dataset.vcpPersistenceState = 'saved';
-                delete item.dataset.vcpTerminalPersisting;
-                item.dispatchEvent(new CustomEvent('vcp:persistence-settled', { detail: { state: 'saved' } }));
-            },
-        },
-        queue: { set: (scope, entries) => admissionQueueView.setCore(scope, entries) },
-        returned: { restore: chatManager.restoreSentDrafts, flush: mainChatDraftOwner.flushChanges },
-        // 辅助对话的子话题不在话题列表里，它的回复不点亮列表上的活动标记
-        onActivity: event => {
-            if (!isSideChatChildTopicId(event.context?.topicId)) window.itemListManager?.consumeStreamActivityEvent?.(event);
-        },
-        onChange: () => mainChatSendOwner.update(),
-        onRound: (scope, round) => window.GroupRenderer?.showRound?.(scope, round),
-    });
-    window.chatCoreClient = chatCoreClient;
-    // 回复结束后的命名、心流锁、通知、表情、话题条数与上下文读数。
-    const chatCoreFinishEffects = createChatCoreFinishEffects({
-        api: chatAPI, chatManager, repository: chatRepository,
-        getSelectedItem: currentSelectedItemRef.get, getTopicId: currentTopicIdRef.get,
-        getFlowlock: () => window.flowlockManager,
-        getTopicList: () => window.topicListManager,
-        getPressure: () => composerContextPressureController,
-    });
-    ownedRendererSubscriptions.add(chatCoreFinishEffects);
-    chatCoreClient.onTurn(chatCoreFinishEffects.onLive);
-    // 请求体由核心自己组装；它判断上下文放不下时让窗口先压缩，话题不在前台也照常进行。
-    const answerCorePrepare = createCorePrepareResponder({
-        api: chatAPI,
-        reportError: (label, error) => console.error(label, error),
-        prepare: request => compactForCore({ request, api: chatAPI, compact: chatManager.compactForCoreReply }),
-    });
-    const stopCorePrepare = chatAPI.onChatCorePrepare(answerCorePrepare);
-    // 刷新窗口前核心已经在等的压缩，这里接着做。
-    chatAPI.chatCoreWaiting().then(requests => requests?.forEach?.(answerCorePrepare))
-        .catch(error => console.error('[ChatCore] waiting requests', error));
-    const stopAdmissionAdvance = () => { stopCorePrepare?.(); chatCoreClient.dispose(); };
-    chatCoreClient.watch();
-    const stopAdmissionSelection = chatManager.onSelectionChange(() => {
-        admissionQueueView.selectionChanged();
-        chatCoreClient.watch();
-    });
-    ownedRendererSubscriptions.add({
-        dispose() {
-            stopAdmissionSelection();
-            stopAdmissionAdvance();
-            admissionQueueView.dispose();
-        },
-    });
+    // 订阅在恢复上次话题之前就开始了；那一步失败时在这里补上。
+    if (!chatCoreClient) startChatCore();
 
     // --- Initialize Flowlock Module ---
     if (window.initializeFlowlockIntegration) {
