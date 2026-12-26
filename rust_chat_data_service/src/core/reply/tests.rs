@@ -37,8 +37,7 @@ fn native_calls_become_segments_and_replace_their_draft() {
     let draft = r#"{"choices":[],"vcp_fc_preview":{"parts":[{"index":0,"name":"f","arguments":"{"}]}}"#;
     let (reply, out) = run(&[&text("前"), draft, call, &text("后")]);
     assert!(matches!(&out[1], Event::Draft(Some(_))));
-    assert_eq!(out[2], Event::Draft(None));
-    assert!(matches!(&out[3], Event::Calls(_)));
+    assert!(matches!(&out[2], Event::Calls(_)));
     let saved = content(&reply, Outcome::Completed);
     assert_eq!(saved["content"], "前后");
     assert_eq!(saved["assistantSegments"][1]["tool_calls"][0]["id"], "c1");

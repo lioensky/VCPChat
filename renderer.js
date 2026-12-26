@@ -2255,24 +2255,6 @@ mainChatSettingsPresentationOwner.configureStartup({
     // --- TTS Audio Playback and Visuals ---
     ttsSurfaceOwner.mount();
     ownedRendererSubscriptions.add({ dispose: () => ttsSurfaceOwner.dispose() });
-    // --- File Watcher Listener ---
-    ownedRendererSubscriptions.add(createOwnedPreloadSubscription({
-        subscribe: chatAPI.onHistoryFileUpdated,
-        consume: async ({ agentId, topicId, path }, lifecycle) => {
-        const selectedItem = currentSelectedItemRef.get();
-        if (selectedItem?.id === agentId && currentTopicIdRef.get() === topicId) {
-            console.log('[Renderer] Active chat history was modified externally. Syncing...');
-            if (!lifecycle.isActive()) return;
-            uiHelperFunctions.showToastNotification("聊天记录已同步。", "info");
-            if (chatManager && typeof chatManager.syncHistoryFromFile === 'function') {
-                await chatManager.syncHistoryFromFile(agentId, selectedItem.type, topicId);
-                if (lifecycle.isActive() && currentSelectedItemRef.get()?.id === agentId && currentTopicIdRef.get() === topicId) {
-                    conversationTurnNavigator?.invalidateOutline();
-                }
-            }
-        }
-        },
-    }));
 
     // 订阅在恢复上次话题之前就开始了；那一步失败时在这里补上。
     if (!chatCoreClient) startChatCore();

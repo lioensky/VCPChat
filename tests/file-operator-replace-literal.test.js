@@ -61,10 +61,25 @@ test('ApplyDiff diffContent and UpdateHistory also keep $& literally', async t =
     });
     assert.equal(fs.readFileSync(file, 'utf8'), 'start\necho "$$ $&"\nend\n');
 
-    const history = path.join(dir, 'history.json');
-    fs.writeFileSync(history, JSON.stringify([{ role: 'assistant', content: 'run TARGET now' }]));
-    await plugin.processToolCall({ command: 'UpdateHistory', filePath: history, target: 'TARGET', replace: '"$&"' });
-    assert.equal(JSON.parse(fs.readFileSync(history, 'utf8'))[0].content, 'run "$&" now');
+    const history = path.join(dir, 'agent', 'topics', 'topic', 'history.json');
+    fs.mkdirSync(path.dirname(history), { recursive: true });
+    const request = { command: 'UpdateHistory', filePath: history, target: 'TARGET', replace: '"$&"' };
+    await assert.rejects(plugin.processToolCall(request), /authority/);
+    const callerContext = { agentId: 'agent', topicId: 'topic' };
+    let count = 0;
+    await plugin.initialize({ services: { pluginAgentOperationService: {
+        async updateAssistantHistory(filePath, caller, apply) {
+            assert.equal(filePath, history);
+            assert.equal(caller, callerContext);
+            assert.equal(apply('run TARGET now'), 'run "$&" now');
+            count++;
+        }
+    } } });
+    const context = { vcpContext: { callerContext } };
+    await plugin.processToolCall(request, context);
+    await plugin.processToolCall(Object.fromEntries(Object.entries(request).map(([k,v]) => [k+'1',v])), context);
+    assert.equal(count, 2);
+    assert.equal(fs.existsSync(history), false);
 });
 
 test('literal replacement still changes only the first match and keeps CRLF line endings', async t => {

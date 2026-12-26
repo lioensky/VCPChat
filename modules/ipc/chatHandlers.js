@@ -266,19 +266,14 @@ function initialize(mainWindow, context) {
         USER_DATA_DIR,
         APP_DATA_ROOT_IN_PROJECT,
         NOTES_AGENT_ID,
-        fileWatcher,
         agentConfigManager,
         settingsManager,
         composerDraftStore = null,
-        historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR, fileWatcher })
+        historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR })
     } = context;
 
     const chatCore = context.chatCore;
 
-    // Ensure the watcher is in a clean state on initialization
-    if (fileWatcher) {
-        fileWatcher.stopWatching();
-    }
 
     if (ipcHandlersRegistered) {
         return;

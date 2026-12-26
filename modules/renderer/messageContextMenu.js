@@ -2,7 +2,6 @@ import { reconcileEditedAssistantSegments } from '../chat/hostedToolHistory.js';
 import { identifyToolCard, removeToolCard, toolCardRevision } from './toolCardHistoryEdit.js';
 // modules/renderer/messageContextMenu.js
 import { effectiveContextHistory, isContextCheckpoint } from '../chat/contextCompactionState.js';
-import { joinAgentTopicHistoryPath } from '../chat/chatContextPipeline.js';
 import { extractCopyableMessageText } from '../shared/messagePlainText.mjs';
 import { createMessageEditAttachmentSession } from './messageEditAttachmentBar.js';
 import { ingestPickedFiles, ingestSystemClipboardAsAttachment } from './attachmentIngestPipeline.js';
@@ -881,32 +880,8 @@ function toggleEditMode(messageItem, message) {
                 }
             };
 
-            let watcherLeaseToken = null;
-            let watcherTaken = false;
             let committedHistory = null;
             let committedMessage = null;
-
-            // Watching is ancillary to the edit transaction. Failure to pause
-            // or resume it must not turn a durable save into an apparent
-            // failure or roll the renderer back behind disk state.
-            try {
-                if (electronAPI.watcherBegin) {
-                    console.log('[EditMode] Claiming file watcher lease to prevent race condition');
-                    const lease = await electronAPI.watcherBegin();
-                    // 期间切了话题，监听已由后来的一方接管；编辑仍要存进原话题。
-                    watcherTaken = lease?.stale === true;
-                    if (!watcherTaken && lease?.success === false) {
-                        console.warn('[EditMode] History watcher unavailable; continuing with edit:', lease.error || lease);
-                    } else {
-                        watcherLeaseToken = lease?.token || null;
-                    }
-                } else if (electronAPI.watcherStop) {
-                    console.log('[EditMode] Temporarily stopping file watcher to prevent race condition');
-                    await electronAPI.watcherStop();
-                }
-            } catch (watcherError) {
-                console.warn('[EditMode] Failed to pause history watcher; continuing with edit:', watcherError);
-            }
 
             try {
                 if (currentSelectedItemVal.id && currentTopicIdVal) {
@@ -969,16 +944,6 @@ function toggleEditMode(messageItem, message) {
             } catch (error) {
                 console.error('[EditMode] Save failed:', error);
 
-                // 重新启动文件监控（即使保存失败）
-                if (!watcherTaken && electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
-                    try {
-                        const historyFilePath = joinAgentTopicHistoryPath(currentSelectedItemVal.config.agentDataPath, currentTopicIdVal);
-                        await electronAPI.watcherStart(historyFilePath, currentSelectedItemVal.id, currentTopicIdVal, watcherLeaseToken);
-                    } catch (watcherError) {
-                        console.error('[EditMode] Failed to restart watcher after save failure:', watcherError);
-                    }
-                }
-
                 if (uiHelper && typeof uiHelper.showToastNotification === 'function') {
                     uiHelper.showToastNotification(`编辑保存失败: ${error.message}`, "error");
                 }
@@ -1003,23 +968,6 @@ function toggleEditMode(messageItem, message) {
                             contextMenuDependencies.updateMessageContent?.(message.id, newContent);
                         }
                     }
-                }
-            }
-
-            if (!watcherTaken && electronAPI.watcherStart && currentSelectedItemVal.config?.agentDataPath) {
-                try {
-                    const historyFilePath = joinAgentTopicHistoryPath(currentSelectedItemVal.config.agentDataPath, currentTopicIdVal);
-                    const watcherResult = await electronAPI.watcherStart(
-                        historyFilePath,
-                        currentSelectedItemVal.id,
-                        currentTopicIdVal,
-                        watcherLeaseToken
-                    );
-                    if (watcherResult?.success === false && !watcherResult?.stale) {
-                        console.warn('[EditMode] Failed to restart watcher after successful save:', watcherResult.error || watcherResult);
-                    }
-                } catch (watcherError) {
-                    console.warn('[EditMode] Failed to restart watcher after successful save:', watcherError);
                 }
             }
 

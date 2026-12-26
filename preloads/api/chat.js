@@ -1,7 +1,7 @@
 'use strict';
 
 // 单聊：话题、聊天记录、聊天核心的命令与视图、附件（粘贴/拖拽/选择）、聊天记录文件监听。
-// 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown、watcher:*）、modules/ipc/musicHandlers.js（add-file-to-input）
+// 主进程：modules/ipc/chatHandlers.js、main.js（export-topic-as-markdown）、modules/ipc/musicHandlers.js（add-file-to-input）
 const { invoke, on, send } = require('../core/define');
 
 module.exports = {
@@ -39,13 +39,6 @@ module.exports = {
         getTopicOutline: invoke('get-topic-outline', 'ownerId', 'topicId', 'mode'),
         saveChatHistory: invoke('save-chat-history', 'agentId', 'topicId', 'history', 'options'),
         getOriginalMessageContent: invoke('get-original-message-content', 'itemId', 'itemType', 'topicId', 'messageId'),
-        onHistoryFileUpdated: on('history-file-updated'),
-
-        // 聊天记录文件监听：watcherBegin 取得租约，start/stop 携带租约令牌；令牌缺省为 null
-        watcherBegin: invoke('watcher:begin'),
-        watcherStart: invoke('watcher:start', (filePath, agentId, topicId, leaseToken = null) => [filePath, agentId, topicId, leaseToken]).roles('chat', 'utility'),
-        watcherStop: invoke('watcher:stop', (leaseToken = null) => [leaseToken]).roles('chat', 'utility'),
-
         // 聊天核心：意图交给 Rust，正文由窗口直接订阅视图
         chatCoreCommand: invoke('chat-core:command', 'name', 'body'),
         chatCoreView: invoke('chat-core:view'),

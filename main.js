@@ -205,109 +205,10 @@ const audioEngineOrphan = require('./modules/services/audioEngineOrphan');
 const { createEmbeddedAppSessionManager } = require('./modules/services/embeddedAppSessionManager');
 const { SenderTaskRegistry } = require('./modules/services/senderTaskRegistry');
 const { ChatDataServiceFacade } = require('./modules/services/chatDataService');
-const { createHistoryWatcherLeaseManager } = require('./modules/services/historyWatcherLeaseManager');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
 const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
-// chokidar is now lazy-loaded
-
-// --- File Watcher ---
-let historyWatcher = null;
 let embeddedAppSessions = null;
 let embeddedAppTasks = null;
-let lastInternalSaveTime = 0; // 🔧 改为时间戳记录
-let internalSaveTimeout = null; // 🔧 超时保护
-let isEditingInProgress = false; // 🔧 编辑状态标识
-const INTERNAL_SAVE_WINDOW_MS = 2000; // 🔧 内部保存时间窗口（2秒）
-
-const fileWatcher = {
-    watchFile: async (filePath, callback) => {
-        if (historyWatcher) {
-            const watcherToClose = historyWatcher;
-            historyWatcher = null;
-            await watcherToClose.close();
-        }
-        console.log(`[FileWatcher] Watching new file: ${filePath}`);
-        const chokidar = require('chokidar'); // Lazy load
-        historyWatcher = chokidar.watch(filePath, {
-            persistent: true,
-            ignoreInitial: true,
-            awaitWriteFinish: {
-                stabilityThreshold: 300, // 🔧 增加稳定性阈值
-                pollInterval: 100
-            }
-        });
-        historyWatcher.on('all', (event, path) => {
-            // 🔧 改进：使用时间窗口而非一次性标志
-            const now = Date.now();
-            const isWithinSaveWindow = (now - lastInternalSaveTime) < INTERNAL_SAVE_WINDOW_MS;
-
-            if (isWithinSaveWindow || isEditingInProgress) {
-                console.log(`[FileWatcher] Ignored ${isWithinSaveWindow ? 'internal save' : 'editing'} event '${event}' for: ${path} (time since last save: ${now - lastInternalSaveTime}ms)`);
-                return;
-            }
-            console.log(`[FileWatcher] Detected external event '${event}' for: ${path}`);
-            callback(path);
-        });
-        historyWatcher.on('error', error => console.error(`[FileWatcher] Error: ${error}`));
-    },
-    stopWatching: async () => {
-        if (historyWatcher) {
-            console.log('[FileWatcher] Stopping file watch.');
-            const watcherToClose = historyWatcher;
-            historyWatcher = null;
-            await watcherToClose.close();
-        }
-        // 🔧 清理状态
-        isEditingInProgress = false;
-        lastInternalSaveTime = 0; // 重置时间戳
-        if (internalSaveTimeout) {
-            clearTimeout(internalSaveTimeout);
-            internalSaveTimeout = null;
-        }
-    },
-    signalInternalSave: () => {
-        // 🔧 记录内部保存时间戳
-        lastInternalSaveTime = Date.now();
-        console.log('[FileWatcher] Internal save signaled at:', lastInternalSaveTime);
-
-        // 🔧 设置超时保护，防止时间窗口失效（虽然理论上不需要了）
-        if (internalSaveTimeout) clearTimeout(internalSaveTimeout);
-        internalSaveTimeout = setTimeout(() => {
-            // 这个超时主要是为了调试，正常情况下时间窗口会自然过期
-            const timeSinceLastSave = Date.now() - lastInternalSaveTime;
-            if (timeSinceLastSave >= INTERNAL_SAVE_WINDOW_MS) {
-                console.log('[FileWatcher] Internal save window naturally expired');
-            }
-        }, INTERNAL_SAVE_WINDOW_MS + 1000);
-    },
-    // 🔧 新增：编辑状态管理
-    setEditingMode: (editing) => {
-        isEditingInProgress = editing;
-        console.log(`[FileWatcher] Editing mode set to: ${editing}`);
-    }
-};
-
-const historyWatcherLeases = createHistoryWatcherLeaseManager({
-    startWatching: ({ filePath, callback }) => fileWatcher.watchFile(filePath, callback),
-    stopWatching: () => fileWatcher.stopWatching()
-});
-const historyWatcherSenderOwners = new WeakMap();
-let historyWatcherSenderSequence = 0;
-
-function getHistoryWatcherOwner(sender) {
-    const existing = historyWatcherSenderOwners.get(sender);
-    if (existing) return existing;
-    // Electron may reuse numeric WebContents IDs. Include a main-process
-    // generation so a late destroyed event cannot revoke a newer renderer.
-    const ownerId = `${sender.id}:${++historyWatcherSenderSequence}`;
-    historyWatcherSenderOwners.set(sender, ownerId);
-    sender.once('destroyed', () => {
-        void historyWatcherLeases.revoke(ownerId).catch((error) => {
-            console.warn('[FileWatcher] Failed to release destroyed renderer lease:', error);
-        });
-    });
-    return ownerId;
-}
 // --- Configuration Paths ---
 // Data storage will be within the project's 'AppData' directory
 const PROJECT_ROOT = __dirname; // __dirname is the directory of main.js
@@ -823,7 +724,6 @@ async function performQuitCleanup() {
         }
         composerDraftStore.persistOnExitSync();
 
-        await historyWatcherLeases.dispose();
         await getAgentMoodStore()?.flush().catch(() => {});
         await appFeatures.disposeAll();
 
@@ -1398,7 +1298,6 @@ if (!gotTheLock) {
                     ...written,
                 });
             },
-            fileWatcher,
             // 单聊话题的历史只由聊天核心写：队列把改动化成它的 history 命令
             core: coreHistoryWriter,
             logger: console
@@ -1944,7 +1843,6 @@ if (!gotTheLock) {
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
-            fileWatcher, // Inject fileWatcher here as well
             historyMutationQueue,
             chatCore: chatCoreHost,
             gameService
@@ -1958,7 +1856,6 @@ if (!gotTheLock) {
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
-            fileWatcher, // 注入文件监控器
             agentConfigManager,
             settingsManager: appSettingsManager,
             composerDraftStore,
@@ -1991,46 +1888,6 @@ if (!gotTheLock) {
             init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, USER_DATA_DIR, AGENT_DIR, historyMutationQueue, getMainWindow: () => mainWindow }),
         });
 
-        // A renderer claims a lease before beginning asynchronous selection.
-        // Late start/stop completions from older selections are rejected in
-        // the main process, where the single chokidar watcher is actually
-        // owned.
-        ipcMain.handle('watcher:begin', async (event) => {
-            const ownerId = getHistoryWatcherOwner(event.sender);
-            const lease = historyWatcherLeases.claim(ownerId);
-            const stopped = await lease.stopped;
-            return { success: stopped.success, stale: stopped.stale === true, token: lease.token };
-        });
-
-        ipcMain.handle('watcher:start', async (event, filePath, agentId, topicId, leaseToken = null) => {
-            const ownerId = getHistoryWatcherOwner(event.sender);
-            let token = leaseToken;
-            if (!token) {
-                const lease = historyWatcherLeases.claim(ownerId);
-                token = lease.token;
-                await lease.stopped;
-            }
-            const sender = event.sender;
-            const result = await historyWatcherLeases.start(ownerId, token, {
-                filePath,
-                callback: (changedPath) => {
-                    if (!sender.isDestroyed()) {
-                        sender.send('history-file-updated', { path: changedPath, agentId, topicId });
-                    }
-                }
-            });
-            return { ...result, token, watching: result.success ? filePath : null };
-        });
-
-        ipcMain.handle('watcher:stop', async (event, leaseToken = null) => {
-            const ownerId = getHistoryWatcherOwner(event.sender);
-            if (!leaseToken) {
-                const lease = historyWatcherLeases.claim(ownerId);
-                const result = await lease.stopped;
-                return { ...result, token: lease.token };
-            }
-            return historyWatcherLeases.stop(ownerId, leaseToken);
-        });
         ipcMain.handle('chat-data-service-status', async () => {
             if (!chatDataService) {
                 return { status: 'unavailable', searchAvailable: false, degraded: true };

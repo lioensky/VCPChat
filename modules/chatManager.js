@@ -15,12 +15,6 @@ import {
     cloneAttachmentForCopy,
 } from './renderer/attachmentSortable.js';
 
-function joinAgentTopicHistoryPath(agentDataPath, topicId) {
-    const base = String(agentDataPath || '').replace(/[\\/]+$/, '');
-    const sep = base.includes('\\') && !base.includes('/') ? '\\' : '/';
-    return `${base}${sep}topics${sep}${topicId}${sep}history.json`;
-}
-
 export const chatManager = (() => {
     // --- Private Variables ---
     let electronAPI;
@@ -377,41 +371,6 @@ export const chatManager = (() => {
         button.textContent = text;
     }
 
-    async function beginHistoryWatcherOperation() {
-        try {
-            const result = electronAPI.watcherBegin
-                ? await electronAPI.watcherBegin()
-                : electronAPI.watcherStop
-                    ? await electronAPI.watcherStop()
-                    : { success: true, token: null };
-            if (result?.stale) return result;
-            if (result?.success === false) {
-                console.warn('[ChatManager] History watcher unavailable; continuing without file watching:', result.error || result);
-                return { success: true, degraded: true, token: null, error: result.error };
-            }
-            return result || { success: true, token: null };
-        } catch (error) {
-            console.warn('[ChatManager] History watcher unavailable; continuing without file watching:', error);
-            return { success: true, degraded: true, token: null, error: error?.message };
-        }
-    }
-
-    async function startOwnedHistoryWatcher(leaseToken, filePath, itemId, topicId) {
-        if (!electronAPI.watcherStart) return { success: true };
-        try {
-            const result = await electronAPI.watcherStart(filePath, itemId, topicId, leaseToken);
-            if (result?.stale) return result;
-            if (result?.success === false) {
-                console.warn('[ChatManager] Failed to start history watcher; continuing with loaded history:', result.error || result);
-                return { success: true, degraded: true, error: result.error };
-            }
-            return result || { success: true };
-        } catch (error) {
-            console.warn('[ChatManager] Failed to start history watcher; continuing with loaded history:', error);
-            return { success: true, degraded: true, error: error?.message };
-        }
-    }
-
     /**
      * Initializes the ChatManager module.
      * @param {object} config - The configuration object.
@@ -447,7 +406,7 @@ export const chatManager = (() => {
         elements = config.elements;
 
         // The empty-state visual is a projection of the chat DOM.  History
-        // loads and file-watcher updates can complete out of order, so keep a
+        // loads and core updates can complete out of order, so keep a
         // final DOM-level guard against showing it over a real message.
         if (emptyStateObserver) {
             emptyStateObserver.disconnect();
@@ -615,9 +574,6 @@ export const chatManager = (() => {
         ++itemSelectionGeneration;
         ++topicSelectionGeneration;
         ++activeHistoryLoadToken;
-        void beginHistoryWatcherOperation().catch(error => {
-            console.warn('[ChatManager] Failed to stop history watcher for empty selection:', error);
-        });
 
         const { currentChatNameH3, chatMessagesDiv, currentItemActionBtn, messageInput, sendMessageBtn, attachFileBtn } = elements;
         const voiceChatBtn = document.getElementById('voiceChatBtn');
@@ -656,13 +612,11 @@ export const chatManager = (() => {
                 pendingItemSelectionToken = null;
             }
         };
-        let watcherLeaseToken = null;
         const loadOwnedHistory = (topicId) => loadChatHistory(
             itemId,
             itemType,
             topicId,
             isSelectionCurrent,
-            watcherLeaseToken
         );
         setNextUiEmptyStateActive(false);
 
@@ -677,18 +631,11 @@ export const chatManager = (() => {
             return;
         }
 
-        // Stop old media immediately, before asynchronous watcher/topic loading.
+        // Stop old media immediately, before asynchronous topic loading.
         messageRenderer?.clearChat();
 
         // Flowlock 只绑定目标 Agent 的 Topic，不再阻止用户切换到其他 Agent。
         // 当重新进入已锁 Agent 时，下面会优先恢复它的锁定 Topic。
-        try {
-            const lease = await beginHistoryWatcherOperation();
-            if (lease?.stale || lease?.success === false) return;
-            watcherLeaseToken = lease.token || null;
-        } catch (error) {
-            console.warn('[ChatManager] Failed to claim history watcher ownership:', error);
-        }
 
         if (!isSelectionCurrent()) return;
 
@@ -932,7 +879,6 @@ export const chatManager = (() => {
             return isTopicOperationCurrent()
                 && currentTopicIdRef.get() === topicId;
         };
-        let watcherLeaseToken = null;
         let attach = null;
         let saved;
 
@@ -945,19 +891,17 @@ export const chatManager = (() => {
             }
             notifySelectionIntent();
             attach = historyAttach;
-            // Persist the selection intent before watcher/history work. A
+            // Persist the selection intent before history work. A
             // renderer reload or crash during that work must restore the
             // topic the user actually selected, not the previous durable one.
-            // 历史只读，与上面两步并行；监听启动后仍会补读一次，不会漏掉其间的改动。
+            // 历史首批上屏后放行 Core View；订阅 reset 时由核心视图触发校准。
             const historyReady = Promise.resolve(getHistory(selectedItemId, selectedItemType, topicId));
             historyReady.catch(() => {}); // 中途切走就没有人等它了
             // 记录意图仍按点击顺序写入，显示历史不必等设置落盘。
             saved = _saveLastOpenState();
-            const lease = await beginHistoryWatcherOperation();
-            if (!isTopicSelectionCurrent() || lease?.stale || lease?.success === false) return;
-            watcherLeaseToken = lease.token || null;
+            if (!isTopicSelectionCurrent()) return;
             // Persist the user's selection intent at the same point as the
-            // visible state commit. History/watcher work is cancellable; if
+            // visible state commit. History work is cancellable; if
             // the user immediately switches away, waiting until that work
             // finishes would silently forget the topic they just selected.
             localStorage.setItem(`lastActiveTopic_${currentSelectedItem.id}_${currentSelectedItem.type}`, topicId);
@@ -973,7 +917,6 @@ export const chatManager = (() => {
                 currentSelectedItem.type,
                 topicId,
                 isTopicSelectionCurrent,
-                watcherLeaseToken,
                 historyReady
             );
             if (!isTopicSelectionCurrent()) return;
@@ -1003,7 +946,7 @@ export const chatManager = (() => {
                 });
             }
         } finally {
-            // 没走到历史加载就结束（监听没拿到、出错）：不会再有首批上屏，放行等着的回复帧。
+            // 没走到历史加载就结束（切走或出错）：不会再有首批上屏，放行等着的回复帧。
             attach?.open();
             await saved;
         }
@@ -1049,7 +992,6 @@ export const chatManager = (() => {
             if (deletionContext?.archived) {
                 chatContext?.setHistory([]);
                 notifySendStateChanged();
-                void beginHistoryWatcherOperation().catch(error => console.warn('[ChatManager] Failed to stop archived topic watcher:', error));
             }
             notifySelectionCommitted();
             if (messageRenderer) {
@@ -1094,7 +1036,7 @@ export const chatManager = (() => {
         return nextTopics;
     }
 
-    async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, watcherLeaseToken = null, historyReady = null) {
+    async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, historyReady = null) {
         const loadToken = ++activeHistoryLoadToken;
         const attach = historyAttach;
         setNextUiEmptyStateActive(false);
@@ -1139,12 +1081,6 @@ export const chatManager = (() => {
             if (messageRenderer) messageRenderer.renderMessage({ role: 'system', content: '请选择或创建一个话题以开始聊天。', timestamp: Date.now() });
             await displayTopicTimestampBubble(itemId, itemType, null);
             return;
-        }
-
-        if (watcherLeaseToken === null && electronAPI.watcherBegin) {
-            const lease = await beginHistoryWatcherOperation();
-            if (abortIfStale() || lease?.stale || lease?.success === false) return;
-            watcherLeaseToken = lease.token || null;
         }
 
         let loadingBubbleTimer = null;
@@ -1207,7 +1143,6 @@ export const chatManager = (() => {
         }
 
         const currentSelectedItem = currentSelectedItemRef.get();
-        const agentConfigForHistory = currentSelectedItem.config || currentSelectedItem;
 
         if (abortIfStale()) {
             if (messageRenderer) messageRenderer.removeMessageById('loading_history');
@@ -1328,14 +1263,6 @@ export const chatManager = (() => {
                 }
                 if (abortIfStale()) return;
             }
-        }
-
-        if (electronAPI.watcherStart && agentConfigForHistory?.agentDataPath) {
-            const historyFilePath = joinAgentTopicHistoryPath(agentConfigForHistory.agentDataPath, topicId);
-            const watcherResult = await startOwnedHistoryWatcher(watcherLeaseToken, historyFilePath, itemId, topicId);
-            if (abortIfStale() || watcherResult?.stale || watcherResult?.success === false) return;
-            // watcher 启动前的文件变更没有通知可重放，启动后补读覆盖整个投影空窗。
-            deferHistorySync(itemId, itemType, topicId);
         }
 
         if (itemId && topicId && !(historyResult && historyResult.error)) {
@@ -2535,11 +2462,8 @@ export const chatManager = (() => {
             if (result && result.success && result.topicId) {
                 // Topic creation is durable for its source item even if the
                 // user navigates away, but a late completion must not seize
-                // the newly selected conversation's UI or watcher.
+                // the newly selected conversation's UI.
                 if (!isCreationCurrent()) return;
-                const watcherLease = await beginHistoryWatcherOperation();
-                if (!isCreationCurrent() || watcherLease?.stale) return;
-                if (watcherLease?.success === false) throw new Error(watcherLease.error || '无法打开新话题');
                 creationTopicGeneration = ++topicSelectionGeneration;
                 ++activeHistoryLoadToken;
                 currentTopicIdRef.set(result.topicId);
@@ -2553,20 +2477,6 @@ export const chatManager = (() => {
                 notifySendStateChanged();
                 localStorage.setItem(`lastActiveTopic_${itemId}_${itemType}`, result.topicId);
 
-                // 🔧 关键修复：为新建的话题启动文件监听器
-                const agentConfigForWatcher = currentSelectedItem.config || currentSelectedItem;
-                if (electronAPI.watcherStart && agentConfigForWatcher?.agentDataPath) {
-                    const historyFilePath = joinAgentTopicHistoryPath(agentConfigForWatcher.agentDataPath, result.topicId);
-                    const watcherResult = await startOwnedHistoryWatcher(
-                        watcherLease.token || null,
-                        historyFilePath,
-                        itemId,
-                        result.topicId
-                    );
-                    if (watcherResult?.stale || watcherResult?.success === false) return;
-                    if (!isCreationCurrent() || currentTopicIdRef.get() !== result.topicId) return;
-                    console.log(`[ChatManager] Started file watcher for new topic: ${result.topicId}`);
-                }
 
                 // Keep the list projection authoritative even when the topics
                 // tab is currently hidden. Otherwise currentTopicId changes
@@ -2926,12 +2836,9 @@ export const chatManager = (() => {
         // in the middle of history. Timestamp sorting would silently break relay.
         const durableOrder = new Map(newHistory.map((message, index) => [message.id, index]));
         const orderedHistory = historyInMem.filter(message => message !== null);
-        orderedHistory.sort((a, b) => {
-            if (protectedStreamingIds.has(a.id) !== protectedStreamingIds.has(b.id)) {
-                return protectedStreamingIds.has(a.id) ? 1 : -1;
-            }
-            return (durableOrder.get(a.id) ?? Infinity) - (durableOrder.get(b.id) ?? Infinity);
-        });
+        // 回执后，终稿和暂挂消息可能已经一起落盘，流式保护只管内容，不能把终稿挪到暂挂消息之后。
+        const floor = id => durableOrder.get(id) ?? (newHistory.length + Number(protectedStreamingIds.has(id)));
+        orderedHistory.sort((a, b) => floor(a.id) - floor(b.id));
 
         // 5. Keep memory and mounted bubbles in the same authoritative order.
         currentChatHistoryRef.set(orderedHistory);

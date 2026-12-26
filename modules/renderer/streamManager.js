@@ -1576,8 +1576,6 @@ function foldParkedPreview(state, packet) {
 }
 
 function parkPlayback(messageId, state) {
-    const queue = streamingChunkQueues.get(messageId);
-    if (queue) queue.length = 0;
     state.queuedChars = 0;
     state.visibleTextLength = (accumulatedStreamText.get(messageId) || '').length;
     if (state.previewQueue) {
@@ -1601,21 +1599,20 @@ function processAndRenderSmoothChunk(messageId) {
     if (!isMessageForCurrentView(messageContextMap.get(messageId))) return parkPlayback(messageId, segmentState);
     let shouldRender = false;
 
-    if (queue && queue.length > 0) {
+    if (queue && segmentState.queuedChars > 0) {
         const drainTarget = frameBudget(segmentState.queuedChars, refs.globalSettingsRef.get()?.minChunkBufferSize,
             messageIsFinalized(messageId), shouldDrainWholeBacklog());
 
-        // 自适应排空：队列越深，每帧消费越多；finalize 后加速追平，避免剩余文本瞬移。
-        // 使用 head 批量 splice，避免逐项 shift 导致数组反复搬移。
-        let processedChars = 0;
-        let consumedChunks = 0;
-        while (consumedChunks < queue.length && processedChars < drainTarget) {
-            processedChars += queue[consumedChunks].length;
-            consumedChunks += 1;
+        // SSE 可以任意合包。正文已在 accumulatedStreamText 中，只推进可见游标。
+        let count = Math.min(segmentState.queuedChars, Math.ceil(drainTarget));
+        if (count < segmentState.queuedChars) {
+            const text = accumulatedStreamText.get(messageId);
+            const end = segmentState.visibleTextLength + count;
+            const high = text.charCodeAt(end - 1), low = text.charCodeAt(end);
+            if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) count++;
         }
-        if (consumedChunks > 0) queue.splice(0, consumedChunks);
-        segmentState.queuedChars = Math.max(0, segmentState.queuedChars - processedChars);
-        segmentState.visibleTextLength += processedChars;
+        segmentState.queuedChars -= count;
+        segmentState.visibleTextLength += count;
 
         shouldRender = true;
     }
@@ -1807,7 +1804,7 @@ async function startStreamingMessage(message, passedMessageItem = null) {
     // Initialize streaming state
     if (shouldEnableSmoothStreaming()) {
         if (!streamingChunkQueues.has(messageId)) {
-            streamingChunkQueues.set(messageId, []);
+            streamingChunkQueues.set(messageId, true); // 平滑播放已初始化，待播长度由 segmentState 持有
         }
     }
 
@@ -1893,13 +1890,14 @@ function startGlobalRenderLoop() {
             currentTime = performance.now();
         }
         // Only the very first paint has no preceding frame to throttle against.
-        const elapsed = lastFrameTime ? currentTime - lastFrameTime : FRAME_INTERVAL;
-        if (elapsed < FRAME_INTERVAL) {
+        const configured = shouldEnableSmoothStreaming() ? Number(refs.globalSettingsRef.get()?.smoothStreamIntervalMs) : 0;
+        const interval = Number.isFinite(configured) && configured >= 1 ? configured : FRAME_INTERVAL;
+        if (lastFrameTime && currentTime >= lastFrameTime && currentTime - lastFrameTime + 0.1 < interval) {
             scheduleNextRenderLoopFrame();
             return;
         }
 
-        lastFrameTime = currentTime - (elapsed % FRAME_INTERVAL); // More accurate timing
+        lastFrameTime = currentTime;
 
         // 处理所有活动的流式消息
         for (const [messageId, _] of streamingTimers) {
@@ -1917,7 +1915,7 @@ function startGlobalRenderLoop() {
                 continue;
             }
 
-            if (!streamingChunkQueues.get(messageId)?.length && !pendingDirectRenderMessages.has(messageId)) {
+            if (!streamSegmentStates.get(messageId)?.queuedChars && !pendingDirectRenderMessages.has(messageId)) {
                 // A tool wait is idle, not terminal. Preserve the empty smooth
                 // queue, operation identity, DOM and visible prefix for wakeup.
                 streamingTimers.delete(messageId);
@@ -1930,38 +1928,6 @@ function startGlobalRenderLoop() {
     }
 
     scheduleNextRenderLoopFrame();
-}
-
-/**
- * 🟢 智能分块策略：按语义单位（词/短语）拆分，而非字符
- */
-function intelligentChunkSplit(text) {
-    const MIN_SPLIT_SIZE = 20;
-    const MAX_CHUNK_SIZE = 10; // 每个语义块最大字符数
-
-    if (text.length < MIN_SPLIT_SIZE) {
-        return [text];
-    }
-
-    const regex = /[\u4e00-\u9fa5]+|[a-zA-Z0-9]+|[^\u4e00-\u9fa5a-zA-Z0-9\s]+|\s+/g;
-
-    // 单遍扫描并直接合并，避免 matchAll 先展开完整匹配数组。
-    const chunks = [];
-    let currentChunk = '';
-    let match;
-    while ((match = regex.exec(text)) !== null) {
-        const unit = match[0];
-        if (currentChunk.length + unit.length > MAX_CHUNK_SIZE) {
-            if (currentChunk) chunks.push(currentChunk);
-            currentChunk = unit;
-        } else {
-            currentChunk += unit;
-        }
-    }
-
-    if (currentChunk) chunks.push(currentChunk);
-
-    return chunks;
 }
 
 // 新 chunk 之前回看的字符数，用于捕获被网络分片切开的起止标记。
@@ -2025,9 +1991,8 @@ function shouldBypassSmoothQueue(messageId, textToAppend, accumulatedText) {
  * 必须连同前文一起推进 visibleTextLength，否则可见前缀会跳过前文、破坏文本顺序。
  * 实际场景中工具执行存在等待间隙，前文队列此时通常已排空。
  */
-function flushSmoothQueueForBurst(messageId, queue) {
+function flushSmoothQueueForBurst(messageId) {
     const segmentState = getOrCreateStreamSegmentState(messageId);
-    queue.length = 0;
     segmentState.queuedChars = 0;
     segmentState.visibleTextLength = (accumulatedStreamText.get(messageId) || '').length;
     // 由全局 rAF 循环在下一帧渲染，沿用 processAndRenderSmoothChunk 的滚动跟随逻辑。
@@ -2120,8 +2085,6 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
         state.hostedSegments ??= text ? [{ content: text }] : [];
         state.hostedSegments.push({ tool_calls: hostedCalls });
         state.hostedObservationDirty = true;
-        const queue = streamingChunkQueues.get(messageId);
-        if (queue) queue.length = 0;
         state.queuedChars = 0;
         if (visible) renderChunkDirectlyToDOM(messageId);
         return;
@@ -2165,14 +2128,13 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
         const tail = hostedState.hostedSegments.at(-1);
         const queue = streamingChunkQueues.get(messageId);
         if (queue && tail.receipt) {
-            flushSmoothQueueForBurst(messageId, queue);
+            flushSmoothQueueForBurst(messageId);
             hostedState.toolResultDepth = 0;
             hostedState.toolResultScannedTo = currentAccumulated.length;
             renderChunkDirectlyToDOM(messageId);
             return;
         }
         if (queue && hostedState.hostedSegments.at(-2)?.receipt && tail.content.length < textToAppend.length) {
-            queue.length = 0;
             hostedState.queuedChars = 0;
             hostedState.visibleTextLength = currentAccumulated.length - tail.content.length;
             hostedState.toolResultDepth = 0;
@@ -2201,15 +2163,9 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
 
         if (shouldBypassSmoothQueue(messageId, textToAppend, currentAccumulated)) {
             // 超大块 / 工具结果：整块一次性投影，不切片匀速播放。
-            flushSmoothQueueForBurst(messageId, queue);
+            flushSmoothQueueForBurst(messageId);
         } else {
-            // 🟢 智能分块
-            const semanticChunks = intelligentChunkSplit(textToAppend);
-            const segmentState = getOrCreateStreamSegmentState(messageId);
-            for (const chunk of semanticChunks) {
-                queue.push(chunk);
-                segmentState.queuedChars += chunk.length;
-            }
+            getOrCreateStreamSegmentState(messageId).queuedChars += textToAppend.length;
         }
 
         // 🟢 使用全局循环替代单独的定时器

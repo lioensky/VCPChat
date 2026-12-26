@@ -57,10 +57,9 @@ function clone(value) {
  * 仍由这里写文件。
  */
 class HistoryMutationQueue {
-    constructor({ userDataDir, fileWatcher = null, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, core = null, logger = console } = {}) {
+    constructor({ userDataDir, onActivity = null, onHistoryWritten = null, topicHistoryCache = null, core = null, logger = console } = {}) {
         if (!userDataDir) throw new TypeError('HistoryMutationQueue requires userDataDir');
         this.userDataDir = userDataDir;
-        this.fileWatcher = fileWatcher;
         this.core = core;
         this.onActivity = onActivity;
         this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
@@ -203,7 +202,6 @@ class HistoryMutationQueue {
         } else {
             await fs.ensureDir(path.dirname(historyPath));
         }
-        if (this.fileWatcher) this.fileWatcher.signalInternalSave?.();
         let writtenStamp;
         try {
             await fs.writeJson(tempPath, clone(history), { spaces: 2 });
@@ -257,7 +255,6 @@ class HistoryMutationQueue {
 
     async commitToCore(descriptor, commit) {
         const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
-        this.fileWatcher?.signalInternalSave?.();
         const history = await commit(historyPath);
         await this.published(descriptor, history, historyPath);
         return { success: true, history };

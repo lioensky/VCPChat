@@ -200,3 +200,26 @@ test('an atomic hosted call leaves subsequent prose on the ordinary smooth frame
         dom.window.close();
     }
 });
+
+for (const split of [false, true]) test(`prose pacing respects frame budget and interval (split=${split})`, async () => {
+    const { createStreamProjection, createStreamTransientHistory } = await loadFactory();
+    const dom = new JSDOM('<div id="chat"><article class="message-item" data-message-id="p"><div class="md-content"></div></article></div>', { pretendToBeVisual: true });
+    const clock = installVisibilityControl(dom);
+    clock.set('visible');
+    const projection = createStreamProjection();
+    const deps = createHarness(dom, createStreamTransientHistory);
+    deps.globalSettingsRef.get = () => ({ enableSmoothStreaming: true, minChunkBufferSize: 2, smoothStreamIntervalMs: 24 });
+    projection.attachStreamProjection(deps);
+    try {
+        const item = dom.window.document.querySelector('article');
+        const ctx = { agentId: 'visible-agent', topicId: 'visible-topic' };
+        await projection.startStreamingMessage({ id: 'p', content: '', ...ctx }, item);
+        const text = '甲乙丙😀丁戊己庚辛壬癸';
+        for (const content of split ? [...text] : [text]) projection.appendStreamChunk('p', { content }, ctx);
+        for (const [time, n] of [[1000,2],[1016,2],[1024,5],[1048,7],[1072,9],[1096,11],[1120,12]]) {
+            clock.flushFrames(time);
+            assert.equal(item.querySelector('.md-content').textContent, text.slice(0,n), `frame ${time}`);
+        }
+        assert.equal(projection.getDiagnostics().renderTimers, 0);
+    } finally { await projection.dispose(); dom.window.close(); }
+});

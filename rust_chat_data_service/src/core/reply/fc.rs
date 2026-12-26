@@ -179,7 +179,7 @@ fn normalize_chunk(chunk: &Value) -> Option<&[u16]> {
 }
 
 #[derive(Default)]
-pub struct Drafts(Vec<(u32, JsStr, JsStr)>);
+pub struct Drafts(Vec<(u32, JsStr, JsStr, Option<JsStr>)>);
 
 impl Drafts {
     pub fn clear(&mut self) {
@@ -199,10 +199,13 @@ impl Drafts {
             let Some(index) = slot(part.get("index")) else { continue };
             let at = self.0.iter().position(|(i, ..)| *i == index).unwrap_or_else(|| {
                 let at = self.0.partition_point(|(i, ..)| *i < index);
-                self.0.insert(at, (index, Vec::new(), Vec::new()));
+                self.0.insert(at, (index, Vec::new(), Vec::new(), None));
                 at
             });
-            let (_, name, arguments) = &mut self.0[at];
+            let (_, name, arguments, id) = &mut self.0[at];
+            if let Some(value) = part.get("id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                *id = Some(value.to_vec());
+            }
             for (key, target) in [("name", name), ("arguments", arguments)] {
                 if let Some(text) = part.get(key).and_then(Value::as_str) {
                     if replace {
@@ -212,6 +215,27 @@ impl Drafts {
                 }
             }
         }
+    }
+
+    /// 仅投影渲染器能消费的字段，保留字段缺省、空串、槽位与 UTF-16 半代理。
+    pub fn packet(preview: &Value) -> String {
+        let mut out = String::from(if preview.get("replace").is_some_and(Value::truthy) {
+            r#"{"replace":true,"parts":["#
+        } else { r#"{"parts":["# });
+        for part in preview.get("parts").and_then(Value::as_arr).unwrap_or_default() {
+            let Some(index) = slot(part.get("index")) else { continue };
+            if !out.ends_with('[') { out.push(','); }
+            write!(out, "{{\"index\":{index}").unwrap();
+            for key in ["id", "name", "arguments"] {
+                if let Some(text) = part.get(key).and_then(Value::as_str) {
+                    write!(out, ",\"{key}\":").unwrap();
+                    write_str(&mut out, text);
+                }
+            }
+            out.push('}');
+        }
+        out.push_str("]}");
+        out
     }
 
     /// 终稿里的草稿段。
@@ -231,11 +255,15 @@ impl Drafts {
 
     fn write_parts(&self, out: &mut String) {
         out.push('[');
-        for (i, (index, name, arguments)) in self.0.iter().enumerate() {
+        for (i, (index, name, arguments, id)) in self.0.iter().enumerate() {
             write!(out, "{}{{\"index\":{index},\"name\":", if i > 0 { "," } else { "" }).unwrap();
             write_str(out, name);
             out.push_str(",\"arguments\":");
             write_str(out, arguments);
+            if let Some(value) = id {
+                out.push_str(",\"id\":");
+                write_str(out, value);
+            }
             out.push('}');
         }
         out.push(']');

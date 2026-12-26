@@ -104,6 +104,7 @@ export function createChatCoreClient({
             state.context ||= context;
         }
         const context = state.context;
+        const resuming = state.started;
         if (!state.started && !(settled && !turn.append?.length)) {
             const author = context.isGroupMessage ? {
                 name: context.agentName, avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
@@ -129,11 +130,14 @@ export function createChatCoreClient({
                 stream.appendStreamChunk(id, item.text, context, id);
                 emitTurn({ type: 'data', messageId: id, context, chunk: item.text });
             } else if (item.calls) stream.appendStreamChunk(id, { vcpHostedToolCalls: item.calls }, context, id);
+            else if ('preview' in item) stream.appendStreamChunk(id, { vcpFcPreview: item.preview }, context, id);
         }
         // 上下文读数用的三样，不是正文：原样交给订阅者。存档通知在前，它之后的用量才作数。
         if (state.started && turn.checkpoint) emitTurn({ type: 'checkpoint', messageId: id, context, checkpoint: turn.checkpoint });
         if (state.started && turn.usage) emitTurn({ type: 'usage', messageId: id, context, usage: turn.usage, inputAudit: turn.inputAudit ?? null });
         if (state.started && 'draft' in turn) {
+            // 权威快照只用于首次订阅和超出增量尾窗的恢复。先丢弃旧卡片与未播内容。
+            if (resuming && turn.draft) stream.appendStreamChunk(id, { vcpFcPreview: null }, context, id);
             const preview = turn.draft ? { replace: true, parts: turn.draft } : null;
             stream.appendStreamChunk(id, { vcpFcPreview: preview }, context, id);
         }

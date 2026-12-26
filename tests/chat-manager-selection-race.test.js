@@ -1503,6 +1503,25 @@ test('late admission acceptance cannot consume another topic draft', async () =>
 });
 
 
+test('relay admission respects durable reply floor while terminal projection still owns its bubble', async () => {
+    const fixture = createFixture({ streamProjection: { getActiveStreamingMessageId: () => 'reply' } });
+    try {
+        const question = { id: 'q', role: 'user', content: '问' };
+        const live = { id: 'reply', role: 'assistant', content: '回执', isThinking: true };
+        const queued = { id: 'queued', role: 'user', content: '暂挂' };
+        fixture.setPersistedHistory('agent-a', 'topic-a', [question]);
+        await selectAdmissionFixture(fixture);
+        fixture.setCurrentHistory([question, live]);
+        const bubble = await fixture.messageRenderer.renderMessage(live);
+        fixture.setPersistedHistory('agent-a', 'topic-a', [question, { ...live, content: '终稿', isThinking: false }, queued]);
+        await fixture.chatManager.syncHistoryFromFile('agent-a', 'agent', 'topic-a');
+        const expected = ['q', 'reply', 'queued'];
+        assert.deepEqual(fixture.state().visibleMessageIds, expected);
+        assert.deepEqual(fixture.state().history.map(m => m.id), expected);
+        assert.equal(fixture.state().history[1].content, '回执');
+        assert.equal(fixture.window.document.querySelector('[data-message-id="reply"]'), bubble);
+    } finally { fixture.dom.window.close(); }
+});
 test('file sync protects every active stream and non-streaming local thinking placeholder', async () => {
     const fixture = createFixture({
         streamProjection: {

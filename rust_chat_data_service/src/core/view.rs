@@ -13,7 +13,7 @@ use tokio::{sync::watch, time::Instant};
 use super::{
     reply::{
         js::{write_str, JsStr},
-        usage_json, Event,
+        usage_json, Drafts, Event,
     },
     store::topic_key,
 };
@@ -71,6 +71,37 @@ enum Part {
     Text(JsStr),
     Reasoning(JsStr),
     Calls(String),
+    Preview(u64),
+}
+
+/// 连续预览只占一个 part。各窗口共享有限增量尾窗，慢窗口落出后一次恢复。
+#[derive(Default)]
+struct Preview {
+    state: Drafts,
+    revision: u64,
+    bytes: usize,
+    tail: std::collections::VecDeque<String>,
+}
+
+impl Preview {
+
+    fn push(&mut self, packet: Option<super::reply::js::Value>) {
+        let json = if let Some(value) = packet {
+            self.state.update(&value);
+            Drafts::packet(&value)
+        } else {
+            self.state.clear();
+            String::from("null")
+        };
+        self.revision += 1;
+        self.bytes += json.len();
+        self.tail.push_back(json);
+        while self.tail.len() > 512 || self.bytes > 512 * 1024 {
+            self.bytes -= self.tail.pop_front().unwrap().len();
+        }
+    }
+
+    fn base(&self) -> u64 { self.revision - self.tail.len() as u64 }
 }
 
 /// 与回复一起发布，窗口首帧就可以按标识接管气泡。
@@ -88,8 +119,7 @@ struct Turn {
     key: String,
     phase: Phase,
     parts: Vec<Part>,
-    draft: Option<String>,
-    draft_revision: u64,
+    preview: Preview,
     notes: [Note; 3],
     error: Option<String>,
     /// 结束后的事实（JSON 对象），只给主进程。
@@ -232,8 +262,7 @@ impl Views {
                     key: topic_key(topic),
                     phase: Phase::Waiting,
                     parts: vec![],
-                    draft: None,
-                    draft_revision: 0,
+                    preview: Preview::default(),
                     notes: Default::default(),
                     error: None,
                     facts: None,
@@ -396,10 +425,19 @@ impl Views {
                         Some(Part::Reasoning(last)) => last.extend_from_slice(&text),
                         _ => turn.parts.push(Part::Reasoning(text)),
                     },
-                    Event::Calls(calls) => turn.parts.push(Part::Calls(calls)),
+                    Event::Calls(calls) => {
+                        // 只清恢复态，不能吞掉同帧先于 calls 的预览事件。
+                        turn.preview.state.clear();
+                        turn.parts.push(Part::Calls(calls));
+                    }
                     Event::Draft(draft) => {
-                        turn.draft = draft;
-                        turn.draft_revision += 1;
+                        turn.preview.push(draft);
+                        let end = turn.preview.revision;
+                        if let Some(Part::Preview(last)) = turn.parts.last_mut() {
+                            *last = end;
+                        } else {
+                            turn.parts.push(Part::Preview(end));
+                        }
                     }
                     Event::Usage { input, output, at } => turn.notes[USAGE].set(Some(usage_json(input, output, Some(at)))),
                     Event::InputAudit(audit) => turn.notes[INPUT_AUDIT].set(audit),
@@ -481,11 +519,11 @@ impl Views {
             if first && !cursor.host && turn.phase.settled() {
                 // 结果已在历史里，窗口不必再看一遍。
                 let notes = [CHECKPOINT, USAGE, INPUT_AUDIT].map(|note| turn.notes[note].revision);
-                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.draft_revision, notes, sent: true };
+                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.preview.revision, notes, sent: true };
                 cursor.seen.insert(id.clone(), seen);
                 continue;
             }
-            if let Some(frame) = turn.frame(id, cursor.seen.entry(id.clone()).or_default(), cursor.host) {
+            if let Some(frame) = turn.frame(id, cursor.seen.entry(id.clone()).or_default(), cursor.host, first) {
                 turns.push(frame);
             }
         }
@@ -582,7 +620,7 @@ impl Turn {
         }
     }
 
-    fn frame(&mut self, id: &str, seen: &mut Seen, host: bool) -> Option<String> {
+    fn frame(&mut self, id: &str, seen: &mut Seen, host: bool, first: bool) -> Option<String> {
         let mut out = format!("{{\"id\":{}", quote(id));
         let empty = out.len();
         if seen.phase.is_none() {
@@ -611,6 +649,8 @@ impl Turn {
             out.push_str(sent);
             self.sent_given.get_or_insert_with(Instant::now);
         }
+        let recover = !host && (first || seen.draft < self.preview.base());
+        if host || recover { seen.draft = self.preview.revision; }
         self.append(&mut out, seen);
         for (index, note) in self.notes.iter().enumerate() {
             if std::mem::replace(&mut seen.notes[index], note.revision) != note.revision {
@@ -619,10 +659,9 @@ impl Turn {
                 }
             }
         }
-        if seen.draft != self.draft_revision {
-            seen.draft = self.draft_revision;
+        if recover && self.preview.revision > 0 {
             out.push_str(",\"draft\":");
-            out.push_str(self.draft.as_deref().unwrap_or("null"));
+            out.push_str(self.preview.state.json().as_deref().unwrap_or("null"));
         }
         if seen.phase != Some(self.phase) {
             seen.phase = Some(self.phase);
@@ -647,6 +686,17 @@ impl Turn {
             let (kind, text) = match part {
                 Part::Text(text) => ("text", text),
                 Part::Reasoning(text) => ("reasoning", text),
+                Part::Preview(end) => {
+                    while seen.draft < *end {
+                        let packet = &self.preview.tail[(seen.draft - self.preview.base()) as usize];
+                        items.push(format!("{{\"preview\":{packet}}}"));
+                        seen.draft += 1;
+                    }
+                    if last { break; }
+                    seen.part += 1;
+                    seen.offset = 0;
+                    continue;
+                }
                 Part::Calls(calls) => {
                     // offset 1 表示这一批已送出。
                     if seen.offset == 0 {
@@ -713,6 +763,44 @@ pub fn removal(ids: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn draft(raw: &str) -> Event {
+        use super::super::reply::js::{parse, u};
+        Event::Draft(Some(parse(&u(raw)).unwrap()))
+    }
+
+    #[tokio::test]
+    async fn previews_are_ordered_deltas_and_only_lagging_windows_recover() {
+        let views = Views::default();
+        let open = || Cursor::new(Scope::Topics(vec![topic("t")]));
+        let (mut fast, mut slow) = (open(), open());
+        frame(&views, &mut fast);
+        frame(&views, &mut slow);
+        views.open("r", &topic("t"), None, Default::default());
+        views.apply("r", vec![draft(r#"{"parts":[{"index":0,"id":"c1","name":"f","arguments":"a"}]}"#)]);
+        assert_eq!(frame(&views, &mut fast)["turns"][0]["append"][0]["preview"]["parts"][0]["id"], "c1");
+        for _ in 0..520 {
+            views.apply("r", vec![draft(r#"{"parts":[{"index":0,"arguments":"b"}]}"#)]);
+            let f = frame(&views, &mut fast);
+            let turn = &f["turns"][0];
+            assert!(turn.get("draft").is_none());
+            assert_eq!(turn["append"][0]["preview"], serde_json::json!({"parts":[{"index":0,"arguments":"b"}]}));
+        }
+        for mut cursor in [slow, open()] {
+            let f = frame(&views, &mut cursor);
+            let snap = &f["turns"][0]["draft"][0];
+            assert_eq!(snap["arguments"], format!("a{}", "b".repeat(520)));
+            assert_eq!(snap["id"], "c1");
+            assert!(f["turns"][0].get("append").is_none());
+        }
+        views.apply("r", vec![draft(r#"{"replace":true,"parts":[{"index":0,"arguments":"z"}]}"#), Event::Calls("[]".into()), Event::Text(vec![65]), Event::Draft(None)]);
+        let f = frame(&views, &mut fast);
+        let items = &f["turns"][0]["append"];
+        assert_eq!(items[0]["preview"]["replace"], true);
+        assert!(items[1]["calls"].is_array());
+        assert_eq!(items[2]["text"], "A");
+        assert_eq!(items[3], serde_json::json!({"preview":null}));
+    }
 
     fn topic(id: &str) -> TopicKey {
         TopicKey { owner_type: OwnerType::Agent, owner_id: "a1".into(), topic_id: id.into() }

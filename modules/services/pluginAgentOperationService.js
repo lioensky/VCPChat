@@ -370,6 +370,34 @@ class PluginAgentOperationService {
         return winner;
     }
 
+    // direct 插件提交修改意图；话题来自宿主上下文，不能从工具参数反推调用身份。
+    async updateAssistantHistory(filePath, caller, transform) {
+        const queue = this.historyMutationQueue;
+        if (!queue.core) throw new Error('聊天核心不可用');
+        const group = Boolean(caller?.groupId || caller?.ownerType === 'group');
+        const itemId = validateId(group ? caller.groupId || caller.ownerId : caller?.agentId || caller?.ownerId, 'ownerId');
+        const topicId = validateId(caller?.topicId || caller?.currentTopicId, 'topicId');
+        const agentId = group ? validateId(caller.agentId, 'agentId') : itemId;
+        if (path.relative(queue.getHistoryPath(itemId, topicId), path.resolve(filePath)) !== '') {
+            throw new Error('UpdateHistory 仅允许当前话题');
+        }
+        let pinned;
+        await queue.mutate({ itemId, topicId, itemType: group ? 'group' : 'agent' }, history => {
+            // 冲突重算仍指向第一次命中的消息；不能把替换悄悄转移到另一条相似消息。
+            for (const entry of history) {
+                if (entry?.role !== 'assistant' || typeof entry.content !== 'string') continue;
+                if ((group || entry.agentId) && entry.agentId !== agentId) continue;
+                if (pinned && (entry.id !== pinned.id || entry.content !== pinned.content || !pinned.id)) continue;
+                const next = transform(entry.content);
+                if (typeof next !== 'string') continue;
+                pinned ??= { id: entry.id, content: entry.content };
+                entry.content = next;
+                return history;
+            }
+            throw new Error(pinned ? '目标消息已变化，请重新确认' : '未找到可替换的本人发言');
+        }, { requireExisting: true });
+    }
+
     async resolveOwnerByTopicId(topicId, requestedType = null) {
         const validTopicId = validateId(topicId, 'topic_id');
         const owners = await this.listAllOwners(requestedType);

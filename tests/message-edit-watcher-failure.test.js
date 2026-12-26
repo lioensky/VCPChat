@@ -30,7 +30,7 @@ async function setupContextMenuDom(html) {
     return dom;
 }
 
-test('a watcher restart failure cannot roll back a durably saved message edit', async () => {
+test('durable message editing never restarts a history watcher', async () => {
     const dom = await setupContextMenuDom(`<!doctype html><div class="message-item">
         <div class="md-content">old content</div>
     </div>`);
@@ -97,7 +97,7 @@ test('a watcher restart failure cannot roll back a durably saved message edit', 
     const saveButton = messageItem.querySelector('.message-edit-controls button');
     await saveButton.onclick();
 
-    assert.equal(watcherRestarts, 1);
+    assert.equal(watcherRestarts, 0);
     assert.equal(durableWrites.length, 1);
     assert.equal(durableWrites[0][0].content, 'new durable content');
     assert.equal(history[0].content, 'new durable content');
@@ -291,14 +291,13 @@ async function setupDurableEdit(durable, { save = async () => {} } = {}) {
     } });
     let history = structuredClone(durable);
     let topicId = 'topic-1';
-    let lease = { success: true, token: 'lease' };
     const toasts = [];
     const copied = [];
     Object.defineProperty(dom.window.navigator, 'clipboard', { value: { writeText: async text => { copied.push(text); } } });
     const api = dom.window.__messageEditTestApi;
     api.initializeContextMenu({
         chatMessagesDiv: document.getElementById('chatMessages'),
-        electronAPI: { watcherBegin: async () => lease, watcherStart: async () => ({ success: true }) },
+        electronAPI: {},
         markedInstance: { parse: value => value },
         uiHelper: { autoResizeTextarea() {}, showToastNotification(message, type) { toasts.push({ message, type }); } },
         historyMutationAuthority: authority,
@@ -321,7 +320,6 @@ async function setupDurableEdit(durable, { save = async () => {} } = {}) {
         setHistory: next => { history = next; },
         durable: () => durable,
         switchTopic: id => { topicId = id; },
-        setLease: value => { lease = value; },
         // 和右键菜单一样，每次从当前历史取消息
         edit(text) {
             api.toggleEditMode(item, history.find(message => message.id === item.dataset.messageId));
@@ -391,7 +389,6 @@ test('编辑没存成：恢复原内容，带着改过的文字重新打开编�
 
 test('编辑保存后立刻切走话题仍存进原话题；期间重读到旧内容也会换成新的', async () => {
     const fixture = await setupDurableEdit([{ id: 'm1', role: 'user', content: '原文' }]);
-    fixture.setLease({ success: false, stale: true }); // 监听已被新话题接管
     const leaving = fixture.edit('切走前改的');
     fixture.switchTopic('topic-2');
     const other = [{ id: 'other', role: 'user', content: '别的话题' }];

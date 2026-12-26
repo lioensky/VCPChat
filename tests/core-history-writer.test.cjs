@@ -125,7 +125,7 @@ test('窗口的编辑经 save-chat-history 的写法（带基线的整份目标�
     assert.equal(result.success, true);
     assert.deepEqual(h.edits(), [{ topic: h.topic, expect: revision, upsert: [m('b', '改过')] }]);
     assert.deepEqual(await h.read(), next);
-    assert.deepEqual(h.signals, [0], '写之前告知文件监听这是内部保存');
+    assert.deepEqual(h.signals, [], '核心保存不再通过监听器时间窗猜测来源');
     assert.deepEqual(h.written.map(event => event.history), [next], '写入钩子拿到写后的历史');
     // 没有改动：不发修改
     await h.queue.replace(h.scope, next, { requireExisting: true, expectedHistory: next });
@@ -302,4 +302,22 @@ test('主窗口可以发 history 与 waiting 命令，失败带着核心的错�
         { success: false, error: '历史已被其他操作修改，请刷新后重试', code: 'CONFLICT' });
     assert.deepEqual(await invoke('prepared', {}), { success: false, error: '未知命令' });
     assert.equal(calls.length, 3);
+});
+
+test('UpdateHistory retries on append but never retargets another assistant message', async t => {
+    const { PluginAgentOperationService } = require('../modules/services/pluginAgentOperationService');
+    const a = { id: 'a', role: 'assistant', content: 'old' };
+    const b = { ...a, id: 'b' };
+    const h = await fixture(t, [m('user','old'), a, b]);
+    const service = new PluginAgentOperationService({ agentDir: h.root, userDataDir: h.root, agentConfigManager: {}, historyMutationQueue: h.queue });
+    const run = (topicId = h.topic.topicId) => service.updateAssistantHistory(h.core.file(h.topic), { agentId: h.topic.ownerId, topicId }, s => s === 'old' ? 'new' : null);
+    await assert.rejects(run('other'), /当前话题/);
+    h.core.before = async () => { h.core.before = null; await h.core.write(h.topic, [...await h.read(), m('later')]); };
+    await run();
+    assert.deepEqual((await h.read()).map(x=>x.content), ['old','new','old','later']);
+    assert.equal(h.edits().length, 2);
+    await h.core.write(h.topic, [a,b]);
+    h.core.before = async () => { h.core.before = null; await h.core.write(h.topic, [b]); };
+    await assert.rejects(run(), /目标消息已变化/);
+    assert.deepEqual(await h.read(), [b]);
 });

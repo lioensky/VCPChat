@@ -149,6 +149,7 @@ const pathGuard = fileKit.paths.createPathGuard(ALLOWED_DIRECTORIES, {
 });
 
 let workspaceService = null;
+let historyService = null;
 
 function enabledWorkspaces() {
   try {
@@ -1506,66 +1507,20 @@ async function editCanvas(target, replacement, encoding = 'utf8') {
   }
 }
 
-async function updateHistory(filePath, searchString, replaceString, encoding = 'utf8') {
+async function updateHistory(filePath, target, replace, executionContext) {
   try {
     filePath = resolveAndNormalizePath(filePath);
-    debugLog('Updating history file', { filePath, searchString, replaceString });
-
-    if (!await isPathAllowed(filePath, 'UpdateHistory')) {
-      throw new Error(`Access denied: Path '${filePath}' is not in allowed directories`);
-    }
-
-    // 1. Read the file content
-    const fileContent = await fs.readFile(filePath, encoding);
-
-    // 2. Parse the JSON content
-    const history = JSON.parse(fileContent);
-
-    if (!Array.isArray(history)) {
-      throw new Error('Invalid history format: root is not an array.');
-    }
-
-    let updateApplied = false;
-
-    // 3. Iterate through the history to find and replace the content
-    for (let i = 0; i < history.length; i++) {
-      const entry = history[i];
-      if (entry.role === 'assistant' && typeof entry.content === 'string') {
-        const helper = createLineEndingHelper(entry.content);
-        if (helper.includes(entry.content, searchString)) {
-          const replaceResult = helper.safeReplace(entry.content, searchString, replaceString);
-          if (replaceResult.success) {
-            entry.content = replaceResult.result;
-            updateApplied = true;
-            debugLog(`Found and replaced content in message at index ${i}.`);
-            break; // Stop after the first successful replacement
-          }
-        }
-      }
-    }
-
-    if (!updateApplied) {
-      throw new Error(`Content to replace was not found in any assistant message. Search string: "${searchString}"`);
-    }
-
-    // 4. Stringify the modified history and write it back to the file
-    const updatedContent = JSON.stringify(history, null, 2); // Pretty print JSON
-    await fs.writeFile(filePath, updatedContent, encoding);
-
-    return {
-      success: true,
-      data: {
-        message: 'History file updated successfully.',
-        path: filePath,
-      },
-    };
-
+    if (!await isPathAllowed(filePath, 'UpdateHistory')) throw new Error('History path is not allowed');
+    if (!historyService?.updateAssistantHistory) throw new Error('UpdateHistory requires the VChat history authority');
+    if (typeof target !== 'string' || !target || typeof replace !== 'string') throw new Error('Invalid target or replace');
+    const ctx = executionContext?.vcpContext;
+    await historyService.updateAssistantHistory(filePath, ctx?.callerContext ?? ctx, content => {
+      const result = createLineEndingHelper(content).safeReplace(content, target, replace);
+      return result.success ? result.result : null;
+    });
+    return { success: true, data: { message: 'History updated successfully.', path: filePath } };
   } catch (error) {
-    debugLog('Error updating history file', { filePath, error: error.message });
-    return {
-      success: false,
-      error: `Failed to update history: ${error.message}`,
-    };
+    return { success: false, error: `Failed to update history: ${error.message}` };
   }
 }
 
@@ -1648,7 +1603,7 @@ async function applyDiff(parameters) {
 }
 
 // Batch processing for legacy format with robust content and action aggregation
-async function processBatchRequest(request) {
+async function processBatchRequest(request, executionContext) {
   debugLog('Processing legacy batch request with robust aggregation', { request });
 
   const aggregatedContent = [];
@@ -1747,7 +1702,7 @@ async function processBatchRequest(request) {
             getPathParameter(parameters),
             getParameterValue(parameters, 'target', 'searchString'),
             getParameterValue(parameters, 'replace', 'replaceString'),
-            getParameterValue(parameters, 'encoding')
+            executionContext
           );
           break;
         case 'ApplyDiff':
@@ -1810,10 +1765,10 @@ async function processBatchRequest(request) {
 }
 
 // Main execution function
-async function processRequest(request) {
+async function processRequest(request, executionContext) {
   // Legacy batch request detection
   if (request.command1) {
-    return await processBatchRequest(request);
+    return await processBatchRequest(request, executionContext);
   }
 
   // Standard VCP request processing
@@ -1869,7 +1824,7 @@ async function processRequest(request) {
         getPathParameter(parameters),
         getParameterValue(parameters, 'target', 'searchString'),
         getParameterValue(parameters, 'replace', 'replaceString'),
-        getParameterValue(parameters, 'encoding')
+        executionContext
       );
     case 'ApplyDiff':
       return await applyDiff(parameters);
@@ -1978,6 +1933,7 @@ function convertToVCPFormat(response) {
  * hybridservice direct 协议接口：服务初始化
  */
 async function initialize(context = {}) {
+  historyService = context.services?.pluginAgentOperationService ?? null;
   const inherit = getConfigValue('INHERIT_WORKSPACE_DIRECTORIES') ?? context.config?.INHERIT_WORKSPACE_DIRECTORIES ?? true;
   workspaceService = String(inherit).trim().toLowerCase() === 'true' ? context.services?.workspaceService : null;
   debugLog('FileOperator hybridservice initialized', {
@@ -2002,7 +1958,7 @@ async function processToolCall(toolArgs, executionContext = {}) {
     throw new Error('Invalid request: expected an object or JSON string');
   }
 
-  const response = await processRequest(request);
+  const response = await processRequest(request, executionContext);
   const vcpResponse = convertToVCPFormat(response);
 
   if (vcpResponse.status === 'success') {

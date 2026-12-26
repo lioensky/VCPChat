@@ -10,7 +10,8 @@ mod segments;
 mod sse;
 mod usage;
 
-use fc::{write_calls, CallAssembler, Drafts, Piece};
+pub(super) use fc::Drafts;
+use fc::{write_calls, CallAssembler, Piece};
 use js::{get, parse, trim, u, write_str, JsStr, Value};
 use segments::{Segment, Session};
 use sse::{data_of, LineReader};
@@ -32,8 +33,8 @@ pub enum Event {
     Reasoning(JsStr),
     /// 一批完整的原生调用（JSON 数组）。
     Calls(String),
-    /// 正在生成的调用草稿（JSON 数组）；None 表示草稿已作废或已成为正式调用。
-    Draft(Option<String>),
+    /// 仅当前预览包；None 为上游显式清除，正式调用自行接管。
+    Draft(Option<Value>),
     /// 最近一次请求的用量；`at` 是报告时这条回复已有正文的长度（UTF-16 单元）。
     Usage { input: f64, output: f64, at: usize },
     /// 这次请求的输入来源明细（JSON 对象）；None 表示这次请求没有明细。
@@ -186,7 +187,11 @@ impl Reply {
         }
         if let Some(preview) = chunk.get("vcp_fc_preview") {
             self.drafts.update(preview);
-            out.push(Event::Draft(self.drafts.json()));
+            if *preview == Value::Null {
+                out.push(Event::Draft(None));
+            } else if preview.get("parts").and_then(Value::as_arr).is_some() {
+                out.push(Event::Draft(Some(preview.clone())));
+            }
             return Ok(());
         }
         let first = chunk.get("choices").and_then(Value::first);
@@ -227,10 +232,7 @@ impl Reply {
                 push_text(out, &text, false);
             }
             Piece::Calls(calls) => {
-                if !self.drafts.is_empty() {
-                    self.drafts.clear();
-                    out.push(Event::Draft(None));
-                }
+                self.drafts.clear();
                 let mut json = String::new();
                 write_calls(&mut json, calls.iter());
                 out.push(Event::Calls(json));

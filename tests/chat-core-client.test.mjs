@@ -145,13 +145,13 @@ test('后续帧按序追加文字、工具调用和草稿；草稿清除只在�
     const connection = await h.open();
     connection.send({ turns: [reply({ phase: 'waiting' })] });
     connection.send({ turns: [{ id: 'reply-1', append: [{ part: 0, text: '甲' }], phase: 'streaming' }] });
-    connection.send({ turns: [{ id: 'reply-1', append: [{ part: 1, calls: [1] }], draft: [2] }] });
-    connection.send({ turns: [{ id: 'reply-1', draft: null }] });
+    connection.send({ turns: [{ id: 'reply-1', append: [{ part: 1, calls: [1] }, { preview: { parts: [2] } }] }] });
+    connection.send({ turns: [{ id: 'reply-1', append: [{ preview: null }] }] });
     await until(() => h.of('append').length === 4);
     await settle();
     assert.equal(h.of('start').length, 1);
     assert.deepEqual(h.of('append').map(args => args[1]), [
-        '甲', { vcpHostedToolCalls: [1] }, { vcpFcPreview: { replace: true, parts: [2] } }, { vcpFcPreview: null },
+        '甲', { vcpHostedToolCalls: [1] }, { vcpFcPreview: { parts: [2] } }, { vcpFcPreview: null },
     ]);
     assert.equal(h.of('sync').length, 0);
 });

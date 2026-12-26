@@ -119,3 +119,17 @@ test('diary frame animates only the new suffix and settles as text',t=>{
  run.dispatchEvent(new dom.window.Event('animationend'));
  assert.equal(doc.querySelector('.diary-content').textContent,'标题正文');assert.equal(run.isConnected,false);
 });
+
+test('replace cancels only stale fields, not another slot or an unplayed name', () => {
+ const q=createPreviewQueue();
+ q.push({parts:[{index:0,name:'Tool',id:'c',arguments:'old'},{index:1,arguments:'other'}]});
+ q.push({replace:true,parts:[{index:0,arguments:'new'}]});
+ assert.equal(q.chars,9);
+ assert.deepEqual(q.take(Infinity).map(p=>p.parts[0]),[{index:0,id:'c',name:'Tool'},{index:0,arguments:'new'},{index:1,arguments:'other'}]);
+ q.push({parts:[{index:0,name:'X',arguments:'abcdef'}]});
+ q.take(2);
+ q.push({replace:true,parts:[{index:0,name:'Y'}]});
+ assert.equal(q.chars,5);
+ assert.deepEqual(q.take(Infinity).map(p=>p.parts[0]),[{index:0,arguments:'cdef'},{index:0,name:'Y'}]);
+ assert.equal(q.chars,0);
+});

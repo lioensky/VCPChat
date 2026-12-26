@@ -44,8 +44,7 @@ function initialize(mainWindow, context) {
         getSelectionListenerStatus,
         stopSelectionListener,
         startSelectionListener,
-        fileWatcher,
-        historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR, fileWatcher }),
+        historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR }),
         gameService = null,
         chatCore = null
     } = context;
