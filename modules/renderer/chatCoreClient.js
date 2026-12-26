@@ -31,6 +31,8 @@ export function createChatCoreClient({
     const turns = new Map(); // 回复标识 -> { topic, speaker, context, started, terminal }
     const restored = new Set();
     const rounds = new Map(); // 群话题 -> 进行中的一轮（queues.round）
+    const members = new Map(); // 成员标识 -> { name, avatarUrl }，排队行上的点名用
+    const shownQueue = new Map(); // 话题 -> 当前显示的那一批排队行
     let speaking = new Map();
     let controller = null;
     let watched = null;
@@ -154,10 +156,12 @@ export function createChatCoreClient({
                     catch (error) { reportError('[ChatCore] round listener failed', error); }
                 }
             }
+            const unnamed = new Set();
             const entries = item.queue.map((entry, index) => {
                 // 没有正文的点名（邀请发言、重新回复）：写明是谁、做什么。
                 const invited = !entry.preview && entry.speakers?.length
-                    ? { ...describe?.(scope, entry.speakers[0]), content: entry.redo ? '重新回复' : '邀请发言' } : null;
+                    ? { ...members.get(entry.speakers[0]), content: entry.redo ? '重新回复' : '邀请发言' } : null;
+                if (invited && !members.has(entry.speakers[0])) unnamed.add(entry.speakers[0]);
                 return {
                     entryId: entry.id, core: true, scope, topic: item.topic, committed: false, deferred: true,
                     state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
@@ -175,6 +179,20 @@ export function createChatCoreClient({
             }
             queue.set(scope, entries);
             history.reconcile(entries);
+            // 成员的名字与头像要去问：问到后补到这一批行上，期间换了新的一批就不补。
+            const shownKey = keyOf(scope);
+            shownQueue.set(shownKey, entries);
+            for (const id of unnamed) {
+                Promise.resolve(describe?.(scope, id)).catch(() => null).then(member => {
+                    if (!member) return;
+                    members.set(id, { name: member.name, avatarUrl: member.avatarUrl });
+                    if (disposed || shownQueue.get(shownKey) !== entries) return;
+                    for (const [index, entry] of item.queue.entries()) {
+                        if (!entry.preview && entry.speakers?.[0] === id) Object.assign(entries[index].message, members.get(id));
+                    }
+                    queue.set(scope, entries);
+                });
+            }
             const fresh = item.returned.filter(entry => !restored.has(entry.id));
             if (!returned || !fresh.length) continue; // 没有输入框接手的订阅方不签收
             for (const entry of fresh) restored.add(entry.id);
