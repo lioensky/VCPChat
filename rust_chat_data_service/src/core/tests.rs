@@ -2045,8 +2045,14 @@ async fn redoing_a_members_reply_replaces_only_that_message() {
     // 请求发出、后端开始答复之前历史不动。
     assert_eq!(rig.gids("t"), ["u0", "old", "late"]);
     let id = rig.speak(&prepare).await;
-    rig.wait("换掉", || rig.gids("t") == ["u0", "late"]).await;
-    assert_eq!(changes(&rig.frame(&mut window)), [json!({ "topic": gtopic("t"), "remove": ["old"] })]);
+    // 文件先原子替换，随后所有者才发布 remove。读到新文件不代表窗口已收到通知。
+    let mut removed = vec![];
+    rig.wait("窗口收到移除旧回复的通知", || {
+        removed.extend(changes(&rig.frame(&mut window)));
+        !removed.is_empty()
+    }).await;
+    assert_eq!(removed, [json!({ "topic": gtopic("t"), "remove": ["old"] })]);
+    assert_eq!(rig.gids("t"), ["u0", "late"]);
     send_all(&feed, &["新"]).await;
     feed.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&id, Phase::Completed).await;
