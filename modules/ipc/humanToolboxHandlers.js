@@ -667,19 +667,23 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
             let finalPacket = null;
             let lastRunId = null;
             let streamReadError = null;
-            await pumpSseResponse(res, (packet) => {
-                if (packet?.runId && typeof packet.runId === 'string') {
-                    lastRunId = packet.runId;
+            await pumpSseResponse(res, (rawPacket) => {
+                if (rawPacket?.runId && typeof rawPacket.runId === 'string') {
+                    lastRunId = rawPacket.runId;
                 }
                 if (finalPacket) {
                     // First terminal frame wins; ignore duplicate trailing terminal packets
                     return;
                 }
+                const isTerminal = rawPacket?.event === 'run.finished' || rawPacket?.event === 'run.error';
+                const packet = isTerminal
+                    ? normalizeTerminalWorkflowPacket(rawPacket, lastRunId)
+                    : rawPacket;
+                if (isTerminal) {
+                    finalPacket = packet;
+                }
                 if (!sender?.isDestroyed?.()) {
                     sender?.send?.('ht:workflow-event', packet);
-                }
-                if (packet.event === 'run.finished' || packet.event === 'run.error') {
-                    finalPacket = packet;
                 }
             }).catch((err) => {
                 if (err?.name !== 'AbortError' && !sseAbort.signal.aborted) {
@@ -688,13 +692,7 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
             });
 
             if (finalPacket) {
-                const statusVal = finalPacket.status || (finalPacket.event === 'run.finished' && finalPacket.ok === true ? 'succeeded' : 'failed');
-                const isCoherentSuccess = (
-                    finalPacket.event === 'run.finished' &&
-                    finalPacket.ok === true &&
-                    statusVal === 'succeeded'
-                );
-                if (isCoherentSuccess) {
+                if (finalPacket.event === 'run.finished' && finalPacket.ok === true && finalPacket.status === 'succeeded') {
                     return {
                         success: true,
                         status: 'succeeded',
@@ -707,12 +705,12 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                 }
                 return {
                     success: false,
-                    status: statusVal === 'succeeded' ? 'failed' : statusVal,
+                    status: finalPacket.status || 'failed',
                     runId: finalPacket.runId || lastRunId,
                     persisted: finalPacket.persisted ?? null,
                     ...(finalPacket.persistError ? { persistError: finalPacket.persistError } : {}),
                     disconnected: Boolean(sseAbort.signal.aborted),
-                    error: finalPacket.error || (Array.isArray(finalPacket.errors) ? finalPacket.errors.join('; ') : 'Workflow execution failed'),
+                    error: finalPacket.error || 'Workflow execution failed',
                     ...(Array.isArray(finalPacket.errors) ? { errors: finalPacket.errors } : {}),
                     finalPacket
                 };
@@ -963,8 +961,52 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
     });
 }
 
+function normalizeTerminalWorkflowPacket(packet, fallbackRunId = null) {
+    if (!packet || typeof packet !== 'object') return packet;
+    const resolvedRunId = (typeof packet.runId === 'string' && packet.runId) ? packet.runId : (fallbackRunId || undefined);
+    if (packet.event === 'run.error') {
+        const errorMsg = packet.error || (Array.isArray(packet.errors) && packet.errors.length ? packet.errors.join('; ') : 'Workflow error');
+        return {
+            ...packet,
+            ...(resolvedRunId ? { runId: resolvedRunId } : {}),
+            ok: false,
+            status: 'failed',
+            error: errorMsg
+        };
+    }
+    if (packet.event !== 'run.finished') return packet;
+
+    const rawStatus = typeof packet.status === 'string' && packet.status.trim()
+        ? packet.status.trim()
+        : (packet.ok === true ? 'succeeded' : 'failed');
+    const isCoherentSuccess = packet.ok === true && rawStatus === 'succeeded';
+    if (isCoherentSuccess) {
+        return {
+            ...packet,
+            ...(resolvedRunId ? { runId: resolvedRunId } : {}),
+            ok: true,
+            status: 'succeeded'
+        };
+    }
+
+    const resolvedStatus = rawStatus === 'succeeded' ? 'failed' : rawStatus;
+    const resolvedError = packet.error || (
+        Array.isArray(packet.errors) && packet.errors.length
+            ? packet.errors.join('; ')
+            : (resolvedStatus === 'cancelled' ? 'Workflow cancelled' : 'Workflow execution failed')
+    );
+    return {
+        ...packet,
+        ...(resolvedRunId ? { runId: resolvedRunId } : {}),
+        ok: false,
+        status: resolvedStatus,
+        error: resolvedError
+    };
+}
+
 module.exports = {
     initialize,
     fallbackNormalizeEnvelope,
-    pumpSseResponse
+    pumpSseResponse,
+    normalizeTerminalWorkflowPacket
 };

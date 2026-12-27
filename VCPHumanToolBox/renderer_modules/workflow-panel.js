@@ -179,12 +179,22 @@ export function applyWorkflowSsePacket(viewState, packet) {
         const prev = next.steps[packet.stepId] || createEmptyStepViewState(packet.stepId);
         next.steps[packet.stepId] = normalizeStepView(prev, packet);
     } else if (packet.event === 'run.finished') {
-        next.status = packet.status || (packet.ok ? 'succeeded' : 'failed');
+        const rawStatus = typeof packet.status === 'string' && packet.status.trim()
+            ? packet.status.trim()
+            : (packet.ok === true ? 'succeeded' : 'failed');
+        const isCoherentSuccess = packet.ok === true && rawStatus === 'succeeded';
+        next.status = isCoherentSuccess ? 'succeeded' : (rawStatus === 'succeeded' ? 'failed' : rawStatus);
         next.durationMs = packet.durationMs ?? next.durationMs;
         if (Object.hasOwn(packet, 'persisted')) next.persisted = packet.persisted;
         if (packet.persistError) next.persistError = packet.persistError;
         if (packet.outputs !== undefined) next.outputs = packet.outputs;
-        if (Object.hasOwn(packet, 'error')) next.error = packet.error ?? null;
+        if (Object.hasOwn(packet, 'error')) {
+            next.error = packet.error ?? null;
+        } else if (!isCoherentSuccess && !next.error) {
+            next.error = Array.isArray(packet.errors) && packet.errors.length
+                ? packet.errors.join('; ')
+                : (next.status === 'cancelled' ? 'Workflow cancelled' : 'Workflow execution failed');
+        }
         // Defensive terminal convergence: ensure no step remains visually stuck in running/retrying after run.finished
         if (next.status !== 'running') {
             const settleInterruptedAs = next.status === 'cancelled' ? 'cancelled' : 'failed';
@@ -404,6 +414,7 @@ export function mountWorkflowWorkspace(container, {
     let activeStreamingRunId = null;
     let viewingHistoricalRun = false;
     const stepEditDrafts = new Map(); // "${workflowId}::${stepId}" -> unsaved JSON string
+    const stepDraftRevisions = new Map(); // "${workflowId}::${stepId}" -> monotonic integer revision
     let activeFormCtrl = null;
     let activeResultSurface = null;
     let activeLens = null;
@@ -830,7 +841,7 @@ export function mountWorkflowWorkspace(container, {
         tuneLabel.className = 'ht-field-label';
         tuneLabel.textContent = '🎛️ 微调此节点配置 (保存自动过静态门禁)';
 
-        const canonicalJson = JSON.stringify(stepSpec, null, 2);
+        let canonicalJson = JSON.stringify(stepSpec, null, 2);
         const tuneTextarea = doc.createElement('textarea');
         tuneTextarea.className = 'ht-textarea ht-textarea-code';
         tuneTextarea.rows = 9;
@@ -838,6 +849,7 @@ export function mountWorkflowWorkspace(container, {
             ? stepEditDrafts.get(targetKey)
             : canonicalJson;
         tuneTextarea.addEventListener('input', () => {
+            stepDraftRevisions.set(targetKey, (stepDraftRevisions.get(targetKey) || 0) + 1);
             if (tuneTextarea.value === canonicalJson) {
                 stepEditDrafts.delete(targetKey);
             } else {
@@ -861,18 +873,24 @@ export function mountWorkflowWorkspace(container, {
         saveStepBtn.className = 'ht-btn ht-btn-secondary ht-btn-sm';
         saveStepBtn.textContent = '💾 保存节点微调至磁盘';
         saveStepBtn.addEventListener('click', async () => {
+            const submittedRawText = tuneTextarea.value;
             let parsedStep;
             try {
-                parsedStep = JSON.parse(tuneTextarea.value);
+                parsedStep = JSON.parse(submittedRawText);
             } catch (err) {
                 showNotification(`节点 JSON 语法有误: ${err.message}`, 'error');
                 return;
             }
+            const savedWorkflowId = def.id;
+            const savedStepId = selectedStepId;
+            const submittedRev = stepDraftRevisions.get(targetKey) || 0;
+            const capturedEpoch = selectionEpoch;
+            const baseDef = activeWorkflow?.definition?.id === savedWorkflowId ? activeWorkflow.definition : def;
             const nextDef = {
-                ...def,
+                ...baseDef,
                 steps: {
-                    ...def.steps,
-                    [selectedStepId]: parsedStep
+                    ...baseDef.steps,
+                    [savedStepId]: parsedStep
                 }
             };
             const resp = await api.htSaveWorkflow(nextDef);
@@ -883,10 +901,57 @@ export function mountWorkflowWorkspace(container, {
                 showNotification(`静态门禁拦截: ${detail}`, 'error');
                 return;
             }
-            stepEditDrafts.delete(targetKey);
-            showNotification(`节点 "${selectedStepId}" 已更新落盘`, 'success');
-            await selectWorkflow(def.id, { preservePins: true });
+
+            let updatedWfData = (resp?.data?.definition && resp?.data?.compiled)
+                ? {
+                    ...(activeWorkflow || {}),
+                    definition: resp.data.definition,
+                    compiled: resp.data.compiled
+                }
+                : null;
+            if (!updatedWfData && typeof api.htGetWorkflow === 'function' && activeWorkflowId === savedWorkflowId && selectionEpoch === capturedEpoch) {
+                const reloaded = await api.htGetWorkflow(savedWorkflowId).catch(() => null);
+                if (reloaded?.success && reloaded.data?.definition) {
+                    updatedWfData = reloaded.data;
+                }
+            }
+
+            const currentRev = stepDraftRevisions.get(targetKey) || 0;
+            const stillUnmodifiedSinceSubmit = !stepEditDrafts.has(targetKey) || (
+                currentRev === submittedRev && stepEditDrafts.get(targetKey) === submittedRawText
+            );
+            const resolvedDef = updatedWfData?.definition || nextDef;
+            const resolvedStep = resolvedDef?.steps?.[savedStepId] ?? parsedStep;
+            canonicalJson = JSON.stringify(resolvedStep, null, 2);
+            if (stillUnmodifiedSinceSubmit) {
+                stepEditDrafts.delete(targetKey);
+            }
+
+            showNotification(`节点 "${savedStepId}" 已更新落盘`, 'success');
+            await refreshListOnly().catch(() => {});
             onWorkflowsChanged?.();
+
+            if (activeWorkflowId !== savedWorkflowId || selectionEpoch !== capturedEpoch || !activeWorkflow) {
+                return;
+            }
+
+            activeWorkflow = updatedWfData || {
+                ...activeWorkflow,
+                definition: resolvedDef
+            };
+            if (viewMode !== 'lens') {
+                renderMainStage();
+                return;
+            }
+            if (activeLens) {
+                activeLens.renderGraph(activeWorkflow.definition, activeWorkflow.compiled);
+            }
+            if (stillUnmodifiedSinceSubmit && mountedInspectorKey === targetKey && doc.contains(tuneTextarea)) {
+                if (doc.activeElement !== tuneTextarea && tuneTextarea.value !== canonicalJson) {
+                    tuneTextarea.value = canonicalJson;
+                }
+            }
+            flushProjectionToDom();
         });
 
         const revertDraftBtn = doc.createElement('button');
@@ -894,6 +959,7 @@ export function mountWorkflowWorkspace(container, {
         revertDraftBtn.className = 'ht-btn ht-btn-ghost ht-btn-sm';
         revertDraftBtn.textContent = '↺ 还原草稿';
         revertDraftBtn.addEventListener('click', () => {
+            stepDraftRevisions.set(targetKey, (stepDraftRevisions.get(targetKey) || 0) + 1);
             stepEditDrafts.delete(targetKey);
             tuneTextarea.value = canonicalJson;
         });
@@ -980,7 +1046,7 @@ export function mountWorkflowWorkspace(container, {
         editJsonBtn.type = 'button';
         editJsonBtn.className = 'ht-btn ht-btn-ghost ht-btn-sm';
         editJsonBtn.textContent = '📝 JSON 源码';
-        editJsonBtn.addEventListener('click', () => openWorkflowJsonModal(def));
+        editJsonBtn.addEventListener('click', () => openWorkflowJsonModal(activeWorkflow?.definition || def));
 
         const deleteBtn = doc.createElement('button');
         deleteBtn.type = 'button';
@@ -1007,7 +1073,9 @@ export function mountWorkflowWorkspace(container, {
         quickPinSuccessBtn.title = '一键钉住当前运行单中所有已成功的工具节点（0ms 跳过上游，仅重跑失败或修改过的节点）';
         quickPinSuccessBtn.addEventListener('click', () => {
             let pinnedCount = 0;
-            const fallbackSet = detectFallbackOnlyStepSet(def, compiled);
+            const curDef = activeWorkflow?.definition || def;
+            const curCompiled = activeWorkflow?.compiled || compiled;
+            const fallbackSet = detectFallbackOnlyStepSet(curDef, curCompiled);
             for (const [sId, st] of Object.entries(runView.steps || {})) {
                 if (fallbackSet.has(sId)) continue;
                 const tcr = getValidPinnableTcrId(st);

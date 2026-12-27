@@ -1104,3 +1104,414 @@ test('Phase 5.1 Modular Invariants & jsdom Real-DOM Subtests (D02, D03, D05, D06
         }
     });
 });
+
+test('Phase 5.2 Final Closure: E02 concurrent step save draft/epoch preservation, E04 pre-dispatch terminal adjudication, and Cross-Repo Projection Identity', async (t) => {
+    const { JSDOM } = require('jsdom');
+
+    await t.test('E02 (jsdom real DOM): saving step V1 while user continues typing V2 preserves V2 draft, DOM element, cursor selection, and respects cross-workflow navigation epoch', async () => {
+        const dom = new JSDOM('<!doctype html><html><body><div id="wf-e02-root"></div></body></html>');
+        const prevRaf = globalThis.requestAnimationFrame;
+        const prevDoc = globalThis.document;
+        globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+        globalThis.document = dom.window.document;
+
+        try {
+            const { mountWorkflowWorkspace } = await import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+            const storedDefs = {
+                Beta: {
+                    id: 'Beta',
+                    name: 'Beta Flow',
+                    steps: {
+                        A: { op: 'transform', input: 'INITIAL_V0' },
+                        B: { op: 'transform', input: '$steps.A.text' }
+                    }
+                },
+                Gamma: {
+                    id: 'Gamma',
+                    name: 'Gamma Flow',
+                    steps: {
+                        G1: { op: 'transform', input: 'GAMMA_STEP' }
+                    }
+                }
+            };
+            const compiledMap = {
+                Beta: { valid: true, id: 'Beta', name: 'Beta Flow', layers: [['A'], ['B']], dependencies: { A: [], B: ['A'] }, fallbackOnlySteps: [] },
+                Gamma: { valid: true, id: 'Gamma', name: 'Gamma Flow', layers: [['G1']], dependencies: { G1: [] }, fallbackOnlySteps: [] }
+            };
+
+            let pendingSaveResolve = null;
+            const root = dom.window.document.getElementById('wf-e02-root');
+            const workspace = mountWorkflowWorkspace(root, {
+                api: {
+                    onHtWorkflowEvent: () => () => {},
+                    htListWorkflows: async () => ({
+                        success: true,
+                        data: {
+                            workflows: [
+                                { id: 'Beta', name: 'Beta Flow', stepCount: 2, valid: true },
+                                { id: 'Gamma', name: 'Gamma Flow', stepCount: 1, valid: true }
+                            ],
+                            recentRuns: []
+                        }
+                    }),
+                    htGetWorkflow: async (wfId) => ({
+                        success: true,
+                        data: {
+                            definition: JSON.parse(JSON.stringify(storedDefs[wfId])),
+                            compiled: compiledMap[wfId],
+                            recentRuns: []
+                        }
+                    }),
+                    htSaveWorkflow: async (nextDef) => {
+                        await new Promise(resolve => { pendingSaveResolve = resolve; });
+                        storedDefs[nextDef.id] = JSON.parse(JSON.stringify(nextDef));
+                        return { success: true };
+                    }
+                },
+                prefs: { isPinned: () => false, getDraft: () => ({}), setDraft: () => {} },
+                getCallerMaid: () => 'Tester'
+            });
+
+            await new Promise(r => setTimeout(r, 35));
+            const openLensBtn = [...root.querySelectorAll('button')].find(b => b.textContent.includes('拓扑镜'));
+            openLensBtn.click();
+
+            const textarea = root.querySelector('.ht-inspector-editor-slot textarea');
+            const saveBtn = [...root.querySelectorAll('.ht-inspector-editor-slot button')].find(b => b.textContent.includes('保存节点微调'));
+            const revertBtn = [...root.querySelectorAll('.ht-inspector-editor-slot button')].find(b => b.textContent.includes('还原草稿'));
+            assert.ok(textarea && saveBtn && revertBtn);
+
+            // 1. User types V1 and clicks Save (network request stays in flight)
+            const v1Text = '{"op":"transform","input":"SAVE_VERSION_1"}';
+            textarea.value = v1Text;
+            textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            saveBtn.click();
+            while (!pendingSaveResolve) await new Promise(r => setTimeout(r, 5));
+
+            // 2. While V1 save is still pending, user continues typing V2 and sets cursor selection
+            const v2Text = '{"op":"transform","input":"NEW_DRAFT_VERSION_2"}';
+            textarea.focus();
+            textarea.value = v2Text;
+            textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            textarea.setSelectionRange(6, 15);
+
+            // 3. V1 save resolves: stored backend has V1, but active editor MUST keep V2, DOM node, and selection!
+            const finishFirstSave = pendingSaveResolve;
+            pendingSaveResolve = null;
+            finishFirstSave();
+            await new Promise(r => setTimeout(r, 35));
+
+            const textareaAfterSave = root.querySelector('.ht-inspector-editor-slot textarea');
+            assert.equal(storedDefs.Beta.steps.A.input, 'SAVE_VERSION_1');
+            assert.equal(textareaAfterSave, textarea, 'E02: in-place save ACK must not destroy active textarea DOM node');
+            assert.equal(textareaAfterSave.value, v2Text, 'E02: V1 save ACK must NOT overwrite newer unsaved draft V2');
+            assert.equal(textareaAfterSave.selectionStart, 6);
+            assert.equal(textareaAfterSave.selectionEnd, 15);
+
+            // Clicking Revert now reverts to newly persisted V1 (not stale INITIAL_V0!)
+            revertBtn.click();
+            assert.equal(JSON.parse(textareaAfterSave.value).input, 'SAVE_VERSION_1', 'E02: baseline canonicalJson must advance to newly saved V1');
+
+            // 4. Cross-workflow navigation guard: start another save on Beta, switch to Gamma mid-flight
+            textareaAfterSave.value = '{"op":"transform","input":"BETA_V3"}';
+            textareaAfterSave.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            saveBtn.click();
+            while (!pendingSaveResolve) await new Promise(r => setTimeout(r, 5));
+
+            const gammaNavItem = [...root.querySelectorAll('.ht-wf-nav-item')].find(el => el.textContent.includes('Gamma'));
+            assert.ok(gammaNavItem);
+            gammaNavItem.click();
+            await new Promise(r => setTimeout(r, 25));
+            assert.equal(root.querySelector('.ht-code-chip')?.textContent, 'Gamma');
+
+            const finishSecondSave = pendingSaveResolve;
+            pendingSaveResolve = null;
+            finishSecondSave();
+            await new Promise(r => setTimeout(r, 35));
+
+            assert.equal(storedDefs.Beta.steps.A.input, 'BETA_V3');
+            assert.equal(root.querySelector('.ht-code-chip')?.textContent, 'Gamma', 'E02: completing Beta save after switching to Gamma must NOT yank user back to Beta');
+
+            workspace.dispose();
+        } finally {
+            globalThis.requestAnimationFrame = prevRaf;
+            globalThis.document = prevDoc;
+        }
+    });
+
+    await t.test('E04: contradictory terminal SSE frames are adjudicated once before forwarding so IPC return and renderer projection never diverge', async (tSub) => {
+        const { applyWorkflowSsePacket, createEmptyRunViewState } = await import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+        const { mod, ipcMain, handlersMap } = loadHumanToolboxHandlersWithMockElectron();
+        const tmpE04AppData = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-e04-appdata-'));
+        tSub.after(() => fs.rmSync(tmpE04AppData, { recursive: true, force: true }));
+
+        let nextFrames = [];
+        const sseServer = http.createServer((req, res) => {
+            if (req.url.endsWith('/run')) {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                for (const frame of nextFrames) {
+                    res.write(`data: ${JSON.stringify(frame)}\n\n`);
+                }
+                res.end();
+                return;
+            }
+            res.writeHead(404).end();
+        });
+        await new Promise(resolve => sseServer.listen(0, '127.0.0.1', resolve));
+        tSub.after(() => new Promise(resolve => sseServer.close(resolve)));
+        const ssePort = sseServer.address().port;
+
+        mod.initialize({
+            app: {},
+            ipcMain,
+            projectRoot: path.join(__dirname, '..'),
+            appDataRoot: tmpE04AppData,
+            getSettings: () => ({
+                vcpServerUrl: `http://127.0.0.1:${ssePort}`,
+                vcpToolUrl: `http://127.0.0.1:${ssePort}`,
+                vcpToolKey: 'e04-key',
+                userName: 'Tester'
+            }),
+            getToolboxWindow: () => null
+        });
+
+        const startRunHandler = handlersMap.get('ht:start-workflow-run');
+        for (const contradictoryTerminal of [
+            { event: 'run.finished', runId: 'wfr-contra-1', ok: false, status: 'succeeded' },
+            { event: 'run.finished', runId: 'wfr-contra-2', ok: true, status: 'failed' }
+        ]) {
+            nextFrames = [
+                { event: 'run.started', runId: contradictoryTerminal.runId, workflowId: 'contra_wf', layers: [['s1']], fallbackOnlySteps: [] },
+                { event: 'step.state', runId: contradictoryTerminal.runId, workflowId: 'contra_wf', stepId: 's1', status: 'running' },
+                contradictoryTerminal
+            ];
+
+            const pushedPackets = [];
+            const sender = Object.assign(new EventEmitter(), {
+                isDestroyed: () => false,
+                send: (_ch, pkt) => pushedPackets.push(pkt)
+            });
+
+            const ipcRes = await startRunHandler({ sender }, { workflowId: 'contra_wf', inputs: {} });
+            let view = createEmptyRunViewState({ id: 'contra_wf', steps: { s1: { op: 'transform', input: 1 } } });
+            for (const pkt of pushedPackets) {
+                view = applyWorkflowSsePacket(view, pkt);
+            }
+
+            assert.equal(ipcRes.success, false);
+            assert.equal(ipcRes.status, 'failed');
+            assert.equal(view.status, 'failed', 'E04: renderer view status folded from pushed SSE events must match IPC failed adjudication');
+            assert.equal(view.steps.s1.status, 'failed', 'E04: running step converges to failed on adjudicated failure');
+
+            // Direct pure-function check on raw un-normalized packet as defense-in-depth
+            const directRawView = applyWorkflowSsePacket(
+                createEmptyRunViewState({ id: 'contra_wf', steps: { s1: { op: 'transform', input: 1 } } }),
+                contradictoryTerminal
+            );
+            assert.equal(directRawView.status, 'failed');
+        }
+    });
+
+    await t.test('Cross-Repo Projection Identity: real WorkflowEngine SSE stream fold equals disk snapshot restore across multi-spectrum DAG paths', async (tSub) => {
+        const siblingEnginePath = path.resolve(__dirname, '../../VCPToolBox/modules/workflowEngine.js');
+        if (!fs.existsSync(siblingEnginePath)) {
+            tSub.skip('Sibling VCPToolBox repository not found for cross-repo projection identity check');
+            return;
+        }
+
+        const { WorkflowEngine } = require(siblingEnginePath);
+        const {
+            createEmptyRunViewState,
+            applyWorkflowSsePacket,
+            restoreRunViewFromSnapshot
+        } = await import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+
+        const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ht-xrepo-proj-'));
+        const workflowsDir = path.join(tmpRoot, 'Workflows');
+        const runsDir = path.join(tmpRoot, 'Runs');
+        fs.mkdirSync(workflowsDir, { recursive: true });
+        fs.mkdirSync(runsDir, { recursive: true });
+        tSub.after(() => fs.rmSync(tmpRoot, { recursive: true, force: true }));
+
+        let retryCounter = 0;
+        const mockRecords = new Map([
+            ['tcr-pin-ok-1', { id: 'tcr-pin-ok-1', toolName: 'MockTool', status: 'success', success: true, returnContent: { pinnedVal: 42 } }]
+        ]);
+
+        const engine = new WorkflowEngine({
+            workflowsDir,
+            runsDir,
+            recordStore: {
+                getRecordById: (id) => mockRecords.get(id) || null
+            },
+            llmClient: async ({ prompt }) => `SIM_LLM:${prompt}`,
+            toolDispatcher: async (toolName, args) => {
+                if (toolName === 'FlakyOnce') {
+                    retryCounter += 1;
+                    if (retryCounter === 1) {
+                        const e = new Error(JSON.stringify({ plugin_execution_error: 'transient', tool_call_record_id: 'tcr-flaky-fail-1' }));
+                        throw e;
+                    }
+                    return { recovered: true, tool_call_record_id: 'tcr-flaky-ok-2' };
+                }
+                if (toolName === 'AlwaysFailA') {
+                    throw new Error(JSON.stringify({ plugin_execution_error: 'fail-A', tool_call_record_id: 'tcr-fail-a' }));
+                }
+                if (toolName === 'AlwaysFailB') {
+                    throw new Error(JSON.stringify({ plugin_execution_error: 'fail-B', tool_call_record_id: 'tcr-fail-b' }));
+                }
+                if (toolName === 'SlowCancelTarget') {
+                    await new Promise(r => setTimeout(r, 80));
+                    return { late: true, tool_call_record_id: 'tcr-late' };
+                }
+                if (toolName === 'MapItemTool') {
+                    if (args.v === 2) {
+                        throw new Error(JSON.stringify({ plugin_execution_error: 'bad-item-2', tool_call_record_id: 'tcr-map-fail-2' }));
+                    }
+                    return { v: args.v * 10, tool_call_record_id: `tcr-map-ok-${args.v}` };
+                }
+                return { echo: args, tool_call_record_id: `tcr-ok-${toolName}` };
+            }
+        });
+
+        const scenarios = [
+            {
+                name: 'normal-and-when-pruned',
+                def: {
+                    id: 'xr_normal_prune',
+                    steps: {
+                        a: { op: 'tool', tool: 'MockTool', args: { x: 1 } },
+                        skipped: { op: 'transform', when: { left: 1, op: '==', right: 2 }, input: 'NO' },
+                        b: { op: 'transform', input: '$steps.a.data' }
+                    }
+                }
+            },
+            {
+                name: 'retry-then-succeed-and-continue-on-error',
+                def: {
+                    id: 'xr_retry_continue',
+                    steps: {
+                        flaky: { op: 'tool', tool: 'FlakyOnce', retry: { maxRetries: 1, initialDelayMs: 5 }, args: {} },
+                        softFail: { op: 'tool', tool: 'AlwaysFailA', onError: 'continue', args: {} }
+                    }
+                }
+            },
+            {
+                name: 'two-level-transform-rescue',
+                def: {
+                    id: 'xr_two_level_tf_rescue',
+                    steps: {
+                        p: { op: 'tool', tool: 'AlwaysFailA', fallbackStepId: 'fb1', args: {} },
+                        fb1: { op: 'tool', tool: 'AlwaysFailB', fallbackStepId: 'fb2', args: {} },
+                        fb2: { op: 'transform', input: 'PURE_RESCUE_OK' }
+                    }
+                }
+            },
+            {
+                name: 'dual-primary-fallback-failure',
+                def: {
+                    id: 'xr_dual_fail',
+                    steps: {
+                        p: { op: 'tool', tool: 'AlwaysFailA', fallbackStepId: 'fb1', args: {} },
+                        fb1: { op: 'tool', tool: 'AlwaysFailB', args: {} }
+                    }
+                }
+            },
+            {
+                name: 'map-partial-failure-and-pinned-replay',
+                def: {
+                    id: 'xr_map_and_pin',
+                    steps: {
+                        pinned: { op: 'tool', tool: 'MockTool', args: {} },
+                        batch: {
+                            op: 'map',
+                            items: [1, 2, 3],
+                            itemErrorPolicy: 'continue',
+                            iterator: { op: 'tool', tool: 'MapItemTool', args: { v: '$item' } }
+                        }
+                    }
+                },
+                options: { pinnedSteps: { pinned: 'tcr-pin-ok-1' } }
+            },
+            {
+                name: 'active-cancellation',
+                def: {
+                    id: 'xr_cancelled',
+                    steps: {
+                        slow: { op: 'tool', tool: 'SlowCancelTarget', args: {} }
+                    }
+                },
+                cancelAfterStartMs: 15
+            }
+        ];
+
+        const projectComparable = (view) => ({
+            runId: view.runId,
+            workflowId: view.workflowId,
+            status: view.status,
+            persisted: view.persisted,
+            outputs: view.outputs,
+            error: view.error,
+            steps: Object.fromEntries(
+                Object.entries(view.steps).sort(([a], [b]) => a.localeCompare(b)).map(([sId, st]) => [
+                    sId,
+                    {
+                        status: st.status,
+                        tcrId: st.tcrId,
+                        effectiveTcrId: st.effectiveTcrId,
+                        rescuedBy: st.rescuedBy,
+                        rescueChain: st.rescueChain,
+                        fallbackFor: st.fallbackFor,
+                        originalError: st.originalError,
+                        mapStats: st.mapStats,
+                        error: st.error
+                    }
+                ])
+            )
+        });
+
+        for (const sc of scenarios) {
+            const compiled = engine.compileTopology(sc.def, { verifyPlugins: false });
+            assert.equal(compiled.valid, true, `Scenario ${sc.name} must compile`);
+            const serializedEvents = [];
+            const abortCtrl = sc.cancelAfterStartMs ? new AbortController() : null;
+            if (abortCtrl) {
+                const timer = setTimeout(() => abortCtrl.abort(new Error('User cancelled run')), sc.cancelAfterStartMs);
+                timer.unref?.();
+            }
+
+            let memSnap = null;
+            try {
+                memSnap = await engine.runWorkflow(sc.def, {}, {
+                    ...(sc.options || {}),
+                    ...(abortCtrl ? { signal: abortCtrl.signal } : {}),
+                    onEvent: (pkt) => {
+                        serializedEvents.push(JSON.parse(JSON.stringify(pkt)));
+                    }
+                });
+            } catch {
+                // Hard-failure and cancellation scenarios reject after persisting snapshot & emitting run.finished(ok:false)
+            }
+
+            const terminalEvents = serializedEvents.filter(e => e.event === 'run.finished' || e.event === 'run.error');
+            assert.equal(terminalEvents.length, 1, `Scenario ${sc.name} must emit exactly 1 terminal frame`);
+
+            let foldedView = createEmptyRunViewState(sc.def, compiled);
+            for (const pkt of serializedEvents) {
+                foldedView = applyWorkflowSsePacket(foldedView, pkt);
+            }
+
+            const targetRunId = memSnap?.runId || serializedEvents.find(e => e.runId)?.runId;
+            assert.ok(targetRunId, `Scenario ${sc.name} must produce runId`);
+            const diskSnap = engine._readRunFromDisk(targetRunId);
+            assert.ok(diskSnap, `Scenario ${sc.name} must persist disk snapshot`);
+            const restoredView = restoreRunViewFromSnapshot(sc.def, diskSnap);
+
+            assert.deepEqual(
+                projectComparable(foldedView),
+                projectComparable(restoredView),
+                `Cross-Repo Projection Identity violated on scenario "${sc.name}"`
+            );
+        }
+    });
+});
