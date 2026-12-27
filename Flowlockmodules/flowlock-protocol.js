@@ -190,15 +190,29 @@
     function createSafeScanText(text) {
         const chars = text.split('');
 
-        // 工具结果优先级最高：其内部允许包含任意协议、代码和标记（嵌套感知配对）。
-        maskDelimitedBlocks(text, chars, TOKENS.toolResultStart, TOKENS.toolResultEnd, findToolResultEnd);
+        // 与 modules/renderer/toolBatchRegions.js 的原子边界一致。
+        // 批内可能是截断的历史回执；先隔离整批，再扫描批外的旧格式。
+        const batches = /<{3}\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>{3}/g;
+        let batch;
+        while ((batch = batches.exec(text))) {
+            const token = `<<<[VCP_TOOL_BATCH_END:${batch[1]}]>>>`;
+            const end = text.indexOf(token, batches.lastIndex);
+            batches.lastIndex = end < 0 ? text.length : end + token.length;
+            maskRange(chars, batch.index, batches.lastIndex);
+            if (end < 0) break;
+        }
+        const legacyText = text.includes('VCP_TOOL_BATCH_START:') ? chars.join('') : text;
+        maskDelimitedBlocks(legacyText, chars, TOKENS.toolResultStart, TOKENS.toolResultEnd, findToolResultEnd);
 
         // 后续扫描一律读取“工具结果已遮蔽”的文本（等长、保留换行，偏移不变）。
         // 否则工具数据里的 TOOL_REQUEST / DESKTOP_PUSH / 思维链 / 反引号会从工具结果内部
         // 开启一个块并越过工具结果边界，遮蔽其后真实的 Flowlock 指令。
         let scanText = chars.join('');
         maskDelimitedBlocks(scanText, chars, TOKENS.toolRequestStart, TOKENS.toolRequestEnd, findToolRequestEnd);
+        // 请求参数中可能引用不完整的摘要或桌面协议，后续扫描只读已隔离的文本。
+        scanText = chars.join('');
         maskToolCallSummaries(scanText, chars);
+        scanText = chars.join('');
         maskDelimitedBlocks(scanText, chars, TOKENS.desktopStart, TOKENS.desktopEnd);
         scanText = chars.join('');
         maskCodeFences(scanText, chars);
