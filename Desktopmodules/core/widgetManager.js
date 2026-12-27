@@ -724,7 +724,14 @@
                         getState: function() {
                             if (!_musicBridge || !_musicBridge.getMusicState) return Promise.reject('music bridge not available');
                             return _musicBridge.getMusicState().then(function(r) {
-                                return (r && r.state) ? r.state : r;
+                                var s = r && typeof r.state === 'object' && r.state ? r.state : r;
+                                if (!s || typeof s !== 'object') return s;
+                                // VMusic /state uses current_time; widgets expect seconds aliases.
+                                var pos = s.current_time ?? s.position_secs ?? s.position;
+                                var dur = s.duration ?? s.duration_secs;
+                                if (pos == null && dur == null) return s;
+                                return { ...s, current_time: pos, position_secs: pos, position: pos,
+                                    duration: dur, duration_secs: dur };
                             });
                         },
                         setVolume: function(v) { return _musicBridge && _musicBridge.setMusicVolume ? _musicBridge.setMusicVolume(v) : Promise.reject('music bridge not available'); },
