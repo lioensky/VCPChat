@@ -4,325 +4,367 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 
-function loadToolManagerClass() {
-    const filePath = path.join(__dirname, '..', 'VCPHumanToolBox', 'renderer_modules', 'tool-manager.js');
-    const esmSource = fs.readFileSync(filePath, 'utf8');
-    const cjsSource = esmSource
-        .replace(/export\s+class\s+ToolManager\b/, 'class ToolManager')
-        .replace(/export\s+class\s+ToolManagerUI\b/, 'class ToolManagerUI')
-        + '\nmodule.exports = { ToolManager, ToolManagerUI };\n';
-    const mod = { exports: {} };
-    const ls = { getItem: () => null, setItem: () => {} };
-    const factory = vm.runInThisContext(
-        `((module, exports, localStorage) => {\n${cjsSource}\nreturn module.exports;\n})`,
-        { filename: filePath }
+async function loadSchemaFormBuilder() {
+    return import('../VCPHumanToolBox/renderer_modules/schema-form-builder.js');
+}
+
+async function loadWorkflowLens() {
+    return import('../VCPHumanToolBox/renderer_modules/workflow-lens.js');
+}
+
+async function loadWorkflowPanel() {
+    return import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+}
+
+test('HumanToolBox V2 schema-form-builder compiles SSOT JSON Schema, preserves native types, and routes dynamic routeKey & shell command params', async () => {
+    const {
+        classifyFieldWidget,
+        partitionSchemaFields,
+        resolveAndCollectArgs
+    } = await loadSchemaFormBuilder();
+
+    // 1. JSON Schema object (BilibiliFetch style) -> native integer & enum preservation + implicit maid
+    const biliCmd = {
+        id: 'fetch_video',
+        commandIdentifier: 'FetchBilibiliVideo',
+        invocation: { injectCommand: true, routeKey: 'command', routeValue: 'fetch_video' },
+        hasExplicitMaid: false,
+        parametersSchema: {
+            type: 'object',
+            required: ['video'],
+            properties: {
+                video: { type: 'string', description: 'BV号或链接' },
+                mode: { type: 'string', enum: ['text', 'frames', 'hybrid'], default: 'text' },
+                max_frames: { type: 'integer', default: 12, dependsOn: { mode: ['frames', 'hybrid'] } }
+            }
+        }
+    };
+    const biliParts = partitionSchemaFields(biliCmd);
+    assert.deepEqual(biliParts.primaryFields.map(f => f.name), ['video']);
+    assert.deepEqual(biliParts.advancedFields.map(f => f.name), ['mode', 'max_frames']);
+    assert.equal(classifyFieldWidget('mode', biliCmd.parametersSchema.properties.mode), 'segmented-enum');
+
+    const biliArgsFrames = await resolveAndCollectArgs({
+        rawValues: { video: 'BV1xx411c7mD', mode: 'frames', max_frames: '16' },
+        commandSpec: biliCmd,
+        callerMaid: 'Tester'
+    });
+    assert.deepEqual(biliArgsFrames, {
+        command: 'fetch_video',
+        maid: 'Tester',
+        video: 'BV1xx411c7mD',
+        mode: 'frames',
+        max_frames: 16
+    });
+
+    // When mode === 'text', max_frames dependsOn is inactive and automatically omitted
+    const biliArgsText = await resolveAndCollectArgs({
+        rawValues: { video: 'BV1xx411c7mD', mode: 'text', max_frames: '16' },
+        commandSpec: biliCmd,
+        callerMaid: 'Tester'
+    });
+    assert.deepEqual(biliArgsText, {
+        command: 'fetch_video',
+        maid: 'Tester',
+        video: 'BV1xx411c7mD',
+        mode: 'text'
+    });
+
+    // 2. Direct single-command plugin (SciCalculator style, injectCommand: false)
+    const calcCmd = {
+        id: 'Calculate',
+        commandIdentifier: 'Calculate',
+        invocation: { injectCommand: false, routeKey: null, routeValue: null },
+        hasExplicitMaid: false,
+        parametersSchema: {
+            type: 'object',
+            required: ['expression'],
+            properties: {
+                expression: { type: 'string', description: '数学表达式' }
+            }
+        }
+    };
+    const calcArgs = await resolveAndCollectArgs({
+        rawValues: { expression: '2^10 + 24' },
+        commandSpec: calcCmd,
+        callerMaid: 'Tester'
+    });
+    assert.deepEqual(calcArgs, { maid: 'Tester', expression: '2^10 + 24' });
+    assert.equal(Object.hasOwn(calcArgs, 'command'), false);
+
+    // 3. Non-standard routeKey: 'action' (TomatoNovel style)
+    const tomatoSearchCmd = {
+        id: 'search',
+        commandIdentifier: 'SearchNovel',
+        invocation: { injectCommand: true, routeKey: 'action', routeValue: 'search' },
+        hasExplicitMaid: false,
+        parametersSchema: {
+            type: 'object',
+            required: ['keyword'],
+            properties: {
+                keyword: { type: 'string', description: '关键词' }
+            }
+        }
+    };
+    const tomatoArgs = await resolveAndCollectArgs({
+        rawValues: { keyword: '诡秘之主' },
+        commandSpec: tomatoSearchCmd,
+        callerMaid: 'Tester'
+    });
+    assert.deepEqual(tomatoArgs, {
+        action: 'search',
+        maid: 'Tester',
+        keyword: '诡秘之主'
+    });
+    assert.equal(Object.hasOwn(tomatoArgs, 'command'), false);
+
+    // 4. Shell executor with injectCommand:false and business parameter named 'command'
+    const psCmd = {
+        id: 'ExecutePowerShell',
+        commandIdentifier: 'ExecutePowerShell',
+        invocation: { injectCommand: false, routeKey: null, routeValue: null },
+        hasExplicitMaid: false,
+        parametersSchema: {
+            type: 'object',
+            required: ['command'],
+            properties: {
+                command: { type: 'string', description: '要执行的PowerShell脚本' },
+                cwd: { type: 'string', description: '工作目录' }
+            }
+        }
+    };
+    const psArgs = await resolveAndCollectArgs({
+        rawValues: { command: 'Get-ChildItem -Force', cwd: '' },
+        commandSpec: psCmd,
+        callerMaid: 'Tester'
+    });
+    assert.deepEqual(psArgs, {
+        maid: 'Tester',
+        command: 'Get-ChildItem -Force'
+    });
+});
+
+test('HumanToolBox V2 workflow-lens computes collision-free layered SVG DAG layout and Bezier edges', async () => {
+    const { computeWorkflowDagLayout, buildCubicBezierPath } = await loadWorkflowLens();
+
+    const definition = {
+        id: 'multi_branch_digest',
+        name: '双路并发调研合流',
+        steps: {
+            fetch_arxiv: { op: 'tool', tool: 'ArxivSearch', args: { query: '$inputs.topic' }, fallbackStepId: 'fallback_cache' },
+            fetch_web: { op: 'tool', tool: 'TavilySearch', args: { query: '$inputs.topic' } },
+            merge_report: {
+                op: 'llm',
+                prompt: '合并 {{$steps.fetch_arxiv.text}} 与 {{$steps.fetch_web.text}}'
+            },
+            fallback_cache: { op: 'transform', transformOp: 'template', input: 'offline', template: '{{$value}}' }
+        }
+    };
+    const compiled = {
+        layers: [['fetch_arxiv', 'fetch_web'], ['merge_report']],
+        dependencies: {
+            fetch_arxiv: [],
+            fetch_web: [],
+            merge_report: ['fetch_arxiv', 'fetch_web'],
+            fallback_cache: []
+        },
+        fallbackOnlySteps: ['fallback_cache']
+    };
+
+    const layout = computeWorkflowDagLayout(definition, compiled);
+    assert.equal(layout.nodes.length, 4);
+
+    const byId = new Map(layout.nodes.map(n => [n.stepId, n]));
+    // Layer 0 parallel nodes share X and have non-overlapping Y coordinates
+    assert.equal(byId.get('fetch_arxiv').x, byId.get('fetch_web').x);
+    assert.ok(byId.get('fetch_web').y >= byId.get('fetch_arxiv').y + byId.get('fetch_arxiv').height);
+    // Layer 1 node sits strictly to the right of Layer 0
+    assert.ok(byId.get('merge_report').x > byId.get('fetch_arxiv').x + byId.get('fetch_arxiv').width);
+    // Fallback-only node is marked isFallback
+    assert.equal(byId.get('fallback_cache').isFallback, true);
+
+    // 2 primary data edges + 1 fallback edge, all valid cubic Bezier SVG paths
+    assert.equal(layout.edges.filter(e => e.kind === 'data').length, 2);
+    assert.equal(layout.edges.filter(e => e.kind === 'fallback').length, 1);
+    for (const edge of layout.edges) {
+        assert.match(edge.path, /^M \d+ \d+ C \d+ \d+, \d+ \d+, \d+ \d+$/);
+    }
+    assert.match(buildCubicBezierPath(100, 50, 260, 120), /^M 100 50 C /);
+});
+
+test('HumanToolBox V2 workflow-panel projects SSE events, Pin-Data payloads, snapshot recovery, and zero legacy WorkflowEditor remnants', async () => {
+    const {
+        createEmptyRunViewState,
+        applyWorkflowSsePacket,
+        restoreRunViewFromSnapshot,
+        assemblePinnedStepsPayload,
+        projectWorkflowOutputsToEnvelope
+    } = await loadWorkflowPanel();
+
+    const def = {
+        id: 'pin_demo',
+        steps: {
+            s1: { op: 'tool', tool: 'VSearch' },
+            s2_pruned: { op: 'tool', tool: 'VCPAlarm' },
+            s3_final: { op: 'transform', transformOp: 'template' }
+        }
+    };
+
+    let state = createEmptyRunViewState(def);
+    state = applyWorkflowSsePacket(state, { event: 'run.started', runId: 'wfr-900', layers: [['s1'], ['s2_pruned', 's3_final']] });
+    assert.equal(state.status, 'running');
+    assert.equal(state.steps.s1.status, 'queued');
+
+    state = applyWorkflowSsePacket(state, { event: 'step.state', stepId: 's1', status: 'cached', durationMs: 0, tcrId: 'tcr-101', preview: 'cached search' });
+    state = applyWorkflowSsePacket(state, { event: 'step.state', stepId: 's2_pruned', status: 'pruned', durationMs: 0 });
+    state = applyWorkflowSsePacket(state, {
+        event: 'step.state',
+        stepId: 's3_final',
+        status: 'succeeded',
+        durationMs: 42,
+        tcrId: 'tcr-102',
+        media: [{ type: 'image', url: 'file:///D:/chart.png' }]
+    });
+    state = applyWorkflowSsePacket(state, {
+        event: 'run.finished',
+        ok: true,
+        status: 'succeeded',
+        durationMs: 45,
+        outputs: { text: '## 最终简报\n全部完成' }
+    });
+
+    assert.equal(state.status, 'succeeded');
+    assert.equal(state.steps.s1.status, 'cached');
+    assert.equal(state.steps.s2_pruned.status, 'pruned');
+
+    const env = projectWorkflowOutputsToEnvelope(state);
+    assert.equal(env.ok, true);
+    assert.equal(env.text, '## 最终简报\n全部完成');
+    assert.equal(env.media.length, 1);
+    assert.equal(env.meta.tcrId, 'tcr-102');
+
+    // Pin-Data payload filters out deleted/unknown step IDs
+    const pins = assemblePinnedStepsPayload({ s1: ' tcr-101 ', stale_step: 'tcr-old', s3_final: '' }, def);
+    assert.deepEqual(pins, { s1: 'tcr-101' });
+
+    // Window-close snapshot recovery
+    const recovered = restoreRunViewFromSnapshot(def, {
+        runId: 'wfr-background-done',
+        workflowId: 'pin_demo',
+        status: 'succeeded',
+        durationMs: 1280,
+        steps: {
+            s1: { status: 'succeeded', durationMs: 900, tcrId: 'tcr-801', preview: 'ok' },
+            s2_pruned: { status: 'pruned', durationMs: 0 },
+            s3_final: { status: 'succeeded', durationMs: 380, tcrId: 'tcr-802', preview: 'done' }
+        },
+        outputs: { text: '关窗后台完成报告' }
+    });
+    assert.equal(recovered.runId, 'wfr-background-done');
+    assert.equal(recovered.steps.s1.tcrId, 'tcr-801');
+    assert.equal(projectWorkflowOutputsToEnvelope(recovered).text, '关窗后台完成报告');
+
+    // Zero legacy WorkflowEditormodules directory & zero forbidden tokens across VCPHumanToolBox
+    const toolboxRoot = path.join(__dirname, '..', 'VCPHumanToolBox');
+    assert.equal(
+        fs.existsSync(path.join(toolboxRoot, 'WorkflowEditormodules')),
+        false,
+        '703KB legacy WorkflowEditormodules directory must be completely gone'
     );
-    return factory(mod, mod.exports, ls).ToolManager;
-}
 
-function loadWorkflowPluginManager() {
-    const filePath = path.join(__dirname, '..', 'VCPHumanToolBox', 'WorkflowEditormodules', 'WorkflowEditor_PluginManager.js');
-    const source = fs.readFileSync(filePath, 'utf8');
-    const sandbox = {
-        window: {},
-        localStorage: { getItem: () => null, setItem: () => {} },
-        console
-    };
-    sandbox.window = sandbox;
-    vm.runInNewContext(source, sandbox, { filename: filePath });
-    return sandbox.WorkflowEditor_PluginManager;
-}
-
-test('ToolManager.adaptPlugin normalizes JSON Schema, Array, cmd.args, action routeKey, and shell command business params', () => {
-    const ToolManager = loadToolManagerClass();
-    const tm = new ToolManager();
-
-    // 1. JSON Schema object (BilibiliFetch style) -> no type/required/properties corruption
-    const biliAdapted = tm.adaptPlugin({
-        name: 'BilibiliFetch',
-        manifest: {
-            displayName: 'B站视频解析',
-            capabilities: {
-                invocationCommands: [{
-                    commandIdentifier: 'FetchBilibiliVideo',
-                    invocation: { routeKey: 'command', command: 'fetch_video', injectCommand: true },
-                    parameters: {
-                        type: 'object',
-                        required: ['video'],
-                        properties: {
-                            video: { type: 'string', description: 'BV号或链接' },
-                            mode: { type: 'string', enum: ['text', 'frames', 'hybrid'], default: 'text' },
-                            max_frames: { type: 'integer', default: 12 }
-                        }
-                    }
-                }]
+    const forbiddenRe = /jsPlumb|WorkflowEditor_|pluginManager_apiConfig|49\.235\.138\.100|workflowEditor_savedWorkflows/i;
+    function walkDir(dir) {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+            const full = path.join(dir, entry.name);
+            if (entry.isDirectory()) {
+                walkDir(full);
+            } else if (/\.(js|css|html|md|json)$/i.test(entry.name)) {
+                const content = fs.readFileSync(full, 'utf8');
+                assert.equal(
+                    forbiddenRe.test(content),
+                    false,
+                    `Forbidden legacy token matched inside ${path.relative(toolboxRoot, full)}`
+                );
             }
         }
-    });
-    assert.ok(biliAdapted.commands.FetchBilibiliVideo, 'single command with injectCommand:true exposes command selector');
-    assert.equal(biliAdapted.commandParam, 'command');
-    assert.equal(biliAdapted.commandValueMap.FetchBilibiliVideo, 'fetch_video');
-    const biliParamNames = biliAdapted.commands.FetchBilibiliVideo.params.map(p => p.name);
-    assert.deepEqual(biliParamNames, ['maid', 'video', 'mode', 'max_frames']);
-    assert.ok(!biliParamNames.includes('properties') && !biliParamNames.includes('required'));
-
-    // 2. Parameter array + injectCommand:false (SciCalculator style)
-    const calcAdapted = tm.adaptPlugin({
-        name: 'SciCalculator',
-        manifest: {
-            displayName: '科学计算器',
-            capabilities: {
-                invocationCommands: [{
-                    command: 'Calculate',
-                    invocation: { injectCommand: false },
-                    parameters: [
-                        { name: 'expression', type: 'string', required: true, description: '数学表达式' }
-                    ]
-                }]
-            }
-        }
-    });
-    assert.equal(calcAdapted.commands, undefined, 'direct single-command plugin omits command dropdown');
-    assert.deepEqual(calcAdapted.params.map(p => p.name), ['maid', 'expression']);
-
-    // 3. cmd.args string array (SynchroVision style)
-    const syncAdapted = tm.adaptPlugin({
-        name: 'SynchroVision',
-        manifest: {
-            displayName: '视界同步',
-            capabilities: {
-                invocationCommands: [{
-                    command: 'get_history',
-                    args: ['limit', 'days_back', 'browser'],
-                    description: '- limit (整数): 条数\n- browser (可选):可选值: edge, chrome'
-                }]
-            }
-        }
-    });
-    assert.deepEqual(syncAdapted.params.map(p => p.name), ['maid', 'limit', 'days_back', 'browser']);
-    const browserField = syncAdapted.params.find(p => p.name === 'browser');
-    assert.equal(browserField.type, 'select');
-    assert.deepEqual(browserField.options, ['edge', 'chrome']);
-
-    // 4. Non-standard routeKey: 'action' (TomatoNovel style)
-    const tomatoAdapted = tm.adaptPlugin({
-        name: 'TomatoNovel',
-        manifest: {
-            displayName: '番茄小说',
-            capabilities: {
-                invocationCommands: [
-                    {
-                        commandIdentifier: 'SearchNovel',
-                        invocation: { routeKey: 'action', command: 'search', injectCommand: true },
-                        parameters: {
-                            type: 'object',
-                            required: ['keyword'],
-                            properties: { keyword: { type: 'string', description: '关键词' } }
-                        }
-                    },
-                    {
-                        commandIdentifier: 'ReadChapter',
-                        invocation: { routeKey: 'action', command: 'chapter', injectCommand: true },
-                        parameters: {
-                            type: 'object',
-                            required: ['item_id'],
-                            properties: { item_id: { type: 'string', description: '章节ID' } }
-                        }
-                    }
-                ]
-            }
-        }
-    });
-    assert.equal(tomatoAdapted.commandParam, 'action');
-    assert.deepEqual(tomatoAdapted.commandValueMap, {
-        SearchNovel: 'search',
-        ReadChapter: 'chapter'
-    });
-
-    // 5. Shell executor with injectCommand:false and business parameter named 'command'
-    const psAdapted = tm.adaptPlugin({
-        name: 'ServerPowerShellExecutor',
-        manifest: {
-            displayName: 'PowerShell执行器',
-            capabilities: {
-                invocationCommands: [{
-                    commandIdentifier: 'ExecutePowerShell',
-                    invocation: { injectCommand: false },
-                    parameters: {
-                        type: 'object',
-                        required: ['command'],
-                        properties: {
-                            command: { type: 'string', description: '要执行的PowerShell脚本' },
-                            cwd: { type: 'string', description: '工作目录' }
-                        }
-                    }
-                }]
-            }
-        }
-    });
-    assert.equal(psAdapted.commands, undefined);
-    assert.deepEqual(psAdapted.params.map(p => p.name), ['maid', 'command', 'cwd']);
+    }
+    walkDir(toolboxRoot);
 });
 
-test('WorkflowEditor_PluginManager extracts structured parameters, preserves shell command param, and propagates dynamic routeKey', () => {
-    const wfPm = loadWorkflowPluginManager();
+test('Phase 4: target-agent distributed plugin manifests declare explicit properties.maid and workflow-panel preserves standby/rescued states', async () => {
+    const pluginRoot = path.join(__dirname, '..', 'VCPDistributedServer', 'Plugin');
+    const readManifest = (name) => JSON.parse(fs.readFileSync(path.join(pluginRoot, name, 'plugin-manifest.json'), 'utf8'));
 
-    // 1. Action-routed plugin (TomatoNovel) without TOOL_REQUEST in description
-    const tomatoCmds = wfPm.parseInvocationCommands({
-        capabilities: {
-            invocationCommands: [{
-                commandIdentifier: 'SearchNovel',
-                invocation: { routeKey: 'action', command: 'search', injectCommand: true },
-                parameters: {
-                    type: 'object',
-                    required: ['keyword'],
-                    properties: {
-                        keyword: { type: 'string', description: '搜索词' },
-                        page: { type: 'integer', default: 1 }
-                    }
-                }
-            }]
+    const topicMemo = readManifest('TopicMemo');
+    for (const cmd of topicMemo.capabilities.invocationCommands) {
+        assert.ok(cmd.parameters?.properties?.maid, `TopicMemo#${cmd.commandIdentifier} must declare explicit properties.maid`);
+        if (cmd.commandIdentifier === 'ListTopics') {
+            assert.ok(cmd.parameters.required.includes('maid'), 'TopicMemo#ListTopics maid must be required');
+        } else {
+            assert.ok(!(cmd.parameters.required || []).includes('maid'), `TopicMemo#${cmd.commandIdentifier} maid must remain optional for global topicId lookup`);
         }
-    });
-    assert.equal(tomatoCmds.length, 1);
-    assert.equal(tomatoCmds[0].needsCommand, true);
-    assert.equal(tomatoCmds[0].routeKey, 'action');
-    assert.equal(tomatoCmds[0].command, 'search');
-    assert.deepEqual(Array.from(Object.keys(tomatoCmds[0].paramsSchema)), ['keyword', 'page']);
+    }
 
-    // 2. Shell executor with injectCommand:false keeps business parameter 'command' even when example has command:「始」...「末」
-    const psCmds = wfPm.parseInvocationCommands({
-        capabilities: {
-            invocationCommands: [{
-                commandIdentifier: 'ExecutePowerShell',
-                invocation: { injectCommand: false },
-                parameters: {
-                    type: 'object',
-                    required: ['command'],
-                    properties: {
-                        command: { type: 'string', description: 'PowerShell命令' }
-                    }
-                },
-                example: '<<<[TOOL_REQUEST]>>>\ntool_name:「始」ServerPowerShellExecutor「末」,\ncommand:「始」Get-Date「末」\n<<<[END_TOOL_REQUEST]>>>'
-            }]
-        }
-    });
-    assert.equal(psCmds.length, 1);
-    assert.equal(psCmds[0].needsCommand, false);
-    assert.equal(psCmds[0].routeKey, null);
-    assert.ok(psCmds[0].paramsSchema.command, 'business parameter command is preserved');
-    assert.equal(psCmds[0].paramsSchema.command.defaultValue, 'Get-Date');
-});
+    const topicSponsor = readManifest('TopicSponsor');
+    const findCmd = (m, id) => m.capabilities.invocationCommands.find(c => (c.commandIdentifier || c.command) === id);
+    assert.ok(findCmd(topicSponsor, 'CreateTopic').parameters.required.includes('maid'));
+    assert.ok(findCmd(topicSponsor, 'CreateFlowlockTopic').parameters.required.includes('maid'));
+    assert.ok(findCmd(topicSponsor, 'CheckNewTopics').parameters.properties.maid);
+    assert.ok(findCmd(topicSponsor, 'CheckUnreadMessages').parameters.properties.maid);
+    assert.ok(findCmd(topicSponsor, 'CheckTopicOwnership').parameters.properties.maid);
+    assert.equal(findCmd(topicSponsor, 'ReplyToTopic').parameters.properties.maid, undefined, 'ReplyToTopic uses maid only as caller attribution');
 
-test('WorkflowEditor_ExecutionEngine handles unmatched pluginInfo without ReferenceError and dispatches dynamic routeKey', async () => {
-    const enginePath = path.join(__dirname, '..', 'VCPHumanToolBox', 'WorkflowEditormodules', 'WorkflowEditor_ExecutionEngine.js');
-    const source = fs.readFileSync(enginePath, 'utf8');
-    const calls = [];
-    const windowObj = {
-        electronAPI: {
-            invoke: async (channel, payload) => {
-                if (channel === 'vcp-ht-execute-tool-proxy') {
-                    calls.push(payload);
-                    return { success: true, data: { result: { content: 'done' } } };
-                }
-                return { vcpServerUrl: 'http://127.0.0.1:6005', userName: 'Tester' };
-            }
+    const deepMemo = readManifest('DeepMemo');
+    assert.ok(findCmd(deepMemo, 'DeepMemo').parameters.required.includes('maid'));
+
+    const bladeGame = readManifest('BladeGame');
+    assert.ok(findCmd(bladeGame, 'StartGame').parameters.required.includes('maid'));
+
+    // Standby & rescued state machine projection
+    const { STATUS_LABELS } = await loadWorkflowLens();
+    assert.equal(STATUS_LABELS.standby, '候命备用');
+    assert.equal(STATUS_LABELS.retrying, '重试中');
+    assert.equal(STATUS_LABELS.rescued, '已降级救场');
+    assert.equal(STATUS_LABELS.cancelled, '已取消');
+
+    const { createEmptyRunViewState, applyWorkflowSsePacket } = await loadWorkflowPanel();
+    const fbDef = {
+        id: 'fb_standby_test',
+        steps: {
+            primary: { op: 'tool', tool: 'GoogleSearch', fallbackStepId: 'backup_used' },
+            backup_used: { op: 'tool', tool: 'TavilySearch' },
+            ok_node: { op: 'tool', tool: 'UrlFetch', fallbackStepId: 'backup_unused' },
+            backup_unused: { op: 'transform', transformOp: 'template' }
         }
     };
-    vm.runInNewContext(source, {
-        window: windowObj,
-        console: { log() {}, warn() {}, error() {} }
-    }, { filename: enginePath });
-    const engine = windowObj.WorkflowEditor_ExecutionEngine;
-    engine.USER_NAME = 'Tester';
+    let view = createEmptyRunViewState(fbDef, { fallbackOnlySteps: ['backup_used', 'backup_unused'] });
+    assert.equal(view.steps.backup_unused.status, 'standby');
+    view = applyWorkflowSsePacket(view, {
+        event: 'run.started',
+        runId: 'wfr-fb-1',
+        layers: [['primary', 'ok_node']],
+        fallbackOnlySteps: ['backup_used', 'backup_unused']
+    });
+    assert.equal(view.steps.primary.status, 'queued');
+    assert.equal(view.steps.backup_unused.status, 'standby', 'run.started must keep fallbackOnlySteps in standby instead of queued');
 
-    // Case 1: pluginManager returns null (previously crashed with ReferenceError: matchedCommand is not defined)
-    engine.pluginManager = { getPluginInfo: () => null };
-    await engine.executePluginNode({
-        id: 'n1',
-        category: 'vcp',
-        pluginId: 'UnknownDirectTool',
-        config: { query: 'hello' }
+    view = applyWorkflowSsePacket(view, {
+        event: 'step.state',
+        stepId: 'backup_used',
+        status: 'succeeded',
+        tcrId: 'tcr-bak-2'
     });
-    assert.equal(calls.length, 1);
-    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), {
-        toolName: 'UnknownDirectTool',
-        args: { maid: 'Tester', query: 'hello' }
+    view = applyWorkflowSsePacket(view, {
+        event: 'step.state',
+        stepId: 'primary',
+        status: 'rescued',
+        tcrId: 'tcr-pri-fail-1',
+        rescuedBy: 'backup_used',
+        effectiveTcrId: 'tcr-bak-2'
     });
-
-    // Case 2: Non-standard routeKey ('action') dispatches { action: 'search' } without { command }
-    engine.pluginManager = {
-        getPluginInfo: () => ({
-            commands: [{
-                id: 'YoutubeSearch',
-                command: 'search',
-                routeKey: 'action',
-                needsCommand: true,
-                paramsSchema: { keyword: { type: 'string', required: true } }
-            }]
-        })
-    };
-    await engine.executePluginNode({
-        id: 'n2',
-        category: 'vcp',
-        pluginId: 'YoutubeFetch',
-        selectedCommand: 'YoutubeSearch',
-        config: { keyword: 'Rust AST' }
-    });
-    assert.equal(calls.length, 2);
-    assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), {
-        toolName: 'YoutubeFetch',
-        args: { maid: 'Tester', action: 'search', keyword: 'Rust AST' }
-    });
-
-    // Case 3: Multi-card expanded plugin preserves card #0 commandIdentifier and resolves legacy workflow selectedCommand
-    const wfPm = loadWorkflowPluginManager();
-    const aiCodeCommands = wfPm.parseInvocationCommands({
-        capabilities: {
-            invocationCommands: [
-                {
-                    commandIdentifier: 'AICodeWorker',
-                    command: 'run_and_wait',
-                    invocation: { routeKey: 'command', command: 'run_and_wait', injectCommand: true },
-                    parameters: {
-                        type: 'object',
-                        required: ['targetPath'],
-                        properties: {
-                            targetPath: { type: 'string', description: '目标文件路径' },
-                            preset: { type: 'string', default: 'index' }
-                        }
-                    }
-                },
-                {
-                    commandIdentifier: 'CancelTask',
-                    invocation: { routeKey: 'command', command: 'cancel', injectCommand: true },
-                    parameters: {
-                        type: 'object',
-                        required: ['taskId'],
-                        properties: {
-                            taskId: { type: 'string', description: '任务ID' }
-                        }
-                    }
-                }
-            ]
-        }
-    });
-    assert.equal(aiCodeCommands[0].id, 'run_and_wait');
-    assert.equal(aiCodeCommands[0].commandIdentifier, 'AICodeWorker');
-    engine.pluginManager = { getPluginInfo: () => ({ commands: aiCodeCommands }) };
-    await engine.executePluginNode({
-        id: 'n3',
-        category: 'vcp',
-        pluginId: 'AICodeWorker',
-        selectedCommand: 'AICodeWorker',
-        config: { targetPath: 'src/app.js', preset: 'index' }
-    });
-    assert.equal(calls.length, 3);
-    assert.deepEqual(JSON.parse(JSON.stringify(calls[2])), {
-        toolName: 'AICodeWorker',
-        args: { maid: 'Tester', command: 'run_and_wait', targetPath: 'src/app.js', preset: 'index' }
-    });
+    assert.equal(view.steps.primary.status, 'rescued');
+    assert.equal(view.steps.primary.tcrId, 'tcr-pri-fail-1');
+    assert.equal(view.steps.primary.effectiveTcrId, 'tcr-bak-2');
+    assert.equal(view.steps.backup_unused.status, 'standby');
 });
-

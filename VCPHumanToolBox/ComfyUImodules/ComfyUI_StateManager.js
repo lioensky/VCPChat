@@ -82,6 +82,14 @@
         // --- Async Operations ---
         async loadConfig() {
             try {
+                const api = window.utilityAPI || window.electronAPI;
+                if (api && typeof api.htComfyGetConfig === 'function') {
+                    const resp = await api.htComfyGetConfig();
+                    if (resp?.success && resp.data) {
+                        this.updateConfig(resp.data);
+                        return;
+                    }
+                }
                 if (window.electronAPI && window.electronAPI.loadComfyUIConfig) {
                     const loadedConfig = await window.electronAPI.loadComfyUIConfig();
                     if (loadedConfig) {
@@ -103,8 +111,11 @@
             try {
                 this.isHandlingConfigChange = true;
                 const configToSave = this.getConfig();
-                
-                if (window.electronAPI && window.electronAPI.saveComfyUIConfig) {
+                const api = window.utilityAPI || window.electronAPI;
+
+                if (api && typeof api.htComfySaveConfig === 'function') {
+                    await api.htComfySaveConfig(configToSave);
+                } else if (window.electronAPI && window.electronAPI.saveComfyUIConfig) {
                     await window.electronAPI.saveComfyUIConfig(configToSave);
                 } else {
                     // Fallback to localStorage

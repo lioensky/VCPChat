@@ -57,11 +57,19 @@
                 this.uiManager.register('testConnectionBtn', 'click', () => this.testConnection());
                 
                 // 订阅主进程工作流变更事件，事件驱动刷新
-                if (window.electronAPI?.on) {
-                    window.electronAPI.on('comfyui:workflows-changed', () => {
-                        this.loadAvailableWorkflows();
-                        this.populateWorkflowSelect();
-                    });
+                if (typeof this._unsubscribeWorkflowsChanged === 'function') {
+                    this._unsubscribeWorkflowsChanged();
+                    this._unsubscribeWorkflowsChanged = null;
+                }
+                const api = window.utilityAPI || window.electronAPI;
+                const handleWorkflowsChanged = () => {
+                    this.loadAvailableWorkflows();
+                    this.populateWorkflowSelect();
+                };
+                if (typeof api?.onHtComfyWorkflowsChanged === 'function') {
+                    this._unsubscribeWorkflowsChanged = api.onHtComfyWorkflowsChanged(handleWorkflowsChanged);
+                } else if (window.electronAPI?.on) {
+                    window.electronAPI.on('comfyui:workflows-changed', handleWorkflowsChanged);
                 }
 
                 // If already connected, try to load models
@@ -76,6 +84,10 @@
         }
 
         close() {
+            if (typeof this._unsubscribeWorkflowsChanged === 'function') {
+                this._unsubscribeWorkflowsChanged();
+                this._unsubscribeWorkflowsChanged = null;
+            }
             this.cancelOngoingOperations();
             this.uiManager.clearDOMCache();
             // The DrawerController in renderer.js will handle the visual closing
@@ -103,12 +115,15 @@
         }
 
         async loadAvailableWorkflows() {
-            if (!window.electronAPI?.invoke) {
+            const api = window.utilityAPI || window.electronAPI;
+            if (!api?.htComfyGetWorkflows && !window.electronAPI?.invoke) {
                 this.uiManager.showToast('IPC未就绪，无法加载工作流列表', 'error');
                 return;
             }
             try {
-                const resp = await window.electronAPI.invoke('comfyui:get-workflows');
+                const resp = api?.htComfyGetWorkflows
+                    ? await api.htComfyGetWorkflows()
+                    : await window.electronAPI.invoke('comfyui:get-workflows');
                 if (resp.success) {
                     // The response from main.js is already an array of objects
                     this.uiManager.updateWorkflowList(resp.workflows, this);
@@ -126,13 +141,16 @@
             if (!workflowSelect) return;
 
             try {
-                if (!window.electronAPI?.invoke) {
+                const api = window.utilityAPI || window.electronAPI;
+                if (!api?.htComfyGetWorkflows && !window.electronAPI?.invoke) {
                     this.uiManager.showToast('IPC未就绪,无法加载工作流', 'error');
                     workflowSelect.innerHTML = '<option value="">IPC未就绪</option>';
                     return;
                 }
-                
-                const resp = await window.electronAPI.invoke('comfyui:get-workflows');
+
+                const resp = api?.htComfyGetWorkflows
+                    ? await api.htComfyGetWorkflows()
+                    : await window.electronAPI.invoke('comfyui:get-workflows');
                 if (!resp.success) {
                     throw new Error(resp.error || '主进程未能获取工作流列表');
                 }
@@ -258,15 +276,17 @@
         async saveConfig() {
             this.updateConfigFromForm();
             try {
-                if (!window.electronAPI?.invoke) {
+                const api = window.utilityAPI || window.electronAPI;
+                if (!api?.htComfySaveConfig && !window.electronAPI?.invoke) {
                     this.uiManager.showToast('IPC未就绪,无法保存配置', 'error');
-                    // Fallback to local storage if needed, but warn the user
                     await this.stateManager.saveConfig();
                     this.uiManager.showToast('配置已临时保存至本地存储', 'warning');
                     return;
                 }
                 const data = this.stateManager.getConfig();
-                const resp = await window.electronAPI.invoke('comfyui:save-config', data);
+                const resp = api?.htComfySaveConfig
+                    ? await api.htComfySaveConfig(data)
+                    : await window.electronAPI.invoke('comfyui:save-config', data);
                 if (resp.success) {
                     this.uiManager.showToast('配置已保存', 'success');
                 } else {
@@ -290,13 +310,16 @@
 
         async loadConfig() {
             try {
-                if (!window.electronAPI?.invoke) {
+                const api = window.utilityAPI || window.electronAPI;
+                if (!api?.htComfyGetConfig && !window.electronAPI?.invoke) {
                     this.uiManager.showToast('IPC未就绪,回退至本地配置', 'warning');
                     await this.stateManager.loadConfig(); // Fallback to localStorage
                     return;
                 }
 
-                const resp = await window.electronAPI.invoke('comfyui:get-config');
+                const resp = api?.htComfyGetConfig
+                    ? await api.htComfyGetConfig()
+                    : await window.electronAPI.invoke('comfyui:get-config');
                 if (resp?.success && resp.data) {
                     this.stateManager.updateConfig(resp.data);
                     return;

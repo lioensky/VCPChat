@@ -24,7 +24,7 @@ test('注册表加载成功，每个角色都有可见 API', () => {
 });
 
 test('除本地 API 外，每个条目都声明了 IPC 通道', () => {
-    const localOnly = new Set(['getPathForFile', 'canPin']);
+    const localOnly = new Set(['getPathForFile', 'canPin', 'readDocumentAnimationLibrary']);
     for (const api of apis) {
         if (localOnly.has(api.name)) continue;
         assert.equal(typeof api.channel, 'string', `${api.name} 缺少 channel`);

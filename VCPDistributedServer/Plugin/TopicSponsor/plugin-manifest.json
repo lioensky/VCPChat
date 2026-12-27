@@ -205,10 +205,15 @@
         "parameters": {
           "type": "object",
           "required": [
+            "maid",
             "topic_name",
             "initial_message"
           ],
           "properties": {
+            "maid": {
+              "type": "string",
+              "description": "发起新建话题的目标 Agent 中文名或 ID"
+            },
             "topic_name": {
               "type": "string",
               "description": "新建话题的标题名称"
@@ -234,10 +239,15 @@
         "parameters": {
           "type": "object",
           "required": [
+            "maid",
             "topic_name",
             "initial_message"
           ],
           "properties": {
+            "maid": {
+              "type": "string",
+              "description": "创建心流工作区话题的目标 Agent 中文名或 ID"
+            },
             "topic_name": {
               "type": "string",
               "description": "新建心流工作区话题标题"
@@ -271,9 +281,13 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "maid": {
+              "type": "string",
+              "description": "目标 Agent 或群组名称/ID（与 query 二选一）"
+            },
             "query": {
               "type": "string",
-              "description": "目标 Agent 或群组名称/ID（省略时取顶层署名目标）"
+              "description": "目标 Agent 或群组名称/ID（省略时取 maid 目标）"
             },
             "target_type": {
               "type": "string",
@@ -305,9 +319,13 @@
         "parameters": {
           "type": "object",
           "properties": {
+            "maid": {
+              "type": "string",
+              "description": "目标 Agent 或群组名称/ID（与 query 二选一）"
+            },
             "query": {
               "type": "string",
-              "description": "目标 Agent 或群组名称/ID（省略时取顶层署名目标）"
+              "description": "目标 Agent 或群组名称/ID（省略时取 maid 目标）"
             },
             "target_type": {
               "type": "string",
@@ -403,6 +421,10 @@
             "caller_name": {
               "type": "string",
               "description": "待比对的创建者名称"
+            },
+            "maid": {
+              "type": "string",
+              "description": "可选目标 Agent 或群组名称/ID（留空时按 topic_id 全域自动寻址）"
             },
             "target_type": {
               "type": "string",

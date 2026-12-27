@@ -26,7 +26,19 @@
         },
         "parameters": {
           "type": "object",
-          "properties": {}
+          "required": [
+            "maid"
+          ],
+          "properties": {
+            "maid": {
+              "type": "string",
+              "description": "华山论剑对局的 AI 对手角色名称（如 猫娘小克）"
+            },
+            "difficulty": {
+              "type": "string",
+              "description": "可选难度描述"
+            }
+          }
         },
         "shortDescription": "开启一局新的华山论剑回合博弈并打开桌面游戏窗口",
         "command": "StartGame"

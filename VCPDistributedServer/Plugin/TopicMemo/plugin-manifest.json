@@ -24,7 +24,14 @@
         },
         "parameters": {
           "type": "object",
+          "required": [
+            "maid"
+          ],
           "properties": {
+            "maid": {
+              "type": "string",
+              "description": "目标 Agent 或群组的名称/ID（如 小克）"
+            },
             "query": {
               "type": "string",
               "description": "搜索关键词或正则表达式"
@@ -64,6 +71,10 @@
             "topicId": {
               "type": "string",
               "description": "关联登记或读取的目标话题 ID（如 topic_xxx）"
+            },
+            "maid": {
+              "type": "string",
+              "description": "可选目标 Agent 或群组名称/ID（留空时按 topicId 全域自动反查）"
             },
             "startSeq": {
               "type": "integer",
@@ -106,6 +117,10 @@
               "type": "string",
               "description": "搜索关键词或正则表达式"
             },
+            "maid": {
+              "type": "string",
+              "description": "可选目标 Agent 或群组名称/ID（留空时按 topicId 全域自动反查）"
+            },
             "isRegex": {
               "type": "boolean",
               "description": "是否按正则表达式匹配"
@@ -145,6 +160,10 @@
             "topicId": {
               "type": "string",
               "description": "关联登记或读取的目标话题 ID（如 topic_xxx）"
+            },
+            "maid": {
+              "type": "string",
+              "description": "可选目标 Agent 或群组名称/ID（留空时按 topicId 全域自动反查）"
             },
             "tail": {
               "type": "integer",

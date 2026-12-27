@@ -39,6 +39,7 @@ let vchatMusicWindow = null;
 let vchatThemesWindow = null;
 let vchatTaskWindow = null;
 let vchatPluginManagerWindow = null;
+let vchatHumanToolboxWindow = null;
 let vchatProjectForgeWindow = null;
 let vchatGameWindow = null;
 let vchatMijiaWindow = null;
@@ -548,6 +549,7 @@ function createOrFocusChildWindow(existingWindow, options) {
         if (win === vchatThemesWindow) vchatThemesWindow = null;
         if (win === vchatTaskWindow) vchatTaskWindow = null;
         if (win === vchatPluginManagerWindow) vchatPluginManagerWindow = null;
+        if (win === vchatHumanToolboxWindow) vchatHumanToolboxWindow = null;
         if (win === vchatProjectForgeWindow) vchatProjectForgeWindow = null;
         if (win === vchatGameWindow) vchatGameWindow = null;
         if (win === vchatMijiaWindow) vchatMijiaWindow = null;
@@ -798,6 +800,26 @@ function registerManagedWindows() {
         },
     });
 
+    windowService.register(WINDOW_APP_IDS.HUMAN_TOOLBOX, {
+        owner: 'desktopHandlers',
+        getWindow: () => vchatHumanToolboxWindow || findWindowByUrl('VCPHumanToolBox/index.html'),
+        open: async () => {
+            const existingToolbox = findWindowByUrl('VCPHumanToolBox/index.html');
+            if (existingToolbox) {
+                if (!existingToolbox.isVisible()) existingToolbox.show();
+                existingToolbox.focus();
+                vchatHumanToolboxWindow = existingToolbox;
+                return existingToolbox;
+            }
+            vchatHumanToolboxWindow = createOrFocusChildWindow(vchatHumanToolboxWindow, {
+                width: 1280, height: 840, minWidth: 920, minHeight: 620,
+                title: 'VCP 人类工具箱',
+                htmlPath: path.join(app.getAppPath(), 'VCPHumanToolBox', 'index.html'),
+            });
+            return vchatHumanToolboxWindow;
+        },
+    });
+
     windowService.register(WINDOW_APP_IDS.PROJECT_FORGE, {
         owner: 'desktopHandlers',
         getWindow: () => vchatProjectForgeWindow || findWindowByUrl('projectforge.html'),
@@ -875,6 +897,9 @@ function resolveAppActionToAppId(appAction) {
             return WINDOW_APP_IDS.TASK;
         case 'open-plugin-manager-window':
             return WINDOW_APP_IDS.PLUGIN_MANAGER;
+        case 'launch-human-toolbox':
+        case 'open-human-toolbox-window':
+            return WINDOW_APP_IDS.HUMAN_TOOLBOX;
         case 'open-project-forge-window':
             return WINDOW_APP_IDS.PROJECT_FORGE;
         case 'open-scriptorium-window':
@@ -925,10 +950,6 @@ async function launchVchatApp(appAction) {
                 throw error;
             }
             return { success: true };
-        }
-
-        if (appAction === 'launch-human-toolbox') {
-            return await launchStandaloneElectronApp('VCPHumanToolBox', 'Human Toolbox');
         }
 
         if (appAction === 'launch-vchat-manager') {
@@ -1102,6 +1123,14 @@ function initialize(params) {
     LAYOUT_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'layout.json');
     CATALOG_PATH = path.join(DESKTOP_WIDGETS_DIR, 'CATALOG.md');
     registerManagedWindows();
+    require('./humanToolboxHandlers').initialize({
+        app,
+        ipcMain,
+        projectRoot: PROJECT_ROOT,
+        appDataRoot,
+        getSettings: () => appSettingsManager?.getSettings?.(),
+        getToolboxWindow: () => vchatHumanToolboxWindow || findWindowByUrl('VCPHumanToolBox/index.html'),
+    });
     registerGameWindow();
     windowService.register(WINDOW_APP_IDS.NEWS, {
         owner: 'desktopHandlers',
