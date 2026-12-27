@@ -1,85 +1,22 @@
-# 跨环境路径寻址问题分析
+# ComfyUIGen 跨环境路径发现机制说明（`PathResolver.js`）
 
-## 当前路径解析方式的问题
+## 设计背景
 
-### 1. 硬编码相对路径问题
-```javascript
-// 当前前端路径解析 (comfyUIHandlers.js)
-const configDir = path.resolve(__dirname, '..', '..', 'VCPToolBox', 'Plugin', 'ComfyUIGen');
+前端 `VCPChat` 与后端 `VCPToolBox` 可能采用同级并列目录、自定义环境变量指向或打包便携布局。`VCPHumanToolBox/ComfyUImodules/PathResolver.js` 在主进程（由 `modules/ipc/humanToolboxHandlers.js` 调用）中提供带缓存的多策略路径发现，避免硬编码单一相对层级失效。
 
-// 当前后端路径解析 (ComfyUIGen.js)  
-const SETTINGS_FILE = path.resolve(__dirname, 'comfyui-settings.json');
-```
+## 六级寻址优先级
 
-### 2. 不同部署场景的路径差异
+`PathResolver#findVCPToolBoxPath()` 按以下顺序依次探测并校验 `<toolboxPath>/Plugin/ComfyUIGen` 是否存在，首个命中结果即缓存复用：
 
-#### 场景A: 开发环境 (你的当前结构)
-```
-D:\workspace\
-├── VCPChat\              # 前端主程序
-│   └── ComfyUImodules\    # 前端配置模块
-└── VCPToolBox\            # 工具箱目录
-    └── Plugin\
-        └── ComfyUIGen\    # 后端插件
-```
+1. **环境变量显式指定（最高优先级）**：读取 `process.env.VCPTOOLBOX_PATH` 或 `process.env.VCP_TOOLBOX_PATH`。
+2. **Electron `app.getAppPath()` 邻接探测**：检查 `path.resolve(app.getAppPath(), '..', 'VCPToolBox')` 与 `path.resolve(app.getAppPath(), 'VCPToolBox')`（覆盖标准双仓并列与打包资源目录）。
+3. **模块与工作目录相对回退**：检查 `VCPHumanToolBox/ComfyUImodules` 向上三级目录及 `process.cwd()` 同级/子级 `VCPToolBox`。
+4. **平台常见安装目录**：按 `win32` / `darwin` / `linux` 检查标准应用安装与用户数据目录。
+5. **向上逐级搜索**：从当前模块目录向上最多回溯 5 层查找 `VCPToolBox`。
+6. **用户目录兜底初始化**：若以上路径均未命中，回退至 `~/.vcpchat/VCPToolBox/Plugin/ComfyUIGen` 确保配置面板仍可读写默认配置。
 
-#### 场景B: 其他用户可能的结构
-```
-/home/user/apps/
-├── VCPChat\              # 前端程序
-└── SomeOtherDir\         # 不同的工具箱位置
-    └── VCPToolBox\
-        └── Plugin\
-            └── ComfyUIGen\
-```
+## 解析产物方法
 
-#### 场景C: 打包发布后的结构
-```
-/app/
-├── VCPChat\              # 主程序
-├── plugins\              # 插件可能在不同位置
-│   └── ComfyUIGen\
-└── config\               # 配置可能集中存放
-```
-
-### 3. 路径解析失败的风险
-- **相对路径依赖**: `path.resolve(__dirname, '..', '..')` 假设固定的目录层级
-- **目录结构变化**: 用户可能有不同的工作区组织方式
-- **跨平台兼容性**: Windows/Linux/macOS 路径分隔符不同
-- **权限问题**: 不同位置的读写权限可能不同
-
-## 潜在问题场景
-
-### 场景1: 用户使用不同的工作区结构
-```bash
-# 你的结构
-D:\workspace\VCPChat\
-D:\workspace\VCPToolBox\
-
-# 用户可能的结构  
-C:\MyApps\VCPChat\
-C:\Tools\VCPToolBox\
-
-# 结果: path.resolve(__dirname, '..', '..') 找不到 VCPToolBox
-```
-
-### 场景2: 容器化部署
-```dockerfile
-# Docker 容器中的路径可能完全不同
-/opt/vcpchat/
-/var/lib/vcptoolbox/
-```
-
-### 场景3: 便携版安装
-```
-PortableApps\
-├── VCPChat\
-└── Data\
-    └── VCPToolBox\
-```
-
-## 需要解决的核心问题
-1. **路径发现**: 如何自动找到 VCPToolBox 目录
-2. **配置存储**: 配置文件应该存放在哪里
-3. **跨环境兼容**: 支持各种部署方式
-4. **降级策略**: 找不到路径时的备选方案
+- `getConfigFilePath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen/comfyui-settings.json`
+- `getWorkflowsPath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen/workflows`
+- `getWorkflowProcessorPath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen/WorkflowTemplateProcessor.js`

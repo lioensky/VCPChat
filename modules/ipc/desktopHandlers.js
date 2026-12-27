@@ -532,6 +532,18 @@ function createOrFocusChildWindow(existingWindow, options) {
         win.show();
     });
 
+    win.on('maximize', () => {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+            win.webContents.send('window-maximized');
+        }
+    });
+
+    win.on('unmaximize', () => {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+            win.webContents.send('window-unmaximized');
+        }
+    });
+
     win.on('close', (evt) => {
         if (process.platform === 'darwin' && !app.isQuitting) {
             evt.preventDefault();

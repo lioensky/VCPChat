@@ -2090,46 +2090,29 @@ VCPChat/
 │   └── VCPDistributedServer.js
 ├── VCPHumanToolBox/
 │   ├── ComfyUImodules/
-│   │   ├── comfyui-ipc.js
+│   │   ├── docs/
+│   │   │   ├── ComfyUI_Integration_Summary.md
+│   │   │   ├── IPC_Channel_Implementation.md
+│   │   │   └── PATH_ANALYSIS.md
 │   │   ├── comfyui.css
 │   │   ├── ComfyUI_StateManager.js
 │   │   ├── ComfyUI_UIManager.js
 │   │   ├── comfyUIConfig.js
 │   │   ├── ComfyUILoader.js
-│   │   └── PathResolver.js
+│   │   ├── PathResolver.js
+│   │   └── README.md
 │   ├── renderer_modules/
 │   │   ├── ui/
 │   │   │   ├── canvas-editor.js
 │   │   │   ├── canvas-handler.js
 │   │   │   └── dynamic-image-handler.js
-│   │   ├── config.js
-│   │   └── tool-manager.js
-│   ├── WorkflowEditormodules/
-│   │   ├── ai/
-│   │   │   ├── AiClientFactory.js
-│   │   │   └── HttpAiClient.js
-│   │   ├── jsplumb.min.js
-│   │   ├── workflow-editor.css
-│   │   ├── WorkflowEditor_ApiConfigDialog.css
-│   │   ├── WorkflowEditor_ApiConfigDialog.js
-│   │   ├── WorkflowEditor_CanvasManager_JSPlumb.js
-│   │   ├── WorkflowEditor_Config.js
-│   │   ├── WorkflowEditor_ConnectionManager.js
-│   │   ├── WorkflowEditor_ConnectionManager_Simplified.js
-│   │   ├── WorkflowEditor_ExecutionEngine.js
-│   │   ├── WorkflowEditor_NodeManager.js
-│   │   ├── WorkflowEditor_NodeManager_URLExtractor.js
-│   │   ├── WorkflowEditor_NodeManager_URLExtractor_Integration.js
-│   │   ├── WorkflowEditor_NodeManager_URLRenderer_Patch.js
-│   │   ├── WorkflowEditor_PluginDialog.js
-│   │   ├── WorkflowEditor_PluginManager.js
-│   │   ├── WorkflowEditor_StateManager.js
-│   │   ├── WorkflowEditor_UIManager.js
-│   │   ├── WorkflowEditorLoader.js
-│   │   └── WorkflowEditorLoader_Simplified.js
+│   │   ├── preferences-store.js
+│   │   ├── result-surface.js
+│   │   ├── schema-form-builder.js
+│   │   ├── workflow-lens.js
+│   │   └── workflow-panel.js
+│   ├── README.md
 │   ├── index.html
-│   ├── main.js
-│   ├── preload.js
 │   ├── renderer.js
 │   └── style.css
 ├── Voicechatmodules/

@@ -94,11 +94,18 @@ code {
    geometry so switching between them does not shift anything. As a tab of
    the main window, the host bar already sits above the page and its
    navigation material shows through, so only the workspace is painted. */
-.window-controls {
+.window-titlebar {
     position: fixed;
-    top: 0;
-    right: 0;
+    inset: 0 0 auto;
     z-index: 10;
+    display: flex;
+    justify-content: flex-end;
+    height: 42px;
+    -webkit-app-region: drag;
+    user-select: none;
+}
+
+.window-controls {
     display: flex;
     height: 42px;
     -webkit-app-region: no-drag;
@@ -116,6 +123,7 @@ code {
     border-radius: 0;
     background: transparent;
     color: var(--pm-ink-2);
+    -webkit-app-region: no-drag;
 }
 
 .window-btn:hover {
@@ -262,22 +270,12 @@ code {
     overflow: hidden;
 }
 
-/* The window is frameless, so the strip above the shell drags it, like the
-   navigation bar of the main window. */
-.shell::before {
-    content: '';
-    position: absolute;
-    inset: -42px 0 auto;
-    height: 42px;
-    -webkit-app-region: drag;
-}
-
 html[data-vcp-embedded-app="true"] body {
     background-color: transparent;
 }
 
-html[data-vcp-embedded-app="true"] .window-controls,
-html[data-vcp-embedded-app="true"] .shell::before {
+html[data-vcp-embedded-app="true"] .window-titlebar,
+html[data-vcp-embedded-app="true"] .window-controls {
     display: none;
 }
 
