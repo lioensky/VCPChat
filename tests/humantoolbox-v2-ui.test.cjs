@@ -712,7 +712,7 @@ test('Phase 5 (B01-B04, A05 UI, C11-C12): RFC 8895 9-cell SSE framing, 6 termina
     });
     assert.match(lastRecordsQueryUrl, /search=RiverMemo/);
     assert.match(lastRecordsQueryUrl, /offset=40/);
-    assert.match(lastRecordsQueryUrl, /detail=1/);
+    assert.match(lastRecordsQueryUrl, /detail=true/);
 
     // 3. B04: Renderer createPreferencesStore out-of-order delayed storage race + main-process serialized ht:save-prefs
     const { createPreferencesStore } = await import('../VCPHumanToolBox/renderer_modules/preferences-store.js');
@@ -784,4 +784,323 @@ test('Phase 5 (B01-B04, A05 UI, C11-C12): RFC 8895 9-cell SSE framing, 6 termina
         callerMaid: 'Tester'
     });
     assert.equal(Object.hasOwn(omittedOptBoolArgs, 'include_cold'), false, 'C12: unset optional boolean without default must be omitted');
+});
+
+test('Phase 5.1 Modular Invariants & jsdom Real-DOM Subtests (D02, D03, D05, D06, D07)', async (t) => {
+    const { JSDOM } = require('jsdom');
+
+    await t.test('D03: mid-stream reader.read() network error probes snapshot by runId and recovers full step states; contradictory & duplicate terminal frames are guarded', async (tSub) => {
+        const tmpAppData = await fsp.mkdtemp(path.join(os.tmpdir(), 'ht-p51-d03-'));
+        tSub.after(async () => {
+            await fsp.rm(tmpAppData, { recursive: true, force: true });
+        });
+
+        let snapshotRequests = 0;
+        const srv = http.createServer((req, res) => {
+            if (req.url === '/v1/human/workflows/mid_stream_reset/run') {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                res.write('event: run.started\n');
+                res.write('data: {"runId":"wfr-mid-drop-01","layers":[["stepA","stepB"]]}\n\n');
+                // Abruptly destroy TCP socket mid-stream so reader.read() throws network error!
+                setTimeout(() => req.socket.destroy(), 15);
+                return;
+            }
+            if (req.url === '/v1/human/workflows/runs/wfr-mid-drop-01') {
+                snapshotRequests += 1;
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    runId: 'wfr-mid-drop-01',
+                    workflowId: 'mid_stream_reset',
+                    status: 'succeeded',
+                    durationMs: 42,
+                    layers: [['stepA', 'stepB']],
+                    steps: {
+                        stepA: { stepId: 'stepA', status: 'succeeded', durationMs: 20, tcrId: 'tcr-rec-a', preview: 'A_OK', error: null },
+                        stepB: { stepId: 'stepB', status: 'succeeded', durationMs: 22, tcrId: 'tcr-rec-b', preview: 'B_OK', error: null }
+                    },
+                    outputs: { final: 'RECOVERED_FULL_SNAPSHOT' }
+                }));
+                return;
+            }
+            if (req.url === '/v1/human/workflows/contradictory_frame/run') {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                res.end('event: run.finished\ndata: {"runId":"wfr-contra","ok":true,"status":"failed","error":"Contradiction"}\n\n');
+                return;
+            }
+            if (req.url === '/v1/human/workflows/duplicate_terminal/run') {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                res.end([
+                    'event: run.finished',
+                    'data: {"runId":"wfr-dup","ok":false,"status":"failed","error":"First failure wins"}',
+                    '',
+                    'event: run.finished',
+                    'data: {"runId":"wfr-dup","ok":true,"status":"succeeded"}',
+                    '',
+                    ''
+                ].join('\n'));
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+        await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+        tSub.after(() => new Promise(resolve => srv.close(resolve)));
+        const port = srv.address().port;
+
+        const { mod, ipcMain, handlersMap } = loadHumanToolboxHandlersWithMockElectron();
+        mod.initialize({
+            app: {},
+            ipcMain,
+            projectRoot: path.join(__dirname, '..'),
+            appDataRoot: tmpAppData,
+            getSettings: () => ({
+                vcpServerUrl: `http://127.0.0.1:${port}`,
+                vcpToolUrl: `http://127.0.0.1:${port}`,
+                vcpToolKey: 'd03-key',
+                userName: 'Tester'
+            }),
+            getToolboxWindow: () => null
+        });
+
+        const makeSender = () => {
+            const s = new EventEmitter();
+            s.isDestroyed = () => false;
+            s.send = () => {};
+            return s;
+        };
+
+        const midRes = await handlersMap.get('ht:start-workflow-run')({ sender: makeSender() }, { workflowId: 'mid_stream_reset' });
+        assert.equal(snapshotRequests, 1, 'D03: reader.read() error after run.started must probe snapshot endpoint');
+        assert.equal(midRes.success, true);
+        assert.equal(midRes.runId, 'wfr-mid-drop-01');
+        assert.equal(midRes.recoveredSnapshot?.steps?.stepA?.tcrId, 'tcr-rec-a');
+        assert.equal(midRes.recoveredSnapshot?.steps?.stepB?.tcrId, 'tcr-rec-b');
+
+        const { restoreRunViewFromSnapshot } = await import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+        const restoredView = restoreRunViewFromSnapshot(
+            { id: 'mid_stream_reset', steps: { stepA: { op: 'tool' }, stepB: { op: 'tool' } } },
+            midRes.recoveredSnapshot
+        );
+        assert.equal(restoredView.steps.stepA.status, 'succeeded');
+        assert.equal(restoredView.steps.stepB.status, 'succeeded');
+        assert.equal(restoredView.outputs.final, 'RECOVERED_FULL_SNAPSHOT');
+
+        const contraRes = await handlersMap.get('ht:start-workflow-run')({ sender: makeSender() }, { workflowId: 'contradictory_frame' });
+        assert.equal(contraRes.success, false, 'D03: ok:true + status:failed contradictory frame must NOT return success:true');
+        assert.equal(contraRes.status, 'failed');
+
+        const dupRes = await handlersMap.get('ht:start-workflow-run')({ sender: makeSender() }, { workflowId: 'duplicate_terminal' });
+        assert.equal(dupRes.success, false, 'D03: first terminal frame must lock outcome against trailing duplicate frames');
+        assert.equal(dupRes.error, 'First failure wins');
+    });
+
+    await t.test('D07 Invariant 3: Fold(SSE Events) === Restore(Disk Snapshot) across retry error-clear, continue-fail, mapStats, rescueChain, and cancelled siblings', async () => {
+        const {
+            createEmptyRunViewState,
+            applyWorkflowSsePacket,
+            restoreRunViewFromSnapshot
+        } = await import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+
+        const def = {
+            id: 'd07_fold_eq_restore',
+            steps: {
+                retryStep: { op: 'tool' },
+                mapStep: { op: 'map' },
+                rescuedStep: { op: 'tool', fallbackStepId: 'fbStep' },
+                fbStep: { op: 'transform' },
+                cancelledStep: { op: 'tool' }
+            }
+        };
+
+        const mapStatsSample = { totalInput: 5, processed: 2, maxItems: 2, truncated: true, truncatedCount: 3, succeededCount: 1, failedCount: 1, items: [] };
+        const events = [
+            { event: 'run.started', runId: 'wfr-fold-1', workflowId: 'd07_fold_eq_restore', layers: [['retryStep', 'mapStep', 'rescuedStep', 'cancelledStep']], fallbackOnlySteps: ['fbStep'] },
+            { event: 'step.state', stepId: 'retryStep', status: 'retrying', error: 'First attempt timeout' },
+            { event: 'step.state', stepId: 'retryStep', status: 'succeeded', durationMs: 25, tcrId: 'tcr-retry-ok', preview: 'OK', error: null },
+            { event: 'step.state', stepId: 'mapStep', status: 'succeeded', durationMs: 12, mapStats: mapStatsSample, preview: 'MAP', error: null },
+            { event: 'step.state', stepId: 'rescuedStep', status: 'rescued', durationMs: 18, tcrId: 'tcr-p-fail', rescuedBy: 'fbStep', effectiveTcrId: null, rescueChain: ['fbStep'], originalError: 'Primary failed', preview: 'RESCUED', error: null },
+            { event: 'step.state', stepId: 'fbStep', status: 'succeeded', durationMs: 1, fallbackFor: 'rescuedStep', preview: 'RESCUED', error: null },
+            { event: 'step.state', stepId: 'cancelledStep', status: 'running', error: null },
+            { event: 'step.state', stepId: 'cancelledStep', status: 'cancelled', error: 'Cancelled by user' },
+            { event: 'run.finished', ok: false, status: 'cancelled', durationMs: 55, persisted: true, error: 'Cancelled by user' }
+        ];
+
+        let folded = createEmptyRunViewState(def);
+        for (const pkt of events) {
+            folded = applyWorkflowSsePacket(folded, pkt);
+        }
+
+        const diskSnapshot = {
+            runId: 'wfr-fold-1',
+            workflowId: 'd07_fold_eq_restore',
+            status: 'cancelled',
+            durationMs: 55,
+            persisted: true,
+            layers: [['retryStep', 'mapStep', 'rescuedStep', 'cancelledStep']],
+            error: 'Cancelled by user',
+            outputs: null,
+            steps: {
+                retryStep: { stepId: 'retryStep', status: 'succeeded', durationMs: 25, tcrId: 'tcr-retry-ok', preview: 'OK', error: null },
+                mapStep: { stepId: 'mapStep', status: 'succeeded', durationMs: 12, mapStats: mapStatsSample, preview: 'MAP', error: null },
+                rescuedStep: { stepId: 'rescuedStep', status: 'rescued', durationMs: 18, tcrId: 'tcr-p-fail', rescuedBy: 'fbStep', effectiveTcrId: null, rescueChain: ['fbStep'], originalError: 'Primary failed', preview: 'RESCUED', error: null },
+                fbStep: { stepId: 'fbStep', status: 'succeeded', durationMs: 1, fallbackFor: 'rescuedStep', preview: 'RESCUED', error: null },
+                cancelledStep: { stepId: 'cancelledStep', status: 'cancelled', durationMs: null, preview: '', error: 'Cancelled by user' }
+            }
+        };
+
+        const restored = restoreRunViewFromSnapshot(def, diskSnapshot);
+        assert.equal(folded.steps.retryStep.error, null, 'D07: retry error must be cleared by explicit error: null');
+        assert.deepEqual(folded.steps.mapStep.mapStats, mapStatsSample, 'D07: mapStats must survive SSE projection');
+        assert.deepEqual(folded.steps.rescuedStep.rescueChain, ['fbStep'], 'D07: rescueChain must survive SSE projection');
+        assert.deepEqual(folded, restored, 'D07 Invariant 3: Fold(SSE Events) must equal Restore(Disk Snapshot)');
+    });
+
+    await t.test('D06 Invariant 4 (jsdom real DOM): buildSchemaForm tri-state optional boolean omits untouched, preserves false on "false"/"0" refill, round-trips check/uncheck, and resets cleanly', async () => {
+        const dom = new JSDOM('<!doctype html><html><body><div id="mount"></div></body></html>');
+        const mount = dom.window.document.getElementById('mount');
+        const { buildSchemaForm } = await import('../VCPHumanToolBox/renderer_modules/schema-form-builder.js');
+
+        const spec = {
+            hasExplicitMaid: true,
+            invocation: { injectCommand: false },
+            parametersSchema: {
+                type: 'object',
+                required: ['query'],
+                properties: {
+                    query: { type: 'string', default: 'hello' },
+                    optNoDefault: { type: 'boolean', description: '可选三态布尔' },
+                    withFalseDefault: { type: 'boolean', default: false }
+                }
+            }
+        };
+
+        const formCtrl = buildSchemaForm(mount, spec, {
+            toolName: 'TriBoolTool',
+            callerMaid: 'Tester',
+            injectImplicitMaid: false
+        });
+
+        // 1. Untouched optional no-default boolean MUST be omitted, while withFalseDefault is false
+        const argsUntouched = await formCtrl.collectArgs();
+        assert.equal(Object.hasOwn(argsUntouched, 'optNoDefault'), false, 'D06: untouched optional boolean without default must be omitted in real DOM');
+        assert.equal(argsUntouched.withFalseDefault, false);
+
+        const optCheckbox = mount.querySelector('input[type="checkbox"][name="optNoDefault"]');
+        assert.ok(optCheckbox, 'Checkbox element exists in real DOM');
+        assert.equal(optCheckbox.indeterminate, true);
+
+        // 2. Refilling string "false" and "0" via applyValues must yield false, NOT true!
+        formCtrl.applyValues({ optNoDefault: 'false', withFalseDefault: '0' });
+        assert.equal(optCheckbox.checked, false);
+        assert.equal(optCheckbox.indeterminate, false);
+        const argsRefilledFalse = await formCtrl.collectArgs();
+        assert.equal(argsRefilledFalse.optNoDefault, false, 'D06: applyValues("false") must submit false');
+        assert.equal(argsRefilledFalse.withFalseDefault, false, 'D06: applyValues("0") must submit false');
+
+        // 3. Explicit check -> true; explicit uncheck -> false
+        optCheckbox.checked = true;
+        optCheckbox.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        assert.equal((await formCtrl.collectArgs()).optNoDefault, true);
+
+        optCheckbox.checked = false;
+        optCheckbox.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+        assert.equal((await formCtrl.collectArgs()).optNoDefault, false);
+
+        // 4. Form reset button restores optional no-default boolean back to unset (omitted)
+        const resetBtn = [...mount.querySelectorAll('button')].find(b => b.textContent.includes('重置表单'));
+        resetBtn.click();
+        assert.equal(optCheckbox.indeterminate, true);
+        assert.equal(Object.hasOwn(await formCtrl.collectArgs(), 'optNoDefault'), false, 'D06: resetting form must restore optional no-default boolean to omitted state');
+    });
+
+    await t.test('D05 Invariant 5 (jsdom real DOM): mountWorkflowWorkspace Lens View preserves unsaved step JSON textarea element, draft text, and cursor selection across SSE updates', async () => {
+        const dom = new JSDOM('<!doctype html><html><body><div id="wf-root"></div></body></html>');
+        const prevRaf = globalThis.requestAnimationFrame;
+        const prevDoc = globalThis.document;
+        globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
+        globalThis.document = dom.window.document;
+
+        try {
+            const { mountWorkflowWorkspace } = await import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+            let sseListener = null;
+            const betaDef = {
+                id: 'Beta',
+                name: 'Beta Flow',
+                steps: {
+                    A: { op: 'transform', input: 'A' },
+                    B: { op: 'transform', input: '$steps.A.text' }
+                }
+            };
+            const compiled = {
+                valid: true,
+                id: 'Beta',
+                name: 'Beta Flow',
+                layers: [['A'], ['B']],
+                dependencies: { A: [], B: ['A'] },
+                fallbackOnlySteps: []
+            };
+
+            const root = dom.window.document.getElementById('wf-root');
+            const workspace = mountWorkflowWorkspace(root, {
+                api: {
+                    onHtWorkflowEvent: (fn) => {
+                        sseListener = fn;
+                        return () => { sseListener = null; };
+                    },
+                    htListWorkflows: async () => ({
+                        success: true,
+                        data: {
+                            workflows: [{ id: 'Beta', name: 'Beta Flow', stepCount: 2, valid: true }],
+                            recentRuns: []
+                        }
+                    }),
+                    htGetWorkflow: async () => ({
+                        success: true,
+                        data: { definition: betaDef, compiled, recentRuns: [] }
+                    }),
+                    htSaveWorkflow: async () => ({ success: true })
+                },
+                prefs: { isPinned: () => false, getDraft: () => ({}), setDraft: () => {} },
+                getCallerMaid: () => 'Tester'
+            });
+
+            // Wait for initial async refresh() -> selectWorkflow('Beta')
+            await new Promise(r => setTimeout(r, 30));
+
+            // Switch to Lens View
+            const openLensBtn = [...root.querySelectorAll('button')].find(b => b.textContent.includes('拓扑镜'));
+            assert.ok(openLensBtn, 'Open Lens View button must exist');
+            openLensBtn.click();
+
+            const textareaBefore = root.querySelector('.ht-inspector-editor-slot textarea');
+            assert.ok(textareaBefore, 'Inspector JSON textarea must be mounted in Lens View');
+
+            // User types unsaved draft into Step A's editor and sets cursor selection
+            const unsavedText = '{"op":"transform",\n "input":"UNSAVED_DRAFT"}';
+            textareaBefore.value = unsavedText;
+            textareaBefore.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+            textareaBefore.setSelectionRange(5, 14);
+
+            // Inject SSE step.state frames for Step B (and Step A!) and wait for requestAnimationFrame flush
+            sseListener({ event: 'run.started', runId: 'wfr-live-99', workflowId: 'Beta', layers: [['A'], ['B']], fallbackOnlySteps: [] });
+            sseListener({ event: 'step.state', runId: 'wfr-live-99', workflowId: 'Beta', stepId: 'B', status: 'running' });
+            sseListener({ event: 'step.state', runId: 'wfr-live-99', workflowId: 'Beta', stepId: 'A', status: 'succeeded', durationMs: 4, preview: 'A_DONE', error: null });
+            await new Promise(r => setTimeout(r, 25));
+
+            const textareaAfter = root.querySelector('.ht-inspector-editor-slot textarea');
+            assert.equal(textareaAfter, textareaBefore, 'D05: SSE updates must NOT replace the active textarea DOM element (sameElement === true)');
+            assert.equal(textareaAfter.value, unsavedText, 'D05: unsaved step JSON draft must remain intact across SSE updates');
+            assert.equal(textareaAfter.selectionStart, 5, 'D05: cursor selectionStart must remain intact');
+            assert.equal(textareaAfter.selectionEnd, 14, 'D05: cursor selectionEnd must remain intact');
+
+            // Runtime status slot above the editor DID update to succeeded!
+            const statusText = root.querySelector('.ht-inspector-runtime-slot')?.textContent || '';
+            assert.match(statusText, /已完成/);
+
+            workspace.dispose();
+        } finally {
+            globalThis.requestAnimationFrame = prevRaf;
+            globalThis.document = prevDoc;
+        }
+    });
 });

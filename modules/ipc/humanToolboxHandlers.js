@@ -171,8 +171,8 @@ function fetchBinaryUrl(rawUrl) {
 
 /**
  * Parse SSE text/event-stream frames from a standard fetch Response body
- * via a chunk-safe RFC 8895 line state machine supporting LF, CRLF, and CR
- * across arbitrary byte chunk boundaries.
+ * via a chunk-safe WHATWG HTML Server-sent events line state machine supporting
+ * LF, CRLF, and CR across arbitrary byte chunk boundaries.
  */
 async function pumpSseResponse(response, onPacket) {
     const reader = response.body?.getReader?.();
@@ -407,8 +407,9 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
             if (query.offset !== undefined && query.offset !== null && query.offset !== '') {
                 qs.set('offset', String(Math.max(0, Number.parseInt(query.offset, 10) || 0)));
             }
-            if (query.detail !== undefined && query.detail !== null) {
-                qs.set('detail', query.detail === true || query.detail === 'true' || query.detail === '1' ? '1' : '0');
+            if (query.detail !== undefined && query.detail !== null && query.detail !== '') {
+                const wantsDetail = query.detail === true || query.detail === 'true' || query.detail === 1 || query.detail === '1';
+                qs.set('detail', wantsDetail ? 'true' : 'false');
             }
             qs.set('limit', String(query.limit || 25));
             const res = await fetchHumanApi(settings, `/v1/human/records?${qs.toString()}`, { method: 'GET' });
@@ -665,9 +666,14 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
 
             let finalPacket = null;
             let lastRunId = null;
+            let streamReadError = null;
             await pumpSseResponse(res, (packet) => {
                 if (packet?.runId && typeof packet.runId === 'string') {
                     lastRunId = packet.runId;
+                }
+                if (finalPacket) {
+                    // First terminal frame wins; ignore duplicate trailing terminal packets
+                    return;
                 }
                 if (!sender?.isDestroyed?.()) {
                     sender?.send?.('ht:workflow-event', packet);
@@ -676,23 +682,35 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                     finalPacket = packet;
                 }
             }).catch((err) => {
-                if (err?.name !== 'AbortError' && !sseAbort.signal.aborted) throw err;
+                if (err?.name !== 'AbortError' && !sseAbort.signal.aborted) {
+                    streamReadError = err;
+                }
             });
 
             if (finalPacket) {
-                if (finalPacket.event === 'run.finished' && finalPacket.ok === true) {
+                const statusVal = finalPacket.status || (finalPacket.event === 'run.finished' && finalPacket.ok === true ? 'succeeded' : 'failed');
+                const isCoherentSuccess = (
+                    finalPacket.event === 'run.finished' &&
+                    finalPacket.ok === true &&
+                    statusVal === 'succeeded'
+                );
+                if (isCoherentSuccess) {
                     return {
                         success: true,
-                        status: finalPacket.status || 'succeeded',
+                        status: 'succeeded',
                         runId: finalPacket.runId || lastRunId,
+                        persisted: finalPacket.persisted ?? true,
+                        ...(finalPacket.persistError ? { persistError: finalPacket.persistError } : {}),
                         disconnected: false,
                         finalPacket
                     };
                 }
                 return {
                     success: false,
-                    status: finalPacket.status || 'failed',
+                    status: statusVal === 'succeeded' ? 'failed' : statusVal,
                     runId: finalPacket.runId || lastRunId,
+                    persisted: finalPacket.persisted ?? null,
+                    ...(finalPacket.persistError ? { persistError: finalPacket.persistError } : {}),
                     disconnected: Boolean(sseAbort.signal.aborted),
                     error: finalPacket.error || (Array.isArray(finalPacket.errors) ? finalPacket.errors.join('; ') : 'Workflow execution failed'),
                     ...(Array.isArray(finalPacket.errors) ? { errors: finalPacket.errors } : {}),
@@ -711,6 +729,7 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                 };
             }
 
+            // Unified terminal confirmation on both premature EOF and mid-stream network read errors when runId is known
             if (lastRunId) {
                 try {
                     const snapRes = await fetchHumanApi(settings, `/v1/human/workflows/runs/${encodeURIComponent(lastRunId)}`, { method: 'GET' });
@@ -723,6 +742,7 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                                 status: 'succeeded',
                                 runId: lastRunId,
                                 durationMs: snap.durationMs ?? null,
+                                persisted: snap.persisted ?? true,
                                 outputs: snap.outputs
                             };
                             return {
@@ -731,6 +751,7 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                                 runId: lastRunId,
                                 disconnected: false,
                                 recoveredFromSnapshot: true,
+                                recoveredSnapshot: snap,
                                 finalPacket: recoveredPacket
                             };
                         }
@@ -740,14 +761,40 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                                 status: snap.status,
                                 runId: lastRunId,
                                 disconnected: false,
+                                recoveredFromSnapshot: true,
+                                recoveredSnapshot: snap,
                                 error: snap.error || `Workflow ${snap.status}`,
+                                finalPacket: null
+                            };
+                        }
+                        if (snap?.status === 'running') {
+                            return {
+                                success: false,
+                                status: 'incomplete',
+                                runId: lastRunId,
+                                disconnected: false,
+                                recoveredSnapshot: snap,
+                                error: streamReadError
+                                    ? `SSE stream interrupted (${streamReadError.message}); workflow still running`
+                                    : 'SSE stream ended without terminal run.finished frame',
                                 finalPacket: null
                             };
                         }
                     }
                 } catch {
-                    // Fall through to incomplete status when snapshot probe fails
+                    // Fall through to streamReadError or incomplete status when snapshot probe fails
                 }
+            }
+
+            if (streamReadError) {
+                return {
+                    success: false,
+                    status: 'failed',
+                    runId: lastRunId,
+                    disconnected: false,
+                    error: streamReadError.message || 'SSE stream read error',
+                    finalPacket: null
+                };
             }
 
             return {

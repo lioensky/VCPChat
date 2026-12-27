@@ -150,6 +150,31 @@ export function evaluateDependsOn(dependsOn, currentValues = {}) {
 }
 
 /**
+ * 同源三态布尔解析器：
+ * - true / 'true' / '1' / 1 -> true
+ * - false / 'false' / '0' / 0 -> false
+ * - undefined / null / '' -> undefined (未设置)
+ * - 其他非空非法输入 -> null (供调用方报错或忽略)
+ */
+export function parseTriStateBoolean(rawValue) {
+    if (rawValue === undefined || rawValue === null || rawValue === '') return undefined;
+    if (typeof rawValue === 'boolean') return rawValue;
+    if (typeof rawValue === 'number') {
+        if (rawValue === 1) return true;
+        if (rawValue === 0) return false;
+        return null;
+    }
+    if (typeof rawValue === 'string') {
+        const lower = rawValue.trim().toLowerCase();
+        if (lower === '') return undefined;
+        if (lower === 'true' || lower === '1') return true;
+        if (lower === 'false' || lower === '0') return false;
+        return null;
+    }
+    return null;
+}
+
+/**
  * 将单个字段的原始控件值按 JSON Schema 还原为精确原生类型。
  * 返回 undefined 代表该可选字段为空应予省略。
  */
@@ -166,14 +191,15 @@ export function coerceRawFieldValue(rawValue, propSpec = {}, paramName = '', isR
     }
 
     if (type === 'boolean') {
-        if (rawValue === undefined || rawValue === null || rawValue === '') {
+        const parsed = parseTriStateBoolean(rawValue);
+        if (parsed === null) {
+            throw new Error(`参数 "${paramName}" 必须是布尔值 (true/false)`);
+        }
+        if (parsed === undefined) {
             if (propSpec.default !== undefined) return Boolean(propSpec.default);
             return false;
         }
-        if (typeof rawValue === 'boolean') return rawValue;
-        if (rawValue === 'true' || rawValue === '1' || rawValue === 1) return true;
-        if (rawValue === 'false' || rawValue === '0' || rawValue === 0) return false;
-        throw new Error(`参数 "${paramName}" 必须是布尔值 (true/false)`);
+        return parsed;
     }
 
     if (Array.isArray(propSpec.enum) && propSpec.enum.length > 0) {
@@ -301,8 +327,10 @@ export async function resolveAndCollectArgs({
 
         const isRequired = requiredSet.has(paramName);
         const propType = Array.isArray(propSpec.type) ? propSpec.type[0] : propSpec.type;
-        if (propType === 'boolean' && !Object.hasOwn(rawValues, paramName) && propSpec.default === undefined && !isRequired) {
-            continue;
+        if (propType === 'boolean' && propSpec.default === undefined && !isRequired) {
+            if (!Object.hasOwn(rawValues, paramName)) continue;
+            const rawBool = rawValues[paramName];
+            if (rawBool === undefined || rawBool === null || rawBool === '') continue;
         }
         const rawVal = rawValues[paramName];
         const coerced = coerceRawFieldValue(rawVal, propSpec, paramName, isRequired);
@@ -371,7 +399,7 @@ export function buildSchemaForm(container, commandSpec, {
             return propSpec.default;
         }
         if (field.widget === 'boolean') {
-            return false;
+            return isRequired ? false : undefined;
         }
         return '';
     }
@@ -515,14 +543,63 @@ export function buildSchemaForm(container, commandSpec, {
         let controlNode = null;
 
         if (widget === 'boolean') {
+            const allowUnsetTriState = !isRequired && propSpec.default === undefined;
+            const defaultFallbackBool = parseTriStateBoolean(propSpec.default) ?? false;
             const switchWrap = doc.createElement('label');
             switchWrap.className = 'ht-checkbox-card';
             const checkbox = doc.createElement('input');
             checkbox.type = 'checkbox';
             checkbox.id = fieldId;
             checkbox.name = name;
-            checkbox.checked = Boolean(initVal);
-            checkbox.addEventListener('change', notifyDraftChanged);
+
+            let triState;
+            let unsetBtn = null;
+            if (allowUnsetTriState) {
+                unsetBtn = doc.createElement('button');
+                unsetBtn.type = 'button';
+                unsetBtn.className = 'ht-btn ht-btn-ghost ht-btn-sm';
+                headerRight.appendChild(unsetBtn);
+            }
+
+            const syncBooleanUi = (nextTri) => {
+                if (nextTri === undefined || nextTri === null) {
+                    if (allowUnsetTriState) {
+                        triState = undefined;
+                        checkbox.checked = false;
+                        checkbox.indeterminate = true;
+                        if (unsetBtn) {
+                            unsetBtn.textContent = '默认(不传)';
+                            unsetBtn.disabled = true;
+                        }
+                        return;
+                    }
+                    triState = defaultFallbackBool;
+                } else {
+                    triState = Boolean(nextTri);
+                }
+                checkbox.indeterminate = false;
+                checkbox.checked = triState;
+                if (unsetBtn) {
+                    unsetBtn.textContent = '↺ 恢复默认(不传)';
+                    unsetBtn.disabled = false;
+                }
+            };
+
+            const parsedInit = parseTriStateBoolean(initVal);
+            syncBooleanUi(parsedInit === null ? undefined : parsedInit);
+
+            checkbox.addEventListener('change', () => {
+                syncBooleanUi(Boolean(checkbox.checked));
+                notifyDraftChanged();
+            });
+
+            if (unsetBtn) {
+                unsetBtn.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    syncBooleanUi(undefined);
+                    notifyDraftChanged();
+                });
+            }
 
             const switchText = doc.createElement('span');
             switchText.className = 'ht-checkbox-text';
@@ -531,8 +608,11 @@ export function buildSchemaForm(container, commandSpec, {
 
             switchWrap.append(checkbox, switchText);
             controlNode = switchWrap;
-            getValue = () => checkbox.checked;
-            setValue = (v) => { checkbox.checked = Boolean(v); };
+            getValue = () => triState;
+            setValue = (v) => {
+                const parsed = parseTriStateBoolean(v);
+                syncBooleanUi(parsed === null ? undefined : parsed);
+            };
         } else if (widget === 'segmented-enum') {
             const group = doc.createElement('div');
             group.className = 'ht-segmented-group';
@@ -847,7 +927,11 @@ export function buildSchemaForm(container, commandSpec, {
         for (const [, ctrl] of fieldControllers.entries()) {
             const defVal = ctrl.field.name === 'maid'
                 ? (ctrl.field.isRequired ? callerMaid : '')
-                : (ctrl.field.propSpec.default ?? (ctrl.field.widget === 'boolean' ? false : ''));
+                : (ctrl.field.propSpec.default !== undefined
+                    ? ctrl.field.propSpec.default
+                    : (ctrl.field.widget === 'boolean'
+                        ? (ctrl.field.isRequired ? false : undefined)
+                        : ''));
             ctrl.setValue(defVal);
         }
         if (dynamicImageHost) {
