@@ -167,6 +167,14 @@ test('model-trajectory:get-tool-records enforces sender guard, validates inputs,
         const badIds = await call('model-trajectory:get-tool-records', sender, 'a__t', 'not-array');
         assert.equal(badIds.success, false);
 
+        const multiIds = await call('model-trajectory:get-tool-records', sender, 'a__t', ['tcr-1', 'tcr-2']);
+        assert.equal(multiIds.success, false);
+        assert.match(multiIds.error, /单次仅支持查询一条/);
+
+        const longId = await call('model-trajectory:get-tool-records', sender, 'a__t', ['tcr-' + 'a'.repeat(125)]);
+        assert.equal(longId.success, false);
+        assert.match(longId.error, /格式无效/);
+
         const denied = await call('model-trajectory:get-tool-records', new FakeSender('https://evil.example/x.html'), 'a__t', ['tcr-1']);
         assert.equal(denied.success, false);
     } finally {

@@ -75,6 +75,18 @@ test('reader issues only explicit single-ID reads, joins in-flight, forgets resu
     assert.equal((await read()).authStatus,'unauthorized');
     assert.equal((await read()).authStatus,'unauthorized');
     assert.equal(urls.length,4);
-    assert.throws(()=>reader.getRecords({ids:['tcr-1','tcr-2']}));
+    // 更新凭据后自动解熔断
+    status=200;
+    await fsp.writeFile(env.forumConfigFile,JSON.stringify({username:'test',password:'test-new'}));
+    assert.equal((await read()).authStatus,'ok');
+    assert.equal(urls.length,5);
+    // 单条与参数边界：空列表、缺参、多条、超长 ID、非法格式/路径穿越、非法 view
+    assert.deepEqual(await reader.getRecords({ids:[]}), {records:{}, missingIds:[], authStatus:'ok'});
+    assert.deepEqual(await reader.getRecords(), {records:{}, missingIds:[], authStatus:'ok'});
+    assert.throws(()=>reader.getRecords({ids:['tcr-1','tcr-2']}), /仅支持单条工具记录/);
+    assert.throws(()=>reader.getRecords({ids:['tcr-'+'a'.repeat(125)]}), /格式无效/);
+    assert.throws(()=>reader.getRecords({ids:['../etc/passwd']}), /格式无效/);
+    assert.throws(()=>reader.getRecords({ids:['tcr-1'], view:'raw'}), /视图参数无效/);
+    assert.throws(()=>reader.getRecords({ids:'not-array'}), /列表参数无效/);
     await assert.rejects(fsp.stat(env.cacheDir),{code:'ENOENT'});
 });

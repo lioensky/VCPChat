@@ -933,7 +933,15 @@ export function createMessageSummaryViewer(refs = {}) {
     }
 
     async function queryRecord(sessionKey, ids, view, forceRefresh) {
-        if (!sessionKey) throw Error('当前会话尚未就绪');
+        if (!sessionKey || typeof refs.electronAPI?.modelTrajectoryGetToolRecords !== 'function') {
+            return {
+                ok: false,
+                authStatus: 'unavailable',
+                records: {},
+                missingIds: Array.isArray(ids) ? ids : [],
+                errorMessage: '当前窗口未绑定聊天会话，仅显示本地摘要'
+            };
+        }
         const res = await refs.electronAPI.modelTrajectoryGetToolRecords(sessionKey, ids, {view, forceRefresh});
         if (!res?.success) throw Error(res?.error || '查询工具记录失败');
         return {...res.data, ok: res.data?.authStatus === 'ok'};

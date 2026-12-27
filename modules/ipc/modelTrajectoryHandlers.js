@@ -11,7 +11,7 @@ const { ipcMain: defaultIpcMain, shell } = require('electron');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 const { onSenderGone } = require('./senderLifetime');
 const { configureSharedRecorder, getSharedRecorder } = require('../modelTrajectory');
-const { getToolRecordReader } = require('../toolRecordReader');
+const { getToolRecordReader, isValidToolRecordId } = require('../toolRecordReader');
 // initialize 可以传入领域激活器给的 ipcMain（见 domainActivator.js），不传就用 Electron 的
 let ipcMain = defaultIpcMain;
 
@@ -23,7 +23,6 @@ const CHANNELS = [
     'model-trajectory:unwatch',
     'model-trajectory:get-tool-records'
 ];
-const MAX_TOOL_RECORD_IDS = 200;
 const NOTIFY_INTERVAL_MS = 100;
 const MAX_LIST_LIMIT = 500;
 
@@ -163,7 +162,11 @@ function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injecte
         if (!isAllowedSender(event)) return denied;
         if (!validKey(sessionKey)) return { success: false, error: '会话参数无效。' };
         if (!Array.isArray(ids)) return { success: false, error: '记录 ID 列表参数无效。' };
-        const cleanIds = [...new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0 && id.trim().length <= 128).map(id => id.trim()))].slice(0, MAX_TOOL_RECORD_IDS);
+        const cleanIds = [...new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0).map(id => id.trim()))];
+        if (cleanIds.length > 1) return { success: false, error: '单次仅支持查询一条工具记录。' };
+        if (cleanIds.length === 1 && !isValidToolRecordId(cleanIds[0])) {
+            return { success: false, error: '工具记录 ID 格式无效。' };
+        }
         try {
             const reader = injectedToolRecordReader || getToolRecordReader();
             if (!reader) {
