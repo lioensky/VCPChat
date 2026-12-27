@@ -85,9 +85,41 @@ document.addEventListener('DOMContentLoaded', async () => {
     await refreshPlugins();
 });
 
+const MAXIMIZE_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1"></rect></svg>';
+const RESTORE_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="8" width="11" height="11" rx="1"></rect><path d="M8 8V6a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-2"></path></svg>';
+
+function syncMaximizeButtonState(isMaximized) {
+    if (!els.maximizeBtn) return;
+    const label = isMaximized ? '向下还原' : '最大化';
+    els.maximizeBtn.title = label;
+    els.maximizeBtn.setAttribute('aria-label', label);
+    els.maximizeBtn.dataset.maximized = isMaximized ? 'true' : 'false';
+    els.maximizeBtn.innerHTML = isMaximized ? RESTORE_ICON_SVG : MAXIMIZE_ICON_SVG;
+}
+
 function wireEvents() {
+    let isMaximized = false;
+    const offMax = api?.onWindowMaximized?.(() => {
+        isMaximized = true;
+        syncMaximizeButtonState(true);
+    });
+    const offUnmax = api?.onWindowUnmaximized?.(() => {
+        isMaximized = false;
+        syncMaximizeButtonState(false);
+    });
+    window.addEventListener('pagehide', () => {
+        if (typeof offMax === 'function') offMax();
+        if (typeof offUnmax === 'function') offUnmax();
+    }, { once: true });
+
     els.minimizeBtn?.addEventListener('click', () => api?.minimizeWindow?.());
-    els.maximizeBtn?.addEventListener('click', () => api?.maximizeWindow?.());
+    els.maximizeBtn?.addEventListener('click', () => {
+        if (isMaximized && api?.unmaximizeWindow) {
+            api.unmaximizeWindow();
+        } else {
+            api?.maximizeWindow?.();
+        }
+    });
     els.closeBtn?.addEventListener('click', () => api?.closeWindow ? api.closeWindow() : window.close());
 
     els.refreshBtn?.addEventListener('click', refreshPlugins);

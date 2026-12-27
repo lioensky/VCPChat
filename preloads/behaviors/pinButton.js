@@ -90,6 +90,7 @@ function ensurePinStyle() {
         .vcp-universal-pin-btn {
             flex-shrink: 0;
             box-sizing: border-box;
+            -webkit-app-region: no-drag;
             transition: color 0.15s ease, background-color 0.15s ease;
         }
         .vcp-universal-pin-btn svg {

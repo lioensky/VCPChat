@@ -10,16 +10,18 @@
     <link rel="stylesheet" href="../styles/components/text-zoom-modal.css">
 </head>
 <body>
-    <div class="window-controls">
-        <button id="minimize-btn" class="window-btn" title="最小化" aria-label="最小化">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-        </button>
-        <button id="maximize-btn" class="window-btn" title="最大化" aria-label="最大化">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1"></rect></svg>
-        </button>
-        <button id="close-btn" class="window-btn window-btn-close" title="关闭" aria-label="关闭">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-        </button>
+    <div class="window-titlebar">
+        <div class="window-controls">
+            <button type="button" id="minimize-btn" class="window-btn" title="最小化" aria-label="最小化">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            </button>
+            <button type="button" id="maximize-btn" class="window-btn" title="最大化" aria-label="最大化">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="1"></rect></svg>
+            </button>
+            <button type="button" id="close-btn" class="window-btn window-btn-close" title="关闭" aria-label="关闭">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+            </button>
+        </div>
     </div>
 
     <div class="shell">
