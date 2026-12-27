@@ -1,6 +1,6 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-26 23:47:11  
+> 自动生成于：2026-12-27 17:46:30  
 
 > 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
@@ -10,27 +10,27 @@
 
 ## 文件统计
 
-- **总目录数**：281
-- **总文件数**：2336
+- **总目录数**：279
+- **总文件数**：2313
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1441 |
-| CSS | `.css` | 218 |
+| JavaScript | `.js` | 1424 |
+| CSS | `.css` | 216 |
 | Rust | `.rs` | 203 |
-| JSON | `.json` | 167 |
-| Markdown | `.md` | 78 |
+| JSON | `.json` | 166 |
+| Markdown | `.md` | 77 |
 | HTML | `.html` | 61 |
 | Python | `.py` | 37 |
 | JavaScript (CommonJS) | `.cjs` | 34 |
 | JavaScript (ESM) | `.mjs` | 20 |
 | .example | `.example` | 20 |
-| Batch Script | `.bat` | 10 |
 | TOML | `.toml` | 9 |
+| Batch Script | `.bat` | 9 |
 | Plain Text | `.txt` | 8 |
-| VBScript | `.vbs` | 7 |
 | YAML | `.yml` | 6 |
+| VBScript | `.vbs` | 6 |
 | .ini | `.ini` | 4 |
 | TypeScript | `.ts` | 3 |
 | PowerShell | `.ps1` | 3 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2336** |
+| **合计** | - | **2313** |
 
 ## 目录结构树
 
@@ -679,6 +679,7 @@ VCPChat/
 │   │   ├── gameHandlers.js
 │   │   ├── gitHandlers.js
 │   │   ├── groupChatHandlers.js
+│   │   ├── humanToolboxHandlers.js
 │   │   ├── ipcContracts.js
 │   │   ├── libreHardwareMonitorBridge.js
 │   │   ├── localSttHandlers.js
@@ -1381,7 +1382,7 @@ VCPChat/
 │   ├── tavernRulesEngine.js
 │   ├── text-viewer.html
 │   ├── text-viewer.js
-│   ├── toolRecordCache.js
+│   ├── toolRecordReader.js
 │   ├── topicListManager.js
 │   ├── topicMarkerModal.js
 │   ├── topicSummarizer.js
@@ -1630,6 +1631,7 @@ VCPChat/
 │   │   ├── forum.js
 │   │   ├── game.js
 │   │   ├── groupChat.js
+│   │   ├── humanToolbox.js
 │   │   ├── localStt.js
 │   │   ├── loom.js
 │   │   ├── memo.js
@@ -2574,7 +2576,6 @@ VCPChat/
 │   └── VCPDistributedServer.js
 ├── VCPHumanToolBox/
 │   ├── ComfyUImodules/
-│   │   ├── comfyui-ipc.js
 │   │   ├── comfyui.css
 │   │   ├── ComfyUI_StateManager.js
 │   │   ├── ComfyUI_UIManager.js
@@ -2587,40 +2588,14 @@ VCPChat/
 │   │   │   ├── canvas-editor.js
 │   │   │   ├── canvas-handler.js
 │   │   │   └── dynamic-image-handler.js
-│   │   ├── config.js
-│   │   └── tool-manager.js
-│   ├── WorkflowEditormodules/
-│   │   ├── ai/
-│   │   │   ├── AiClientFactory.js
-│   │   │   └── HttpAiClient.js
-│   │   ├── jsplumb.min.js
-│   │   ├── workflow-editor.css
-│   │   ├── WorkflowEditor_ApiConfigDialog.css
-│   │   ├── WorkflowEditor_ApiConfigDialog.js
-│   │   ├── WorkflowEditor_Architecture_Simplified.md
-│   │   ├── WorkflowEditor_CanvasManager_JSPlumb.js
-│   │   ├── WorkflowEditor_Config.js
-│   │   ├── WorkflowEditor_ConnectionManager.js
-│   │   ├── WorkflowEditor_ConnectionManager_Simplified.js
-│   │   ├── WorkflowEditor_ExecutionEngine.js
-│   │   ├── WorkflowEditor_NodeManager.js
-│   │   ├── WorkflowEditor_NodeManager_URLExtractor.js
-│   │   ├── WorkflowEditor_NodeManager_URLExtractor_Integration.js
-│   │   ├── WorkflowEditor_NodeManager_URLRenderer_Patch.js
-│   │   ├── WorkflowEditor_PluginDialog.js
-│   │   ├── WorkflowEditor_PluginManager.js
-│   │   ├── WorkflowEditor_StateManager.js
-│   │   ├── WorkflowEditor_UIManager.js
-│   │   ├── WorkflowEditorLoader.js
-│   │   └── WorkflowEditorLoader_Simplified.js
+│   │   ├── preferences-store.js
+│   │   ├── result-surface.js
+│   │   ├── schema-form-builder.js
+│   │   ├── workflow-lens.js
+│   │   └── workflow-panel.js
 │   ├── index.html
-│   ├── main.js
-│   ├── package.json
-│   ├── preload.js
 │   ├── README.md
 │   ├── renderer.js
-│   ├── run_silent.vbs
-│   ├── start.bat
 │   └── style.css
 ├── Voicechatmodules/
 │   ├── recognizer.html
