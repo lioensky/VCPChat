@@ -196,6 +196,27 @@ export function restoreRunViewFromSnapshot(definition, runSnapshot) {
 }
 
 /**
+ * 纯函数：提取节点可作为合法缓存断点 (Pin-Data) 的有效成功凭证。
+ * - succeeded / cached 节点：使用其自身 tcrId
+ * - rescued 节点：严格仅使用最终救场成功的 effectiveTcrId（若由纯函数 transform 救场无 tcrId 则返回 null，绝不回落至主节点的失败 tcrId）
+ * - failed / running / queued / standby / pruned / cancelled 节点：一律返回 null
+ */
+export function getValidPinnableTcrId(stepState) {
+    if (!isPlainObject(stepState)) return null;
+    if (stepState.status === 'rescued') {
+        return typeof stepState.effectiveTcrId === 'string' && stepState.effectiveTcrId.trim()
+            ? stepState.effectiveTcrId.trim()
+            : null;
+    }
+    if (stepState.status === 'succeeded' || stepState.status === 'cached') {
+        return typeof stepState.tcrId === 'string' && stepState.tcrId.trim()
+            ? stepState.tcrId.trim()
+            : null;
+    }
+    return null;
+}
+
+/**
  * 纯函数：过滤并生成发往后端的合法 pinnedSteps ({ [stepId]: "tcr-..." }) 载荷
  */
 export function assemblePinnedStepsPayload(pinnedStepsMap = {}, definition = {}) {
@@ -340,6 +361,9 @@ export function mountWorkflowWorkspace(container, {
     let pinnedSteps = {}; // { [stepId]: tcrId }
     let selectedStepId = null;
     let isRunning = false;
+    let selectionEpoch = 0;
+    let activeStreamingRunId = null;
+    let viewingHistoricalRun = false;
     let activeFormCtrl = null;
     let activeResultSurface = null;
     let activeLens = null;
@@ -351,6 +375,19 @@ export function mountWorkflowWorkspace(container, {
     const unsubscribeSse = typeof api?.onHtWorkflowEvent === 'function'
         ? api.onHtWorkflowEvent((packet) => {
             if (!activeWorkflow || (packet.workflowId && packet.workflowId !== activeWorkflow.definition.id)) {
+                return;
+            }
+            if (viewingHistoricalRun && !isRunning && runView.runId && packet.runId && packet.runId !== runView.runId) {
+                return;
+            }
+            if (isRunning) {
+                if (!activeStreamingRunId && packet.runId) {
+                    activeStreamingRunId = packet.runId;
+                }
+                if (activeStreamingRunId && packet.runId && packet.runId !== activeStreamingRunId) {
+                    return;
+                }
+            } else if (runView.runId && packet.runId && packet.runId !== runView.runId) {
                 return;
             }
             runView = applyWorkflowSsePacket(runView, packet);
@@ -382,7 +419,13 @@ export function mountWorkflowWorkspace(container, {
         if (selectedStepId && inspectorHost && viewMode === 'lens') {
             renderStepInspector();
         }
-        if (runView.status === 'succeeded' || runView.status === 'failed' || runView.status === 'cancelled') {
+        if (
+            runView.status === 'succeeded' ||
+            runView.status === 'failed' ||
+            runView.status === 'cancelled' ||
+            runView.status === 'disconnected' ||
+            runView.status === 'incomplete'
+        ) {
             activeResultSurface?.renderEnvelope(projectWorkflowOutputsToEnvelope(runView), {
                 durationMs: runView.durationMs
             });
@@ -454,8 +497,13 @@ export function mountWorkflowWorkspace(container, {
                 rRow.textContent = `${icon} ${run.runId.slice(0, 14)}${dur ? ` (${dur})` : ''}`;
                 rRow.title = `点击复原运行快照 ${run.runId}`;
                 rRow.addEventListener('click', async () => {
+                    if (isRunning) return;
+                    const myEpoch = ++selectionEpoch;
+                    const targetWorkflowId = activeWorkflowId;
                     const resp = await api.htGetWorkflowRun?.(run.runId);
+                    if (myEpoch !== selectionEpoch || activeWorkflowId !== targetWorkflowId) return;
                     if (resp?.success && resp.data && activeWorkflow) {
+                        viewingHistoricalRun = true;
                         runView = restoreRunViewFromSnapshot(activeWorkflow.definition, resp.data);
                         flushProjectionToDom();
                         renderSidebar();
@@ -507,23 +555,38 @@ export function mountWorkflowWorkspace(container, {
 
     async function triggerRun(explicitInputs = null) {
         if (!activeWorkflow || isRunning) return;
+        isRunning = true;
+
+        const targetWorkflow = activeWorkflow;
+        const def = targetWorkflow.definition;
+        const runWorkflowId = def.id;
+        const localFormCtrl = activeFormCtrl;
+        const localResultSurface = activeResultSurface;
+
         let inputs = explicitInputs;
-        if (!inputs && activeFormCtrl) {
+        if (!inputs && localFormCtrl) {
             try {
-                inputs = await activeFormCtrl.collectArgs();
+                inputs = await localFormCtrl.collectArgs();
             } catch (err) {
-                activeFormCtrl.showError(err.message);
+                isRunning = false;
+                localFormCtrl.showError(err.message);
                 if (viewMode !== 'app') showNotification(err.message, 'error');
                 return;
             }
         }
 
-        const def = activeWorkflow.definition;
+        if (!activeWorkflow || activeWorkflow.definition?.id !== runWorkflowId) {
+            isRunning = false;
+            return;
+        }
+
+        ++selectionEpoch;
+        viewingHistoricalRun = false;
+        activeStreamingRunId = null;
         const cleanPins = assemblePinnedStepsPayload(pinnedSteps, def);
-        isRunning = true;
-        activeFormCtrl?.setBusy(true, '⏳ 工作流并发执行中…');
-        activeResultSurface?.showLoading(`正在按 DAG 拓扑执行 ${def.name || def.id}…`);
-        runView = createEmptyRunViewState(def, activeWorkflow.compiled);
+        localFormCtrl?.setBusy(true, '⏳ 工作流并发执行中…');
+        localResultSurface?.showLoading(`正在按 DAG 拓扑执行 ${def.name || def.id}…`);
+        runView = createEmptyRunViewState(def, targetWorkflow.compiled);
         runView.status = 'running';
         flushProjectionToDom();
 
@@ -534,17 +597,26 @@ export function mountWorkflowWorkspace(container, {
                 pinnedSteps: cleanPins,
                 maid: getCallerMaid()
             });
-            if (!resp?.success && resp?.error && runView.status === 'running') {
-                runView.status = 'failed';
-                runView.error = resp.error;
+            if (activeWorkflow?.definition?.id === runWorkflowId && (!activeStreamingRunId || !runView.runId || runView.runId === activeStreamingRunId)) {
+                if (resp?.recoveredFromSnapshot && resp.finalPacket && runView.status === 'running') {
+                    runView = applyWorkflowSsePacket(runView, resp.finalPacket);
+                } else if (!resp?.success && runView.status === 'running') {
+                    runView.status = resp?.disconnected ? 'disconnected' : (resp?.status || 'failed');
+                    runView.error = resp?.error || (resp?.disconnected ? 'SSE 视图流已断开（后台任务可能仍在运行，请刷新查看快照）' : '工作流未收到完成终帧');
+                }
             }
         } catch (err) {
-            runView.status = 'failed';
-            runView.error = err.message;
+            if (activeWorkflow?.definition?.id === runWorkflowId) {
+                runView.status = 'failed';
+                runView.error = err.message;
+            }
         } finally {
             isRunning = false;
-            activeFormCtrl?.setBusy(false);
-            flushProjectionToDom();
+            activeStreamingRunId = null;
+            localFormCtrl?.setBusy(false);
+            if (activeWorkflow?.definition?.id === runWorkflowId) {
+                flushProjectionToDom();
+            }
             await refreshListOnly();
         }
     }
@@ -598,12 +670,10 @@ export function mountWorkflowWorkspace(container, {
         }
 
         // Pin-Data 与 tcr-* 溯源操作区
-        const pinnableTcr = st.status === 'rescued' && st.effectiveTcrId
-            ? st.effectiveTcrId
-            : st.tcrId;
+        const pinnableTcr = getValidPinnableTcrId(st);
         if (st.tcrId || pinnableTcr || pinnedSteps[selectedStepId]) {
             const inspectTcr = st.tcrId || pinnedSteps[selectedStepId] || pinnableTcr;
-            const targetPinTcr = pinnedSteps[selectedStepId] || pinnableTcr || st.tcrId;
+            const targetPinTcr = pinnedSteps[selectedStepId] || pinnableTcr;
             const pinCard = doc.createElement('div');
             pinCard.className = 'ht-inspector-pincard';
 
@@ -614,14 +684,14 @@ export function mountWorkflowWorkspace(container, {
             tcrOpenBtn.addEventListener('click', () => openRecordInspectorModal(inspectTcr, { api }));
 
             const isCurrentlyPinned = Boolean(pinnedSteps[selectedStepId]);
-            const canPin = isCurrentlyPinned || (st.status !== 'failed' && Boolean(targetPinTcr));
+            const canPin = isCurrentlyPinned || Boolean(pinnableTcr);
             const togglePinBtn = doc.createElement('button');
             togglePinBtn.type = 'button';
             togglePinBtn.className = isCurrentlyPinned ? 'ht-btn ht-btn-secondary ht-btn-sm' : 'ht-btn ht-btn-primary ht-btn-sm';
             togglePinBtn.disabled = !canPin;
             togglePinBtn.textContent = isCurrentlyPinned
                 ? '📍 取消钉住此节点'
-                : (st.status === 'failed' ? '⚠️ 失败节点不可作缓存源' : '📌 钉住此步结果 (Pin)');
+                : (!pinnableTcr ? '⚠️ 仅已成功工具凭证可作缓存源' : '📌 钉住此步结果 (Pin)');
             togglePinBtn.addEventListener('click', () => {
                 if (!canPin) return;
                 if (pinnedSteps[selectedStepId]) {
@@ -816,8 +886,8 @@ export function mountWorkflowWorkspace(container, {
             const fallbackSet = detectFallbackOnlyStepSet(def, compiled);
             for (const [sId, st] of Object.entries(runView.steps || {})) {
                 if (fallbackSet.has(sId)) continue;
-                const tcr = st.status === 'rescued' && st.effectiveTcrId ? st.effectiveTcrId : st.tcrId;
-                if (tcr && (st.status === 'succeeded' || st.status === 'cached' || st.status === 'rescued')) {
+                const tcr = getValidPinnableTcrId(st);
+                if (tcr) {
                     pinnedSteps[sId] = tcr;
                     pinnedCount++;
                 }
@@ -1054,31 +1124,36 @@ export function mountWorkflowWorkspace(container, {
 
     async function selectWorkflow(workflowId, { preservePins = false } = {}) {
         if (!workflowId) return;
+        const myEpoch = ++selectionEpoch;
         const resp = await api.htGetWorkflow?.(workflowId);
+        if (myEpoch !== selectionEpoch) return;
         if (!resp?.success || !resp.data?.definition) {
             showNotification(`加载工作流失败: ${resp?.error || ''}`, 'error');
             return;
         }
-        activeWorkflowId = workflowId;
-        activeWorkflow = resp.data;
-        if (!preservePins) {
-            pinnedSteps = {};
-            selectedStepId = Object.keys(activeWorkflow.definition.steps || {})[0] || null;
-        }
+        let restoredView;
         const wfRuns = Array.isArray(resp.data.recentRuns) ? resp.data.recentRuns : [];
         if (wfRuns.length > 0) {
             let latestSnap = wfRuns[0];
             if (!isPlainObject(latestSnap?.steps) && latestSnap?.runId && typeof api.htGetWorkflowRun === 'function') {
                 const fullRunResp = await api.htGetWorkflowRun(latestSnap.runId).catch(() => null);
+                if (myEpoch !== selectionEpoch) return;
                 if (fullRunResp?.success && isPlainObject(fullRunResp.data)) {
                     latestSnap = fullRunResp.data;
                 }
             }
-            // 自动复原最近一次运行快照（关窗重开瞬间恢复全部节点绿/琥珀/剪枝态与 tcr-*！）
-            runView = restoreRunViewFromSnapshot(activeWorkflow.definition, latestSnap);
+            restoredView = restoreRunViewFromSnapshot(resp.data.definition, latestSnap);
         } else {
-            runView = createEmptyRunViewState(activeWorkflow.definition, activeWorkflow.compiled);
+            restoredView = createEmptyRunViewState(resp.data.definition, resp.data.compiled);
         }
+        activeWorkflowId = workflowId;
+        activeWorkflow = resp.data;
+        viewingHistoricalRun = false;
+        if (!preservePins) {
+            pinnedSteps = {};
+            selectedStepId = Object.keys(activeWorkflow.definition.steps || {})[0] || null;
+        }
+        runView = restoredView;
         renderSidebar();
         renderMainStage();
     }

@@ -166,10 +166,14 @@ export function coerceRawFieldValue(rawValue, propSpec = {}, paramName = '', isR
     }
 
     if (type === 'boolean') {
+        if (rawValue === undefined || rawValue === null || rawValue === '') {
+            if (propSpec.default !== undefined) return Boolean(propSpec.default);
+            return false;
+        }
         if (typeof rawValue === 'boolean') return rawValue;
-        if (rawValue === 'true' || rawValue === '1') return true;
-        if (rawValue === 'false' || rawValue === '0') return false;
-        return Boolean(rawValue);
+        if (rawValue === 'true' || rawValue === '1' || rawValue === 1) return true;
+        if (rawValue === 'false' || rawValue === '0' || rawValue === 0) return false;
+        throw new Error(`参数 "${paramName}" 必须是布尔值 (true/false)`);
     }
 
     if (Array.isArray(propSpec.enum) && propSpec.enum.length > 0) {
@@ -179,6 +183,7 @@ export function coerceRawFieldValue(rawValue, propSpec = {}, paramName = '', isR
         }
         const exactMatch = propSpec.enum.find(item => item === rawValue || String(item) === String(rawValue));
         if (exactMatch !== undefined) return exactMatch;
+        throw new Error(`参数 "${paramName}" 的值 "${rawValue}" 不在允许的选项列表 [${propSpec.enum.join(', ')}] 内`);
     }
 
     if (type === 'integer' || type === 'number') {
@@ -295,6 +300,10 @@ export async function resolveAndCollectArgs({
         if (propSpec.dependsOn && !evaluateDependsOn(propSpec.dependsOn, rawValues)) continue;
 
         const isRequired = requiredSet.has(paramName);
+        const propType = Array.isArray(propSpec.type) ? propSpec.type[0] : propSpec.type;
+        if (propType === 'boolean' && !Object.hasOwn(rawValues, paramName) && propSpec.default === undefined && !isRequired) {
+            continue;
+        }
         const rawVal = rawValues[paramName];
         const coerced = coerceRawFieldValue(rawVal, propSpec, paramName, isRequired);
         if (coerced === undefined) continue;

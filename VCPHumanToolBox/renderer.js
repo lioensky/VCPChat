@@ -506,25 +506,38 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
+    let toolExecEpoch = 0;
+
     async function executeCurrentTool(compiledArgs) {
         if (!currentTool || !activeFormController) return;
-        const toolName = currentTool.name;
+        const localTool = currentTool;
+        const localCommand = currentCommand;
+        const localFormCtrl = activeFormController;
+        const myExecEpoch = ++toolExecEpoch;
+        const toolName = localTool.name;
         const startedAt = performance.now();
         let tickTimer = null;
 
-        activeFormController.setBusy(true, '⏳ 执行中 (0.0s)…');
+        localFormCtrl.setBusy(true, '⏳ 执行中 (0.0s)…');
         resultSurface.showLoading(`正在执行 ${toolName}…`);
 
         tickTimer = setInterval(() => {
             const elapsedSec = ((performance.now() - startedAt) / 1000).toFixed(1);
-            activeFormController?.setBusy(true, `⏳ 执行中 (${elapsedSec}s)…`);
+            localFormCtrl?.setBusy(true, `⏳ 执行中 (${elapsedSec}s)…`);
         }, 200);
+
+        const isStillActiveContext = () => (
+            myExecEpoch === toolExecEpoch &&
+            currentTool === localTool &&
+            currentCommand === localCommand
+        );
 
         try {
             const resp = await api.htExecuteTool({
                 toolName,
                 args: compiledArgs
             });
+            if (!isStillActiveContext()) return;
             const durationMs = Math.round(performance.now() - startedAt);
             const envelope = resp?.normalized || {
                 ok: Boolean(resp?.success),
@@ -537,6 +550,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             resultSurface.renderEnvelope(envelope, { durationMs });
             loadToolRecentRecords(toolName);
         } catch (err) {
+            if (!isStillActiveContext()) return;
             const durationMs = Math.round(performance.now() - startedAt);
             resultSurface.renderEnvelope({
                 ok: false,
@@ -548,7 +562,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }, { durationMs });
         } finally {
             if (tickTimer) clearInterval(tickTimer);
-            activeFormController?.setBusy(false);
+            localFormCtrl?.setBusy(false);
         }
     }
 

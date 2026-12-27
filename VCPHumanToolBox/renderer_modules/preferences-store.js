@@ -37,7 +37,8 @@ export function createPreferencesStore(api, { debounceMs = 350 } = {}) {
         drafts: {}
     };
     let saveTimer = null;
-    let inflightSave = null;
+    let saveLoopPromise = null;
+    let dirtyWhileSaving = false;
 
     function normalizeState(raw) {
         const pinnedTools = Array.isArray(raw?.pinnedTools)
@@ -75,12 +76,30 @@ export function createPreferencesStore(api, { debounceMs = 350 } = {}) {
             saveTimer = null;
         }
         if (typeof api?.htSavePrefs !== 'function') return { success: false };
-        const snapshot = getSnapshot();
-        inflightSave = api.htSavePrefs(snapshot).catch((err) => {
-            console.warn('[HumanToolBox][Prefs] Failed to save prefs:', err);
-            return { success: false, error: err?.message };
+
+        dirtyWhileSaving = true;
+        if (saveLoopPromise) {
+            return saveLoopPromise;
+        }
+
+        saveLoopPromise = (async () => {
+            let lastResult = { success: true };
+            while (dirtyWhileSaving) {
+                dirtyWhileSaving = false;
+                const snapshot = getSnapshot();
+                try {
+                    lastResult = await api.htSavePrefs(snapshot);
+                } catch (err) {
+                    console.warn('[HumanToolBox][Prefs] Failed to save prefs:', err);
+                    lastResult = { success: false, error: err?.message };
+                }
+            }
+            return lastResult;
+        })().finally(() => {
+            saveLoopPromise = null;
         });
-        return inflightSave;
+
+        return saveLoopPromise;
     }
 
     function scheduleSave() {

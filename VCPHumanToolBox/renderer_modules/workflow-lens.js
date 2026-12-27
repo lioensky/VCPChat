@@ -32,6 +32,8 @@ export const STATUS_LABELS = {
     succeeded: '已完成',
     pruned: '已剪枝',
     cancelled: '已取消',
+    disconnected: '连接中断',
+    incomplete: '流未完整结束',
     failed: '失败'
 };
 

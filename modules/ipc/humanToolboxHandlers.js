@@ -13,6 +13,8 @@ const WINDOW_APP_IDS = require('../services/windowAppIds');
 const PathResolver = require('../../VCPHumanToolBox/ComfyUImodules/PathResolver');
 
 let initialized = false;
+let prefsWriteChain = Promise.resolve();
+let prefsTmpSeq = 0;
 let state = {
     app: null,
     projectRoot: null,
@@ -169,32 +171,82 @@ function fetchBinaryUrl(rawUrl) {
 
 /**
  * Parse SSE text/event-stream frames from a standard fetch Response body
- * and emit structured packets to callback.
+ * via a chunk-safe RFC 8895 line state machine supporting LF, CRLF, and CR
+ * across arbitrary byte chunk boundaries.
  */
 async function pumpSseResponse(response, onPacket) {
     const reader = response.body?.getReader?.();
     if (!reader) return;
     const decoder = new TextDecoder();
-    let buffer = '';
 
-    const processRawBlock = (block) => {
-        const lines = block.split(/\r?\n/);
-        let eventName = 'message';
-        const dataLines = [];
-        for (const line of lines) {
-            if (line.startsWith('event:')) {
-                eventName = line.slice(6).trim();
-            } else if (line.startsWith('data:')) {
-                dataLines.push(line.slice(5).trimStart());
-            }
+    let currentLine = '';
+    let pendingCR = false;
+    let eventName = 'message';
+    let dataLines = [];
+
+    const flushEvent = () => {
+        if (dataLines.length === 0) {
+            eventName = 'message';
+            return;
         }
-        if (dataLines.length === 0) return;
         const rawData = dataLines.join('\n');
+        const emittedEvent = eventName || 'message';
+        dataLines = [];
+        eventName = 'message';
         try {
             const parsed = JSON.parse(rawData);
-            onPacket({ event: eventName, ...parsed });
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                onPacket({ event: emittedEvent, ...parsed });
+            } else {
+                onPacket({ event: emittedEvent, data: parsed, raw: rawData });
+            }
         } catch {
-            onPacket({ event: eventName, raw: rawData });
+            onPacket({ event: emittedEvent, raw: rawData });
+        }
+    };
+
+    const handleLine = (line) => {
+        if (line === '') {
+            flushEvent();
+            return;
+        }
+        if (line.startsWith(':')) {
+            return;
+        }
+        const colonIdx = line.indexOf(':');
+        let field = line;
+        let value = '';
+        if (colonIdx !== -1) {
+            field = line.slice(0, colonIdx);
+            value = line.slice(colonIdx + 1);
+            if (value.startsWith(' ')) value = value.slice(1);
+        }
+        if (field === 'event') {
+            eventName = value.trim() || 'message';
+        } else if (field === 'data') {
+            dataLines.push(value);
+        }
+    };
+
+    const feedText = (chunkText) => {
+        for (let i = 0; i < chunkText.length; i++) {
+            const ch = chunkText[i];
+            if (pendingCR) {
+                pendingCR = false;
+                if (ch === '\n') {
+                    continue;
+                }
+            }
+            if (ch === '\r') {
+                handleLine(currentLine);
+                currentLine = '';
+                pendingCR = true;
+            } else if (ch === '\n') {
+                handleLine(currentLine);
+                currentLine = '';
+            } else {
+                currentLine += ch;
+            }
         }
     };
 
@@ -202,16 +254,15 @@ async function pumpSseResponse(response, onPacket) {
         while (true) {
             const { value, done } = await reader.read();
             if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            let boundaryIdx;
-            while ((boundaryIdx = buffer.indexOf('\n\n')) !== -1) {
-                const frame = buffer.slice(0, boundaryIdx);
-                buffer = buffer.slice(boundaryIdx + 2);
-                if (frame.trim()) processRawBlock(frame);
-            }
+            feedText(decoder.decode(value, { stream: true }));
         }
-        buffer += decoder.decode();
-        if (buffer.trim()) processRawBlock(buffer);
+        const tail = decoder.decode();
+        if (tail) feedText(tail);
+        if (currentLine.length > 0) {
+            handleLine(currentLine);
+            currentLine = '';
+        }
+        flushEvent();
     } finally {
         try { reader.releaseLock(); } catch { /* stream lock already released */ }
     }
@@ -243,16 +294,21 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
 
     ipcMain.handle('ht:save-prefs', async (_event, prefs) => {
         if (!isPlainObject(prefs)) return { success: false, error: 'Invalid preferences object' };
-        try {
+        const writeTask = prefsWriteChain.then(async () => {
             const prefsPath = getPrefsFilePath();
             await fs.ensureDir(path.dirname(prefsPath));
-            const tmpPath = `${prefsPath}.tmp`;
-            await fs.writeJson(tmpPath, prefs, { spaces: 2 });
-            await fs.move(tmpPath, prefsPath, { overwrite: true });
-            return { success: true };
-        } catch (err) {
-            return { success: false, error: err.message };
-        }
+            const tmpPath = `${prefsPath}.${process.pid}.${++prefsTmpSeq}.tmp`;
+            try {
+                await fs.writeJson(tmpPath, prefs, { spaces: 2 });
+                await fs.move(tmpPath, prefsPath, { overwrite: true });
+                return { success: true };
+            } catch (err) {
+                await fs.remove(tmpPath).catch(() => {});
+                return { success: false, error: err.message };
+            }
+        });
+        prefsWriteChain = writeTask.catch(() => {});
+        return writeTask;
     });
 
     ipcMain.handle('ht:open-plugin-manager', async () => {
@@ -347,6 +403,13 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
             if (query.caller) qs.set('caller', String(query.caller));
             if (query.status) qs.set('status', String(query.status));
             if (query.source) qs.set('source', String(query.source));
+            if (query.search) qs.set('search', String(query.search));
+            if (query.offset !== undefined && query.offset !== null && query.offset !== '') {
+                qs.set('offset', String(Math.max(0, Number.parseInt(query.offset, 10) || 0)));
+            }
+            if (query.detail !== undefined && query.detail !== null) {
+                qs.set('detail', query.detail === true || query.detail === 'true' || query.detail === '1' ? '1' : '0');
+            }
             qs.set('limit', String(query.limit || 25));
             const res = await fetchHumanApi(settings, `/v1/human/records?${qs.toString()}`, { method: 'GET' });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -569,14 +632,18 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
     });
 
     ipcMain.handle('ht:start-workflow-run', async (event, payload = {}) => {
-        const sender = event.sender;
+        const sender = event?.sender;
         const workflowId = String(payload.workflowId || '').trim();
         if (!workflowId) return { success: false, error: 'Missing workflowId' };
+
+        const sseAbort = new AbortController();
+        const onDestroyed = () => sseAbort.abort();
+        if (typeof sender?.once === 'function') {
+            sender.once('destroyed', onDestroyed);
+        }
+
         try {
             const settings = await readAppSettings();
-            const sseAbort = new AbortController();
-            const onDestroyed = () => sseAbort.abort();
-            sender.once('destroyed', onDestroyed);
 
             const res = await fetchHumanApi(settings, `/v1/human/workflows/${encodeURIComponent(workflowId)}/run`, {
                 method: 'POST',
@@ -592,32 +659,116 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
             });
 
             if (!res.ok) {
-                sender.removeListener('destroyed', onDestroyed);
                 const errJson = await res.json().catch(() => ({}));
                 return { success: false, error: errJson.error || `HTTP ${res.status}`, errors: errJson.errors };
             }
 
             let finalPacket = null;
+            let lastRunId = null;
             await pumpSseResponse(res, (packet) => {
-                if (!sender.isDestroyed()) {
-                    sender.send('ht:workflow-event', packet);
+                if (packet?.runId && typeof packet.runId === 'string') {
+                    lastRunId = packet.runId;
+                }
+                if (!sender?.isDestroyed?.()) {
+                    sender?.send?.('ht:workflow-event', packet);
                 }
                 if (packet.event === 'run.finished' || packet.event === 'run.error') {
                     finalPacket = packet;
                 }
             }).catch((err) => {
-                if (err?.name !== 'AbortError') throw err;
-            }).finally(() => {
-                sender.removeListener('destroyed', onDestroyed);
+                if (err?.name !== 'AbortError' && !sseAbort.signal.aborted) throw err;
             });
 
+            if (finalPacket) {
+                if (finalPacket.event === 'run.finished' && finalPacket.ok === true) {
+                    return {
+                        success: true,
+                        status: finalPacket.status || 'succeeded',
+                        runId: finalPacket.runId || lastRunId,
+                        disconnected: false,
+                        finalPacket
+                    };
+                }
+                return {
+                    success: false,
+                    status: finalPacket.status || 'failed',
+                    runId: finalPacket.runId || lastRunId,
+                    disconnected: Boolean(sseAbort.signal.aborted),
+                    error: finalPacket.error || (Array.isArray(finalPacket.errors) ? finalPacket.errors.join('; ') : 'Workflow execution failed'),
+                    ...(Array.isArray(finalPacket.errors) ? { errors: finalPacket.errors } : {}),
+                    finalPacket
+                };
+            }
+
+            if (sseAbort.signal.aborted) {
+                return {
+                    success: false,
+                    status: 'disconnected',
+                    runId: lastRunId,
+                    disconnected: true,
+                    error: 'SSE view stream disconnected',
+                    finalPacket: null
+                };
+            }
+
+            if (lastRunId) {
+                try {
+                    const snapRes = await fetchHumanApi(settings, `/v1/human/workflows/runs/${encodeURIComponent(lastRunId)}`, { method: 'GET' });
+                    if (snapRes?.ok) {
+                        const snap = await snapRes.json();
+                        if (snap?.status === 'succeeded') {
+                            const recoveredPacket = {
+                                event: 'run.finished',
+                                ok: true,
+                                status: 'succeeded',
+                                runId: lastRunId,
+                                durationMs: snap.durationMs ?? null,
+                                outputs: snap.outputs
+                            };
+                            return {
+                                success: true,
+                                status: 'succeeded',
+                                runId: lastRunId,
+                                disconnected: false,
+                                recoveredFromSnapshot: true,
+                                finalPacket: recoveredPacket
+                            };
+                        }
+                        if (snap?.status === 'failed' || snap?.status === 'cancelled') {
+                            return {
+                                success: false,
+                                status: snap.status,
+                                runId: lastRunId,
+                                disconnected: false,
+                                error: snap.error || `Workflow ${snap.status}`,
+                                finalPacket: null
+                            };
+                        }
+                    }
+                } catch {
+                    // Fall through to incomplete status when snapshot probe fails
+                }
+            }
+
             return {
-                success: Boolean(finalPacket ? finalPacket.ok !== false : true),
-                disconnected: Boolean(sseAbort.signal.aborted),
-                finalPacket
+                success: false,
+                status: 'incomplete',
+                runId: lastRunId,
+                disconnected: false,
+                error: 'SSE stream ended without terminal run.finished frame',
+                finalPacket: null
             };
         } catch (err) {
-            return { success: false, error: err.message };
+            return {
+                success: false,
+                status: sseAbort.signal.aborted ? 'disconnected' : 'failed',
+                disconnected: Boolean(sseAbort.signal.aborted),
+                error: err.message
+            };
+        } finally {
+            if (typeof sender?.removeListener === 'function') {
+                sender.removeListener('destroyed', onDestroyed);
+            }
         }
     });
 

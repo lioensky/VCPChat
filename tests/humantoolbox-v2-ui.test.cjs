@@ -539,3 +539,249 @@ test('Phase 3 E2E: ht:start-workflow-run SSE View Projection & window-close disc
     assert.equal(recoveredView.steps.step2.tcrId, 'tcr-fresh-2');
     assert.equal(recoveredView.outputs.text, 'Completed wfr-close-immune by Tester');
 });
+
+test('Phase 5 (B01-B04, A05 UI, C11-C12): RFC 8895 9-cell SSE framing, 6 terminal stream outcomes, latest-wins prefs serialization, and strict pin/boolean/enum guards', async (t) => {
+    const tmpAppData = await fsp.mkdtemp(path.join(os.tmpdir(), 'ht-p5-ui-'));
+    t.after(async () => {
+        await fsp.rm(tmpAppData, { recursive: true, force: true });
+    });
+
+    const { mod, ipcMain, handlersMap } = loadHumanToolboxHandlersWithMockElectron();
+    const { pumpSseResponse } = mod;
+
+    // 1. B02: 9-cell SSE framing matrix (LF / CRLF / CR × 1B / 7B / 4096B byte chunks with multi-byte UTF-8 & heartbeat comments)
+    const makeChunkedResponse = (rawBytes, chunkSize) => ({
+        body: {
+            getReader() {
+                let offset = 0;
+                return {
+                    async read() {
+                        if (offset >= rawBytes.length) return { value: undefined, done: true };
+                        const slice = rawBytes.subarray(offset, Math.min(offset + chunkSize, rawBytes.length));
+                        offset += chunkSize;
+                        return { value: slice, done: false };
+                    },
+                    releaseLock() {}
+                };
+            }
+        }
+    });
+
+    for (const [eolLabel, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
+        const rawStream = [
+            `: heartbeat`,
+            ``,
+            `event: run.started`,
+            `data: {"runId":"wfr-101","workflowName":"测试流🌊"}`,
+            ``,
+            `event: step.state`,
+            `data: {"stepId":"s1","status":"succeeded","preview":"琥珀织机✦READY"}`,
+            ``,
+            `event: run.finished`,
+            `data: {"runId":"wfr-101","ok":true,"status":"succeeded"}`,
+            ``,
+            ``
+        ].join(eol);
+        const encoded = Buffer.from(rawStream, 'utf8');
+
+        for (const chunkSize of [1, 7, 4096]) {
+            const packets = [];
+            await pumpSseResponse(makeChunkedResponse(encoded, chunkSize), (pkt) => packets.push(pkt));
+            assert.equal(packets.length, 3, `B02 failed packet count for ${eolLabel} @ ${chunkSize}B`);
+            assert.equal(packets[0].event, 'run.started');
+            assert.equal(packets[0].workflowName, '测试流🌊');
+            assert.equal(packets[1].event, 'step.state');
+            assert.equal(packets[1].preview, '琥珀织机✦READY');
+            assert.equal(packets[2].event, 'run.finished');
+            assert.equal(packets[2].ok, true);
+        }
+    }
+
+    // 2. B01 & B02 & C11: Mock HTTP server exercising all 6 SSE stream outcomes + records query passthrough
+    let lastRecordsQueryUrl = '';
+    const srv = http.createServer((req, res) => {
+        if (req.url.startsWith('/v1/human/records?')) {
+            lastRecordsQueryUrl = req.url;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ total: 0, records: [] }));
+            return;
+        }
+        if (req.url === '/v1/human/workflows/runs/wfr-dropped-running') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ runId: 'wfr-dropped-running', status: 'running' }));
+            return;
+        }
+        if (req.url === '/v1/human/workflows/empty_stream/run') {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end('');
+            return;
+        }
+        if (req.url === '/v1/human/workflows/started_then_drop/run') {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end('event: run.started\r\ndata: {"runId":"wfr-dropped-running"}\r\n\r\n');
+            return;
+        }
+        if (req.url === '/v1/human/workflows/run_error_frame/run') {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end('event: run.error\r\ndata: {"error":"Schema invalid","errors":["bad count"]}\r\n\r\n');
+            return;
+        }
+        if (req.url === '/v1/human/workflows/finished_ok/run') {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end('event: run.finished\r\ndata: {"runId":"wfr-ok-1","ok":true,"status":"succeeded"}\r\n\r\n');
+            return;
+        }
+        if (req.url === '/v1/human/workflows/finished_fail/run') {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.end('event: run.finished\r\ndata: {"runId":"wfr-fail-1","ok":false,"status":"failed","error":"Boom"}\r\n\r\n');
+            return;
+        }
+        res.destroy();
+    });
+    await new Promise(resolve => srv.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => srv.close(resolve)));
+    const port = srv.address().port;
+
+    let useUnreachablePort = false;
+    mod.initialize({
+        app: {},
+        ipcMain,
+        projectRoot: path.join(__dirname, '..'),
+        appDataRoot: tmpAppData,
+        getSettings: () => ({
+            vcpServerUrl: `http://127.0.0.1:${useUnreachablePort ? 1 : port}`,
+            vcpToolUrl: `http://127.0.0.1:${useUnreachablePort ? 1 : port}`,
+            vcpToolKey: 'test-key',
+            userName: 'Tester'
+        }),
+        getToolboxWindow: () => null
+    });
+
+    const makeSender = () => {
+        const s = new EventEmitter();
+        s.isDestroyed = () => false;
+        s.send = () => {};
+        return s;
+    };
+
+    const sEmpty = makeSender();
+    const resEmpty = await handlersMap.get('ht:start-workflow-run')({ sender: sEmpty }, { workflowId: 'empty_stream' });
+    assert.equal(resEmpty.success, false, 'B01: empty SSE stream must NOT report success:true');
+    assert.equal(resEmpty.status, 'incomplete');
+    assert.equal(sEmpty.listenerCount('destroyed'), 0);
+
+    const sDrop = makeSender();
+    const resDrop = await handlersMap.get('ht:start-workflow-run')({ sender: sDrop }, { workflowId: 'started_then_drop' });
+    assert.equal(resDrop.success, false, 'B01: started-only dropped SSE stream must NOT report success:true');
+    assert.equal(resDrop.status, 'incomplete');
+    assert.equal(sDrop.listenerCount('destroyed'), 0);
+
+    const sRunErr = makeSender();
+    const resRunErr = await handlersMap.get('ht:start-workflow-run')({ sender: sRunErr }, { workflowId: 'run_error_frame' });
+    assert.equal(resRunErr.success, false, 'B01: run.error frame must NOT report success:true');
+    assert.equal(resRunErr.status, 'failed');
+    assert.deepEqual(resRunErr.errors, ['bad count']);
+    assert.equal(sRunErr.listenerCount('destroyed'), 0);
+
+    const sOk = makeSender();
+    const resOk = await handlersMap.get('ht:start-workflow-run')({ sender: sOk }, { workflowId: 'finished_ok' });
+    assert.equal(resOk.success, true);
+    assert.equal(resOk.status, 'succeeded');
+    assert.equal(sOk.listenerCount('destroyed'), 0);
+
+    const sFail = makeSender();
+    const resFail = await handlersMap.get('ht:start-workflow-run')({ sender: sFail }, { workflowId: 'finished_fail' });
+    assert.equal(resFail.success, false);
+    assert.equal(resFail.status, 'failed');
+    assert.equal(sFail.listenerCount('destroyed'), 0);
+
+    useUnreachablePort = true;
+    const sReject = makeSender();
+    const resReject = await handlersMap.get('ht:start-workflow-run')({ sender: sReject }, { workflowId: 'network_reject' });
+    assert.equal(resReject.success, false);
+    assert.equal(sReject.listenerCount('destroyed'), 0, 'B02: fetch rejection before response must not leak destroyed listener on sender');
+    useUnreachablePort = false;
+
+    // C11: ht:query-records forwards search, offset, and detail
+    await handlersMap.get('ht:query-records')({}, {
+        toolName: 'LightMemo',
+        search: 'RiverMemo',
+        offset: 40,
+        detail: true,
+        limit: 20
+    });
+    assert.match(lastRecordsQueryUrl, /search=RiverMemo/);
+    assert.match(lastRecordsQueryUrl, /offset=40/);
+    assert.match(lastRecordsQueryUrl, /detail=1/);
+
+    // 3. B04: Renderer createPreferencesStore out-of-order delayed storage race + main-process serialized ht:save-prefs
+    const { createPreferencesStore } = await import('../VCPHumanToolBox/renderer_modules/preferences-store.js');
+    let activeWrites = 0;
+    let peakConcurrency = 0;
+    let simulatedDisk = null;
+    const delayedStore = createPreferencesStore({
+        htLoadPrefs: async () => ({ pinnedTools: [], callerMaid: 'init', drafts: {} }),
+        htSavePrefs: async (snap) => {
+            activeWrites += 1;
+            peakConcurrency = Math.max(peakConcurrency, activeWrites);
+            const delayMs = snap.callerMaid === 'old' ? 50 : 5;
+            await new Promise(r => setTimeout(r, delayMs));
+            simulatedDisk = snap;
+            activeWrites -= 1;
+            return { success: true };
+        }
+    }, { debounceMs: 500 });
+
+    delayedStore.setCallerMaid('old');
+    const pOld = delayedStore.flushSave();
+    delayedStore.setCallerMaid('new');
+    const pNew = delayedStore.flushSave();
+    await Promise.all([pOld, pNew]);
+
+    assert.equal(peakConcurrency, 1, 'B04: preferences-store must serialize concurrent saves (peakConcurrency === 1)');
+    assert.equal(delayedStore.getSnapshot().callerMaid, 'new');
+    assert.equal(simulatedDisk?.callerMaid, 'new', 'B04: latest state must win on storage even when older write is slower');
+
+    await Promise.all([1, 2, 3, 4, 5].map(idx =>
+        handlersMap.get('ht:save-prefs')({}, { pinnedTools: [`tool_${idx}`], callerMaid: `v_${idx}`, drafts: {} })
+    ));
+    const loadedPrefs = await handlersMap.get('ht:load-prefs')();
+    assert.equal(loadedPrefs.callerMaid, 'v_5');
+    const leftoverTmp = (await fsp.readdir(tmpAppData)).filter(f => f.endsWith('.tmp'));
+    assert.equal(leftoverTmp.length, 0, 'B04: zero temporary .tmp files left behind after concurrent ht:save-prefs');
+
+    // 4. A05 UI getValidPinnableTcrId + C12 coerceRawFieldValue optional boolean & strict enum checks
+    const { getValidPinnableTcrId } = await import('../VCPHumanToolBox/renderer_modules/workflow-panel.js');
+    assert.equal(getValidPinnableTcrId({ status: 'failed', tcrId: 'tcr-fail-1' }), null);
+    assert.equal(getValidPinnableTcrId({ status: 'rescued', tcrId: 'tcr-primary-fail', effectiveTcrId: null }), null);
+    assert.equal(getValidPinnableTcrId({ status: 'rescued', tcrId: 'tcr-primary-fail', effectiveTcrId: 'tcr-backup-ok' }), 'tcr-backup-ok');
+    assert.equal(getValidPinnableTcrId({ status: 'succeeded', tcrId: 'tcr-ok-1' }), 'tcr-ok-1');
+
+    const { coerceRawFieldValue, resolveAndCollectArgs } = await import('../VCPHumanToolBox/renderer_modules/schema-form-builder.js');
+    assert.equal(coerceRawFieldValue(false, { type: 'boolean' }, 'optBool', false), false);
+    assert.throws(
+        () => coerceRawFieldValue('not_a_boolean', { type: 'boolean' }, 'optBool', false),
+        /必须是布尔值/
+    );
+    assert.throws(
+        () => coerceRawFieldValue('invalid_choice', { type: 'string', enum: ['alpha', 'beta'] }, 'mode', true),
+        /不在允许的选项列表/
+    );
+    const omittedOptBoolArgs = await resolveAndCollectArgs({
+        rawValues: { query: 'test' },
+        commandSpec: {
+            hasExplicitMaid: false,
+            invocation: { injectCommand: false },
+            parametersSchema: {
+                type: 'object',
+                required: ['query'],
+                properties: {
+                    query: { type: 'string' },
+                    include_cold: { type: 'boolean' }
+                }
+            }
+        },
+        callerMaid: 'Tester'
+    });
+    assert.equal(Object.hasOwn(omittedOptBoolArgs, 'include_cold'), false, 'C12: unset optional boolean without default must be omitted');
+});
