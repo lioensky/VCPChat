@@ -355,6 +355,9 @@ async function executeTopicMemo(args = {}, { vchatDataDir } = {}) {
     if (!holdsTopic(agentInfo, topicId)) throw new Error('话题不属于指定归属');
 
     const userName = await findUserName(VchatDataURL);
+    if (args.bookmarks !== undefined && (command === 'OutlineTopic' || command === 'GetTopicContent')) {
+        return bookmarkedTurns(VchatDataURL, agentInfo, topicId, userName, args, command === 'OutlineTopic');
+    }
     if (command === 'OutlineTopic') return outlineTopic(VchatDataURL, agentInfo, topicId, userName, args);
     if (command === 'SearchTopic') return searchTopic(VchatDataURL, agentInfo, topicId, userName, args);
     return getTopicContent(VchatDataURL, agentInfo, topicId, userName, args);
@@ -495,7 +498,7 @@ async function loadTopicHistory(vchatPath, agentInfo, topicId) {
         }
         throw new Error(`无法读取话题 "${topicInfo.name}" 的聊天记录: ${error.message}`);
     }
-    return { topicInfo, history };
+    return { topicInfo, history, historyPath };
 }
 
 // --- 指令1: 列出所有话题（支持关键词过滤、未读筛选与分页） ---
@@ -558,6 +561,76 @@ async function listTopics(agentInfo, options = {}) {
 }
 
 // --- 指令2: 话题楼层大纲（两阶段惰性解析，仅对窗口内楼层执行 DOM 提纯） ---
+// Use the same v1 sidecar as turnBookmarks. Never write from this stdio process.
+const bookmarkColors = new Map([
+    ['#ff647c', '红'], ['#ffa34d', '橙'], ['#ffd34d', '金'],
+    ['#42d6a4', '绿'], ['#55aaff', '蓝'], ['#bb91ff', '紫'],
+]);
+
+async function readBookmarks(historyPath) {
+    const dir = path.dirname(historyPath);
+    const file = path.join(dir, 'bookmarks.json');
+    try {
+        if (!(await fs.lstat(dir)).isDirectory() || !(await fs.lstat(file)).isFile()) {
+            throw new Error('无效的书签路径');
+        }
+        const doc = await readJsonWithRetry(file);
+        if (doc?.version !== 1 || !doc.marks || typeof doc.marks !== 'object' || Array.isArray(doc.marks)
+            || !Object.values(doc.marks).every(m => typeof m?.color === 'string' && /^#[0-9a-f]{6}$/i.test(m.color))) {
+            throw new Error('无法识别的书签格式');
+        }
+        return new Map(Object.entries(doc.marks));
+    } catch (err) {
+        if (err.code === 'ENOENT') return new Map();
+        throw err;
+    }
+}
+
+async function bookmarkedTurns(root, owner, id, userName, opts, outline) {
+    const filter = String(opts.bookmarks).trim().toLowerCase();
+    if (!['all', '全部', ...bookmarkColors.values()].includes(filter) && !/^#[0-9a-f]{6}$/.test(filter)) {
+        throw new Error('bookmarks 请填 all、红/橙/金/绿/蓝/紫之一或 #RRGGBB');
+    }
+    const { topicInfo, history, historyPath } = await loadTopicHistory(root, owner, id);
+    const marks = await readBookmarks(historyPath);
+    const turns = prepareTurns(history, owner, userName);
+    const ids = new Map();
+    for (const msg of history) {
+        if (msg?.id == null) continue;
+        const key = String(msg.id);
+        if (marks.has(key)) ids.set(key, (ids.get(key) || 0) + 1);
+    }
+    const start = clampInt(opts.startSeq ?? opts.start_seq, 1, 1, turns.length + 1);
+    const end = clampInt(opts.endSeq ?? opts.end_seq, turns.length, 0, turns.length);
+    const limit = clampInt(opts.limit, outline ? DEFAULT_OUTLINE_LIMIT : 5, 1, MAX_OUTLINE_LIMIT);
+    const hits = [];
+    for (const item of turns) {
+        if (item.role !== 'user' || item.entry.id == null) continue;
+        const key = String(item.entry.id);
+        if (!key || ids.get(key) !== 1) continue;
+        const mark = marks.get(key);
+        marks.delete(key);
+        const hex = mark.color.toLowerCase();
+        const color = bookmarkColors.get(hex) || hex;
+        if (item.seq >= start && item.seq <= end && ['all', '全部', color, hex].includes(filter)) {
+            hits.push({ item, color, note: mark.note });
+        }
+    }
+    const lines = [`## 话题重点：${topicInfo.name} | ${id} | ${filter} | 命中 ${hits.length} 条`];
+    if (marks.size) lines.push(`另有 ${marks.size} 个书签无法唯一定位有效提问，已跳过（全话题）。`);
+    const cap = clampInt(opts.maxCharsPerTurn ?? opts.max_chars_per_turn, DEFAULT_MAX_CHARS_PER_TURN, 200, 200000);
+    const tools = !outline && toBooleanFlag(opts.includeTools ?? opts.include_tools, false);
+    for (const { item, color, note } of hits.slice(0, limit)) {
+        const turn = hydrateTurn(item, tools);
+        const label = typeof note === 'string' ? note.replace(/\s+/g, ' ').trim() : '';
+        const preview = label || turn.text.replace(/\s+/g, ' ').trim() || '（纯媒体/空文本）';
+        lines.push(`- #${turn.seq} | ${color} | ${label ? '说明' : '摘录'}：${safeSlice(preview, 0, 100)}${preview.length > 100 ? '…' : ''}`);
+        if (!outline) lines.push(renderTurns([turn], cap));
+    }
+    if (hits.length > limit) lines.push(`续查同色：startSeq=${hits[limit].item.seq}`);
+    return lines.join('\n');
+}
+
 async function outlineTopic(vchatPath, agentInfo, topicId, userName, options = {}) {
     const { topicInfo, history } = await loadTopicHistory(vchatPath, agentInfo, topicId);
     const prepared = prepareTurns(history, agentInfo, userName);
@@ -726,6 +799,11 @@ async function getTopicContent(vchatPath, agentInfo, topicId, userName, options 
     result += `）\n\n---\n\n`;
 
     const selected = prepared.slice(startSeq - 1, endSeq).map(item => hydrateTurn(item, includeTools));
+    return result + renderTurns(selected, maxCharsPerTurn);
+}
+
+function renderTurns(selected, maxCharsPerTurn) {
+    let result = '';
     for (const turn of selected) {
         let body = turn.text;
         if (body.length > maxCharsPerTurn) {

@@ -55,8 +55,8 @@
       },
       {
         "commandIdentifier": "OutlineTopic",
-        "description": "获取指定话题的轻量楼层大纲（#seq、发言者、时间、字数与首行摘要），免拉取长正文。\n\n参数: `topic_id` (必需), `maid` (可选), `startSeq` / `endSeq` / `limit` (可选，默认最新 50 楼)。",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」OutlineTopic「末」\ntopic_id:「始」topic_1766100505346「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "description": "获取指定话题的轻量楼层大纲（#seq、发言者、时间、字数与首行摘要），免拉取长正文。\n\n参数: `topic_id` (必需), `maid` (可选), `startSeq` / `endSeq` / `limit` (可选，默认最新 50 楼)。\n`bookmarks`（可选）：只读筛选提问书签：all / 全部、红/橙/金/绿/蓝/紫之一或 #RRGGBB；省略时不筛选。按楼层升序，支持 startSeq/endSeq、limit（默认 50 条），不按 tail 取末尾。无法唯一定位的书签跳过。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」OutlineTopic「末」\ntopic_id:「始」topic_1766100505346「末」\n<<<[END_TOOL_REQUEST]>>>\n\n书签示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」OutlineTopic「末」\ntopic_id:「始」topic_1766100505346「末」\nbookmarks:「始」all「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
           "command": "OutlineTopic",
@@ -87,10 +87,14 @@
             "limit": {
               "type": "integer",
               "description": "最大返回条数上限"
+            },
+            "bookmarks": {
+              "type": "string",
+              "description": "只读筛选提问书签：all / 全部、红/橙/金/绿/蓝/紫之一或 #RRGGBB；省略时不筛选。"
             }
           }
         },
-        "shortDescription": "渐进阅读 L1：获取指定话题的轻量楼层大纲（#seq 序号、发言者、时间、字数、工具/附件计数与首行摘要），避免直接拉取长正文",
+        "shortDescription": "渐进阅读 L1：获取指定话题的轻量楼层大纲（#seq 序号、发言者、时间、字数、工具/附件计数与首行摘要），避免直接拉取长正文；可用 bookmarks 按颜色筛选提问书签",
         "command": "OutlineTopic"
       },
       {
@@ -144,8 +148,8 @@
       },
       {
         "commandIdentifier": "GetTopicContent",
-        "description": "根据话题ID获取单聊或群聊的历史对话记录，长话题默认自动截取尾部窗口（支持 `tail`、`startSeq`、`endSeq`、`maxCharsPerTurn`、`includeTools` 渐进点读）。\n\n**参数说明:**\n1. `tool_name`:「始」TopicMemo「末」 (必需)\n2. `command`:「始」GetTopicContent「末」 (必需)\n3. `topic_id`:「始」[话题ID]「末」 (必需)\n4. `maid`:「始」[Agent或群组的名称/ID]「末」 (可选，省略时按 topic_id 全域自动反查)\n5. `tail` / `startSeq` / `endSeq` / `maxCharsPerTurn` / `includeTools`: 可选切片控制",
-        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」GetTopicContent「末」\ntopic_id:「始」topic_1766100505346「末」\ntail:「始」15「末」\n<<<[END_TOOL_REQUEST]>>>",
+        "description": "根据话题ID获取单聊或群聊的历史对话记录，长话题默认自动截取尾部窗口（支持 `tail`、`startSeq`、`endSeq`、`maxCharsPerTurn`、`includeTools` 渐进点读）。\n\n**参数说明:**\n1. `tool_name`:「始」TopicMemo「末」 (必需)\n2. `command`:「始」GetTopicContent「末」 (必需)\n3. `topic_id`:「始」[话题ID]「末」 (必需)\n4. `maid`:「始」[Agent或群组的名称/ID]「末」 (可选，省略时按 topic_id 全域自动反查)\n5. `tail` / `startSeq` / `endSeq` / `maxCharsPerTurn` / `includeTools`: 可选切片控制\n`bookmarks`（可选）：只读筛选提问书签：all / 全部、红/橙/金/绿/蓝/紫之一或 #RRGGBB；省略时不筛选。按楼层升序，支持 startSeq/endSeq、limit（默认 5 条），不按 tail 取末尾。无法唯一定位的书签跳过。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」GetTopicContent「末」\ntopic_id:「始」topic_1766100505346「末」\ntail:「始」15「末」\n<<<[END_TOOL_REQUEST]>>>\n\n书签示例：\n<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicMemo「末」\ncommand:「始」GetTopicContent「末」\ntopic_id:「始」topic_1766100505346「末」\nbookmarks:「始」金「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
           "command": "GetTopicContent",
@@ -184,10 +188,18 @@
             "includeTools": {
               "type": "boolean",
               "description": "是否展开可见工具调用与回执内容"
+            },
+            "bookmarks": {
+              "type": "string",
+              "description": "只读筛选提问书签：all / 全部、红/橙/金/绿/蓝/紫之一或 #RRGGBB；省略时不筛选。"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "书签模式下每页最多返回的提问数（默认 5）"
             }
           }
         },
-        "shortDescription": "渐进阅读 L3：按 topicId 读取单聊或群聊对话历史",
+        "shortDescription": "渐进阅读 L3：按 topicId 读取单聊或群聊对话历史；可用 bookmarks 按颜色筛选提问书签",
         "command": "GetTopicContent"
       }
     ]
@@ -197,7 +209,7 @@
     "enabled": true,
     "category": "便利操作",
     "jevDescPrompt": "查询当前或指定女仆的历史聊天话题列表，或读取特定话题的完整对话记录。",
-    "jevPrompt": "用户希望列出、查看话题列表或查找往期讨论时选择 ListTopics 命令；希望根据已知 topic_id 阅读完整历史对话长文记录时选择 GetTopicContent 命令。未明确指定时默认 ListTopics。",
+    "jevPrompt": "用户希望列出、查看话题列表或查找往期讨论时选择 ListTopics 命令；希望根据已知 topic_id 阅读完整历史对话长文记录时选择 GetTopicContent 命令。未明确指定时默认 ListTopics。已知话题 ID 时，列书签清单用 OutlineTopic，读书签提问正文用 GetTopicContent；用 [书签:all] 或 [书签:金] 指定筛选。",
     "agentPrompt": "当需要回顾往期对话话题或查看特定话题记录时，使用 {便利操作} 中的 `TopicMemo`，列出话题列表直接调用，读取具体话题将 topic_id 放入【主要内容】：\nJEV:「始」请使用 {便利操作} 中的 `TopicMemo`，列出往期【话题列表】。「末」",
     "defaultCommand": "ListTopics",
     "commands": [
@@ -227,10 +239,45 @@
             "source": "primary",
             "maxLength": 60,
             "description": "目标话题 ID (如 topic_1766100505346)"
+          },
+          "bookmarks": {
+            "type": "text",
+            "source": "constraints",
+            "prefixes": [
+              "书签"
+            ],
+            "maxLength": 7,
+            "description": "只读筛选提问书签：all / 全部、红/橙/金/绿/蓝/紫之一或 #RRGGBB；省略时不筛选。"
+          }
+        }
+      },
+      {
+        "commandIdentifier": "OutlineTopic",
+        "description": "列出话题楼层大纲或书签清单",
+        "aliases": [
+          "话题大纲",
+          "书签清单"
+        ],
+        "parameters": {
+          "topic_id": {
+            "type": "text",
+            "required": true,
+            "source": "primary",
+            "maxLength": 60,
+            "description": "目标话题 ID (如 topic_1766100505346)"
+          },
+          "bookmarks": {
+            "type": "text",
+            "source": "constraints",
+            "prefixes": [
+              "书签"
+            ],
+            "maxLength": 7,
+            "description": "只读筛选提问书签：all / 全部、红/橙/金/绿/蓝/紫之一或 #RRGGBB；省略时不筛选。"
           }
         }
       }
     ]
   },
-  "infDescription": "核心契约: 阅读长话题遵循 L1 `OutlineTopic` 看楼层大纲 ➔ L2 `SearchTopic` 按词定位楼层序号 `#seq` ➔ L3 `GetTopicContent` 传 `startSeq/endSeq` 或 `tail` 有界精读正文。"
+  "infDescription": "核心契约: 阅读长话题遵循 L1 `OutlineTopic` 看楼层大纲 ➔ L2 `SearchTopic` 按词定位楼层序号 `#seq` ➔ L3 `GetTopicContent` 传 `startSeq/endSeq` 或 `tail` 有界精读正文。 OutlineTopic 和 GetTopicContent 可选 bookmarks，只读列出或精读提问书签（all、红/橙/金/绿/蓝/紫、#RRGGBB）。"
 }
