@@ -901,6 +901,10 @@ export function openToolRecordViewerModal({
         syncPaneSourceText(inputPaneState, currentInputText || '');
         syncPaneSourceText(outputPaneState, currentOutputText || '');
 
+        renderSearchResults();
+    }
+
+    function renderSearchResults() {
         globalMatches = [];
         for (const pane of [inputPaneState, outputPaneState]) {
             pane.split.chunks.forEach((chunk, chunkIdx) => {
@@ -917,11 +921,13 @@ export function openToolRecordViewerModal({
         updateMarkFocus();
     }
 
-    async function ensureRecord(id, { forceRefresh = false } = {}) {
-        if (!id || closed || typeof fetchRecords !== 'function' || loadingIds.has(id)) return;
-        if (!forceRefresh && recordMap.has(id)) return;
-        loadingIds.add(id);
-        renderActive();
+    async function ensureRecord(id, { forceRefresh = false, scrollRailIntoView = false } = {}) {
+        if (closed) return;
+        const shouldFetch = id && typeof fetchRecords === 'function' && !loadingIds.has(id)
+            && (forceRefresh || !recordMap.has(id));
+        if (shouldFetch) loadingIds.add(id);
+        renderActive({ scrollRailIntoView });
+        if (!shouldFetch) return;
         try {
             const res = await fetchRecords({ sessionKey, ids: [id], forceRefresh });
             if (closed) return;
@@ -952,8 +958,7 @@ export function openToolRecordViewerModal({
         inputBody.scrollTop = 0;
         outputBody.scrollTop = 0;
         const entry = index.entries[activeIdx];
-        renderActive({ scrollRailIntoView: true });
-        void ensureRecord(entry.tcrId);
+        void ensureRecord(entry.tcrId, { scrollRailIntoView: true });
     }
 
     const listeners = [];
@@ -1104,7 +1109,7 @@ export function openToolRecordViewerModal({
 
     listen(searchInput, 'input', () => {
         searchQuery = searchInput.value;
-        renderActive();
+        renderSearchResults();
     });
     listen(searchInput, 'keydown', (e) => {
         if (e.key !== 'Enter' || !globalMatches.length) return;
@@ -1436,7 +1441,6 @@ export function openToolRecordViewerModal({
     shell.style.outline = 'none';
     shell.focus?.({ preventScroll: true });
 
-    renderActive();
     void ensureRecord(index.entries[activeIdx].tcrId);
 
     return {
