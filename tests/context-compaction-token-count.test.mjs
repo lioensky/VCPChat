@@ -238,3 +238,32 @@ test('scaled anchor branch preserves verified fixed overhead', () => {
     const shrunk = [{ id: 'u1', role: 'user', content: 'x'.repeat(1050) }, history[1]];
     assert.equal(measureContextTokens(shrunk, sys).total, 100 + 100 + 1);
 });
+
+test('reused history reflects in-place edits, nested mutations and provider prefix corrections', () => {
+    const first = { id: 'u', role: 'user', content: 'abcdef', attachments: [] };
+    const reply = { id: 'a', role: 'assistant', content: 'ok',
+        contextUsage: { inputTokens: 100, prefixEstimate: 2 } };
+    const history = [first, reply];
+    const verify = () => assert.deepEqual(measureContextTokens(history), measureContextTokens(structuredClone(history)));
+    assert.equal(measureContextTokens(history).total, 101);
+    first.content = '一二三四五六';
+    assert.equal(measureContextTokens(history).total, 103);
+    first.attachments.push({ name: 'scan', type: 'image/png' });
+    verify();
+    first.attachments[0].hiddenInContext = true;
+    verify();
+    first.attachments.pop();
+    reply.assistantSegments = [{ tool_calls: [{ name: 'read' }] }];
+    verify();
+    reply.assistantSegments[0].tool_calls[0].name = 'a much longer call';
+    verify();
+    first.contextCompaction = checkpoint('a newly inserted checkpoint').contextCompaction;
+    verify();
+    delete first.contextCompaction;
+    first.content = [{ type: 'text', text: 'a' }];
+    verify();
+    first.content[0].text = 'changed in place';
+    verify();
+    history.shift();
+    verify();
+});

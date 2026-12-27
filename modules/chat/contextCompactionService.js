@@ -35,8 +35,30 @@ export function estimateTextTokens(text) {
     return Math.ceil((chineseChars + source.length) / ESTIMATED_TOKEN_CHAR_DIVISOR);
 }
 
+// A pressure refresh usually changes just the live reply. Keep one text
+// estimate per reachable message, never a topic-wide total or an ID lookup.
+const textEstimates = new WeakMap();
+
 function estimateMessageTokens(message) {
+    const estimateCalls = calls => Array.isArray(calls) && calls.length
+        ? estimateTextTokens(JSON.stringify(calls)) : 0;
+    let callTokens = estimateCalls(message?.tool_calls);
+    if (!Array.isArray(message?.tool_calls) && Array.isArray(message?.assistantSegments)) {
+        for (const segment of message.assistantSegments) callTokens += estimateCalls(segment?.tool_calls);
+    }
+    return callTokens + estimateMessageBody(message);
+}
+
+function estimateMessageBody(message) {
     const content = message?.content;
+    const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+    // Nested arrays and checkpoints may change in place. Only reuse the
+    // string-only path; calls above are always counted from their current data.
+    const reusable = typeof content === 'string' && !attachments.length && !message.contextCompaction;
+    if (reusable) {
+        const cached = textEstimates.get(message);
+        if (cached?.content === content) return cached.tokens;
+    }
     let text = '';
     let images = 0;
     if (typeof content === 'string') text = content;
@@ -49,13 +71,6 @@ function estimateMessageTokens(message) {
     } else if (content != null) text = JSON.stringify(content);
     if (text && !isContextCheckpoint(message)) text = stripHiddenToolResults(text);
     if (message?.contextCompaction?.checkpoint) text += message.contextCompaction.checkpoint;
-    const estimateCalls = calls => Array.isArray(calls) && calls.length
-        ? estimateTextTokens(JSON.stringify(calls)) : 0;
-    let callTokens = estimateCalls(message?.tool_calls);
-    if (!Array.isArray(message?.tool_calls) && Array.isArray(message?.assistantSegments)) {
-        for (const segment of message.assistantSegments) callTokens += estimateCalls(segment?.tool_calls);
-    }
-    const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
     let hasVisibleAttachment = false;
     for (const attachment of attachments) {
         const data = attachment?._fileManagerData || attachment;
@@ -69,7 +84,9 @@ function estimateMessageTokens(message) {
     if (!text.trim() && images === 0 && attachments.length > 0 && !hasVisibleAttachment && message?.role === 'user') {
         text = '(用户消息中的附件已从上下文隐藏)';
     }
-    return estimateTextTokens(text) + callTokens + images * IMAGE_TOKEN_ESTIMATE;
+    const tokens = estimateTextTokens(text) + images * IMAGE_TOKEN_ESTIMATE;
+    if (reusable) textEstimates.set(message, { content, tokens });
+    return tokens;
 }
 
 function latestUsageAnchor(messages) {
