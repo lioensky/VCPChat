@@ -1,8 +1,11 @@
 import { createEmoticonUrlFixer } from './renderer/emoticonUrlFixer.js';
 import { createDocumentContentSurface } from './renderer/documentContentSurface.js';
+import { createMessageSummaryViewer } from './renderer/messageSummaryViewer.js';
 import { applyChatFontVariables } from './shared/chatFontPresets.js';
 import { domToCanvas, domToBlob } from '../vendor/modern-screenshot.js';
 import { reconcileEditedAssistantSegments } from './chat/hostedToolHistory.js';
+import { applyMarkdownPolicy } from './renderer/markdownPolicy.js';
+import { protectLatexBlocks, restoreLatexBlocks } from './renderer/renderTemplateCompiler.js';
 
 const emoticonFixer = createEmoticonUrlFixer();
 
@@ -35,6 +38,143 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     let originalRawContent = ''; // To store the raw, un-rendered content
     let assistantSegments;
+    let renderSeq = 0; // Single top-level sequence token across chat, legacy, and embedded renders
+    let viewMode = 'legacy'; // 'legacy' | 'chat-assistant' | 'chat-user' | 'chat-checkpoint'
+    let currentDto = null;
+    let navInFlight = false;
+    let pendingDelta = 0;
+    let pendingJumpFloor = null;
+    let pendingImageWaitCancel = null;
+    let activeSurface = null;
+    let activeSurfaceMode = null;
+    let activeRenderCompleted = true;
+    let chatMarkedParser = null;
+    let userMarkedParser = null;
+    let pyodideExecChain = Promise.resolve();
+    const MAX_FLOOR_SCROLL_CACHE = 200;
+    const floorScrollPositions = new Map();
+    const userPurifier = typeof window.DOMPurify === 'function' ? window.DOMPurify(window) : null;
+
+    function getFloorScrollKey(dto) {
+        if (!dto || dto.mode !== 'chat') return null;
+        const nav = dto.navigation || {};
+        if (nav.messageId !== null && nav.messageId !== undefined && nav.messageId !== '') {
+            return `id:${nav.messageId}`;
+        }
+        if (Number.isInteger(nav.position) && nav.position > 0) {
+            return `pos:${nav.position}`;
+        }
+        return null;
+    }
+
+    function rememberCurrentFloorScroll() {
+        if (!activeRenderCompleted || !currentDto || currentDto.mode !== 'chat') return;
+        const key = getFloorScrollKey(currentDto);
+        if (!key) return;
+        const y = Math.max(0, Math.round(window.scrollY ?? document.documentElement?.scrollTop ?? 0));
+        if (floorScrollPositions.has(key)) {
+            floorScrollPositions.delete(key);
+        }
+        floorScrollPositions.set(key, y);
+        if (floorScrollPositions.size > MAX_FLOOR_SCROLL_CACHE) {
+            const oldestKey = floorScrollPositions.keys().next().value;
+            if (oldestKey !== undefined) floorScrollPositions.delete(oldestKey);
+        }
+    }
+
+    function closeCustomContextMenu() {
+        const menuEl = document.getElementById('customContextMenu');
+        if (menuEl) menuEl.style.display = 'none';
+    }
+
+    const SAFE_DATA_IMAGE_MIME_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp|tiff?|avif|x-icon|vnd\.microsoft\.icon)$/i;
+    const SAFE_IMG_TAG_RE = /<img\b(?:"[^"]*"|'[^']*'|[^'"<>])*\/?>/gi;
+    const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|bmp|tiff?|avif|ico)(?:[?#].*)?$/i;
+    const AUDIO_EXT_RE = /\.(?:mp3|wav|ogg|m4a|flac|aac|opus)(?:[?#].*)?$/i;
+    const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|mkv|ogv)(?:[?#].*)?$/i;
+    const LANGUAGE_CLASS_RE = /^language-[\w-]+$/;
+
+    function getCurrentTheme() {
+        return document.body.classList.contains('light-theme') ? 'light' : 'dark';
+    }
+
+    function escapeRawHtml(text) {
+        return String(text || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    }
+
+    function isSafeUserUri(rawValue) {
+        if (typeof rawValue !== 'string') return false;
+        const trimmed = rawValue.trim();
+        if (!trimmed) return true;
+        if (trimmed.includes('\0')) return false;
+        // eslint-disable-next-line no-control-regex
+        const lower = trimmed.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+        if (lower.startsWith('data:')) {
+            return SAFE_DATA_IMAGE_MIME_RE.test(lower.split(/[,;]/, 1)[0]);
+        }
+        return !/^(?:javascript|vbscript):/i.test(lower);
+    }
+
+    function createMarkedForMode(baseParser, breaks) {
+        if (Boolean(breaks) === Boolean(baseParser?.defaults?.breaks)) return baseParser;
+        const MarkedCtor = baseParser?.Marked;
+        if (typeof MarkedCtor !== 'function') return baseParser;
+        return applyMarkdownPolicy(new MarkedCtor({ ...baseParser.defaults, tokenizer: null, breaks: Boolean(breaks) }));
+    }
+
+    function getChatMarkedParser() {
+        if (!chatMarkedParser) {
+            chatMarkedParser = createMarkedForMode(window.marked, true);
+        }
+        return chatMarkedParser;
+    }
+
+    function getUserMarkedParser() {
+        if (!userMarkedParser) {
+            const MarkedCtor = window.marked?.Marked;
+            const parser = typeof MarkedCtor === 'function'
+                ? applyMarkdownPolicy(new MarkedCtor({ ...window.marked.defaults, tokenizer: null, breaks: true }))
+                : getChatMarkedParser();
+            if (typeof parser?.use === 'function') {
+                parser.use({
+                    renderer: {
+                        html(token) {
+                            const raw = typeof token === 'string' ? token : String(token?.text || '');
+                            let out = '';
+                            let last = 0;
+                            for (const m of raw.matchAll(SAFE_IMG_TAG_RE)) {
+                                if (m.index > last) out += escapeRawHtml(raw.slice(last, m.index));
+                                out += m[0];
+                                last = m.index + m[0].length;
+                            }
+                            return out + escapeRawHtml(raw.slice(last));
+                        },
+                    },
+                    extensions: [{
+                        name: 'clickedButton',
+                        level: 'inline',
+                        start(src) {
+                            return src.indexOf('[[点击按钮:');
+                        },
+                        tokenizer(src) {
+                            const match = /^\[\[点击按钮:([\s\S]*?)\]\]/.exec(src);
+                            if (!match || !String(match[1] || '').trim()) return undefined;
+                            return { type: 'clickedButton', raw: match[0], label: match[1] };
+                        },
+                        renderer(token) {
+                            return `<span class="user-clicked-button-bubble">${escapeRawHtml(token.label)}</span>`;
+                        },
+                    }],
+                });
+            }
+            userMarkedParser = parser;
+        }
+        return userMarkedParser;
+    }
 
 
     // --- Theme Management ---
@@ -115,45 +255,51 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // --- Dual-Mode Python Execution ---
     let pyodide = null;
-    let isPyodideLoading = false;
+    let pyodideLoadPromise = null;
 
-    async function initializePyodide(statusElement) {
+    async function initializePyodide(statusElement, isCurrent = () => true) {
         if (pyodide) return pyodide;
-        if (isPyodideLoading) {
-            statusElement.textContent = 'Pyodide is already loading, please wait...';
-            return null;
+        const writeStatus = (msg) => {
+            if (isCurrent() && statusElement?.isConnected) statusElement.textContent = msg;
+        };
+        if (pyodideLoadPromise) {
+            writeStatus('Pyodide is loading, please wait...');
+            return pyodideLoadPromise;
         }
-        isPyodideLoading = true;
-        try {
-            statusElement.textContent = 'Loading Pyodide script...';
-            if (!window.loadPyodide) {
-                const script = document.createElement('script');
-                script.src = '../vendor/pyodide.js';
-                document.head.appendChild(script);
-                await new Promise((resolve, reject) => {
-                    script.onload = resolve;
-                    script.onerror = reject;
+        pyodideLoadPromise = (async () => {
+            try {
+                writeStatus('Loading Pyodide script...');
+                if (!window.loadPyodide) {
+                    const script = document.createElement('script');
+                    script.src = '../vendor/pyodide.js';
+                    document.head.appendChild(script);
+                    await new Promise((resolve, reject) => {
+                        script.onload = resolve;
+                        script.onerror = reject;
+                    });
+                }
+                writeStatus('Initializing Pyodide core... (this may take a moment)');
+                pyodide = await window.loadPyodide({
+                    indexURL: "https://cdn.jsdelivr.net/pyodide/v0.25.1/full/"
                 });
+                console.log("Pyodide initialized successfully.");
+                return pyodide;
+            } catch (error) {
+                console.error("Pyodide initialization failed:", error);
+                writeStatus(`Pyodide initialization failed: ${error}`);
+                return null;
+            } finally {
+                pyodideLoadPromise = null;
             }
-            statusElement.textContent = 'Initializing Pyodide core... (this may take a moment)';
-            pyodide = await window.loadPyodide({
-                indexURL: "https://cdn.jsdelivr.net/pyodide/v0.25.1/full/"
-            });
-            console.log("Pyodide initialized successfully.");
-            return pyodide;
-        } catch (error) {
-            console.error("Pyodide initialization failed:", error);
-            statusElement.textContent = `Pyodide initialization failed: ${error}`;
-            return null;
-        } finally {
-            isPyodideLoading = false;
-        }
+        })();
+        return pyodideLoadPromise;
     }
 
 
     // --- Start: Python Executors as requested ---
 
-    function displayPythonResult(outputContainer, result) {
+    function displayPythonResult(outputContainer, result, isCurrent = () => true) {
+        if (!isCurrent() || !outputContainer?.isConnected) return;
         const trimmedResult = result.trim();
         // A simple check for HTML content. It looks for a string that starts with a tag.
         const isHtml = /^<[a-z][\s\S]*>/i.test(trimmedResult);
@@ -164,87 +310,114 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
-    async function py_safe_executor(code, outputContainer) {
-        outputContainer.textContent = 'Preparing Python sandbox environment...';
-        const pyodideInstance = await initializePyodide(outputContainer);
-        if (!pyodideInstance) return;
+    async function py_safe_executor(code, outputContainer, isCurrent = () => true) {
+        const canWrite = () => isCurrent() && Boolean(outputContainer?.isConnected);
+        if (canWrite()) outputContainer.textContent = 'Preparing Python sandbox environment...';
+        const pyodideInstance = await initializePyodide(outputContainer, isCurrent);
+        if (!pyodideInstance || !canWrite()) return;
 
-        try {
-            // First, handle packages specified in comments
-            const packageRegex = /^#\s*requires:\s*([a-zA-Z0-9_,\s-]+)/gm;
-            const packages = new Set();
-            let match;
-            while ((match = packageRegex.exec(code)) !== null) {
-                match[1].split(',').forEach(p => {
-                    const pkg = p.trim();
-                    if (pkg) packages.add(pkg);
-                });
-            }
-
-            if (packages.size > 0) {
-                const packageList = Array.from(packages);
-                outputContainer.textContent = `Loading required packages: ${packageList.join(', ')}...`;
-                await pyodideInstance.loadPackage(packageList);
-                outputContainer.textContent = 'Packages loaded. Executing code...';
-            } else {
-                outputContainer.textContent = 'Executing code in sandbox...';
-            }
-
-            let stdout = '';
-            let stderr = '';
-            pyodideInstance.setStdout({ batched: (s) => { stdout += s + '\n'; } });
-            pyodideInstance.setStderr({ batched: (s) => { stderr += s + '\n'; } });
-            
-            await pyodideInstance.runPythonAsync(code);
-
-            let result = '';
-            if (stdout) result += stdout;
-            if (stderr) result += `\n--- ERRORS ---\n${stderr}`;
-            
-            displayPythonResult(outputContainer, result);
-
-        } catch (error) {
-            const errorMessage = error.toString();
-            const packageMatch = errorMessage.match(/await pyodide\.loadPackage\("([^"]+)"\)/) || errorMessage.match(/await micropip\.install\("([^"]+)"\)/);
-
-            if (packageMatch && packageMatch[1]) {
-                const missingPackage = packageMatch[1];
-                try {
-                    outputContainer.textContent = `Detected missing package: ${missingPackage}. Attempting to install...`;
-                    await pyodideInstance.loadPackage(missingPackage);
-                    outputContainer.textContent = `Package ${missingPackage} installed. Retrying execution...`;
-                    
-                    let stdout = '';
-                    let stderr = '';
-                    pyodideInstance.setStdout({ batched: (s) => { stdout += s + '\n'; } });
-                    pyodideInstance.setStderr({ batched: (s) => { stderr += s + '\n'; } });
-                    
-                    await pyodideInstance.runPythonAsync(code);
-
-                    let result = '';
-                    if (stdout) result += stdout;
-                    if (stderr) result += `\n--- ERRORS ---\n${stderr}`;
-                    
-                    displayPythonResult(outputContainer, result);
-
-                } catch (retryError) {
-                    console.error(`Sandbox Python execution error on retry for ${missingPackage}:`, retryError);
-                    outputContainer.textContent = `Sandbox Execution Error:\nFailed to install or run after installing '${missingPackage}'.\n${retryError.toString()}`;
+        const runTask = async () => {
+            if (!canWrite()) return;
+            try {
+                // First, handle packages specified in comments
+                const packageRegex = /^#\s*requires:\s*([a-zA-Z0-9_,\s-]+)/gm;
+                const packages = new Set();
+                let match;
+                while ((match = packageRegex.exec(code)) !== null) {
+                    match[1].split(',').forEach(p => {
+                        const pkg = p.trim();
+                        if (pkg) packages.add(pkg);
+                    });
                 }
-            } else {
-                console.error("Sandbox Python execution error:", error);
-                outputContainer.textContent = `Sandbox Execution Error:\n${error.toString()}`;
+
+                if (packages.size > 0) {
+                    const packageList = Array.from(packages);
+                    if (canWrite()) outputContainer.textContent = `Loading required packages: ${packageList.join(', ')}...`;
+                    await pyodideInstance.loadPackage(packageList);
+                    if (!canWrite()) return;
+                    outputContainer.textContent = 'Packages loaded. Executing code...';
+                } else if (canWrite()) {
+                    outputContainer.textContent = 'Executing code in sandbox...';
+                }
+
+                let stdout = '';
+                let stderr = '';
+                pyodideInstance.setStdout({ batched: (s) => { stdout += s + '\n'; } });
+                pyodideInstance.setStderr({ batched: (s) => { stderr += s + '\n'; } });
+
+                await pyodideInstance.runPythonAsync(code);
+                if (!canWrite()) return;
+
+                let result = '';
+                if (stdout) result += stdout;
+                if (stderr) result += `\n--- ERRORS ---\n${stderr}`;
+
+                displayPythonResult(outputContainer, result, isCurrent);
+
+            } catch (error) {
+                if (!canWrite()) return;
+                const errorMessage = error.toString();
+                const packageMatch = errorMessage.match(/await pyodide\.loadPackage\("([^"]+)"\)/) || errorMessage.match(/await micropip\.install\("([^"]+)"\)/);
+
+                if (packageMatch && packageMatch[1]) {
+                    const missingPackage = packageMatch[1];
+                    try {
+                        if (canWrite()) outputContainer.textContent = `Detected missing package: ${missingPackage}. Attempting to install...`;
+                        await pyodideInstance.loadPackage(missingPackage);
+                        if (!canWrite()) return;
+                        outputContainer.textContent = `Package ${missingPackage} installed. Retrying execution...`;
+
+                        let stdout = '';
+                        let stderr = '';
+                        pyodideInstance.setStdout({ batched: (s) => { stdout += s + '\n'; } });
+                        pyodideInstance.setStderr({ batched: (s) => { stderr += s + '\n'; } });
+
+                        await pyodideInstance.runPythonAsync(code);
+                        if (!canWrite()) return;
+
+                        let result = '';
+                        if (stdout) result += stdout;
+                        if (stderr) result += `\n--- ERRORS ---\n${stderr}`;
+
+                        displayPythonResult(outputContainer, result, isCurrent);
+
+                    } catch (retryError) {
+                        console.error(`Sandbox Python execution error on retry for ${missingPackage}:`, retryError);
+                        if (canWrite()) {
+                            outputContainer.textContent = `Sandbox Execution Error:\nFailed to install or run after installing '${missingPackage}'.\n${retryError.toString()}`;
+                        }
+                    }
+                } else {
+                    console.error("Sandbox Python execution error:", error);
+                    if (canWrite()) {
+                        outputContainer.textContent = `Sandbox Execution Error:\n${error.toString()}`;
+                    }
+                }
+            } finally {
+                try {
+                    pyodideInstance.setStdout?.({ batched: () => {} });
+                    pyodideInstance.setStderr?.({ batched: () => {} });
+                } catch {
+                    // ignore reset errors on partially initialized runtime
+                }
             }
-        }
+        };
+
+        // Serialize Pyodide runs so concurrent calls cannot clobber shared stdout/stderr handlers
+        const nextRun = pyodideExecChain.then(runTask, runTask);
+        pyodideExecChain = nextRun.catch(() => {});
+        await nextRun;
     }
 
-    async function py_penetration_executor(code, outputContainer) {
+    async function py_penetration_executor(code, outputContainer, isCurrent = () => true) {
+        const canWrite = () => isCurrent() && Boolean(outputContainer?.isConnected);
         console.log('[text-viewer] Entering py_penetration_executor.');
-        outputContainer.textContent = 'Executing with local Python...';
+        if (canWrite()) outputContainer.textContent = 'Executing with local Python...';
         if (viewerAPI && viewerAPI.executePythonCode) {
             try {
                 console.log('[text-viewer] Calling viewerAPI.executePythonCode...');
                 const { stdout, stderr } = await viewerAPI.executePythonCode(code);
+                if (!canWrite()) return;
                 console.log('[text-viewer] viewerAPI.executePythonCode returned.');
                 console.log('[text-viewer] Python stdout (from renderer):', stdout);
                 console.log('[text-viewer] Python stderr (from renderer):', stderr);
@@ -259,24 +432,25 @@ document.addEventListener('DOMContentLoaded', async () => {
                 outputContainer.textContent = result.trim() || 'Execution finished with no output.';
             } catch (error) {
                 console.error("[text-viewer] Local Python execution error (in renderer):", error);
-                outputContainer.textContent = `Local Execution Error:\n${error.toString()}`;
+                if (canWrite()) outputContainer.textContent = `Local Execution Error:\n${error.toString()}`;
             }
         } else {
-            outputContainer.textContent = 'Error: viewerAPI.executePythonCode is not available.';
+            if (canWrite()) outputContainer.textContent = 'Error: viewerAPI.executePythonCode is not available.';
             console.error('[text-viewer] viewerAPI.executePythonCode is not available.');
         }
         console.log('[text-viewer] Exiting py_penetration_executor.');
     }
 
     // --- End: Python Executors as requested ---
-    async function runPythonCode(code, outputContainer) {
+    async function runPythonCode(code, outputContainer, isCurrent = () => true) {
+        if (!isCurrent() || !outputContainer?.isConnected) return;
         outputContainer.style.display = 'block';
         const isSandboxMode = document.getElementById('sandbox-toggle').checked;
 
         if (isSandboxMode) {
-            await py_safe_executor(code, outputContainer);
+            await py_safe_executor(code, outputContainer, isCurrent);
         } else {
-            await py_penetration_executor(code, outputContainer);
+            await py_penetration_executor(code, outputContainer, isCurrent);
         }
     }
     // --- End Dual-Mode Python Execution ---
@@ -300,7 +474,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 acceptNode: (node) => {
                     const parent = node.parentElement;
                     if (!parent) return NodeFilter.FILTER_REJECT;
-                    if (parent.closest('pre, code, script, style, textarea, .mermaid, .custom-quote-light, .custom-quote-dark')) {
+                    if (parent.closest('pre, code, script, style, textarea, .mermaid, .custom-quote-light, .custom-quote-dark, .user-clicked-button-bubble')) {
                         return NodeFilter.FILTER_REJECT;
                     }
                     QUOTE_REGEX.lastIndex = 0;
@@ -365,48 +539,539 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.title = decodedTitle;
     document.getElementById('viewer-title-text').textContent = decodedTitle;
     const contentDiv = document.getElementById('textContent');
+    const headerEl = document.getElementById('viewerMessageHeader');
+    const speakerAvatarEl = document.getElementById('viewerSpeakerAvatar');
+    const speakerNameEl = document.getElementById('viewerSpeakerName');
+    const floorBadgeEl = document.getElementById('viewerFloorBadge');
+    const floorJumpEl = document.getElementById('viewerFloorJump');
+    const floorJumpInputEl = document.getElementById('viewerFloorJumpInput');
+    const headerNoticeEl = document.getElementById('viewerHeaderNotice');
+    const prevFloorBtn = document.getElementById('viewerPrevFloorBtn');
+    const nextFloorBtn = document.getElementById('viewerNextFloorBtn');
+    const navErrorEl = document.getElementById('viewerNavError');
+    const attachmentsEl = document.getElementById('viewerAttachments');
+    const sandboxToggleContainer = document.querySelector('.sandbox-toggle-container');
     const scopeId = 'text-viewer-document';
-    const surface = createDocumentContentSurface({ root: contentDiv, parser: window.marked, animationIslands: true,
-        sanitize: (html, options) => window.DOMPurify.sanitize(html, options) });
-    const mountReadingContent = () => enhanceRenderedContent(contentDiv, surface.mount(originalRawContent, { assistantSegments }));
-    window.addEventListener('pagehide', () => surface.dispose(), { once: true });
+
+    function ensureSurface(mode = 'legacy') {
+        const targetMode = mode === 'chat' ? 'chat' : 'legacy';
+        if (activeSurface && activeSurfaceMode === targetMode) {
+            return activeSurface;
+        }
+        if (activeSurface) {
+            activeSurface.dispose?.();
+            activeSurface = null;
+            activeSurfaceMode = null;
+        }
+        const parser = targetMode === 'chat' ? getChatMarkedParser() : window.marked;
+        activeSurface = createDocumentContentSurface({
+            root: contentDiv,
+            parser,
+            animationIslands: true,
+            sanitize: (html, options) => window.DOMPurify.sanitize(html, options),
+        });
+        activeSurfaceMode = targetMode;
+        return activeSurface;
+    }
+
+    function stopMediaPlayback(container) {
+        if (!container) return;
+        container.querySelectorAll('audio, video').forEach((media) => {
+            try {
+                media.pause?.();
+                media.querySelectorAll?.('source')?.forEach((source) => {
+                    source.removeAttribute('src');
+                });
+                media.removeAttribute('src');
+                media.load?.();
+            } catch {
+                // ignore media teardown errors
+            }
+        });
+        container.querySelectorAll('.html-preview-container').forEach((previewContainer) => {
+            previewContainer.querySelectorAll('iframe').forEach((iframe) => {
+                try { iframe.contentWindow?.stop?.(); } catch { /* ignore cross-origin stop */ }
+                try { iframe.srcdoc = ''; } catch { /* ignore */ }
+            });
+            previewContainer.remove();
+        });
+    }
+
+    function cancelPendingImageWait() {
+        if (typeof pendingImageWaitCancel === 'function') {
+            const cancel = pendingImageWaitCancel;
+            pendingImageWaitCancel = null;
+            cancel();
+        }
+    }
+
+    const mountReadingContent = (surfaceMode = 'legacy', token = renderSeq) => {
+        const surf = ensureSurface(surfaceMode);
+        const surfaceIsCurrent = surf.mount(originalRawContent, { assistantSegments });
+        collapseAllToolCards(contentDiv);
+        const isCurrent = () => surfaceIsCurrent() && token === renderSeq && Boolean(contentDiv?.isConnected);
+        return enhanceRenderedContent(contentDiv, isCurrent, surf);
+    };
+
+    function sanitizeUserMarkdownToFragment(rawText, parser = getUserMarkedParser()) {
+        const { text: protectedText, map: latexMap } = protectLatexBlocks(String(rawText || ''));
+        const parsedHtml = parser?.parse ? parser.parse(protectedText) : String(protectedText);
+        const html = restoreLatexBlocks(parsedHtml, latexMap);
+        const purifier = userPurifier || window.DOMPurify;
+        const fragment = purifier.sanitize(html, {
+            RETURN_DOM_FRAGMENT: true,
+            FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'link', 'base', 'form', 'button', 'input', 'textarea', 'select', 'meta', 'svg'],
+            FORBID_ATTR: ['style', 'id', 'autoplay', 'srcset', 'background', 'action', 'formaction', 'cite', 'usemap', 'data-mermaid-code', 'data-vcp-document-island', 'data-vcp-block-type'],
+        });
+
+        // Strip unsafe data: / javascript: / vbscript: URIs (DOMPurify 3.0.6 ADD_DATA_URI_TAGS bypass defense)
+        fragment.querySelectorAll('[src], [poster], [href], [xlink\\:href]').forEach((el) => {
+            for (const attr of ['src', 'poster', 'href']) {
+                if (el.hasAttribute(attr) && !isSafeUserUri(el.getAttribute(attr))) {
+                    el.removeAttribute(attr);
+                }
+            }
+            const xlink = el.getAttributeNS?.('http://www.w3.org/1999/xlink', 'href');
+            if (xlink !== null && xlink !== undefined && !isSafeUserUri(xlink)) {
+                el.removeAttributeNS?.('http://www.w3.org/1999/xlink', 'href');
+            }
+            if (el.hasAttribute('xlink:href') && !isSafeUserUri(el.getAttribute('xlink:href'))) {
+                el.removeAttribute('xlink:href');
+            }
+        });
+
+        // Preserve ONLY /^language-[\w-]+$/ on pre > code and .user-clicked-button-bubble on span
+        fragment.querySelectorAll('[class]').forEach((el) => {
+            if (el.tagName === 'SPAN' && el.classList.contains('user-clicked-button-bubble') && el.classList.length === 1) {
+                return;
+            }
+            const isPreCode = el.tagName === 'CODE' && el.parentElement?.tagName === 'PRE';
+            if (!isPreCode) {
+                el.removeAttribute('class');
+                return;
+            }
+            const kept = Array.from(el.classList).filter(cls => LANGUAGE_CLASS_RE.test(cls));
+            if (kept.length > 0) {
+                el.setAttribute('class', kept.join(' '));
+            } else {
+                el.removeAttribute('class');
+            }
+        });
+
+        return fragment;
+    }
+
+    function attachCodeEditAndCopyButtons(preElement, block) {
+        if (!preElement || preElement.querySelector('.copy-button')) return;
+        preElement.style.position = 'relative';
+
+        const editButton = document.createElement('button');
+        const editIconSVG = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
+        const doneIconSVG = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>`;
+        editButton.innerHTML = editIconSVG;
+        editButton.className = 'edit-button';
+        editButton.setAttribute('title', '编辑');
+        editButton.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const isEditing = block.isContentEditable;
+            block.contentEditable = !isEditing;
+            if (!isEditing) {
+                block.focus();
+                editButton.innerHTML = doneIconSVG;
+                editButton.setAttribute('title', '完成编辑');
+            } else {
+                editButton.innerHTML = editIconSVG;
+                editButton.setAttribute('title', '编辑');
+                if (window.hljs) {
+                    hljs.highlightElement(block);
+                }
+            }
+        });
+        preElement.appendChild(editButton);
+
+        const copyButton = document.createElement('button');
+        copyButton.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>`;
+        copyButton.className = 'copy-button';
+        copyButton.setAttribute('title', '复制');
+        copyButton.addEventListener('click', (e) => {
+            e.stopPropagation();
+            navigator.clipboard.writeText(block.innerText).catch(err => console.error('无法复制到剪贴板:', err));
+        });
+        preElement.appendChild(copyButton);
+    }
+
+    async function enhanceUserContent(container, isCurrent) {
+        await fixEmoticonImagesInContainer(container);
+        if (!isCurrent()) return;
+
+        container.querySelectorAll('pre code').forEach((block) => {
+            const preElement = block.parentElement;
+            if (!preElement || preElement.querySelector('.copy-button')) return;
+            if (window.hljs) {
+                hljs.highlightElement(block);
+            }
+            attachCodeEditAndCopyButtons(preElement, block);
+        });
+
+        await ensureSurface('chat').renderMath(isCurrent);
+        if (!isCurrent()) return;
+        highlightQuotedTextInRenderedContent(container);
+    }
+
+    async function mountUserContent(rawText, isCurrent) {
+        ensureSurface('chat').clear?.();
+        const fragment = sanitizeUserMarkdownToFragment(rawText, getUserMarkedParser());
+        contentDiv.replaceChildren(fragment);
+        await enhanceUserContent(contentDiv, isCurrent);
+    }
+
+    function renderCheckpointContent(container, dto) {
+        const meta = dto?.checkpointMeta && typeof dto.checkpointMeta === 'object' ? dto.checkpointMeta : {};
+        const details = document.createElement('details');
+        details.className = 'vcp-context-checkpoint';
+        details.open = true;
+        details.dataset.vcpBlockType = 'context-checkpoint';
+
+        const summary = document.createElement('summary');
+        summary.textContent = typeof meta.summary === 'string' && meta.summary ? meta.summary : '上下文智能压缩';
+        details.appendChild(summary);
+
+        const body = document.createElement('div');
+        body.className = 'vcp-context-checkpoint-body';
+
+        if (Array.isArray(meta.auditLines) && meta.auditLines.length > 0) {
+            const audit = document.createElement('div');
+            audit.className = 'vcp-context-checkpoint-audit';
+            meta.auditLines.forEach((line) => {
+                const lineEl = document.createElement('div');
+                lineEl.className = 'vcp-context-checkpoint-audit-line';
+                lineEl.textContent = String(line);
+                audit.appendChild(lineEl);
+            });
+            body.appendChild(audit);
+        }
+
+        body.appendChild(document.createTextNode(String(dto?.text || '')));
+        details.appendChild(body);
+        container.replaceChildren(details);
+    }
+
+    function renderAttachments(attachments) {
+        if (!attachmentsEl) return;
+        stopMediaPlayback(attachmentsEl);
+        if (!Array.isArray(attachments) || attachments.length === 0) {
+            attachmentsEl.hidden = true;
+            attachmentsEl.replaceChildren();
+            return;
+        }
+
+        const frag = document.createDocumentFragment();
+        attachments.forEach((att) => {
+            if (!att || typeof att !== 'object') return;
+            const src = typeof att.src === 'string' ? att.src.trim() : '';
+            if (!src || !isSafeUserUri(src)) return;
+            const name = typeof att.name === 'string' && att.name.trim() ? att.name.trim() : '附件';
+            const type = String(att.type || '').toLowerCase();
+            const isPython = att.isPython === true || /\.py$/i.test(name);
+            const isImage = !isPython && (type.startsWith('image') || IMAGE_EXT_RE.test(src) || /^data:image\//i.test(src));
+            const isAudio = !isPython && (type.startsWith('audio') || AUDIO_EXT_RE.test(src));
+            const isVideo = !isPython && (type.startsWith('video') || VIDEO_EXT_RE.test(src));
+
+            if (isImage) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'viewer-attachment-image-btn';
+                btn.title = name;
+                const img = document.createElement('img');
+                img.src = src;
+                img.alt = name;
+                img.loading = 'lazy';
+                btn.appendChild(img);
+                btn.addEventListener('click', () => {
+                    viewerAPI?.openImageViewer?.({
+                        src,
+                        title: name,
+                        theme: getCurrentTheme(),
+                    });
+                });
+                frag.appendChild(btn);
+            } else if (isAudio) {
+                const audio = document.createElement('audio');
+                audio.className = 'viewer-attachment-media';
+                audio.controls = true;
+                audio.preload = 'none';
+                audio.src = src;
+                audio.title = name;
+                frag.appendChild(audio);
+            } else if (isVideo) {
+                const video = document.createElement('video');
+                video.className = 'viewer-attachment-media';
+                video.controls = true;
+                video.preload = 'none';
+                video.src = src;
+                video.title = name;
+                frag.appendChild(video);
+            } else {
+                const chip = document.createElement('button');
+                chip.type = 'button';
+                chip.className = 'viewer-attachment-chip';
+                chip.title = isPython ? `${name}（只读，禁止运行）` : name;
+
+                const nameSpan = document.createElement('span');
+                nameSpan.className = 'viewer-attachment-name';
+                nameSpan.textContent = name;
+                chip.appendChild(nameSpan);
+
+                if (isPython) {
+                    chip.disabled = true;
+                    const badge = document.createElement('span');
+                    badge.className = 'viewer-attachment-badge';
+                    badge.textContent = '只读';
+                    chip.appendChild(badge);
+                } else {
+                    chip.addEventListener('click', () => {
+                        viewerAPI?.sendOpenExternalLink?.(src);
+                    });
+                }
+                frag.appendChild(chip);
+            }
+        });
+
+        if (frag.childNodes.length === 0) {
+            attachmentsEl.hidden = true;
+            attachmentsEl.replaceChildren();
+            return;
+        }
+        attachmentsEl.replaceChildren(frag);
+        attachmentsEl.hidden = false;
+    }
+
+    function updateHeaderAndNav(dto) {
+        if (!headerEl) return;
+        if (floorJumpEl) floorJumpEl.hidden = true;
+        if (!dto || dto.mode !== 'chat') {
+            headerEl.hidden = true;
+            if (prevFloorBtn) {
+                prevFloorBtn.hidden = true;
+                prevFloorBtn.disabled = true;
+            }
+            if (nextFloorBtn) {
+                nextFloorBtn.hidden = true;
+                nextFloorBtn.disabled = true;
+            }
+            if (speakerAvatarEl) speakerAvatarEl.onerror = null;
+            if (navErrorEl) navErrorEl.hidden = true;
+            return;
+        }
+        const speaker = dto.speaker || {};
+        const nav = dto.navigation || {};
+        const speakerName = typeof speaker.name === 'string' && speaker.name.trim() ? speaker.name.trim() : '阅读模式';
+        if (speakerAvatarEl) {
+            const fallbackAvatar = dto.role === 'user'
+                ? '../assets/default_user_avatar.png'
+                : '../assets/default_avatar.png';
+            speakerAvatarEl.onerror = () => {
+                speakerAvatarEl.onerror = null;
+                speakerAvatarEl.src = fallbackAvatar;
+            };
+            speakerAvatarEl.src = typeof speaker.avatarUrl === 'string' && isSafeUserUri(speaker.avatarUrl)
+                ? speaker.avatarUrl
+                : fallbackAvatar;
+            speakerAvatarEl.alt = speakerName;
+        }
+        if (speakerNameEl) speakerNameEl.textContent = speakerName;
+        const canNav = Boolean(nav.canNavigate);
+        const showSideNav = !isEmbedded && canNav;
+        if (floorBadgeEl) {
+            if (Number.isInteger(nav.floorNumber) && nav.floorNumber > 0) {
+                floorBadgeEl.textContent = `#${nav.floorNumber}`;
+                floorBadgeEl.hidden = false;
+            } else {
+                floorBadgeEl.textContent = '';
+                floorBadgeEl.hidden = true;
+            }
+            floorBadgeEl.classList.toggle('is-jumpable', showSideNav);
+            if (showSideNav) {
+                floorBadgeEl.title = '点击跳转到指定楼层';
+            } else {
+                floorBadgeEl.removeAttribute('title');
+            }
+        }
+        if (headerNoticeEl) {
+            if (typeof nav.notice === 'string' && nav.notice.trim()) {
+                headerNoticeEl.textContent = nav.notice.trim();
+                headerNoticeEl.hidden = false;
+            } else {
+                headerNoticeEl.textContent = '';
+                headerNoticeEl.hidden = true;
+            }
+        }
+        if (prevFloorBtn) {
+            prevFloorBtn.hidden = !showSideNav;
+            prevFloorBtn.disabled = !canNav || !nav.hasPrev;
+            prevFloorBtn.title = '上一楼层 (←)';
+        }
+        if (nextFloorBtn) {
+            nextFloorBtn.hidden = !showSideNav;
+            nextFloorBtn.disabled = !canNav || !nav.hasNext;
+            nextFloorBtn.title = '下一楼层 (→)';
+        }
+        if (navErrorEl) {
+            navErrorEl.textContent = '';
+            navErrorEl.hidden = true;
+        }
+        headerEl.hidden = false;
+
+        if (typeof dto.windowTitle === 'string' && dto.windowTitle.trim()) {
+            document.title = dto.windowTitle;
+            const titleEl = document.getElementById('viewer-title-text');
+            if (titleEl) titleEl.textContent = dto.windowTitle;
+        }
+    }
+
+    function disableNavigationButtons() {
+        closeFloorJumpInput();
+        if (prevFloorBtn) prevFloorBtn.disabled = true;
+        if (nextFloorBtn) nextFloorBtn.disabled = true;
+        if (floorBadgeEl) {
+            floorBadgeEl.classList.remove('is-jumpable');
+            floorBadgeEl.removeAttribute('title');
+        }
+        if (currentDto?.navigation) {
+            currentDto = {
+                ...currentDto,
+                navigation: { ...currentDto.navigation, canNavigate: false, hasPrev: false, hasNext: false },
+            };
+        }
+    }
+
+    function showNavError(res) {
+        if (!navErrorEl) return;
+        const message = res?.error || res?.code || '翻页失败';
+        navErrorEl.textContent = `切换楼层失败：${message}`;
+        navErrorEl.hidden = false;
+    }
+
+    window.addEventListener('pagehide', () => {
+        summaryViewer?.dispose?.();
+        cancelPendingImageWait();
+        stopMediaPlayback(contentDiv);
+        stopMediaPlayback(attachmentsEl);
+        floorScrollPositions.clear();
+        activeSurface?.dispose?.();
+        activeSurface = null;
+        activeSurfaceMode = null;
+    }, { once: true });
+
+    const messageShellEl = contentDiv?.closest?.('.message-item') || null;
+    const readerToolRecordsBridge = typeof viewerAPI?.getTextViewerToolRecords === 'function'
+        ? {
+            modelTrajectoryGetToolRecords: async (_sessionKey, ids = [], options = {}) => viewerAPI.getTextViewerToolRecords({
+                ids: Array.isArray(ids) ? ids : [],
+                view: options?.view === 'summary' ? 'summary' : 'detail',
+            }),
+        }
+        : null;
+    const summaryViewer = !isEmbedded
+        ? createMessageSummaryViewer({
+            document,
+            realm: window,
+            hljs: window.hljs,
+            chatMessagesDiv: contentDiv,
+            // 仅在绑定了聊天会话的 chat 模式下提供非空会话哨兵；legacy 模式返回空以自然降级为 unavailable 本地摘要
+            currentSelectedItemRef: { get: () => (currentDto?.mode === 'chat' ? { id: 'viewer-session' } : null) },
+            currentTopicIdRef: { get: () => (currentDto?.mode === 'chat' ? 'viewer-topic' : '') },
+            electronAPI: readerToolRecordsBridge,
+        })
+        : null;
+
+    function buildCurrentSummaryMessage() {
+        return {
+            id: currentDto?.navigation?.messageId || 'viewer-floor',
+            role: currentDto?.role || 'assistant',
+            content: originalRawContent,
+            assistantSegments,
+        };
+    }
+
+    if (summaryViewer && contentDiv && messageShellEl) {
+        contentDiv.addEventListener('click', (event) => {
+            const chip = event.target?.closest?.('.vcp-tool-call-summary-chip');
+            if (!chip || !contentDiv.contains(chip)) return;
+            if (summaryViewer.openFromChip(chip, { messageItem: messageShellEl, message: buildCurrentSummaryMessage() })) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        });
+        contentDiv.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            const chip = event.target?.closest?.('.vcp-tool-call-summary-chip');
+            if (!chip || !contentDiv.contains(chip)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            summaryViewer.openFromChip(chip, { messageItem: messageShellEl, message: buildCurrentSummaryMessage() });
+        });
+    }
 
     const editAllButton = document.getElementById('editAllButton'); // Get the new button
     const shareToNotesButton = document.getElementById('shareToNotesButton');
 
-    const TOOL_CARD_SELECTOR = '.vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-bubble';
+    const TOOL_CARD_SELECTOR = '.vcp-tool-use-bubble, .vcp-tool-result-bubble';
+
+    function collapseAllToolCards(container) {
+        if (!container) return;
+        container.querySelectorAll(TOOL_CARD_SELECTOR).forEach(card => {
+            card.classList.remove('expanded');
+        });
+    }
 
     function getToolCards() {
         return contentDiv ? Array.from(contentDiv.querySelectorAll(TOOL_CARD_SELECTOR)) : [];
     }
 
+    const globalEditIconSVGString = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
+    const globalDoneIconSVGString = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>`;
+
+    function resetEditAllUI() {
+        const existingTextarea = document.querySelector('.global-edit-textarea');
+        if (existingTextarea) existingTextarea.remove();
+        if (contentDiv) contentDiv.style.display = '';
+        if (editAllButton) {
+            const currentIcon = editAllButton.querySelector('svg');
+            const editAllButtonText = editAllButton.querySelector('span');
+            if (currentIcon) currentIcon.outerHTML = globalEditIconSVGString;
+            if (editAllButtonText) editAllButtonText.textContent = '编辑全文';
+            editAllButton.setAttribute('title', '编辑全文');
+            editAllButton.disabled = viewMode === 'chat-checkpoint';
+        }
+    }
+
     // Global edit button logic
     if (editAllButton && contentDiv) {
-        // Store references to the button's icon and text elements
-        let currentEditAllButtonIcon = editAllButton.querySelector('svg');
-        const editAllButtonText = editAllButton.querySelector('span');
-
-        const globalEditIconSVGString = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
-        const globalDoneIconSVGString = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>`;
-
         editAllButton.addEventListener('click', () => {
+            if (viewMode === 'chat-checkpoint' || editAllButton.disabled) return;
             const existingTextarea = document.querySelector('.global-edit-textarea');
-            currentEditAllButtonIcon = editAllButton.querySelector('svg');
+            const currentEditAllButtonIcon = editAllButton.querySelector('svg');
+            const editAllButtonText = editAllButton.querySelector('span');
 
-            if (existingTextarea) { // === Exiting edit mode ===
-                originalRawContent = existingTextarea.value; // Get updated raw content
-
-                assistantSegments = reconcileEditedAssistantSegments(assistantSegments, originalRawContent);
-                void mountReadingContent().catch(error => console.error('[TextViewer] Preview update failed', error));
-
-                // UI cleanup
-                existingTextarea.remove();
-                contentDiv.style.display = '';
-                if (currentEditAllButtonIcon) currentEditAllButtonIcon.outerHTML = globalEditIconSVGString;
-                if (editAllButtonText) editAllButtonText.textContent = '编辑全文';
-                editAllButton.setAttribute('title', '编辑全文');
-
+            if (existingTextarea) { // === Exiting edit mode (save) ===
+                stopMediaPlayback(contentDiv);
+                originalRawContent = existingTextarea.value;
+                resetEditAllUI();
+                const token = ++renderSeq;
+                const isCurrent = () => token === renderSeq && Boolean(contentDiv?.isConnected);
+                if (viewMode === 'chat-user') {
+                    assistantSegments = undefined;
+                    void mountUserContent(originalRawContent, isCurrent)
+                        .catch(error => console.error('[TextViewer] User preview update failed', error));
+                } else {
+                    const surfaceMode = viewMode === 'chat-assistant' ? 'chat' : 'legacy';
+                    assistantSegments = reconcileEditedAssistantSegments(assistantSegments, originalRawContent);
+                    void mountReadingContent(surfaceMode, token)
+                        .catch(error => console.error('[TextViewer] Preview update failed', error));
+                }
             } else { // === Entering edit mode ===
+                summaryViewer?.closeAll?.();
                 contentDiv.style.display = 'none'; // Hide rendered content
 
                 const textarea = document.createElement('textarea');
@@ -431,7 +1096,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
                 // Add keyboard shortcuts for exiting edit mode
                 textarea.addEventListener('keydown', (e) => {
-                    // Ctrl+Enter to save changes
+                    // Enter to save changes
                     if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
                         editAllButton.click(); // Trigger the save-and-exit logic
@@ -440,13 +1105,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     else if (e.key === 'Escape') {
                         e.preventDefault();
                         e.stopPropagation(); // Prevent the global Escape handler from closing the window
-                        // Manually revert the UI to its pre-edit state without saving
-                        const currentIcon = editAllButton.querySelector('svg');
-                        textarea.remove();
-                        contentDiv.style.display = '';
-                        if (currentIcon) currentIcon.outerHTML = globalEditIconSVGString;
-                        if (editAllButtonText) editAllButtonText.textContent = '编辑全文';
-                        editAllButton.setAttribute('title', '编辑全文');
+                        resetEditAllUI();
                     }
                 });
 
@@ -480,11 +1139,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         });
     }
 
-    async function enhanceRenderedContent(container, isCurrent) {
+    async function enhanceRenderedContent(container, isCurrent, surface = activeSurface) {
         // First, fix any broken emoticon URLs
         await fixEmoticonImagesInContainer(container);
         if (!isCurrent()) return;
-        surface.renderDiagrams(isCurrent);
+        surface?.renderDiagrams?.(isCurrent);
 
         // Style status bubbles based on content
         container.querySelectorAll('.vcp-tool-result-status').forEach(statusEl => {
@@ -525,7 +1184,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         for (const codeBlock of mermaidBlocksToRender) {
             const diagram = document.createElement('div');
             codeBlock.parentElement.replaceWith(diagram);
-            surface.renderDiagram(diagram, codeBlock.textContent.trim());
+            surface?.renderDiagram?.(diagram, codeBlock.textContent.trim());
         }
         // --- RENDER DRAW.IO ---
         if (window.GraphViewer && drawioBlocksToRender.length > 0) {
@@ -615,6 +1274,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     e.stopPropagation();
                     const existingPreview = preElement.nextElementSibling;
                     if (existingPreview && existingPreview.classList.contains('html-preview-container')) {
+                        existingPreview.querySelectorAll('iframe').forEach((f) => {
+                            try { f.contentWindow?.stop?.(); } catch { /* ignore */ }
+                            try { f.srcdoc = ''; } catch { /* ignore */ }
+                        });
                         existingPreview.remove();
                         preElement.style.display = 'block';
                         return;
@@ -629,6 +1292,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     exitButton.className = 'exit-preview-button';
                     exitButton.title = '返回代码视图';
                     exitButton.addEventListener('click', () => {
+                        try { iframe.contentWindow?.stop?.(); } catch { /* ignore */ }
+                        try { iframe.srcdoc = ''; } catch { /* ignore */ }
                         previewContainer.remove();
                         preElement.style.display = 'block';
                     });
@@ -648,7 +1313,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     }
                     // Use srcdoc for better security and reliability
                     iframe.srcdoc = finalHtml;
-                    setTimeout(() => iframe.contentWindow?.focus?.(), 80);
+                    setTimeout(() => {
+                        if (!iframe.isConnected || !isCurrent()) return;
+                        iframe.contentWindow?.focus?.();
+                    }, 80);
                 });
             } else if (isPython) {
                 const pyPlayButton = document.createElement('button');
@@ -666,7 +1334,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                         outputContainer.style.display = 'none';
                     } else {
                         const codeToRun = decodeHtmlEntities(block.innerText);
-                        runPythonCode(codeToRun, outputContainer);
+                        runPythonCode(codeToRun, outputContainer, isCurrent);
                     }
                 });
             } else if (isThreeJs) {
@@ -683,6 +1351,10 @@ document.addEventListener('DOMContentLoaded', async () => {
                     e.stopPropagation();
                     const existingPreview = preElement.nextElementSibling;
                     if (existingPreview && existingPreview.classList.contains('html-preview-container')) {
+                        existingPreview.querySelectorAll('iframe').forEach((f) => {
+                            try { f.contentWindow?.stop?.(); } catch { /* ignore */ }
+                            try { f.srcdoc = ''; } catch { /* ignore */ }
+                        });
                         existingPreview.remove();
                         preElement.style.display = 'block';
                         return;
@@ -697,6 +1369,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                     exitButton.className = 'exit-preview-button';
                     exitButton.title = '返回代码视图';
                     exitButton.addEventListener('click', () => {
+                        try { iframe.contentWindow?.stop?.(); } catch { /* ignore */ }
+                        try { iframe.srcdoc = ''; } catch { /* ignore */ }
                         previewContainer.remove();
                         preElement.style.display = 'block';
                     });
@@ -733,52 +1407,19 @@ ${codeContent}
                     `;
                     // Use srcdoc for better security and reliability
                     iframe.srcdoc = threeJsHtml;
-                    setTimeout(() => iframe.contentWindow?.focus?.(), 80);
+                    setTimeout(() => {
+                        if (!iframe.isConnected || !isCurrent()) return;
+                        iframe.contentWindow?.focus?.();
+                    }, 80);
                 });
             }
 
-            const editButton = document.createElement('button');
-            const editIconSVG = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
-            const doneIconSVG = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>`;
-            editButton.innerHTML = editIconSVG;
-            editButton.className = 'edit-button';
-            editButton.setAttribute('title', '编辑');
-            editButton.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const isEditing = block.isContentEditable;
-                block.contentEditable = !isEditing;
-                if (!isEditing) {
-                    block.focus();
-                    editButton.innerHTML = doneIconSVG;
-                    editButton.setAttribute('title', '完成编辑');
-                } else {
-                    editButton.innerHTML = editIconSVG;
-                    editButton.setAttribute('title', '编辑');
-                    if (window.hljs) {
-                        hljs.highlightElement(block);
-                    }
-                }
-            });
-            preElement.appendChild(editButton);
-
-            const copyButton = document.createElement('button');
-            copyButton.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/></svg>`;
-            copyButton.className = 'copy-button';
-            copyButton.setAttribute('title', '复制');
-            copyButton.addEventListener('click', (e) => {
-                e.stopPropagation();
-                navigator.clipboard.writeText(block.innerText).catch(err => console.error('无法复制到剪贴板:', err));
-            });
-            preElement.appendChild(copyButton);
+            attachCodeEditAndCopyButtons(preElement, block);
         });
 
-        await surface.renderMath(isCurrent);
+        await surface?.renderMath?.(isCurrent);
         if (!isCurrent()) return;
         // --- COLLAPSIBLE SPECIAL BLOCKS ---
-        container.querySelectorAll('.vcp-tool-call-summary-bubble').forEach(card => {
-            card.classList.add('expanded');
-        });
-
         container.querySelectorAll('.vcp-tool-summary').forEach(header => {
             if (header.dataset.viewerToggleBound === 'true') return;
             header.dataset.viewerToggleBound = 'true';
@@ -805,19 +1446,6 @@ ${codeContent}
             });
         });
 
-        container.querySelectorAll('.vcp-tool-call-summary-header').forEach(header => {
-            if (header.dataset.viewerToggleBound === 'true') return;
-            header.dataset.viewerToggleBound = 'true';
-            header.addEventListener('click', (event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                const bubble = header.closest('.vcp-tool-call-summary-bubble');
-                if (bubble) {
-                    bubble.classList.toggle('expanded');
-                }
-            });
-        });
-
         container.querySelectorAll('.vcp-thought-chain-header').forEach(header => {
             if (header.dataset.viewerToggleBound === 'true') return;
             header.dataset.viewerToggleBound = 'true';
@@ -838,50 +1466,404 @@ ${codeContent}
     }
 
     /**
-     * Waits for all images within a container to finish loading (or erroring).
+     * Waits for all images within a container to finish loading (or erroring),
+     * bounded by timeout and cancellable when switching floors or clearing.
      * @param {HTMLElement} container The container element to search for images.
-     * @returns {Promise<void>} A promise that resolves when all images are settled.
+     * @param {number} [timeoutMs=1800] Max wait duration in milliseconds.
+     * @returns {Promise<void>}
      */
-    function waitForImages(container) {
-        const images = Array.from(container.querySelectorAll('img'));
-        const promises = images.map(img => {
-            return new Promise((resolve) => {
-                if (img.complete) {
-                    resolve();
-                } else {
-                    img.addEventListener('load', resolve, { once: true });
-                    img.addEventListener('error', resolve, { once: true }); // Resolve on error too, so one broken image doesn't block everything.
+    function waitForImages(container, timeoutMs = 1800) {
+        cancelPendingImageWait();
+        const images = Array.from(container?.querySelectorAll?.('img') || []).filter(img => !img.complete);
+        if (images.length === 0) return Promise.resolve();
+
+        return new Promise((resolve) => {
+            let settled = false;
+            let remaining = images.length;
+            const cleanups = [];
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                cleanups.forEach(fn => fn());
+                if (pendingImageWaitCancel === finish) {
+                    pendingImageWaitCancel = null;
                 }
+                resolve();
+            };
+            const onOneDone = () => {
+                remaining -= 1;
+                if (remaining <= 0) finish();
+            };
+            images.forEach((img) => {
+                img.addEventListener('load', onOneDone, { once: true });
+                img.addEventListener('error', onOneDone, { once: true });
+                cleanups.push(() => {
+                    img.removeEventListener('load', onOneDone);
+                    img.removeEventListener('error', onOneDone);
+                });
             });
+            const timer = setTimeout(finish, timeoutMs);
+            pendingImageWaitCancel = finish;
         });
-        return Promise.all(promises);
+    }
+
+    async function waitSettingsReady() {
+        let timer = null;
+        try {
+            await Promise.race([
+                settingsReady,
+                new Promise((resolve) => { timer = setTimeout(resolve, 150); }),
+            ]);
+        } finally {
+            if (timer !== null) clearTimeout(timer);
+        }
+    }
+
+    function isSameFloorDto(prev, next) {
+        if (!prev || !next || prev.mode !== 'chat' || next.mode !== 'chat') return false;
+        if (document?.querySelector?.('.global-edit-textarea')) return false;
+        if (typeof originalRawContent === 'string' && originalRawContent !== String(next.text || '')) return false;
+        const prevId = prev.navigation?.messageId;
+        const nextId = next.navigation?.messageId;
+        if (prevId === null || prevId === undefined || nextId === null || nextId === undefined) return false;
+        if (prevId !== nextId) return false;
+        if (prev.role !== next.role || prev.isCheckpoint !== next.isCheckpoint) return false;
+        if (prev.text !== next.text) return false;
+        if ((prev.checkpointMeta?.summary || '') !== (next.checkpointMeta?.summary || '')) return false;
+        if ((prev.navigation?.notice || '') !== (next.navigation?.notice || '')) return false;
+        if ((prev.navigation?.floorNumber ?? null) !== (next.navigation?.floorNumber ?? null)) return false;
+        if ((prev.speaker?.name || '') !== (next.speaker?.name || '')) return false;
+        if ((prev.speaker?.avatarUrl || '') !== (next.speaker?.avatarUrl || '')) return false;
+        const prevSegs = Array.isArray(prev.assistantSegments) ? prev.assistantSegments : null;
+        const nextSegs = Array.isArray(next.assistantSegments) ? next.assistantSegments : null;
+        if (Boolean(prevSegs) !== Boolean(nextSegs) || (prevSegs && prevSegs.length !== nextSegs.length)) return false;
+        const prevAtts = Array.isArray(prev.attachments) ? prev.attachments : [];
+        const nextAtts = Array.isArray(next.attachments) ? next.attachments : [];
+        if (prevAtts.length !== nextAtts.length) return false;
+        for (let i = 0; i < prevAtts.length; i += 1) {
+            if (prevAtts[i]?.src !== nextAtts[i]?.src || prevAtts[i]?.name !== nextAtts[i]?.name || prevAtts[i]?.isPython !== nextAtts[i]?.isPython) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    async function renderFloorDTO(dto, options = { scrollToTop: true }) {
+        if (!dto || dto.mode !== 'chat') return;
+        if (activeRenderCompleted && currentDto && isSameFloorDto(currentDto, dto)) {
+            currentDto = dto;
+            updateHeaderAndNav(dto);
+            return;
+        }
+        const prevScrollKey = getFloorScrollKey(currentDto);
+        const targetScrollKey = getFloorScrollKey(dto);
+        if (activeRenderCompleted && prevScrollKey && prevScrollKey !== targetScrollKey) {
+            rememberCurrentFloorScroll();
+        }
+        const savedScrollY = (options?.restoreScroll !== false && targetScrollKey && floorScrollPositions.has(targetScrollKey))
+            ? floorScrollPositions.get(targetScrollKey)
+            : null;
+        let userIntervenedScroll = false;
+        const markUserScrolled = () => { userIntervenedScroll = true; };
+        const onScrollKey = (event) => {
+            if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
+                userIntervenedScroll = true;
+            }
+        };
+        const detachScrollGuards = () => {
+            window.removeEventListener('wheel', markUserScrolled);
+            window.removeEventListener('touchstart', markUserScrolled);
+            window.removeEventListener('keydown', onScrollKey);
+        };
+        if (savedScrollY !== null || options?.scrollToTop !== false) {
+            window.addEventListener('wheel', markUserScrolled, { passive: true, once: true });
+            window.addEventListener('touchstart', markUserScrolled, { passive: true, once: true });
+            window.addEventListener('keydown', onScrollKey);
+        }
+
+        const token = ++renderSeq;
+        activeRenderCompleted = false;
+        const isCurrent = () => token === renderSeq && Boolean(contentDiv?.isConnected);
+        try {
+            summaryViewer?.closeAll?.();
+            closeCustomContextMenu();
+            cancelPendingImageWait();
+            stopMediaPlayback(contentDiv);
+            stopMediaPlayback(attachmentsEl);
+            renderAttachments([]);
+
+            currentDto = dto;
+            if (messageShellEl) {
+                messageShellEl.dataset.messageId = String(dto.navigation?.messageId || 'viewer-floor');
+            }
+            if (dto.isCheckpoint) {
+                viewMode = 'chat-checkpoint';
+            } else if (dto.role === 'user' || dto.role === 'system') {
+                viewMode = 'chat-user';
+            } else {
+                viewMode = 'chat-assistant';
+            }
+
+            resetEditAllUI();
+            originalRawContent = String(dto.text || '');
+            assistantSegments = (dto.role === 'assistant' && Array.isArray(dto.assistantSegments))
+                ? dto.assistantSegments
+                : undefined;
+
+            if (sandboxToggleContainer) {
+                sandboxToggleContainer.style.display = viewMode === 'chat-assistant' ? '' : 'none';
+            }
+
+            updateHeaderAndNav(dto);
+
+            await waitSettingsReady();
+            if (token !== renderSeq) return;
+
+            if (viewMode === 'chat-checkpoint') {
+                ensureSurface('chat').clear?.();
+                renderCheckpointContent(contentDiv, dto);
+            } else if (viewMode === 'chat-user') {
+                await mountUserContent(originalRawContent, isCurrent);
+                if (token !== renderSeq) return;
+            } else {
+                await mountReadingContent('chat', token);
+                if (token !== renderSeq) return;
+            }
+
+            renderAttachments(dto.attachments);
+
+            if (savedScrollY !== null) {
+                if (!userIntervenedScroll) {
+                    window.scrollTo(0, savedScrollY);
+                }
+            } else if (options?.scrollToTop !== false && !userIntervenedScroll) {
+                window.scrollTo(0, 0);
+            }
+
+            await waitForImages(contentDiv);
+            if (token !== renderSeq) return;
+
+            if (window.pretextBridge && window.pretextBridge.isReady()) {
+                const containerWidth = contentDiv.clientWidth;
+                window.pretextBridge.estimateHeight(scopeId, originalRawContent, 'viewer', containerWidth);
+            }
+            if (savedScrollY !== null) {
+                if (!userIntervenedScroll) {
+                    window.scrollTo(0, savedScrollY);
+                }
+            } else if (options?.scrollToTop !== false && !userIntervenedScroll) {
+                window.scrollTo(0, 0);
+            }
+
+            activeRenderCompleted = true;
+        } catch (error) {
+            if (token !== renderSeq) return;
+            activeRenderCompleted = false;
+            cancelPendingImageWait();
+            stopMediaPlayback(contentDiv);
+            stopMediaPlayback(attachmentsEl);
+            renderAttachments([]);
+            activeSurface?.clear?.();
+            console.error('[TextViewer] renderFloorDTO failed:', error);
+            if (contentDiv) contentDiv.textContent = `内容渲染失败：${error?.message || String(error)}`;
+        } finally {
+            detachScrollGuards();
+        }
     }
 
     async function renderDecodedContent(decodedText, nextSegments, options = {}) {
-        const existingTextarea = document.querySelector('.global-edit-textarea');
-        if (existingTextarea) existingTextarea.remove();
-        contentDiv.style.display = '';
-        originalRawContent = String(decodedText || '');
-        assistantSegments = nextSegments;
+        const token = ++renderSeq;
+        activeRenderCompleted = false;
+        try {
+            summaryViewer?.closeAll?.();
+            if (messageShellEl) {
+                delete messageShellEl.dataset.messageId;
+            }
+            closeCustomContextMenu();
+            cancelPendingImageWait();
+            stopMediaPlayback(contentDiv);
+            stopMediaPlayback(attachmentsEl);
 
-        await Promise.race([settingsReady, new Promise((resolve) => setTimeout(resolve, 150))]);
-        await mountReadingContent();
-        await waitForImages(contentDiv);
+            currentDto = null;
+            viewMode = 'legacy';
+            updateHeaderAndNav(null);
+            renderAttachments([]);
+            if (sandboxToggleContainer) {
+                sandboxToggleContainer.style.display = '';
+            }
+            resetEditAllUI();
+            originalRawContent = String(decodedText || '');
+            assistantSegments = nextSegments;
 
-        if (window.pretextBridge && window.pretextBridge.isReady()) {
-            const containerWidth = contentDiv.clientWidth;
-            window.pretextBridge.estimateHeight(scopeId, originalRawContent, 'viewer', containerWidth);
+            await waitSettingsReady();
+            if (token !== renderSeq) return;
+
+            await mountReadingContent('legacy', token);
+            if (token !== renderSeq) return;
+
+            await waitForImages(contentDiv);
+            if (token !== renderSeq) return;
+
+            if (window.pretextBridge && window.pretextBridge.isReady()) {
+                const containerWidth = contentDiv.clientWidth;
+                window.pretextBridge.estimateHeight(scopeId, originalRawContent, 'viewer', containerWidth);
+            }
+            if (options.scrollToTop) {
+                window.scrollTo(0, 0);
+            }
+
+            activeRenderCompleted = true;
+        } catch (error) {
+            if (token !== renderSeq) return;
+            activeRenderCompleted = false;
+            cancelPendingImageWait();
+            stopMediaPlayback(contentDiv);
+            stopMediaPlayback(attachmentsEl);
+            renderAttachments([]);
+            activeSurface?.clear?.();
+            console.error('[TextViewer] renderDecodedContent failed:', error);
+            if (contentDiv) contentDiv.textContent = `内容渲染失败：${error?.message || String(error)}`;
         }
-        if (options.scrollToTop) {
-            window.scrollTo(0, 0);
-        }
+    }
 
-        const originalOverflow = document.body.style.overflowY || 'auto';
-        document.body.style.overflowY = 'hidden';
-        requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-                document.body.style.overflowY = originalOverflow;
-            });
+    function closeFloorJumpInput() {
+        if (floorJumpEl) floorJumpEl.hidden = true;
+        if (floorBadgeEl) {
+            const hasFloor = Number.isInteger(currentDto?.navigation?.floorNumber) && currentDto.navigation.floorNumber > 0;
+            floorBadgeEl.hidden = !hasFloor;
+        }
+    }
+
+    function openFloorJumpInput() {
+        if (isEmbedded || !currentDto?.navigation?.canNavigate || !floorJumpEl || !floorJumpInputEl) return;
+        if (document.querySelector('.global-edit-textarea')) return;
+        closeCustomContextMenu();
+        if (floorBadgeEl) floorBadgeEl.hidden = true;
+        const curFloor = currentDto?.navigation?.floorNumber;
+        floorJumpInputEl.value = (Number.isInteger(curFloor) && curFloor > 0) ? String(curFloor) : '';
+        floorJumpEl.hidden = false;
+        floorJumpInputEl.focus({ preventScroll: true });
+        floorJumpInputEl.select();
+    }
+
+    function parseFloorJumpTarget(raw) {
+        const cleaned = String(raw || '').trim().replace(/^#+/, '').trim();
+        if (!/^\d+$/.test(cleaned)) return null;
+        const num = Number.parseInt(cleaned, 10);
+        return Number.isSafeInteger(num) && num > 0 ? num : null;
+    }
+
+    async function drainNavigateQueue() {
+        if (navInFlight || (pendingDelta === 0 && pendingJumpFloor === null)) return;
+        if (typeof viewerAPI?.navigateFloor !== 'function') {
+            pendingDelta = 0;
+            pendingJumpFloor = null;
+            return;
+        }
+        navInFlight = true;
+        let lastSuccessDto = null;
+        try {
+            while (pendingJumpFloor !== null || pendingDelta !== 0) {
+                let reqPayload;
+                if (pendingJumpFloor !== null) {
+                    reqPayload = { targetFloor: pendingJumpFloor };
+                    pendingJumpFloor = null;
+                    pendingDelta = 0;
+                } else {
+                    reqPayload = { delta: pendingDelta };
+                    pendingDelta = 0;
+                }
+                const res = await viewerAPI.navigateFloor(reqPayload);
+                if (!res?.ok) {
+                    pendingDelta = 0;
+                    pendingJumpFloor = null;
+                    if (lastSuccessDto) {
+                        // Sync UI with the last floor committed by the main process before surfacing the subsequent error
+                        void renderFloorDTO(lastSuccessDto, { scrollToTop: true });
+                        lastSuccessDto = null;
+                    }
+                    if (['TOPIC_MISSING', 'NAV_DISABLED', 'FORBIDDEN', 'EMPTY_TOPIC'].includes(res?.code)) {
+                        disableNavigationButtons();
+                    }
+                    showNavError(res);
+                    break;
+                }
+                lastSuccessDto = res.dto;
+                if (pendingJumpFloor !== null || pendingDelta !== 0) {
+                    // Fast flip: skip mounting stale intermediate frame
+                    continue;
+                }
+                const dtoToRender = lastSuccessDto;
+                lastSuccessDto = null;
+                void renderFloorDTO(dtoToRender, { scrollToTop: true });
+            }
+        } catch (error) {
+            pendingDelta = 0;
+            pendingJumpFloor = null;
+            if (lastSuccessDto) {
+                void renderFloorDTO(lastSuccessDto, { scrollToTop: true });
+                lastSuccessDto = null;
+            }
+            console.error('[TextViewer] drainNavigateQueue failed:', error);
+            showNavError({ error: error?.message || String(error) });
+        } finally {
+            navInFlight = false;
+        }
+    }
+
+    function requestFloorStep(delta) {
+        if (!currentDto?.navigation?.canNavigate || !Number.isInteger(delta) || delta === 0) return;
+        if (!navInFlight && pendingDelta === 0 && pendingJumpFloor === null) {
+            rememberCurrentFloorScroll();
+        }
+        pendingJumpFloor = null;
+        pendingDelta += delta;
+        void drainNavigateQueue();
+    }
+
+    function requestFloorJump(targetFloor) {
+        if (!currentDto?.navigation?.canNavigate || !Number.isInteger(targetFloor) || targetFloor <= 0) return;
+        if (!navInFlight && pendingDelta === 0 && pendingJumpFloor === null) {
+            rememberCurrentFloorScroll();
+        }
+        pendingDelta = 0;
+        pendingJumpFloor = targetFloor;
+        void drainNavigateQueue();
+    }
+
+    if (prevFloorBtn) {
+        prevFloorBtn.addEventListener('click', () => requestFloorStep(-1));
+    }
+    if (nextFloorBtn) {
+        nextFloorBtn.addEventListener('click', () => requestFloorStep(1));
+    }
+    if (floorBadgeEl) {
+        floorBadgeEl.addEventListener('click', () => openFloorJumpInput());
+    }
+    if (floorJumpInputEl) {
+        floorJumpInputEl.addEventListener('keydown', (event) => {
+            if (event.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                event.stopPropagation();
+                const rawVal = floorJumpInputEl.value.trim();
+                closeFloorJumpInput();
+                if (!rawVal) return;
+                const targetFloor = parseFloorJumpTarget(rawVal);
+                if (targetFloor !== null) {
+                    requestFloorJump(targetFloor);
+                } else {
+                    showNavError({ error: '请输入有效的正整数楼层号' });
+                }
+            } else if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeFloorJumpInput();
+            }
+        });
+        floorJumpInputEl.addEventListener('blur', () => {
+            closeFloorJumpInput();
         });
     }
 
@@ -890,14 +1872,17 @@ ${codeContent}
         const usesPayload = params.get('payload') === 'ipc';
         if (usesPayload || textContent) {
             try {
-                let decodedText;
-                let nextSegments;
                 if (usesPayload) {
                     const payload = await viewerAPI?.consumeTextViewerPayload?.();
+                    if (payload?.mode === 'chat') {
+                        if (payload.theme) applyTheme(payload.theme);
+                        await renderFloorDTO(payload, { scrollToTop: true });
+                        return;
+                    }
                     if (typeof payload?.text !== 'string') throw new Error('阅读窗口未收到正文');
-                    decodedText = payload.text;
-                    nextSegments = payload.assistantSegments;
+                    await renderDecodedContent(payload.text, payload.assistantSegments);
                 } else if (encoding === 'base64') {
+                    let decodedText;
                     try {
                         const binaryString = atob(textContent);
                         const bytes = new Uint8Array(binaryString.length);
@@ -909,10 +1894,10 @@ ${codeContent}
                         console.error("Base64 decoding failed:", e);
                         decodedText = decodeURIComponent(escape(window.atob(textContent)));
                     }
+                    await renderDecodedContent(decodedText, undefined);
                 } else {
-                    decodedText = decodeURIComponent(textContent);
+                    await renderDecodedContent(decodeURIComponent(textContent), undefined);
                 }
-                await renderDecodedContent(decodedText, nextSegments);
             } catch (error) {
                 console.error("Error rendering content:", error);
                 contentDiv.textContent = `内容渲染失败：${error.message || String(error)}`;
@@ -936,6 +1921,10 @@ ${codeContent}
  
      if (contextMenu && contextMenuCopyButton && contextMenuCutButton && contextMenuDeleteButton && contextMenuEditAllButton && contextMenuCopyAllButton && contextMenuShareScreenshotButton && contextMenuShareNoteButton && mainContentDiv) {
         document.addEventListener('contextmenu', (event) => {
+            if (event.target?.closest?.('.tcr-viewer-scope')) {
+                closeCustomContextMenu();
+                return;
+            }
             const selection = window.getSelection();
             const selectedText = selection.toString().trim();
 
@@ -971,7 +1960,7 @@ ${codeContent}
                         contextMenuToggleToolsButton.style.display = 'none';
                     }
                 }
-                contextMenuEditAllButton.style.display = 'block';
+                contextMenuEditAllButton.style.display = (viewMode !== 'chat-checkpoint' && !editAllButton?.disabled) ? 'block' : 'none';
                 contextMenuCopyAllButton.style.display = 'block';
                 contextMenuShareScreenshotButton.style.display = 'block';
                 contextMenuShareNoteButton.style.display = 'block';
@@ -1064,11 +2053,16 @@ ${codeContent}
         }
 
         contextMenuEditAllButton.addEventListener('click', () => {
+            if (viewMode === 'chat-checkpoint' || editAllButton?.disabled) {
+                contextMenu.style.display = 'none';
+                return;
+            }
             editAllButton.click(); // Trigger the global edit button's click event
             contextMenu.style.display = 'none';
         });
 
         contextMenuCopyAllButton.addEventListener('click', () => {
+            summaryViewer?.closeMicrocard?.();
             const fullText = mainContentDiv.innerText;
             navigator.clipboard.writeText(fullText).then(() => {
                 console.log('全文已复制到剪贴板');
@@ -1080,6 +2074,7 @@ ${codeContent}
  
          contextMenuShareScreenshotButton.addEventListener('click', async () => {
             contextMenu.style.display = 'none';
+            summaryViewer?.closeMicrocard?.();
             if (!mainContentDiv) {
                 alert('截图功能不可用：找不到内容容器。');
                 return;
@@ -1215,6 +2210,19 @@ ${codeContent}
             return;
         }
         if (event.key === 'Escape') {
+            if (document.querySelector('.tcr-viewer-scope')) {
+                return;
+            }
+            if (summaryViewer?.hasOpenMicrocardIn?.(contentDiv)) {
+                event.preventDefault();
+                summaryViewer.closeMicrocard({ restoreFocus: true });
+                return;
+            }
+            if (floorJumpEl && !floorJumpEl.hidden) {
+                event.preventDefault();
+                closeFloorJumpInput();
+                return;
+            }
             if (isEmbedded) {
                 if (contextMenu) contextMenu.style.display = 'none';
                 return;
@@ -1224,11 +2232,34 @@ ${codeContent}
             } else {
                 window.close();
             }
+            return;
+        }
+        if (!isEmbedded && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+            if (!currentDto?.navigation?.canNavigate) return;
+            if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+            if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+            if (document.querySelector('.tcr-viewer-scope')) return;
+            if (summaryViewer?.hasOpenMicrocardIn?.(contentDiv)) return;
+            if (contextMenu && contextMenu.style.display === 'block') return;
+            if (document.querySelector('.global-edit-textarea')) return;
+            const sel = window.getSelection?.();
+            if (sel && String(sel.toString() || '').length > 0) return;
+            const active = document.activeElement;
+            if (active && active !== document.body && active !== document.documentElement) {
+                const tag = String(active.tagName || '').toLowerCase();
+                if (['input', 'textarea', 'select', 'audio', 'video', 'iframe'].includes(tag)) return;
+                if (active.isContentEditable || active.closest?.('code[contenteditable="true"], [contenteditable="true"]')) return;
+            }
+            const target = event.target;
+            if (target && target.closest?.('input, textarea, select, audio, video, iframe, code[contenteditable="true"], [contenteditable="true"]')) return;
+            const delta = event.key === 'ArrowLeft' ? -1 : 1;
+            if (!navInFlight && pendingDelta === 0 && (delta < 0 ? !currentDto.navigation.hasPrev : !currentDto.navigation.hasNext)) return;
+            event.preventDefault();
+            requestFloorStep(delta);
         }
     });
 
     if (isEmbedded) {
-        let renderSeq = 0;
         contentDiv?.addEventListener('click', (event) => {
             const anchor = event.target?.closest?.('a[href]');
             if (!anchor) return;
@@ -1298,7 +2329,11 @@ ${codeContent}
             }
             if (data.type === 'scriptorium-embedded-clear') {
                 renderSeq += 1;
-                surface.clear?.();
+                activeRenderCompleted = true;
+                closeCustomContextMenu();
+                cancelPendingImageWait();
+                stopMediaPlayback(contentDiv);
+                activeSurface?.clear?.();
                 originalRawContent = '';
                 return;
             }
@@ -1343,18 +2378,13 @@ ${codeContent}
                 }
             }
             if (data.type === 'scriptorium-embedded-render') {
-                const token = ++renderSeq;
                 if (data.theme) applyTheme(data.theme);
                 if (data.settings) applyViewerSettingsPayload(data.settings);
                 if (data.zoom !== undefined) {
                     const zoom = Math.max(0.5, Math.min(2.5, (Number(data.zoom) || 100) / 100));
                     document.documentElement.style.setProperty('--scriptorium-embedded-zoom', String(zoom));
                 }
-                void renderDecodedContent(data.text || '', undefined, { scrollToTop: true }).catch((error) => {
-                    if (token !== renderSeq) return;
-                    console.error('[TextViewer] Embedded render failed:', error);
-                    if (contentDiv) contentDiv.textContent = `内容渲染失败：${error.message || String(error)}`;
-                });
+                void renderDecodedContent(data.text || '', undefined, { scrollToTop: true });
             }
         });
 
@@ -1386,7 +2416,7 @@ ${codeContent}
 
     // --- Pretext Integration: 窗口缩放重算 ---
     window.addEventListener('resize', () => {
-        if (window.pretextBridge && window.pretextBridge.isReady() && scopeId) {
+        if (window.pretextBridge && window.pretextBridge.isReady() && scopeId && contentDiv) {
             const containerWidth = contentDiv.clientWidth;
             const updates = window.pretextBridge.recalculateAll(containerWidth);
             if (updates.has(scopeId)) {

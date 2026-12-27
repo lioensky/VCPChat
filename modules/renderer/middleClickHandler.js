@@ -380,6 +380,13 @@ function startMiddleClickTimer(event, messageItem, message, quickAction) {
         return;
     }
 
+    // Snapshot conversation target at mousedown time so async timer/IPC cannot drift across topic switches
+    const initialSelectedItem = mainRendererReferences.currentSelectedItemRef?.get?.();
+    const contextSnapshot = {
+        selectedItem: initialSelectedItem ? { id: initialSelectedItem.id, type: initialSelectedItem.type } : null,
+        topicId: mainRendererReferences.currentTopicIdRef?.get?.() ?? null,
+    };
+
     const timerId = `middle_click_${message.id}_${Date.now()}`;
 
     // Add visual feedback - change cursor and add a subtle highlight
@@ -413,7 +420,7 @@ function startMiddleClickTimer(event, messageItem, message, quickAction) {
 
             if (holdTime <= 1000) { // Within 1 second
                 console.log(`[MiddleClick] Executing quick action after ${holdTime}ms: ${quickAction}`);
-                handleMiddleClickQuickAction(event, messageItem, message, quickAction);
+                handleMiddleClickQuickAction(event, messageItem, message, quickAction, contextSnapshot);
             } else {
                 console.log(`[MiddleClick] Cancelled - held for ${holdTime}ms (> 1s)`);
             }
@@ -457,11 +464,11 @@ function startMiddleClickTimer(event, messageItem, message, quickAction) {
  * @param {Object} message - The message object
  * @param {string} quickAction - The quick action to perform
  */
-async function handleMiddleClickQuickAction(event, messageItem, message, quickAction) {
+async function handleMiddleClickQuickAction(event, messageItem, message, quickAction, contextSnapshot = null) {
     const { electronAPI, uiHelper } = mainRendererReferences;
     const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
-    const currentSelectedItemVal = mainRendererReferences.currentSelectedItemRef.get();
-    const currentTopicIdVal = mainRendererReferences.currentTopicIdRef.get();
+    const currentSelectedItemVal = contextSnapshot?.selectedItem || mainRendererReferences.currentSelectedItemRef.get();
+    const currentTopicIdVal = contextSnapshot?.topicId ?? mainRendererReferences.currentTopicIdRef.get();
 
     // 在执行操作前再次检查气泡状态（使用与初始检查相同的逻辑）
     if (!canPerformMiddleClickAction(message, messageItem)) {
@@ -691,29 +698,52 @@ async function handleMiddleClickQuickAction(event, messageItem, message, quickAc
                 return;
             }
 
-            electronAPI.getOriginalMessageContent(
-                currentSelectedItemVal.id,
-                currentSelectedItemVal.type,
-                currentTopicIdVal,
-                message.id
-            ).then(result => {
-                if (result.success && result.content !== undefined) {
-                    const rawContent = result.content;
-                    const contentString = (typeof rawContent === 'string') ? rawContent : (rawContent?.text || '');
-
-                    const windowTitle = `阅读: ${message.id.substring(0, 10)}...`;
-                    const currentTheme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
-
-                    if (electronAPI && typeof electronAPI.openTextInNewWindow === 'function') {
-                        return electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme, result.assistantSegments);
+            {
+                const currentTheme = document.body.classList.contains('light-theme') ? 'light' : 'dark';
+                if (electronAPI && typeof electronAPI.openMessageInReader === 'function') {
+                    try {
+                        const readerResult = await electronAPI.openMessageInReader({
+                            itemId: currentSelectedItemVal.id,
+                            itemType: currentSelectedItemVal.type,
+                            topicId: currentTopicIdVal,
+                            messageId: message.id,
+                            theme: currentTheme,
+                        });
+                        if (readerResult?.ok) return;
+                        if (readerResult?.code !== 'FORBIDDEN') {
+                            uiHelper.showToastNotification(`无法加载原始消息: ${readerResult?.error || '未知错误'}`, "error");
+                            return;
+                        }
+                        // FORBIDDEN (assistant/voicechat window): silently fall back
+                    } catch (err) {
+                        console.warn("[MiddleClick] openMessageInReader failed, falling back:", err);
                     }
-                } else {
-                    uiHelper.showToastNotification(`无法加载原始消息: ${result.error || '未知错误'}`, "error");
                 }
-            }).catch(error => {
-                console.error("调用 getOriginalMessageContent 时出错:", error);
-                uiHelper.showToastNotification("加载阅读模式时发生错误。", "error");
-            });
+
+                try {
+                    const result = await electronAPI.getOriginalMessageContent(
+                        currentSelectedItemVal.id,
+                        currentSelectedItemVal.type,
+                        currentTopicIdVal,
+                        message.id
+                    );
+                    if (result.success && result.content !== undefined) {
+                        const rawContent = result.content;
+                        const contentString = (typeof rawContent === 'string') ? rawContent : (rawContent?.text || '');
+
+                        const windowTitle = `阅读: ${message.id.substring(0, 10)}...`;
+
+                        if (electronAPI && typeof electronAPI.openTextInNewWindow === 'function') {
+                            await electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme, result.assistantSegments);
+                        }
+                    } else {
+                        uiHelper.showToastNotification(`无法加载原始消息: ${result.error || '未知错误'}`, "error");
+                    }
+                } catch (error) {
+                    console.error("调用 getOriginalMessageContent 时出错:", error);
+                    uiHelper.showToastNotification("加载阅读模式时发生错误。", "error");
+                }
+            }
             break;
 
         case 'regenerate':

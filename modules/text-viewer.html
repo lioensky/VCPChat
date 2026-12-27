@@ -17,6 +17,14 @@
     <script src="../vendor/pixi.min.js"></script>
     <script src="../vendor/pixi-unsafe-eval.min.js"></script>
     <style>
+        /* Paired color-scheme defaults: zero-specificity so the 6 themes that declare their own still win */
+        :where(body:not(.light-theme)) {
+            color-scheme: dark;
+        }
+        :where(body.light-theme) {
+            color-scheme: light;
+        }
+
         /* Put derived viewer variables on body so body.light-theme overrides resolve dynamically */
         body {
             --viewer-bg-color: var(--primary-bg);
@@ -288,7 +296,7 @@
             border-radius: 5px;
             box-shadow: 0 2px 10px rgba(0,0,0,0.2);
             padding: 5px 0;
-            z-index: 1000; /* Ensure it's on top */
+            z-index: 1100; /* Above custom title bar (1000) */
             display: none; /* Hidden by default */
             min-width: 150px;
         }
@@ -499,7 +507,7 @@
 
         /* --- Start: Viewer-specific overrides for messageRenderer.css --- */
 
-        /* 阅读模式：工具调用块默认保持展开，支持单卡点击及右下角一键折叠/展开。 */
+        /* 阅读模式：工具调用块默认折叠，支持单卡点击及右键菜单一键展开/折叠。 */
         .content-container .vcp-tool-use-bubble {
             width: 100%;
             max-width: 100% !important;
@@ -507,8 +515,7 @@
         }
 
         .content-container .vcp-tool-summary,
-        .content-container .vcp-tool-result-header,
-        .content-container .vcp-tool-call-summary-header {
+        .content-container .vcp-tool-result-header {
             cursor: pointer;
             user-select: none;
         }
@@ -527,8 +534,7 @@
         }
 
         .content-container .vcp-tool-result-bubble:not(.expanded) .vcp-tool-result-collapsible-content,
-        .content-container .vcp-tool-result-bubble:not(.expanded) .vcp-tool-result-body,
-        .content-container .vcp-tool-call-summary-bubble:not(.expanded) .vcp-tool-call-summary-list {
+        .content-container .vcp-tool-result-bubble:not(.expanded) .vcp-tool-result-body {
             display: none !important;
         }
 
@@ -604,7 +610,9 @@
            justify-content: space-between;
            align-items: center;
            padding: 0 10px 0 20px;
-           background-color: transparent;
+           background-color: color-mix(in srgb, var(--primary-bg) 88%, transparent);
+           backdrop-filter: blur(8px);
+           border-bottom: 1px solid color-mix(in srgb, var(--viewer-primary-text) 10%, transparent);
            z-index: 1000;
            -webkit-app-region: drag;
            user-select: none;
@@ -654,6 +662,288 @@
            color: white;
        }
 
+       /* --- Reading Mode Header, Nav & Read-Only Attachments --- */
+       .viewer-message-header[hidden],
+       .viewer-attachments[hidden],
+       .viewer-nav-error[hidden] {
+           display: none;
+       }
+       .viewer-message-header {
+           display: flex;
+           align-items: center;
+           justify-content: space-between;
+           gap: 12px;
+           padding: 10px 14px;
+           margin-bottom: 10px;
+           border-radius: 10px;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 12%, transparent);
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 88%, transparent);
+           box-sizing: border-box;
+       }
+       .viewer-speaker-info {
+           display: flex;
+           align-items: center;
+           gap: 10px;
+           min-width: 0;
+           flex: 1 1 auto;
+       }
+       .viewer-speaker-avatar {
+           width: 32px;
+           height: 32px;
+           border-radius: 50%;
+           object-fit: cover;
+           flex-shrink: 0;
+           background-color: var(--viewer-code-bg-hover);
+       }
+       .viewer-speaker-meta {
+           display: flex;
+           align-items: center;
+           flex-wrap: wrap;
+           gap: 4px 8px;
+           min-width: 0;
+           flex: 1 1 auto;
+       }
+       .viewer-speaker-primary {
+           display: flex;
+           align-items: baseline;
+           flex-wrap: nowrap;
+           gap: 6px;
+           min-width: 0;
+           max-width: 100%;
+           flex: 0 1 auto;
+       }
+       .viewer-speaker-name {
+           font-weight: 600;
+           color: var(--viewer-primary-text);
+           flex: 0 1 auto;
+           min-width: 0;
+           overflow: hidden;
+           text-overflow: ellipsis;
+           white-space: nowrap;
+       }
+       .viewer-floor-badge {
+           font-family: var(--vcp-chat-code-font-family, var(--font-family-monospace, monospace));
+           font-size: 12px;
+           color: var(--viewer-primary-text);
+           padding: 1px 6px;
+           border-radius: 6px;
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 7%, transparent);
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 16%, transparent);
+           flex-shrink: 0;
+           white-space: nowrap;
+           transition: background-color 0.15s ease, border-color 0.15s ease;
+       }
+       .viewer-floor-badge.is-jumpable {
+           cursor: pointer;
+       }
+       .viewer-floor-badge.is-jumpable:hover,
+       .viewer-floor-badge.is-jumpable:focus-visible {
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 14%, transparent);
+           border-color: color-mix(in srgb, var(--viewer-primary-text) 28%, transparent);
+           outline: none;
+       }
+       .viewer-floor-jump[hidden] {
+           display: none;
+       }
+       .viewer-floor-jump {
+           display: inline-flex;
+           align-items: center;
+           gap: 2px;
+           font-family: var(--vcp-chat-code-font-family, var(--font-family-monospace, monospace));
+           font-size: 12px;
+           color: var(--viewer-primary-text);
+           padding: 1px 6px;
+           border-radius: 6px;
+           background-color: var(--viewer-code-bg);
+           border: 1px solid var(--highlight-text, var(--viewer-inline-code-text, currentColor));
+           flex-shrink: 0;
+       }
+       .viewer-floor-jump-prefix {
+           opacity: 0.7;
+           user-select: none;
+       }
+       .viewer-floor-jump-input {
+           width: 52px;
+           padding: 0;
+           margin: 0;
+           border: none;
+           background: transparent;
+           color: var(--viewer-primary-text);
+           font: inherit;
+           outline: none;
+       }
+       .viewer-header-notice {
+           font-size: 12px;
+           color: var(--viewer-primary-text);
+           padding: 1px 8px;
+           border-radius: 999px;
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 7%, transparent);
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 18%, transparent);
+           flex-shrink: 0;
+           max-width: 100%;
+       }
+       .viewer-side-nav-btn[hidden] {
+           display: none;
+       }
+       .viewer-side-nav-btn {
+           position: fixed;
+           top: 50%;
+           transform: translateY(-50%);
+           z-index: 900;
+           width: 42px;
+           height: 42px;
+           padding: 0;
+           border-radius: 50%;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 16%, transparent);
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 78%, transparent);
+           backdrop-filter: blur(8px);
+           -webkit-backdrop-filter: blur(8px);
+           color: var(--viewer-button-text);
+           box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+           display: inline-flex;
+           align-items: center;
+           justify-content: center;
+           cursor: pointer;
+           opacity: 0.62;
+           transition: opacity 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+       }
+       .viewer-side-nav-btn svg {
+           width: 20px;
+           height: 20px;
+           display: block;
+           pointer-events: none;
+       }
+       .viewer-side-nav-prev {
+           left: 14px;
+       }
+       .viewer-side-nav-next {
+           right: 20px;
+       }
+       .viewer-side-nav-btn:hover:not(:disabled),
+       .viewer-side-nav-btn:focus-visible:not(:disabled) {
+           opacity: 1;
+           background-color: var(--viewer-code-bg-hover);
+           border-color: color-mix(in srgb, var(--viewer-primary-text) 28%, transparent);
+           box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+           transform: translateY(-50%) scale(1.06);
+           outline: none;
+       }
+       .viewer-side-nav-btn:active:not(:disabled) {
+           transform: translateY(-50%) scale(0.96);
+       }
+       .viewer-side-nav-btn:disabled {
+           opacity: 0.2;
+           cursor: not-allowed;
+           box-shadow: none;
+       }
+       @media (max-width: 640px) {
+           .viewer-side-nav-btn {
+               width: 34px;
+               height: 34px;
+           }
+           .viewer-side-nav-btn svg {
+               width: 16px;
+               height: 16px;
+           }
+           .viewer-side-nav-prev {
+               left: 8px;
+           }
+           .viewer-side-nav-next {
+               right: 12px;
+           }
+       }
+       .viewer-nav-error {
+           margin: 0 0 10px;
+           padding: 8px 12px;
+           border-radius: 8px;
+           font-size: 12px;
+           color: #b71c1c;
+           background-color: rgba(211, 47, 47, 0.12);
+           border: 1px solid rgba(211, 47, 47, 0.28);
+       }
+       body:not(.light-theme) .viewer-nav-error {
+           color: #ffcdd2;
+           background-color: rgba(211, 47, 47, 0.2);
+       }
+       .viewer-attachments {
+           display: flex;
+           flex-wrap: wrap;
+           gap: 10px;
+           margin-top: 12px;
+           padding: 12px 14px;
+           border-radius: 10px;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 10%, transparent);
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 72%, transparent);
+           box-sizing: border-box;
+       }
+       .viewer-attachment-image-btn {
+           padding: 0;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 14%, transparent);
+           border-radius: 8px;
+           overflow: hidden;
+           background: transparent;
+           cursor: pointer;
+           max-width: min(240px, 100%);
+           display: inline-flex;
+       }
+       .viewer-attachment-image-btn img {
+           display: block;
+           max-width: 100%;
+           max-height: 180px;
+           object-fit: cover;
+       }
+       .viewer-attachment-media {
+           max-width: 100%;
+           border-radius: 8px;
+       }
+       .viewer-attachment-chip {
+           display: inline-flex;
+           align-items: center;
+           gap: 8px;
+           max-width: min(320px, 100%);
+           min-width: 0;
+           padding: 7px 12px;
+           border-radius: 10px;
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 18%, transparent);
+           background-color: var(--viewer-code-bg);
+           color: var(--viewer-primary-text);
+           font-size: 13px;
+           cursor: pointer;
+           box-sizing: border-box;
+           text-align: left;
+       }
+       .viewer-attachment-chip:hover:not(:disabled) {
+           background-color: var(--viewer-code-bg-hover);
+       }
+       .viewer-attachment-chip:disabled {
+           border-style: dashed;
+           background-color: color-mix(in srgb, var(--viewer-code-bg) 85%, var(--viewer-bg-color));
+           cursor: default;
+       }
+       .viewer-attachment-name {
+           min-width: 0;
+           overflow: hidden;
+           text-overflow: ellipsis;
+           white-space: nowrap;
+       }
+       .viewer-attachment-badge {
+           font-size: 11px;
+           padding: 1px 6px;
+           border-radius: 999px;
+           background-color: color-mix(in srgb, var(--viewer-primary-text) 8%, transparent);
+           border: 1px solid color-mix(in srgb, var(--viewer-primary-text) 18%, transparent);
+           color: var(--viewer-primary-text);
+           flex-shrink: 0;
+       }
+       .viewer-message-shell .vcp-context-checkpoint-body {
+           max-height: none;
+           overflow: visible;
+       }
+       .global-action-button:disabled {
+           opacity: 0.45;
+           cursor: not-allowed;
+       }
+
        /* --- Embedded mode (inside Scriptorium) --- */
        html.embedded-mode body {
            padding: 18px 24px 56px 24px;
@@ -664,6 +954,10 @@
            zoom: var(--scriptorium-embedded-zoom, 1);
        }
        html.embedded-mode #custom-title-bar,
+       html.embedded-mode .viewer-side-nav-btn,
+       html.embedded-mode .viewer-message-header,
+       html.embedded-mode .viewer-attachments,
+       html.embedded-mode .viewer-nav-error,
        html.embedded-mode .global-actions-container,
        html.embedded-mode #contextMenuCut,
        html.embedded-mode #contextMenuDelete,
@@ -692,10 +986,34 @@
            </button>
        </div>
    </div>
+    <button type="button" class="viewer-side-nav-btn viewer-side-nav-prev" id="viewerPrevFloorBtn" title="上一楼层 (←)" aria-label="上一楼层" hidden disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+    </button>
+    <button type="button" class="viewer-side-nav-btn viewer-side-nav-next" id="viewerNextFloorBtn" title="下一楼层 (→)" aria-label="下一楼层" hidden disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+    </button>
     <div class="message-item assistant viewer-message-shell">
+        <div class="viewer-message-header" id="viewerMessageHeader" hidden>
+            <div class="viewer-speaker-info">
+                <img class="viewer-speaker-avatar" id="viewerSpeakerAvatar" src="../assets/default_avatar.png" alt="">
+                <div class="viewer-speaker-meta">
+                    <div class="viewer-speaker-primary">
+                        <span class="viewer-speaker-name" id="viewerSpeakerName"></span>
+                        <span class="viewer-floor-badge" id="viewerFloorBadge" hidden></span>
+                        <span class="viewer-floor-jump" id="viewerFloorJump" hidden>
+                            <span class="viewer-floor-jump-prefix">#</span>
+                            <input type="text" inputmode="numeric" class="viewer-floor-jump-input" id="viewerFloorJumpInput" placeholder="楼层" aria-label="跳转到指定楼层" autocomplete="off">
+                        </span>
+                    </div>
+                    <span class="viewer-header-notice" id="viewerHeaderNotice" hidden></span>
+                </div>
+            </div>
+        </div>
+        <div class="viewer-nav-error" id="viewerNavError" hidden></div>
         <div class="content-container md-content" id="textContent">
             <!-- 文本内容将在这里被渲染 -->
         </div>
+        <div class="viewer-attachments" id="viewerAttachments" hidden></div>
     </div>
     <div id="customContextMenu" class="custom-context-menu">
         <button id="contextMenuCopy">复制</button>
@@ -732,7 +1050,9 @@
     <!-- modern-screenshot 是 ESM 模块，由 text-viewer.js 中通过 import 加载，这里不需要再用 <script> 引入 -->
     <!-- draw.io viewer for embedding diagrams -->
     <script src="https://app.diagrams.net/js/viewer.min.js"></script>
-    <!-- 外观引擎与 Pretext 文本布局引擎 -->
+    <!-- 外观引擎与图标适配器（供工具摘要大屏查看器复用） -->
+    <script src="../node_modules/lucide/dist/umd/lucide.min.js"></script>
+    <script src="ui-system/lucide-adapter.js"></script>
     <script src="ui-system/appearance-engine.js"></script>
     <script type="module" src="renderer/pretext-bridge.js"></script>
     <script type="module" src="text-viewer.js"></script>

@@ -26,6 +26,9 @@ module.exports = {
         openTextInNewWindow: invoke('display-text-content-in-viewer', 'textContent', 'windowTitle', 'theme', 'assistantSegments'),
         openCanvasHtmlPreview: invoke('display-text-content-in-viewer',
             (text, title, theme) => [text, title, theme, null, 'canvas-html']).roles('utility'),
+        openMessageInReader: invoke('text-viewer:open-message', 'request').roles('chat'),
+        navigateFloor: invoke('text-viewer:navigate-floor', 'request').roles('utility'),
+        getTextViewerToolRecords: invoke('text-viewer:get-tool-records', 'request').roles('utility'),
         consumeTextViewerPayload: invoke('text-viewer:consume-payload').roles('utility'),
         readDocumentAnimationLibrary: custom('query', null, () => {
             const cache = new Map();
