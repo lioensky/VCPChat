@@ -37,6 +37,7 @@ VCPDistributedServer/Plugin/*/.env
 !rust_chat_data_service/Cargo.lock
 !apps/bootstrap-installer/src-tauri/Cargo.lock
 !rust_voice_input_engine/Cargo.lock
+!rust_visibility/Cargo.lock
 # ProjectForge 索引器精确锁定 tree-sitter 与 grammar 版本（ABI 兼容），必须提交
 !rust_projectforge_indexer/Cargo.lock
 rust_audio_engine/.cargo/

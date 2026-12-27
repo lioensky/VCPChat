@@ -26,7 +26,9 @@
     "evidence:managed": "node scripts/vcpchat-release-evidence.mjs",
     "start:desktop": "electron . --desktop-only",
     "start:rag-observer": "electron . --rag-observer-only",
-    "build": "node rust_chat_data_service/build-runtime.js && node rust_voice_input_engine/build-runtime.js && node rust_projectforge_indexer/build-runtime.js && npm run build:shield",
+    "build": "node rust_chat_data_service/build-runtime.js && node rust_voice_input_engine/build-runtime.js && node rust_projectforge_indexer/build-runtime.js && npm run build:shield && npm run build:visibility",
+    "build:visibility": "node rust_visibility/build-runtime.js",
+    "test:desktop-visibility": "node -e \"require('node:child_process').execFileSync(require('electron'),['--disable-gpu','--disable-direct-composition','tests/fixtures/desktop-visibility-smoke.cjs'],{stdio:'inherit'})\"",
     "build:shield": "node rust_loom_shield/build-runtime.js",
     "test:shield": "node -e \"require('node:child_process').execFileSync(require('electron'),['tests/loom-shield.electron.cjs'],{stdio:'inherit'})\"",
     "build:pf-indexer": "node rust_projectforge_indexer/build-runtime.js",
@@ -184,6 +186,7 @@
     "appId": "com.vcp.chatdesktop",
     "productName": "VCP聊天客户端",
     "asarUnpack": [
+      "Desktopmodules/bin/win32-x64/vcp_visibility.exe",
       "rust_loom_shield/shield.node",
       "modules/services/chatDataService/bin/**/*",
       "audio_engine/**/*",
@@ -279,6 +282,7 @@
     },
     "win": {
       "target": "nsis",
+      "files": ["Desktopmodules/bin/win32-x64/vcp_visibility.exe"],
       "icon": "assets/icon.ico"
     },
     "linux": {

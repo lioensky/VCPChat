@@ -11,11 +11,8 @@
  *
  * 冻结范围：
  *   - 壁纸层（视频暂停、HTML iframe 通信）
- *   - 所有挂件内的动画（CSS 动画、Web Animations API、canvas/rAF、Three.js）
- *   - 挂件内的定时器（setInterval/setTimeout 由浏览器自动节流，此处辅助冻结 rAF）
- *   - Dock GIF 动画图标
- *
- * 借鉴 visibilityOptimizer.js 的暂停/恢复策略，但作用于整个桌面窗口级别。
+ *   - 挂件任务时钟（托管 RAF、Interval、Timeout）、独立 Pixi ticker、WAAPI、SMIL、静音视频
+ *   - Dock GIF 动画图标；全局隐藏优先于部分遮挡。非托管第三方循环不保证暂停。
  *
  * 功能开关：可通过全局设置中的 visibilityFreezerEnabled 控制是否启用此功能。
  */
@@ -57,18 +54,12 @@
         // 1. Page Visibility API — 最可靠，最小化/标签切换必触发
         document.addEventListener('visibilitychange', onVisibilityChange);
 
-        // 2. Electron IPC — 系统级遮挡检测（若 preload 暴露了此接口）
-        if (desktopApi?.onWindowOccluded) {
-            desktopApi.onWindowOccluded((occluded) => {
-                if (!isEnabled()) return;
-                if (occluded) {
-                    freeze('electron-occluded');
-                } else {
-                    unfreeze('electron-occluded');
-                }
-            });
-        }
-
+        desktopApi?.onWindowOccluded?.(snapshot => {
+            regions = observing && Array.isArray(snapshot) ? snapshot : null;
+            reconcile();
+        });
+        window.addEventListener('resize', reconcile);
+        onVisibilityChange();
         log('Initialized (enabled: ' + isEnabled() + ')');
     }
 
@@ -92,9 +83,62 @@
     /**
      * 冻结所有桌面动画
      */
+    const tracked = new Set();
+    let regions = null, observing = false, demandTimer;
+    function demand() {
+        clearTimeout(demandTimer);
+        const active = isEnabled() && !isFrozen && tracked.size > 0;
+        if (active === observing) return;
+        observing = active;
+        if (!active) regions = null;
+        desktopApi?.desktopObserveRegions?.(active);
+    }
+    function visibility(w) {
+        if (!regions || !isEnabled() || !w.element.isConnected) return 1;
+        const [width,height,rects] = regions;
+        const scale = window.devicePixelRatio;
+        if (Math.abs(width-innerWidth*scale)>2 || Math.abs(height-innerHeight*scale)>2) return 1;
+        const r = w.element.getBoundingClientRect();
+        return window.VCPDesktop.residency.visibleRatio([Math.floor(r.left*scale),Math.floor(r.top*scale),Math.ceil(r.right*scale),Math.ceil(r.bottom*scale)],rects);
+    }
+    function check(w) {
+        if (isFrozen || !tracked.has(w)) return;
+        const ratio = visibility(w);
+        w._clock?.limit(ratio > 0 && ratio < 0.35);
+        if (ratio > 0) {
+            clearTimeout(w._freezeTimer); w._freezeTimer = null;
+            unfreezeSingleWidget(w);
+        } else if (!w._pausedByHost && !w._freezeTimer) {
+            w._freezeTimer = setTimeout(()=>{
+                w._freezeTimer = null;
+                if (tracked.has(w) && visibility(w) === 0) freezeSingleWidget(w);
+            },400);
+        }
+    }
+    function reconcile() { tracked.forEach(check); }
+    function track(w) {
+        if (tracked.has(w)) return;
+        if (!w.contentContainer.querySelector('script,canvas,video,svg') && !w.shadowRoot?.getAnimations?.().length) return;
+        tracked.add(w);
+        w._regionObserver = new ResizeObserver(()=>check(w));
+        w._regionObserver.observe(w.element);
+        w._positionObserver = new MutationObserver(()=>check(w));
+        w._positionObserver.observe(w.element,{attributes:true,attributeFilter:['style']});
+        if (isFrozen) freezeSingleWidget(w); else check(w);
+        demand();
+    }
+    function forget(w) {
+        tracked.delete(w);
+        w._regionObserver?.disconnect(); w._positionObserver?.disconnect();
+        clearTimeout(w._freezeTimer); w._freezeTimer = null;
+        w._clock?.dispose();
+        unfreezeSingleWidget(w);
+        if (!tracked.size) demandTimer = setTimeout(demand,250);
+    }
     function freeze(reason) {
         if (isFrozen) return;
         isFrozen = true;
+        demand();
 
         log(`Freezing (reason: ${reason})`);
 
@@ -117,6 +161,7 @@
     function unfreeze(reason) {
         if (!isFrozen) return;
         isFrozen = false;
+        demand();
 
         log(`Unfreezing (reason: ${reason})`);
 
@@ -128,6 +173,7 @@
 
         // 2. 恢复所有挂件
         unfreezeWidgets();
+        reconcile();
 
         // 3. 恢复 Dock GIF 动画
         unfreezeDockAnimations();
@@ -221,6 +267,9 @@
      * 冻结单个挂件内的所有动画
      */
     function freezeSingleWidget(widgetData) {
+        if (widgetData._pausedByHost) return;
+        widgetData._pausedByHost = true;
+        widgetData._clock?.pause(true);
         const el = widgetData.element;
         if (!el) return;
 
@@ -229,7 +278,7 @@
 
         // Web Animations API：暂停所有运行中的动画
         try {
-            const anims = el.getAnimations({ subtree: true });
+            const anims = new Set([...el.getAnimations({ subtree: true }), ...(widgetData.shadowRoot?.getAnimations?.() || [])]);
             const pausedAnims = [];
             anims.forEach(anim => {
                 if (anim.playState === 'running') {
@@ -243,40 +292,19 @@
             widgetData._frozenAnimations = [];
         }
 
-        // Shadow DOM 内的 canvas：隐藏以节省 GPU
-        if (widgetData.shadowRoot) {
-            const canvases = widgetData.shadowRoot.querySelectorAll('canvas');
-            canvases.forEach(canvas => {
-                canvas.dataset.vcpFrozen = 'true';
-                canvas.style.visibility = 'hidden';
-            });
-
-            // Shadow DOM 内的 video/audio：暂停
-            const mediaElements = widgetData.shadowRoot.querySelectorAll('video, audio');
-            mediaElements.forEach(media => {
-                if (!media.paused) {
-                    media.dataset.vcpWasPlaying = 'true';
-                    media.pause();
-                }
-            });
-
-            // Shadow DOM 内的 SVG SMIL 动画
-            const svgs = widgetData.shadowRoot.querySelectorAll('svg');
-            svgs.forEach(svg => {
-                try { if (svg.pauseAnimations) svg.pauseAnimations(); } catch (e) { }
-            });
+        widgetData._pausedMedia = [];
+        for (const m of widgetData.shadowRoot?.querySelectorAll('svg,video') || []) {
+            if (m.muted && !m.paused) { m.pause(); widgetData._pausedMedia.push(m); }
+            else if (m.animationsPaused && !m.animationsPaused()) { m.pauseAnimations(); widgetData._pausedMedia.push(m); }
         }
-
-        // Pixi.js 动画挂件：暂停 Application 与 Ticker 运行
-        if (widgetData._pixiApps && widgetData._pixiApps.length > 0) {
-            widgetData._pixiApps.forEach(app => {
-                try {
-                    if (app && !app._destroyed) {
-                        if (typeof app.stop === 'function') app.stop();
-                        else if (app.ticker && typeof app.ticker.stop === 'function') app.ticker.stop();
-                    }
-                } catch (e) { }
-            });
+        widgetData._pausedTickers = [];
+        for (const app of widgetData._pixiApps || []) {
+            try {
+                const t = app.ticker;
+                if (t?.started && t !== window.PIXI?.Ticker?.shared && t !== window.PIXI?.Ticker?.system) {
+                    t.stop(); widgetData._pausedTickers.push(t);
+                }
+        } catch { /* application still initializing */ }
         }
     }
 
@@ -284,6 +312,9 @@
      * 解冻单个挂件
      */
     function unfreezeSingleWidget(widgetData) {
+        if (!widgetData._pausedByHost) return;
+        widgetData._pausedByHost = false;
+        widgetData._clock?.pause(false);
         const el = widgetData.element;
         if (!el) return;
 
@@ -302,43 +333,15 @@
             widgetData._frozenAnimations = null;
         }
 
-        // 恢复 canvas
-        if (widgetData.shadowRoot) {
-            const canvases = widgetData.shadowRoot.querySelectorAll('canvas');
-            canvases.forEach(canvas => {
-                if (canvas.dataset.vcpFrozen === 'true') {
-                    canvas.style.visibility = 'visible';
-                    delete canvas.dataset.vcpFrozen;
-                }
-            });
-
-            // 恢复 video/audio
-            const mediaElements = widgetData.shadowRoot.querySelectorAll('video, audio');
-            mediaElements.forEach(media => {
-                if (media.dataset.vcpWasPlaying === 'true') {
-                    media.play().catch(() => { });
-                    delete media.dataset.vcpWasPlaying;
-                }
-            });
-
-            // 恢复 SVG SMIL 动画
-            const svgs = widgetData.shadowRoot.querySelectorAll('svg');
-            svgs.forEach(svg => {
-                try { if (svg.unpauseAnimations) svg.unpauseAnimations(); } catch (e) { }
-            });
+        for (const t of widgetData._pausedTickers || []) {
+            try { if (!widgetData._clock?.dead) t.start(); } catch { /* disposed */ }
         }
-
-        // 恢复 Pixi.js 动画挂件运行
-        if (widgetData._pixiApps && widgetData._pixiApps.length > 0) {
-            widgetData._pixiApps.forEach(app => {
-                try {
-                    if (app && !app._destroyed) {
-                        if (typeof app.start === 'function') app.start();
-                        else if (app.ticker && typeof app.ticker.start === 'function') app.ticker.start();
-                    }
-                } catch (e) { }
-            });
+        widgetData._pausedTickers = [];
+        for (const m of widgetData._pausedMedia || []) {
+            if (!m.isConnected || widgetData._clock?.dead) continue;
+            if (m.unpauseAnimations) m.unpauseAnimations(); else m.play().catch(()=>{});
         }
+        widgetData._pausedMedia = [];
     }
 
     // ============================================================
@@ -407,6 +410,8 @@
         if (!enabled && isFrozen) {
             unfreeze('disabled-by-user');
         }
+        if (enabled) onVisibilityChange();
+        demand(); reconcile();
         log('Enabled set to: ' + enabled);
     }
 
@@ -415,6 +420,7 @@
     // ============================================================
     window.VCPDesktop = window.VCPDesktop || {};
     window.VCPDesktop.visibilityFreezer = {
+        track, forget,
         init,
         freeze,
         unfreeze,

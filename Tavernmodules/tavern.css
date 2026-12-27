@@ -592,6 +592,20 @@ body[data-vcp-theme="light"] .tavern-popover-header .tavern-icon-btn:hover {
     display: none;
 }
 
+.tavern-manager-list-panel > .tavern-rule-search {
+    flex: none;
+    box-sizing: border-box;
+    min-width: 0;
+    width: calc(100% - 20px);
+    margin: 8px 10px;
+    padding: 7px 10px;
+    border: 1px solid var(--border-color, #8886);
+    border-radius: 7px;
+    background: var(--input-bg, #0002);
+    color: inherit;
+    font: inherit;
+}
+
 .tavern-manager-list-toolbar {
     display: flex;
     gap: 8px;

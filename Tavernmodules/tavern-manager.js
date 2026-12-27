@@ -1043,6 +1043,7 @@
                                 </select>
                                 <button type="button" data-action="add">新建</button>
                             </div>
+                            <input class="tavern-rule-search" type="search" aria-label="搜索当前分组规则" placeholder="搜索规则名称、类型或内容" autocomplete="off">
                             <div class="tavern-manager-list" data-role="list"></div>
                             <div class="tavern-hidden-official-bar" data-role="hidden-official" hidden></div>
                         </div>
@@ -1056,7 +1057,13 @@
 
             modal.querySelector('[data-action="close"]').addEventListener('click', () => this.closeManagerModal());
             modal.querySelector('[data-action="add"]').addEventListener('click', () => {
+                search.value = '';
                 this._addNewRule(modal.querySelector('[data-role="new-type"]').value);
+            });
+            const search = modal.querySelector('.tavern-rule-search');
+            search?.addEventListener('input', () => {
+                this._renderManagerList();
+                list.scrollTop = 0;
             });
             const tabList = modal.querySelector('.tavern-view-tabs');
             tabList.addEventListener('click', (e) => {
@@ -1245,12 +1252,20 @@
             list.setAttribute('data-view', current);
 
             const tagClass = (r) => r.type === 'system_suffix' ? 'tag-system' : r.type === 'user_suffix' ? 'tag-user' : 'tag-context';
-            if (current === 'official') {
-                const rules = this._getOfficialRules();
+            const query = this.modalEl.querySelector('.tavern-rule-search')?.value?.trim().toLowerCase();
+            if (current === 'official' || query) {
+                const source = current === 'official' ? this._getOfficialRules() : this._getCustomRules();
+                const rules = query ? source.filter(r => [r.name || '未命名规则', r.runtimeSwitch ? '请求开关' : TYPE_LABELS[r.type], r.content]
+                    .some(value => typeof value === 'string' && value.toLowerCase().includes(query))) : source;
+                if (query && !rules.length) {
+                    list.innerHTML = '<div class="tavern-manager-list-empty">当前分组没有匹配的规则</div>';
+                    this._renderHiddenOfficialBar();
+                    return;
+                }
                 if (!rules.length) { list.innerHTML = '<div class="tavern-manager-list-empty">尚无官方规则</div>'; this._renderHiddenOfficialBar(); return; }
                 for (const rule of rules) {
                     const item = document.createElement('div');
-                    item.className = `tavern-manager-list-item tavern-official-item${rule.runtimeSwitch ? ' tavern-runtime-rule' : ''}${rule.id === this.selectedRuleId ? ' selected' : ''}${rule.enabled === false ? ' disabled' : ''}`;
+                    item.className = `tavern-manager-list-item${current === 'official' ? ' tavern-official-item' : ''}${rule.runtimeSwitch ? ' tavern-runtime-rule' : ''}${rule.id === this.selectedRuleId ? ' selected' : ''}${rule.enabled === false ? ' disabled' : ''}`;
                     item.setAttribute('data-id', rule.id);
                     item.tabIndex = 0;
                     const officialStateTag = rule.isBuiltin && rule.hasOfficialUpdate

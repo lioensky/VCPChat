@@ -195,8 +195,7 @@
             savedName: null,
             savedId: null,
             _resizeObserver: null,
-            _intervals: [],
-            _timeouts: [],
+            _clock: null,
             _windowListeners: [],
             _pixiApps: [],
         };
@@ -315,17 +314,14 @@
 
         if (!keepObserver && widgetData._resizeObserver) {
             widgetData._resizeObserver.disconnect();
+            widgetData._cancelResize?.();
             widgetData._resizeObserver = null;
         }
 
-        if (widgetData._intervals) {
-            widgetData._intervals.forEach(id => clearInterval(id));
-            widgetData._intervals = [];
-        }
-        if (widgetData._timeouts) {
-            widgetData._timeouts.forEach(id => clearTimeout(id));
-            widgetData._timeouts = [];
-        }
+        window.VCPDesktop.visibilityFreezer?.forget?.(widgetData);
+        widgetData._clock?.dispose();
+        widgetData._clock = null;
+        window.VCPDesktop.performanceManager?.widgetStats?.delete(widgetId);
         if (widgetData._windowListeners) {
             widgetData._windowListeners.forEach(l => window.removeEventListener(l.type, l.listener, l.options));
             widgetData._windowListeners = [];
@@ -513,6 +509,7 @@
         });
 
         widgetData._resizeObserver = observer;
+        widgetData._cancelResize = () => clearTimeout(resizeTimer);
     }
 
     // ============================================================
@@ -553,8 +550,11 @@
                     }
 
                     var _perf = _realWindow.VCPDesktop ? _realWindow.VCPDesktop.performanceManager : null;
+                    var _clock = _widgetData && _widgetData._clock;
+                    if (!_clock || _clock.dead) return;
                     var _wrap = function(fn) {
                         return function() {
+                            if (_clock.dead) return;
                             if (!_perf || !_perf.active) return fn.apply(this, arguments);
                             var token = _perf.taskStart(widgetId);
                             try {
@@ -592,36 +592,19 @@
                     };
                     var PIXI = _createPixiFacade();
 
-                    var setInterval = function(fn, delay) {
-                        var id = _realWindow.setInterval(_wrap(fn), delay);
-                        if (_widgetData) _widgetData._intervals.push(id);
-                        return id;
-                    };
-                    var clearInterval = function(id) {
-                        _realWindow.clearInterval(id);
-                        if (_widgetData) {
-                            var idx = _widgetData._intervals.indexOf(id);
-                            if (idx > -1) _widgetData._intervals.splice(idx, 1);
-                        }
-                    };
-
-                    var setTimeout = function(fn, delay) {
-                        var id = _realWindow.setTimeout(_wrap(fn), delay);
-                        if (_widgetData) _widgetData._timeouts.push(id);
-                        return id;
-                    };
-                    var clearTimeout = function(id) {
-                        _realWindow.clearTimeout(id);
-                        if (_widgetData) {
-                            var idx = _widgetData._timeouts.indexOf(id);
-                            if (idx > -1) _widgetData._timeouts.splice(idx, 1);
-                        }
-                    };
-
+                    var setInterval = (fn,d,...args) => _clock.setInterval(_wrap(fn),d,...args);
+                    var setTimeout = (fn,d,...args) => _clock.setTimeout(_wrap(fn),d,...args);
+                    var clearInterval = _clock.clear, clearTimeout = _clock.clear;
+                    var requestAnimationFrame = fn => _clock.requestAnimationFrame(_wrap(function(stamp) {
+                        if (_perf && _perf.active) _perf.recordFrame(widgetId);
+                        return fn(stamp);
+                    }));
+                    var cancelAnimationFrame = _clock.clear;
                     var window = new Proxy(_realWindow, {
                         get: function(target, prop) {
                             if (prop === 'addEventListener') {
                                 return function(type, listener, options) {
+                                    if (_clock.dead) return;
                                     var wrapped = _wrap(listener);
                                     if (_widgetData) _widgetData._windowListeners.push({type, listener: wrapped, options, original: listener});
                                     return _realWindow.addEventListener(type, wrapped, options);
@@ -646,14 +629,8 @@
                             if (prop === 'clearTimeout') return clearTimeout;
                             if (prop === 'PIXI') return PIXI;
                             
-                            if (prop === 'requestAnimationFrame') {
-                                return function(callback) {
-                                    return _realWindow.requestAnimationFrame(function(timestamp) {
-                                        if (_perf && _perf.active) _perf.recordFrame(widgetId);
-                                        _wrap(callback)(timestamp);
-                                    });
-                                };
-                            }
+                            if (prop === 'requestAnimationFrame') return requestAnimationFrame;
+                            if (prop === 'cancelAnimationFrame') return cancelAnimationFrame;
                             
                             var val = target[prop];
                             return typeof val === 'function' ? val.bind(target) : val;
@@ -671,6 +648,7 @@
                         createComment: _realDoc.createComment.bind(_realDoc),
                         createDocumentFragment: _realDoc.createDocumentFragment.bind(_realDoc),
                         addEventListener: function(type, fn, opts) {
+                            if (_clock.dead) return;
                             var wrapped = _wrap(fn);
                             if (_widgetData) _widgetData._docListeners = _widgetData._docListeners || [];
                             if (_widgetData) _widgetData._docListeners.push({type, listener: wrapped, options: opts, original: fn});
@@ -776,6 +754,8 @@
      * @param {object} widgetData
      */
     function processInlineScripts(widgetData) {
+        const clock = widgetData._clock ||= window.VCPDesktop.residency.createClock(window);
+        window.VCPDesktop.visibilityFreezer?.track?.(widgetData);
         const scriptElements = widgetData.contentContainer.querySelectorAll('script');
         const widgetId = widgetData.element.dataset.widgetId;
 
@@ -814,7 +794,7 @@
                         })
                         .then(code => {
                             // 挂件已刷新或移除时占位符已脱离，旧脚本不再执行
-                            if (!placeholder.parentNode) return;
+                            if (clock.dead || !placeholder.isConnected) return;
                             const newScript = document.createElement('script');
                             newScript.textContent = buildSandboxCode(widgetId, code);
                             placeholder.parentNode.insertBefore(newScript, placeholder.nextSibling);

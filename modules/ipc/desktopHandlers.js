@@ -2819,6 +2819,7 @@ async function openDesktopWindow() {
     // 生产环境保持正常，不自动弹出 DevTools
 
     const desktopUrl = `file://${path.join(app.getAppPath(), 'Desktopmodules', 'desktop.html')}?currentThemeMode=${encodeURIComponent(currentThemeMode)}`;
+    require('../services/desktopVisibility').attach(desktopWindow, app);
     desktopWindow.loadURL(desktopUrl);
     windowService.attachWindow(WINDOW_APP_IDS.DESKTOP, desktopWindow);
     desktopWindow.setMenu(null);
