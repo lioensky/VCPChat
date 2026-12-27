@@ -1228,3 +1228,64 @@ test('splitTextIntoChunks avoids tiny stub first chunk before a giant JSON line,
     dom.window.close();
 });
 
+test('pending revisits reuse the request and search keeps the step rail intact', async () => {
+    const { window: win } = new JSDOM('<body></body>', { pretendToBeVisual: true });
+    const doc = win.document;
+    const items = [{ key: 'a', outputRows: [0, 1, 2, 3].map(i => ({
+        key: `r${i}`, visualRole: 'tool-result',
+        message: { parts: [{ kind: 'tool-result', toolName: 'Demo', status: 'success',
+            tcrId: i === 3 ? null : `tcr-${i}`, text: 'sample' }] }
+    })) }];
+    let count = 0;
+    let resolveFirst;
+    const calls = [];
+    const append = win.Node.prototype.appendChild;
+    win.Node.prototype.appendChild = function (node) {
+        if (node.classList?.contains('tcr-viewer-rail-item')) count++;
+        return append.call(this, node);
+    };
+    const modal = openToolRecordViewerModal({
+        items, win, doc, sessionKey: 'sample',
+        fetchRecords: ({ ids: [id] }) => {
+            calls.push(id);
+            if (id === 'tcr-0') return new Promise(resolve => { resolveFirst = resolve; });
+            if (id === 'tcr-1') return { missingIds: [id] };
+            throw new Error('offline-fixture');
+        }
+    });
+    const rail = i => doc.querySelectorAll('.tcr-viewer-rail-item')[i];
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    try {
+        assert.equal(count, 4);
+        rail(3).click();
+        rail(0).click();
+        assert.equal(calls.length, 1);
+        resolveFirst({ records: { 'tcr-0': { toolName: 'Demo', success: true,
+            callContent: '{}', returnContent: 'needle ' + 'abcdefgh '.repeat(30000) + 'needle' } } });
+        await tick();
+        const first = rail(0);
+        const search = doc.querySelector('.tcr-viewer-search-input');
+        for (const query of ['n', 'ne', 'nee', 'need', 'needl', 'needle']) {
+            search.value = query;
+            search.dispatchEvent(new win.Event('input', { bubbles: true }));
+            assert.equal(rail(0), first);
+        }
+        assert.equal(doc.querySelector('.tcr-viewer-mark.is-current').textContent, 'needle');
+        search.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        assert.equal(doc.querySelector('.tcr-viewer-search-wrap .tcr-viewer-chip').textContent, '2/2');
+        search.value = '';
+        search.dispatchEvent(new win.Event('input', { bubbles: true }));
+        assert.equal(doc.querySelectorAll('.tcr-viewer-mark').length, 0);
+        rail(1).click();
+        await tick();
+        assert.match(doc.body.textContent, /未在服务端找到/);
+        rail(2).click();
+        await tick();
+        assert.match(doc.body.textContent, /offline-fixture/);
+        rail(0).click();
+        assert.deepEqual(calls, ['tcr-0', 'tcr-1', 'tcr-2']);
+    } finally {
+        modal.close();
+        win.close();
+    }
+});
