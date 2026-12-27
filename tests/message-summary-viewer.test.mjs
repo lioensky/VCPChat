@@ -230,7 +230,7 @@ test('bubble summary chips open frosted micro-card with hljs JSON input, +100 li
                 modelTrajectoryGetToolRecords: async (sessionKey, ids, options = {}) => {
                     assert.equal(typeof sessionKey, 'string');
                     assert.equal(Array.isArray(ids), true);
-                    fetchCalls.push({ sessionKey, ids, forceRefresh: Boolean(options?.forceRefresh) });
+                    fetchCalls.push({ sessionKey, ids, view: options.view, forceRefresh: Boolean(options?.forceRefresh) });
                     const records = {};
                     if (ids.includes('tcr-shell-220')) {
                         records['tcr-shell-220'] = {
@@ -278,6 +278,7 @@ test('bubble summary chips open frosted micro-card with hljs JSON input, +100 li
         assert.equal(chips.length, 3);
 
         // 1. 点击第一颗胶囊（LinuxShellExecutor）
+        assert.equal(fetchCalls.length, 0);
         chips[0].click();
         await new Promise(r => setTimeout(r, 20));
 
@@ -389,8 +390,7 @@ test('bubble summary chips open frosted micro-card with hljs JSON input, +100 li
         assert.equal(modal.querySelectorAll('.tcr-viewer-rail-divider').length, 0);
         assert.equal(modal.querySelectorAll('.tcr-viewer-rail-item').length, 3);
         assert.equal(modal.querySelector('.tcr-viewer-status-banner').hidden, true);
-        // 缓存复用：fetchCalls 仍只有 2 次（分别对应 tcr-shell-220 与 tcr-file-fail）
-        assert.equal(fetchCalls.length, 2);
+        assert.deepEqual(fetchCalls.map(x => x.view), ['summary','summary','detail']);
 
         // 5. 再次点击当前胶囊收起微卡；keyboard Enter 打开、Escape 收起
         chips[2].click();
@@ -401,8 +401,7 @@ test('bubble summary chips open frosted micro-card with hljs JSON input, +100 li
         await new Promise(r => setTimeout(r, 15));
         const reopened = msgItem.querySelector('.vcp-tool-summary-microcard');
         assert.ok(reopened);
-        // 命中本地内存缓存，不应重发 fetch
-        assert.equal(fetchCalls.length, 2);
+        assert.deepEqual(fetchCalls.map(x => x.view), ['summary','summary','detail','summary']);
 
         reopened.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         assert.equal(msgItem.querySelector('.vcp-tool-summary-microcard'), null);

@@ -1371,18 +1371,12 @@ if (!gotTheLock) {
         const { getArchiveFence } = require('./VCPDistributedServer/Plugin/VCPMobileSync/sync/archiveFence');
         const { createTopicArchiveHost } = require('./modules/services/topicArchiveHost');
         const archiveFence = getArchiveFence(APP_DATA_ROOT_IN_PROJECT);
-        const { configureSharedToolRecordCache } = require('./modules/toolRecordCache');
-        const { sanitizeFileKey, ownerFilePrefixes } = require('./modules/modelTrajectory');
-        const sharedToolRecordCache = configureSharedToolRecordCache({
-            rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ToolRecordCache'),
+        require('./modules/toolRecordReader').configureToolRecordReader({
             settingsFile: SETTINGS_FILE,
-            forumConfigFile: path.join(USER_DATA_DIR, 'forum.config.json'),
-            sanitizeKey: sanitizeFileKey,
-            ownerPrefixes: ownerFilePrefixes
+            forumConfigFile: path.join(USER_DATA_DIR, 'forum.config.json')
         });
         configureSharedRecorder({
-            rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ModelTrajectory'),
-            toolRecordCache: sharedToolRecordCache
+            rootDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'ModelTrajectory')
         });
         const archiveGroupDir = path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups');
         const archiveSingleInstance = !process.argv.includes('--allow-multiple-instances');

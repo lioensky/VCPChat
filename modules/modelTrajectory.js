@@ -23,7 +23,6 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
-const { getSharedToolRecordCache } = require('./toolRecordCache');
 const path = require('path');
 
 const DEFAULT_MAX_RECORDS = 200;
@@ -391,9 +390,7 @@ function createModelTrajectoryRecorder({
     maxReadBytes = MAX_TAIL_READ_BYTES,
     baselineEvery = BASELINE_EVERY,
     progressIntervalMs = DEFAULT_PROGRESS_EMIT_INTERVAL_MS,
-    toolRecordCache: injectedToolRecordCache
 } = {}) {
-    const resolveToolRecordCache = () => (injectedToolRecordCache !== undefined ? injectedToolRecordCache : getSharedToolRecordCache());
     /** @type {Map<string, Map<string, object>>} sessionKey → 进行中的调用 */
     const pending = new Map();
     const listeners = new Set();
@@ -817,9 +814,6 @@ function createModelTrajectoryRecorder({
                                     call.proseStarts[call.hostedBatchCount] = frameNow();
                                 }
                             }
-                            if (textUpdated && markerWindow.slice(-delta.content.length - 20).includes('[本轮工具调用摘要结束]')) {
-                                try { resolveToolRecordCache()?.scheduleCaptureFromText?.(call.sessionKey, call.text); } catch (_err) { /* ignore */ }
-                            }
                             if (typeof reasoning === 'string' && reasoning.length > 0) {
                                 if (call.reasoningStarts[call.hostedBatchCount] == null) {
                                     call.reasoningStarts[call.hostedBatchCount] = frameNow();
@@ -924,7 +918,6 @@ function createModelTrajectoryRecorder({
                         emit({ sessionKey: call.sessionKey, id: call.id, status });
                         if (!call.discarded) {
                             void persist(call.sessionKey, record);
-                            void Promise.resolve(resolveToolRecordCache()?.captureNowFromText?.(call.sessionKey, call.text)).catch(() => {});
                         }
                     } catch (_error) { /* 记录失败不影响聊天 */ }
                 }
@@ -970,7 +963,6 @@ function createModelTrajectoryRecorder({
             sessions.delete(file);
             await fs.promises.rm(file, { force: true });
         });
-        try { await resolveToolRecordCache()?.clearSession?.(sessionKey); } catch (_err) { /* ignore */ }
         emit({ sessionKey, id: null, status: 'cleared' });
     }
 
@@ -989,7 +981,6 @@ function createModelTrajectoryRecorder({
             sessions.delete(file);
             try { await fs.promises.rm(file, { force: true }); removed += 1; } catch {}
         }
-        try { await resolveToolRecordCache()?.clearOwner?.(owner); } catch (_err) { /* ignore */ }
         return removed;
     }
 

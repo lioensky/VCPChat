@@ -15,8 +15,7 @@ import {
     splitTextIntoChunks,
     isLikelyJsonText,
     renderHighlightedPre,
-    createCopyButtonFeedbackManager,
-    createToolRecordFetcher
+    createCopyButtonFeedbackManager
 } from './toolPayloadViewerCore.js';
 
 const MICROCARD_FIRST_MAX_LINES = 45;
@@ -347,11 +346,6 @@ export function collectMessageSummarySession({
 }
 
 export function createMessageSummaryViewer(refs = {}) {
-    const recordFetcher = createToolRecordFetcher({
-        getApi: () => refs.electronAPI?.modelTrajectoryGetToolRecords,
-        maxRecords: 500
-    });
-    const recordCache = recordFetcher.cache;
     const copyFeedback = createCopyButtonFeedbackManager({
         labelSelector: '.vcp-summary-card-btn-label',
         copiedClass: 'is-copied',
@@ -738,7 +732,6 @@ export function createMessageSummaryViewer(refs = {}) {
         retryBtn.addEventListener('click', () => {
             const step = state.steps[state.activeIndex];
             if (step?.tcrId) {
-                recordCache.delete(step.tcrId);
                 void loadStepRecord(state, state.activeIndex, { forceRefresh: true });
             }
         });
@@ -846,7 +839,7 @@ export function createMessageSummaryViewer(refs = {}) {
         if (!doc || !state?.ui) return;
         const step = state.steps[state.activeIndex];
         if (!step) return;
-        const record = step.tcrId ? (recordCache.get(step.tcrId) || null) : null;
+        const record = step.tcrId ? state.lastFetchResp?.records?.[step.tcrId] : null;
         const {
             dot, toolEl, headlineEl, durationEl, navGroup, prevBtn, stepCounter, nextBtn,
             noticeBar, noticeText, retryBtn, inputSection, inputMeta, inputBody, inputPre,
@@ -908,6 +901,7 @@ export function createMessageSummaryViewer(refs = {}) {
             outputText = step.rawSummary || '（无输出摘要）';
         }
 
+        state.ui.copyBtn.title = record?.truncated ? '复制当前预览' : '复制完整输出';
         state.currentOutputText = outputText;
         const chunkInfo = splitTextIntoChunks(outputText, {
             initialMaxLines: MICROCARD_FIRST_MAX_LINES,
@@ -923,10 +917,10 @@ export function createMessageSummaryViewer(refs = {}) {
 
         if (state.isLoading) {
             noticeBar.hidden = false;
-            noticeText.textContent = '正在加载完整工具详情...';
+            noticeText.textContent = '正在查询工具摘要...';
             retryBtn.hidden = true;
         } else {
-            const msg = buildNoticeText(step, state.lastFetchResp);
+            const msg = record?.truncated ? '当前为截断预览，打开大屏查看详情' : buildNoticeText(step, state.lastFetchResp);
             noticeBar.hidden = !msg;
             noticeText.textContent = msg;
             retryBtn.hidden = !(
@@ -938,18 +932,19 @@ export function createMessageSummaryViewer(refs = {}) {
         }
     }
 
+    async function queryRecord(sessionKey, ids, view, forceRefresh) {
+        if (!sessionKey) throw Error('当前会话尚未就绪');
+        const res = await refs.electronAPI.modelTrajectoryGetToolRecords(sessionKey, ids, {view, forceRefresh});
+        if (!res?.success) throw Error(res?.error || '查询工具记录失败');
+        return {...res.data, ok: res.data?.authStatus === 'ok'};
+    }
+
     async function loadStepRecord(state, targetIdx, { forceRefresh = false } = {}) {
         const seq = ++state.requestSeq;
         const step = state.steps[targetIdx];
         if (!step?.tcrId) {
             state.isLoading = false;
             state.lastFetchResp = null;
-            renderMicrocardContent(state);
-            return;
-        }
-        if (!forceRefresh && recordCache.has(step.tcrId)) {
-            state.isLoading = false;
-            state.lastFetchResp = { ok: true, authStatus: 'ok', records: { [step.tcrId]: recordCache.get(step.tcrId) } };
             renderMicrocardContent(state);
             return;
         }
@@ -965,7 +960,7 @@ export function createMessageSummaryViewer(refs = {}) {
         renderMicrocardContent(state);
 
         try {
-            const resp = await recordFetcher.fetchWithCache(state.sessionKey, [step.tcrId], { forceRefresh });
+            const resp = await queryRecord(state.sessionKey, [step.tcrId], 'summary', forceRefresh);
             if (!activeCard || activeCard !== state || state.requestSeq !== seq || state.activeIndex !== targetIdx) return;
             state.isLoading = false;
             state.lastFetchResp = resp;
@@ -1028,7 +1023,7 @@ export function createMessageSummaryViewer(refs = {}) {
             initialRowKey,
             sessionKey: state.sessionKey,
             viewMode: 'message',
-            fetchRecords: ({ sessionKey, ids, forceRefresh }) => recordFetcher.fetchWithCache(sessionKey, ids, { forceRefresh }),
+            fetchRecords: ({ sessionKey, ids, forceRefresh }) => queryRecord(sessionKey, ids, 'detail', forceRefresh),
             win,
             doc,
             VCPIcons,
@@ -1149,7 +1144,6 @@ export function createMessageSummaryViewer(refs = {}) {
         dispose: () => {
             closeMicrocard();
             closeBigScreenModal();
-            recordCache.clear();
         }
     };
 }

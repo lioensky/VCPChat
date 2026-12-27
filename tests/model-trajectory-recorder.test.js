@@ -740,12 +740,12 @@ test('records per-round and per-tool timings without counting batch wrapper text
     } finally { cleanup(); }
 });
 
-test('hosted batch fragments preserve the summary capture and wait for the matching end', async () => {
+test('hosted batch fragments avoid summary capture and wait for the matching end', async () => {
     const snapshots = [];
     let time = 100;
     const { recorder, cleanup } = tempRecorder({
         now: () => ++time,
-        toolRecordCache: { scheduleCaptureFromText: (_key, text) => snapshots.push(text) }
+        toolRecordCache: { scheduleCaptureFromText: () => snapshots.push(1), captureNowFromText: () => snapshots.push(2) }
     });
     try {
         const id = 'abcd'.repeat(35);
@@ -756,12 +756,13 @@ test('hosted batch fragments preserve the summary capture and wait for the match
         const receivedAt = time;
         const body = '结果\n<<<[VCP_TOOL_BATCH_END:other]>>>\n[本轮工具调用摘要结束]';
         send(body);
-        assert.equal(snapshots[0], header + body);
+        assert.deepEqual(snapshots, []);
         send(`\n<<<[VCP_TOOL_BATCH_END:${id}]>>>\n`);
         send('答');
         const startedAt = time;
         call.finish();
         const { records } = await recorder.list('a__fragments');
+        assert.deepEqual(snapshots, []);
         assert.deepEqual(records[0].response.timings.batchReceived, [receivedAt]);
         assert.deepEqual(records[0].response.timings.proseStarts, [null, startedAt]);
     } finally {

@@ -11,7 +11,7 @@ const { ipcMain: defaultIpcMain, shell } = require('electron');
 const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 const { onSenderGone } = require('./senderLifetime');
 const { configureSharedRecorder, getSharedRecorder } = require('../modelTrajectory');
-const { getSharedToolRecordCache } = require('../toolRecordCache');
+const { getToolRecordReader } = require('../toolRecordReader');
 // initialize 可以传入领域激活器给的 ipcMain（见 domainActivator.js），不传就用 Electron 的
 let ipcMain = defaultIpcMain;
 
@@ -93,7 +93,7 @@ function releaseWatcher(sender) {
     if (watcher.refs <= 0) stopWatcher(sender);
 }
 
-function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injectedIpcMain = null, toolRecordCache: injectedToolRecordCache = null } = {}) {
+function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injectedIpcMain = null, toolRecordReader: injectedToolRecordReader = null } = {}) {
     ipcMain = injectedIpcMain || defaultIpcMain;
     getMainWindow = typeof getWindow === 'function' ? getWindow : () => null;
     CHANNELS.forEach((channel) => ipcMain.removeHandler(channel));
@@ -165,21 +165,22 @@ function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injecte
         if (!Array.isArray(ids)) return { success: false, error: '记录 ID 列表参数无效。' };
         const cleanIds = [...new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0 && id.trim().length <= 128).map(id => id.trim()))].slice(0, MAX_TOOL_RECORD_IDS);
         try {
-            const cache = injectedToolRecordCache || getSharedToolRecordCache();
-            if (!cache) {
+            const reader = injectedToolRecordReader || getToolRecordReader();
+            if (!reader) {
                 return {
                     success: true,
                     data: {
                         records: {},
                         missingIds: cleanIds,
                         authStatus: 'unconfigured',
-                        errorMessage: '工具记录缓存尚未启用'
+                        errorMessage: '工具记录查询尚未启用'
                     }
                 };
             }
-            const data = await cache.getRecords({
+            const data = await reader.getRecords({
                 sessionKey,
                 ids: cleanIds,
+                view: options?.view === 'summary' ? 'summary' : 'detail',
                 forceRefresh: Boolean(options?.forceRefresh)
             });
             return { success: true, data };

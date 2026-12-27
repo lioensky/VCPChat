@@ -268,15 +268,14 @@ export function openToolRecordViewerModal({
         ? Math.min(TCR_RAIL_MAX_WIDTH, Math.max(TCR_RAIL_MIN_WIDTH, Math.round(savedRailWidth)))
         : TCR_RAIL_DEFAULT_WIDTH;
 
-    const loadingTurns = new Set();
-    const turnBannerMessages = new Map();
+    const loadingIds = new Set();
+    const recordBanners = new Map();
     const copyFeedback = createCopyButtonFeedbackManager({
         labelSelector: '.tcr-viewer-btn-label',
         durationMs: 1200
     });
 
     const recordMap = new Map();
-    const fetchedTurns = new Set();
 
     const scopeHost = h(doc, 'div', 'vcp-ui-scope tcr-viewer-scope modal modal-floating-nonmodal active');
     scopeHost.setAttribute('data-tcr-floating', 'true');
@@ -861,12 +860,12 @@ export function openToolRecordViewerModal({
         durationChip.hidden = !Number.isFinite(remote?.durationMs);
         if (Number.isFinite(remote?.durationMs)) durationChip.textContent = `${remote.durationMs}ms`;
 
-        const isTurnLoading = loadingTurns.has(entry.itemKey);
-        const activeTurn = currentTurnPos >= 0 ? index.turns[currentTurnPos] : null;
-        refreshBtn.disabled = isTurnLoading || !activeTurn?.tcrIds?.length;
+        const isTurnLoading = loadingIds.has(entry.tcrId);
+
+        refreshBtn.disabled = isTurnLoading || !entry.tcrId;
 
         if (remote) {
-            sourceChip.textContent = remote.sanitized ? '来源: 详情缓存（多媒体已脱敏）' : '来源: 完整记录';
+            sourceChip.textContent = remote.sanitized ? '来源: 服务端详情（已精简）' : '来源: 完整记录';
         } else if (!entry.tcrId) {
             sourceChip.textContent = '来源: 本地轨迹摘要（无 tcrId）';
         } else {
@@ -877,7 +876,7 @@ export function openToolRecordViewerModal({
         tcrIdChip.textContent = entry.tcrId || '';
         copyIdBtn.hidden = !entry.tcrId;
 
-        const turnBannerMsg = turnBannerMessages.get(entry.itemKey) || '';
+        const turnBannerMsg = recordBanners.get(entry.tcrId) || '';
         if (turnBannerMsg && !remote && entry.tcrId) {
             statusBanner.hidden = false;
             statusBannerText.textContent = turnBannerMsg;
@@ -918,35 +917,29 @@ export function openToolRecordViewerModal({
         updateMarkFocus();
     }
 
-    async function ensureTurnRecords(itemKey, { forceRefresh = false } = {}) {
-        if (typeof fetchRecords !== 'function') return;
-        const turn = index.turns.find(t => t.itemKey === itemKey);
-        if (!turn || !turn.tcrIds.length) return;
-        if (!forceRefresh && fetchedTurns.has(itemKey) && turn.tcrIds.every(id => recordMap.has(id))) return;
-
-        loadingTurns.add(itemKey);
+    async function ensureRecord(id, { forceRefresh = false } = {}) {
+        if (!id || closed || typeof fetchRecords !== 'function' || loadingIds.has(id)) return;
+        if (!forceRefresh && recordMap.has(id)) return;
+        loadingIds.add(id);
         renderActive();
         try {
-            const res = await fetchRecords({ sessionKey, ids: turn.tcrIds, forceRefresh });
+            const res = await fetchRecords({ sessionKey, ids: [id], forceRefresh });
             if (closed) return;
             const recObj = res?.records && typeof res.records === 'object' ? res.records : {};
-            for (const [id, rec] of Object.entries(recObj)) {
-                recordMap.set(id, rec);
-            }
-            fetchedTurns.add(itemKey);
+            if (recObj[id]) recordMap.set(id, recObj[id]);
             if (res?.authStatus && res.authStatus !== 'ok') {
-                turnBannerMessages.set(itemKey, res.errorMessage || '未能从服务端拉取完整记录，当前展示本地轨迹摘要。');
-            } else if (Array.isArray(res?.missingIds) && res.missingIds.length > 0 && turn.tcrIds.some(id => !recordMap.has(id))) {
-                turnBannerMessages.set(itemKey, '部分记录未在服务端找到或已被清理，当前已自动降级为本地摘要。');
+                recordBanners.set(id, res.errorMessage || '未能从服务端拉取完整记录，当前展示本地轨迹摘要。');
+            } else if (Array.isArray(res?.missingIds) && res.missingIds.length > 0 && !recordMap.has(id)) {
+                recordBanners.set(id, '部分记录未在服务端找到或已被清理，当前已自动降级为本地摘要。');
             } else {
-                turnBannerMessages.delete(itemKey);
+                recordBanners.delete(id);
             }
         } catch (err) {
             if (!closed) {
-                turnBannerMessages.set(itemKey, err?.message || '拉取详情失败，已降级显示本地轨迹摘要。');
+                recordBanners.set(id, err?.message || '拉取详情失败，已降级显示本地轨迹摘要。');
             }
         } finally {
-            loadingTurns.delete(itemKey);
+            loadingIds.delete(id);
             if (!closed) renderActive();
         }
     }
@@ -960,7 +953,7 @@ export function openToolRecordViewerModal({
         outputBody.scrollTop = 0;
         const entry = index.entries[activeIdx];
         renderActive({ scrollRailIntoView: true });
-        void ensureTurnRecords(entry.itemKey);
+        void ensureRecord(entry.tcrId);
     }
 
     const listeners = [];
@@ -1104,7 +1097,7 @@ export function openToolRecordViewerModal({
 
     const doRefresh = () => {
         const entry = index.entries[activeIdx];
-        void ensureTurnRecords(entry.itemKey, { forceRefresh: true });
+        void ensureRecord(entry.tcrId, { forceRefresh: true });
     };
     listen(refreshBtn, 'click', doRefresh);
     listen(statusRetryBtn, 'click', doRefresh);
@@ -1441,7 +1434,7 @@ export function openToolRecordViewerModal({
     bringViewerToFront();
 
     renderActive();
-    void ensureTurnRecords(index.entries[activeIdx].itemKey);
+    void ensureRecord(index.entries[activeIdx].tcrId);
 
     return {
         element: scopeHost,

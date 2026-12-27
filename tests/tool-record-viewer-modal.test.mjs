@@ -119,7 +119,7 @@ test('openToolRecordViewerModal navigates turns/rounds/tools, searches, switches
         doc,
         fetchRecords: async ({ ids, forceRefresh }) => {
             fetchCalls.push({ ids, forceRefresh });
-            if (ids.includes('tcr-1')) {
+            if (ids.includes('tcr-1') || ids.includes('tcr-2')) {
                 return {
                     records: {
                         'tcr-1': {
@@ -156,9 +156,9 @@ test('openToolRecordViewerModal navigates turns/rounds/tools, searches, switches
     });
 
     await new Promise(r => setTimeout(r, 15));
-    // 同轮两个 tcr 一次批量抓完
+    // 同轮只拉当前选择项
     assert.equal(fetchCalls.length, 1);
-    assert.deepEqual(fetchCalls[0].ids, ['tcr-1', 'tcr-2']);
+    assert.deepEqual(fetchCalls[0].ids, ['tcr-1']);
 
     const preText = () => [...doc.querySelectorAll('.tcr-viewer-pre')].map(el => el.textContent);
     assert.match(preText()[0], /"command": "ReadFile"/);
@@ -186,9 +186,10 @@ test('openToolRecordViewerModal navigates turns/rounds/tools, searches, switches
     const r2Step = doc.querySelector('[data-tcr-step-index="2"]');
     assert.ok(r2Step);
     r2Step.click();
+    await new Promise(r => setTimeout(r, 15));
     assert.equal(viewer.getActiveEntry().toolName, 'LinuxShellExecutor');
     assert.match(preText()[1], /permission denied/);
-    assert.equal(fetchCalls.length, 1);
+    assert.deepEqual(fetchCalls[1].ids, ['tcr-2']);
 
     // 下一主轮 -> turn-3 (触发新轮拉取，遇到 no-credentials 优雅降级并展示状态栏)
     doc.querySelector('[data-tcr-nav="next-turn"]').click();
@@ -1206,6 +1207,7 @@ test('splitTextIntoChunks avoids tiny stub first chunk before a giant JSON line,
     //    - 续块无缝拼接在第一个 <pre> 内部；
     //    - 分块尾巴不单独染成 hljs 彩色，通篇视觉一致。
     doc.querySelector('[data-tcr-step-index="2"]').click();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(inPane.querySelector('.tcr-viewer-chunk-bar').hidden, false);
     assert.match(inPane.querySelector('.tcr-viewer-chunk-meta').textContent, /未完/);
     assert.equal(inPane.querySelectorAll('.tcr-viewer-pre').length, 1);
