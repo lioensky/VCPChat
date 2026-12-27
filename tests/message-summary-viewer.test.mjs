@@ -646,3 +646,119 @@ test('summary micro-card locks wheel scroll chaining at boundaries/non-overflow 
 
     viewer.dispose();
 });
+
+test('missing sessionKey degrades cleanly to unavailable without exposing retry button', async () => {
+    const dom = new JSDOM('<body><div id="chat"></div></body>', { url: 'https://vcpchat.local/' });
+    const doc = dom.window.document;
+    const item = doc.createElement('div');
+    item.className = 'message-item assistant';
+    item.dataset.messageId = 'm-legacy';
+    item.innerHTML = `
+      <div class="md-content">
+        <div class="vcp-tool-call-summary-bubble" data-vcp-block-type="tool-call-summary">
+          <div class="vcp-tool-call-summary-list">
+            <span class="vcp-tool-call-summary-chip status-success is-clickable" data-tool-name="LinuxShellExecutor" data-tool-status="success" data-tcr-id="tcr-legacy-1">
+              <span class="vcp-tool-call-summary-tool">LinuxShellExecutor</span>
+              <span class="vcp-tool-call-summary-status">成功</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    `;
+    doc.getElementById('chat').appendChild(item);
+
+    let fetchCalls = 0;
+    const viewer = createMessageSummaryViewer({
+        document: doc,
+        realm: dom.window,
+        currentSelectedItemRef: createRef(null),
+        currentTopicIdRef: createRef(''),
+        electronAPI: {
+            modelTrajectoryGetToolRecords: async () => {
+                fetchCalls += 1;
+                return { success: false, error: 'should not be called' };
+            }
+        }
+    });
+
+    const chip = item.querySelector('.vcp-tool-call-summary-chip');
+    assert.equal(viewer.openFromChip(chip, { messageItem: item, message: null }), true);
+    await new Promise(r => setTimeout(r, 20));
+    const card = item.querySelector('.vcp-tool-summary-microcard');
+    assert.ok(card);
+    assert.equal(fetchCalls, 0);
+    const retryBtn = card.querySelector('.vcp-summary-card-notice .vcp-summary-card-btn');
+    assert.ok(retryBtn);
+    assert.equal(retryBtn.hidden, true, 'unavailable state must hide retry button');
+    assert.match(card.querySelector('.vcp-summary-card-notice-text')?.textContent || '', /仅显示本地摘要/);
+    viewer.dispose();
+});
+
+test('opening big-screen modal from microcard transfers focus so Alt+Arrow steps and first Escape closes modal before microcard', async () => {
+    const dom = new JSDOM('<body><div id="chat"></div></body>', { url: 'https://vcpchat.local/' });
+    const doc = dom.window.document;
+    const item = doc.createElement('div');
+    item.className = 'message-item assistant';
+    item.dataset.messageId = 'm-esc-focus';
+    item.innerHTML = `
+      <div class="md-content">
+        <div class="vcp-tool-call-summary-bubble" data-vcp-block-type="tool-call-summary">
+          <div class="vcp-tool-call-summary-list">
+            <span class="vcp-tool-call-summary-chip status-success is-clickable" data-tool-name="FileOperator" data-tool-status="success" data-tcr-id="tcr-step-1">
+              <span class="vcp-tool-call-summary-tool">FileOperator</span>
+              <span class="vcp-tool-call-summary-status">成功</span>
+            </span>
+            <span class="vcp-tool-call-summary-chip status-success is-clickable" data-tool-name="LinuxShellExecutor" data-tool-status="success" data-tcr-id="tcr-step-2">
+              <span class="vcp-tool-call-summary-tool">LinuxShellExecutor</span>
+              <span class="vcp-tool-call-summary-status">成功</span>
+            </span>
+          </div>
+        </div>
+      </div>
+    `;
+    doc.getElementById('chat').appendChild(item);
+
+    const viewer = createMessageSummaryViewer({
+        document: doc,
+        realm: dom.window,
+        currentSelectedItemRef: createRef({ id: 'nova' }),
+        currentTopicIdRef: createRef('topic-esc'),
+        electronAPI: {
+            modelTrajectoryGetToolRecords: async (_sessionKey, ids) => ({
+                success: true,
+                data: {
+                    records: {
+                        [ids[0]]: { id: ids[0], toolName: ids[0] === 'tcr-step-1' ? 'FileOperator' : 'LinuxShellExecutor', status: 'success', returnContent: `OUT:${ids[0]}` }
+                    },
+                    missingIds: [],
+                    authStatus: 'ok'
+                }
+            })
+        }
+    });
+
+    const chips = item.querySelectorAll('.vcp-tool-call-summary-chip');
+    assert.equal(viewer.openFromChip(chips[1], { messageItem: item, message: null }), true);
+    await new Promise(r => setTimeout(r, 20));
+    const card = item.querySelector('.vcp-tool-summary-microcard');
+    const bigBtn = card.querySelector('.vcp-summary-card-btn-primary');
+    bigBtn.focus();
+    bigBtn.click();
+    await new Promise(r => setTimeout(r, 20));
+
+    const modal = doc.querySelector('.tcr-viewer-scope');
+    assert.ok(modal, 'big-screen modal should open');
+    assert.equal(modal.contains(doc.activeElement), true, 'big-screen modal shell should take focus from microcard');
+
+    // Alt+ArrowLeft should step from tcr-step-2 -> tcr-step-1 inside modal
+    doc.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }));
+    await new Promise(r => setTimeout(r, 20));
+    assert.match(modal.textContent || '', /OUT:tcr-step-1/);
+
+    // First Escape closes modal only; microcard remains open
+    doc.activeElement.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(Boolean(doc.querySelector('.tcr-viewer-scope')), false, 'first Escape must close big-screen modal');
+    assert.equal(Boolean(item.querySelector('.vcp-tool-summary-microcard')), true, 'microcard must stay open after first Escape');
+
+    viewer.dispose();
+});

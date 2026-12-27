@@ -1432,6 +1432,9 @@ export function openToolRecordViewerModal({
     scopeHost.appendChild(shell);
     doc.body.appendChild(scopeHost);
     bringViewerToFront();
+    shell.tabIndex = -1;
+    shell.style.outline = 'none';
+    shell.focus?.({ preventScroll: true });
 
     renderActive();
     void ensureRecord(index.entries[activeIdx].tcrId);

@@ -2,6 +2,11 @@
 const fsp = require('fs/promises');
 const { normalizeVcpServerUrl } = require('./utils/vcpServerRoutes');
 const DEFAULT_MAX_TEXT_CHARS = 500_000;
+const TOOL_RECORD_ID_RE = /^tcr-[a-zA-Z0-9_-]{1,124}$/;
+
+function isValidToolRecordId(id) {
+    return typeof id === 'string' && TOOL_RECORD_ID_RE.test(id);
+}
 function sanitizeValueForDisplay(value, state, maxTextChars, depth = 0, keyName = '') {
     if (value == null) return value;
     if (depth > 32) {
@@ -149,10 +154,13 @@ function createToolRecordReader({settingsFile, forumConfigFile, fetchFn = global
             return {...empty, authStatus:'network-error', errorMessage:err.message};
         }
     }
-    function getRecords({ids,view='detail'}) {
+    function getRecords({ids = [], view = 'detail'} = {}) {
+        if (!Array.isArray(ids)) throw Error('记录 ID 列表参数无效');
         if (!ids.length) return Promise.resolve({records:{}, missingIds:[], authStatus:'ok'});
+        if (ids.length !== 1) throw Error('仅支持单条工具记录');
         const [id] = ids;
-        if (ids.length !== 1 || !/^tcr-[a-zA-Z0-9_-]+$/.test(id) || !['summary','detail'].includes(view)) throw Error('仅支持单条工具记录');
+        if (!isValidToolRecordId(id)) throw Error('工具记录 ID 格式无效');
+        if (view !== 'summary' && view !== 'detail') throw Error('工具记录视图参数无效');
         const key = view + ':' + id;
         if (!pending.has(key)) pending.set(key, read(id, view).finally(() => pending.delete(key)));
         return pending.get(key);
@@ -160,7 +168,7 @@ function createToolRecordReader({settingsFile, forumConfigFile, fetchFn = global
     return {getRecords};
 }
 let shared;
-module.exports = {createToolRecordReader, sanitizeToolRecordForDisplay,
+module.exports = {createToolRecordReader, sanitizeToolRecordForDisplay, isValidToolRecordId,
     configureToolRecordReader(options) { shared = createToolRecordReader(options); },
     getToolRecordReader() { return shared; }
 };
