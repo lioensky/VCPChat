@@ -288,13 +288,46 @@ export function createSideChatMessageActions({
         }
 
         const openText = chatCapabilities?.electronAPI?.openTextInNewWindow;
-        if (typeof openText === 'function' && !unfinished) {
-            add('read-mode', 'fa-book-reader', '阅读模式', () => {
+        const openMessageInReader = chatCapabilities?.electronAPI?.openMessageInReader;
+        if ((typeof openText === 'function' || typeof openMessageInReader === 'function') && !unfinished) {
+            add('read-mode', 'fa-book-reader', '阅读模式', async () => {
                 const segments = message.role === 'assistant' && Array.isArray(message.assistantSegments)
                     ? message.assistantSegments : undefined;
                 const text = segments ? rawText(message) : rawText(message) || renderedText();
                 const theme = doc.body?.classList.contains('light-theme') ? 'light' : 'dark';
-                return openText(text, `阅读: ${String(message.id || '辅助对话').slice(0, 10)}...`, theme, segments);
+                const childItemId = descriptor?.child?.itemId;
+                const childTopicId = descriptor?.child?.topicId;
+
+                if (childItemId && childTopicId && typeof openMessageInReader === 'function') {
+                    try {
+                        const role = ['user', 'assistant', 'system'].includes(message?.role) ? message.role : 'assistant';
+                        const res = await openMessageInReader({
+                            itemId: childItemId,
+                            itemType: 'agent',
+                            topicId: childTopicId,
+                            messageId: message.id,
+                            theme,
+                            fallback: {
+                                text: String(text || ''),
+                                role,
+                                ...(segments ? { assistantSegments: segments } : {}),
+                                ...(Array.isArray(message.attachments) ? { attachments: message.attachments } : {}),
+                                ...(typeof message.name === 'string' && message.name.trim() ? { speakerName: message.name.trim() } : {}),
+                            },
+                        });
+                        if (res?.ok) return;
+                        if (!['FORBIDDEN', 'PAYLOAD_TOO_LARGE', 'INVALID_FALLBACK'].includes(res?.code)) {
+                            toast(`无法打开阅读模式: ${res?.error || res?.code || '未知错误'}`, 'error');
+                            return;
+                        }
+                    } catch (err) {
+                        console.warn('[SideChat] openMessageInReader failed, falling back:', err);
+                    }
+                }
+
+                if (typeof openText === 'function') {
+                    return openText(text, `阅读: ${String(message.id || '辅助对话').slice(0, 10)}...`, theme, segments);
+                }
             }, 'info-item');
         }
 

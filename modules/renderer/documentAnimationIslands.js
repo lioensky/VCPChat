@@ -120,5 +120,10 @@ export function mountDocumentAnimationIsland(placeholder, source, sanitize) {
         })();
     </script>`;
     placeholder.replaceChildren(frame);
-    return () => { win.removeEventListener('message', receive); frame.remove(); };
+    return () => {
+        win.removeEventListener('message', receive);
+        try { frame.contentWindow?.stop?.(); } catch {}
+        try { frame.srcdoc = ''; } catch {}
+        frame.remove();
+    };
 }

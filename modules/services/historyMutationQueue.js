@@ -324,4 +324,4 @@ class HistoryMutationQueue {
     }
 }
 
-module.exports = { HistoryMutationQueue, conversationKey };
+module.exports = { HistoryMutationQueue, conversationKey, validateSegment, SIDE_CHAT_CHILD_ID };

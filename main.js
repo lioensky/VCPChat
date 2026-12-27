@@ -1206,6 +1206,8 @@ if (!gotTheLock) {
                 if (contents.getType() === 'webview') return;
                 // 侧栏浏览器放行的 OAuth 子窗由 browserHandlers 锁定弹窗策略，这里不得覆盖成 openExternal / allow
                 if (browserHandlers.isSideBrowserPopupContents(contents)) return;
+                // Text viewer windows install their own deny-only window open handler synchronously on creation.
+                if (contents.__vcpOwnWindowOpenHandler === true) return;
                 contents.setWindowOpenHandler(({ url }) => {
                     if (contents.isOffscreen()) return { action: 'deny' };
                     if (url.startsWith('http:') || url.startsWith('https:')) {
@@ -1823,7 +1825,13 @@ if (!gotTheLock) {
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
-            openChildWindows
+            openChildWindows,
+            getMainWindow: () => mainWindow,
+            getHistoryMutationQueue: () => historyMutationQueue,
+            isQuitting: () => Boolean(app.isQuitting || isFinalizingQuit),
+            USER_AVATAR_FILE,
+            settingsManager: appSettingsManager,
+            agentConfigManager,
         });
         deepWikiHandlers.initialize({ mainWindow });
         if (!gameService) {

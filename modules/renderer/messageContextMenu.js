@@ -503,19 +503,39 @@ function showContextMenu(event, messageItem, message) {
         readModeOption.classList.add('context-menu-item', 'info-item');
         readModeOption.innerHTML = `<i class="fas fa-book-reader"></i> 阅读模式`;
         readModeOption.onclick = async () => { // Make it async
+            closeContextMenu();
             const { electronAPI, uiHelper } = mainRefs;
-            const currentSelectedItemVal = mainRefs.currentSelectedItemRef.get();
-            const currentTopicIdVal = mainRefs.currentTopicIdRef.get();
 
             if (!currentSelectedItemVal.id || !currentTopicIdVal || !message.id) {
                 console.error("无法打开阅读模式: 缺少项目、话题或消息ID。");
                 uiHelper.showToastNotification("无法打开阅读模式: 上下文信息不完整。", "error");
-                closeContextMenu();
                 return;
             }
 
+            const currentTheme = ownerDocument.body.classList.contains('light-theme') ? 'light' : 'dark';
+            if (electronAPI && typeof electronAPI.openMessageInReader === 'function') {
+                try {
+                    const readerResult = await electronAPI.openMessageInReader({
+                        itemId: currentSelectedItemVal.id,
+                        itemType: currentSelectedItemVal.type,
+                        topicId: currentTopicIdVal,
+                        messageId: message.id,
+                        theme: currentTheme,
+                    });
+                    if (readerResult?.ok) return;
+                    if (readerResult?.code !== 'FORBIDDEN') {
+                        console.error("打开楼层阅读模式失败:", readerResult?.error || readerResult?.code);
+                        uiHelper.showToastNotification(`无法加载原始消息: ${readerResult?.error || '未知错误'}`, "error");
+                        return;
+                    }
+                    // FORBIDDEN (e.g. assistant/voicechat window): silently fall back to legacy viewer
+                } catch (err) {
+                    console.warn("openMessageInReader 异常，回退老阅读入口:", err);
+                }
+            }
+
             try {
-                // A new IPC call to get the raw, original content from the history file
+                // Legacy IPC call to get the raw, original content from the history file
                 const result = await electronAPI.getOriginalMessageContent(
                     currentSelectedItemVal.id,
                     currentSelectedItemVal.type,
@@ -529,7 +549,6 @@ function showContextMenu(event, messageItem, message) {
                     const contentString = (typeof rawContent === 'string') ? rawContent : (rawContent?.text || '');
 
                     const windowTitle = `阅读: ${message.id.substring(0, 10)}...`;
-                    const currentTheme = ownerDocument.body.classList.contains('light-theme') ? 'light' : 'dark';
 
                     if (electronAPI && typeof electronAPI.openTextInNewWindow === 'function') {
                         await electronAPI.openTextInNewWindow(contentString, windowTitle, currentTheme, result.assistantSegments);
@@ -542,8 +561,6 @@ function showContextMenu(event, messageItem, message) {
                 console.error("调用 getOriginalMessageContent 时出错:", error);
                 uiHelper.showToastNotification("加载阅读模式时发生IPC错误。", "error");
             }
-
-            closeContextMenu();
         };
         menu.appendChild(readModeOption);
 

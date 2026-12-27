@@ -10,6 +10,18 @@ const { readSavedBounds, writeSavedBounds, restoreBounds } = require('../musicWi
 const { AttachmentEditSessionManager } = require('../services/attachmentEditSessionManager');
 const attachmentReferenceIndex = require('../services/attachmentReferenceIndex');
 const { readFileAsBase64Frames } = require('../services/attachmentFrames');
+const { isApplicationPageUrl, createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
+const { getToolRecordReader } = require('../toolRecordReader');
+const {
+    createReaderScope,
+    readHistorySafely,
+    getFloorIndex,
+    resolveNavigationAnchor,
+    validateFallbackPayload,
+    buildFloorDTO,
+    buildFallbackFloorDTO,
+} = require('../services/textViewerSession');
+const TOOL_RECORD_ID_RE = /^tcr-[a-zA-Z0-9_-]{1,124}$/;
 // sharp is now lazy-loaded
 
 /**
@@ -156,16 +168,34 @@ function initialize(mainWindow, context) {
     ipcMain.handle('get-file-as-base64', (_event, filePath) => readFileAsBase64Frames(filePath));
 
     ipcMain.on('open-external-link', (event, url) => {
-        if (typeof url === 'string' && url.toLowerCase().startsWith('file:')) {
-            try {
-                const localPath = fileURLToPath(url);
-                if (path.extname(localPath).toLowerCase() === '.py') {
-                    console.warn('[Main Process] Blocked Python file from generic system-associated opening:', localPath);
+        if (typeof url === 'string') {
+            if (url.includes('\0') || /%00/i.test(url)) {
+                console.warn('[Main Process] Blocked external link with null byte:', url);
+                return;
+            }
+            if (url.toLowerCase().startsWith('file:')) {
+                try {
+                    const localPath = fileURLToPath(url);
+                    if (localPath.includes('\0') || path.extname(localPath).toLowerCase() === '.py') {
+                        console.warn('[Main Process] Blocked Python file from generic system-associated opening:', localPath);
+                        return;
+                    }
+                    try {
+                        const realPath = fs.realpathSync(localPath);
+                        if (realPath.includes('\0') || path.extname(realPath).toLowerCase() === '.py') {
+                            console.warn('[Main Process] Blocked symlink pointing to Python file:', localPath, '->', realPath);
+                            return;
+                        }
+                    } catch (realErr) {
+                        if (realErr?.code !== 'ENOENT') {
+                            console.warn('[Main Process] Blocked local file URL with realpath error:', localPath, realErr?.code);
+                            return;
+                        }
+                    }
+                } catch (error) {
+                    console.warn('[Main Process] Received invalid local file URL, ignoring:', url);
                     return;
                 }
-            } catch (error) {
-                console.warn('[Main Process] Received invalid local file URL, ignoring:', url);
-                return;
             }
         }
 
@@ -352,6 +382,43 @@ function initialize(mainWindow, context) {
     });
 
     const textViewerPayloads = new Map();
+    const viewerSessions = new Map();
+    const projectRoot = path.resolve(__dirname, '../..');
+    const getMainWindow = typeof context?.getMainWindow === 'function' ? context.getMainWindow : () => mainWindow;
+    const getHistoryMutationQueue = typeof context?.getHistoryMutationQueue === 'function'
+        ? context.getHistoryMutationQueue
+        : () => context?.historyMutationQueue || null;
+    const isQuitting = typeof context?.isQuitting === 'function'
+        ? context.isQuitting
+        : () => Boolean(app.isQuitting);
+    const isAllowedMainChatSender = createApplicationSenderGuard({
+        pages: ['main.html'],
+        projectRoot,
+        getWebContents: () => resolveWindowWebContents(getMainWindow),
+    });
+
+    const speakerDeps = {
+        AGENT_DIR: context?.AGENT_DIR,
+        APP_DATA_ROOT_IN_PROJECT: context?.APP_DATA_ROOT_IN_PROJECT,
+        USER_AVATAR_FILE: context?.USER_AVATAR_FILE,
+        settingsManager: context?.settingsManager,
+        agentConfigManager: context?.agentConfigManager,
+    };
+
+    const openExternalIfHttp = (rawUrl) => {
+        if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.includes('\0') || /%00/i.test(rawUrl)) return;
+        try {
+            const parsed = new URL(rawUrl);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                shell.openExternal(rawUrl).catch(err => {
+                    console.error('[Main Process] Failed to open external link:', err);
+                });
+            }
+        } catch {
+            // Ignore malformed URLs (fail-closed)
+        }
+    };
+
     ipcMain.handle('text-viewer:consume-payload', (event) => {
         const sender = event.sender;
         const payload = textViewerPayloads.get(sender);
@@ -365,9 +432,7 @@ function initialize(mainWindow, context) {
         return path.join(baseDir, 'text-viewer-window-bounds.json');
     };
 
-    ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme, assistantSegments, mode) => {
-        if (typeof textContent !== 'string') throw new TypeError('Text viewer requires a string body');
-        const openerWindow = BrowserWindow.fromWebContents(event.sender);
+    function createTextViewerWindow({ initialPayload, title, theme, openerWindow, isChatReader = false, sessionInit = null, mode = null }) {
         const boundsFile = getTextViewerBoundsFile();
         const workAreas = screen.getAllDisplays().map((display) => display.workArea);
         const restoredBounds = restoreBounds(readSavedBounds(boundsFile), workAreas, { minWidth: 500, minHeight: 400 });
@@ -377,7 +442,7 @@ function initialize(mainWindow, context) {
             height: restoredBounds?.height || 700,
             ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
             minWidth: 500, minHeight: 400,
-            title: windowTitle || '阅读模式',
+            title: title || '阅读模式',
             modal: false, show: false,
             frame: false, // 移除原生窗口框架
             ...(process.platform === 'darwin' ? {} : { titleBarStyle: 'hidden' }), // 隐藏标题栏
@@ -393,6 +458,9 @@ function initialize(mainWindow, context) {
         let boundsSaveTimer = null;
         let boundsTrackingTimer = null;
         let boundsTrackingReady = false;
+        let sessionCleaned = false;
+        let hasCommittedInitialPage = false;
+
         const saveViewerBounds = () => {
             if (textViewerWindow.isDestroyed()) return;
             writeSavedBounds(boundsFile, textViewerWindow, 'TextViewer');
@@ -406,7 +474,11 @@ function initialize(mainWindow, context) {
             }, 250);
         };
 
-        const zoomSource = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow : openerWindow;
+        const activeMainForZoom = () => {
+            const win = typeof getMainWindow === 'function' ? getMainWindow() : mainWindow;
+            return (win && !win.isDestroyed()) ? win : null;
+        };
+        const zoomSource = activeMainForZoom() || openerWindow;
         const getTargetZoomFactor = () => {
             if (!zoomSource || zoomSource.isDestroyed()) return null;
             const z = zoomSource.webContents?.getZoomFactor?.();
@@ -421,29 +493,75 @@ function initialize(mainWindow, context) {
         };
 
         const viewerContents = textViewerWindow.webContents;
+        // Synchronously claim window-open handling before main.js setImmediate runs
+        viewerContents.__vcpOwnWindowOpenHandler = true;
         if (mode === 'canvas-html') {
             viewerContents.setWindowOpenHandler(() => ({ action: 'deny' }));
             viewerContents.on('will-frame-navigate', (navigation) => {
                 if (navigation.url !== 'about:srcdoc') navigation.preventDefault();
             });
+        } else {
+            viewerContents.setWindowOpenHandler(({ url }) => {
+                openExternalIfHttp(url);
+                return { action: 'deny' };
+            });
         }
-        textViewerPayloads.set(viewerContents, {
-            text: textContent,
-            ...(mode === 'canvas-html' ? { mode } : {}),
-            ...(Array.isArray(assistantSegments) ? { assistantSegments } : {}),
+        viewerContents.on('will-navigate', (event, url) => {
+            event.preventDefault();
+            if (mode !== 'canvas-html') {
+                openExternalIfHttp(url);
+            }
         });
-        viewerContents.once('destroyed', () => textViewerPayloads.delete(viewerContents));
+        if (isChatReader) {
+            viewerContents.on('before-input-event', (event, input) => {
+                if (
+                    input.type === 'keyDown' &&
+                    (input.key === 'F5' || ((input.control || input.meta) && !input.alt && String(input.key || '').toLowerCase() === 'r'))
+                ) {
+                    event.preventDefault();
+                }
+            });
+        }
+
+        const cleanupViewerSession = () => {
+            if (sessionCleaned) return;
+            sessionCleaned = true;
+            textViewerPayloads.delete(viewerContents);
+            viewerSessions.delete(viewerContents);
+        };
+
+        textViewerPayloads.set(viewerContents, initialPayload);
+        if (sessionInit) {
+            viewerSessions.set(viewerContents, {
+                viewerContents,
+                scope: sessionInit.scope || null,
+                cursorIndex: Number.isInteger(sessionInit.cursorIndex) ? sessionInit.cursorIndex : 0,
+                anchorMessageId: sessionInit.anchorMessageId ?? null,
+                fallbackOnly: Boolean(sessionInit.fallbackOnly),
+                theme: theme === 'light' ? 'light' : 'dark',
+                cleanup: cleanupViewerSession,
+            });
+        }
+
+        viewerContents.on('did-navigate', (_event, url) => {
+            if (!hasCommittedInitialPage && isApplicationPageUrl(url, ['modules/text-viewer.html'], projectRoot)) {
+                hasCommittedInitialPage = true;
+                return;
+            }
+            cleanupViewerSession();
+        });
+        viewerContents.on('render-process-gone', () => cleanupViewerSession());
+        viewerContents.once('destroyed', () => cleanupViewerSession());
         viewerContents.on('did-finish-load', syncViewerZoom);
         textViewerWindow.loadFile(path.join(__dirname, '..', 'text-viewer.html'), {
-            query: { payload: 'ipc', title: windowTitle || '阅读模式', theme: theme || 'dark' },
+            query: { payload: 'ipc', title: title || '阅读模式', theme: theme || 'dark' },
         }).catch(err => {
-            textViewerPayloads.delete(viewerContents);
+            cleanupViewerSession();
             if (!textViewerWindow.isDestroyed()) textViewerWindow.close();
             console.error('[Main Process] Failed to load text viewer', err);
         });
-        
+
         openChildWindows.push(textViewerWindow);
-        
         textViewerWindow.setMenu(null);
 
         textViewerWindow.once('ready-to-show', () => {
@@ -475,10 +593,299 @@ function initialize(mainWindow, context) {
                 clearTimeout(boundsTrackingTimer);
                 boundsTrackingTimer = null;
             }
-            context.openChildWindows = openChildWindows.filter(win => win !== textViewerWindow);
-            const focusTarget = (openerWindow && !openerWindow.isDestroyed()) ? openerWindow : mainWindow;
-            if (focusTarget && !focusTarget.isDestroyed()) focusTarget.focus();
+            cleanupViewerSession();
+            if (Array.isArray(openChildWindows)) {
+                const index = openChildWindows.indexOf(textViewerWindow);
+                if (index >= 0) openChildWindows.splice(index, 1);
+            }
+            if (!isQuitting()) {
+                const focusTarget = (openerWindow && !openerWindow.isDestroyed()) ? openerWindow : activeMainForZoom();
+                if (focusTarget && !focusTarget.isDestroyed()) focusTarget.focus();
+            }
         });
+
+        return textViewerWindow;
+    }
+
+    ipcMain.handle('display-text-content-in-viewer', async (event, textContent, windowTitle, theme, assistantSegments, mode) => {
+        if (typeof textContent !== 'string') throw new TypeError('Text viewer requires a string body');
+        const openerWindow = BrowserWindow.fromWebContents(event.sender);
+        createTextViewerWindow({
+            initialPayload: {
+                text: textContent,
+                ...(mode === 'canvas-html' ? { mode } : {}),
+                ...(Array.isArray(assistantSegments) ? { assistantSegments } : {}),
+            },
+            title: windowTitle || '阅读模式',
+            theme: theme || 'dark',
+            openerWindow,
+            isChatReader: false,
+            sessionInit: null,
+            mode: mode === 'canvas-html' ? mode : null,
+        });
+    });
+
+    ipcMain.handle('text-viewer:open-message', async (event, request = {}) => {
+        try {
+            if (!isAllowedMainChatSender(event)) {
+                return { ok: false, code: 'FORBIDDEN', error: '当前窗口不允许直接打开楼层阅读会话' };
+            }
+            if (!request || typeof request !== 'object') {
+                return { ok: false, code: 'INVALID_REQUEST', error: '无效的打开请求' };
+            }
+
+            let scope;
+            try {
+                scope = createReaderScope({
+                    itemId: request.itemId,
+                    itemType: request.itemType,
+                    topicId: request.topicId,
+                });
+            } catch {
+                return { ok: false, code: 'INVALID_PATH', error: '非法的话题标识' };
+            }
+
+            const theme = request.theme === 'light' ? 'light' : 'dark';
+            const messageId = (request.messageId !== undefined && request.messageId !== null && String(request.messageId) !== '')
+                ? String(request.messageId)
+                : null;
+
+            const resolveFallbackDto = async () => {
+                if (request.fallback === undefined || request.fallback === null) return null;
+                const check = validateFallbackPayload(request.fallback);
+                if (!check.ok) return { error: check };
+                const fallbackDto = await buildFallbackFloorDTO({
+                    fallback: check.value,
+                    scope,
+                    theme,
+                    messageId,
+                    deps: speakerDeps,
+                });
+                return { dto: fallbackDto };
+            };
+
+            const queue = getHistoryMutationQueue();
+            const histResult = await readHistorySafely({
+                queue,
+                scope,
+                userDataDir: context?.USER_DATA_DIR,
+            });
+
+            let dto = null;
+            let sessionInit = null;
+
+            if (!histResult.ok) {
+                // Only degrade to fallback when the topic history is genuinely missing; never swallow permission/corrupt/IO errors
+                if (histResult.code !== 'TOPIC_MISSING') {
+                    return { ok: false, code: histResult.code, error: histResult.error };
+                }
+                const fb = await resolveFallbackDto();
+                if (!fb) {
+                    return { ok: false, code: histResult.code, error: histResult.error };
+                }
+                if (fb.error) {
+                    return { ok: false, code: fb.error.code, error: fb.error.error };
+                }
+                dto = fb.dto;
+                sessionInit = { scope: null, cursorIndex: 0, anchorMessageId: null, fallbackOnly: true };
+            } else {
+                const index = await getFloorIndex(histResult.history);
+                const foundIndex = messageId !== null ? index.byMessageId.get(messageId) : undefined;
+                if (foundIndex === undefined) {
+                    const fb = await resolveFallbackDto();
+                    if (!fb) {
+                        return { ok: false, code: 'MESSAGE_NOT_FOUND', error: '未在话题历史中找到该消息' };
+                    }
+                    if (fb.error) {
+                        return { ok: false, code: fb.error.code, error: fb.error.error };
+                    }
+                    dto = fb.dto;
+                    sessionInit = { scope: null, cursorIndex: 0, anchorMessageId: null, fallbackOnly: true };
+                } else {
+                    const item = index.items[foundIndex];
+                    const entry = histResult.history[item.arrayIndex];
+                    dto = await buildFloorDTO({
+                        entry,
+                        item,
+                        total: index.items.length,
+                        scope,
+                        theme,
+                        deps: speakerDeps,
+                    });
+                    sessionInit = {
+                        scope,
+                        cursorIndex: foundIndex,
+                        anchorMessageId: item.messageId,
+                        fallbackOnly: false,
+                    };
+                }
+            }
+
+            const openerWindow = BrowserWindow.fromWebContents(event.sender);
+            createTextViewerWindow({
+                initialPayload: dto,
+                title: dto.windowTitle,
+                theme: dto.theme,
+                openerWindow,
+                isChatReader: true,
+                sessionInit,
+            });
+            return { ok: true };
+        } catch (error) {
+            console.error('[Main Process] text-viewer:open-message failed:', error);
+            return { ok: false, code: error?.code || 'INTERNAL_ERROR', error: error?.message || String(error) };
+        }
+    });
+
+    function resolveViewerSession(event) {
+        const sender = event?.sender;
+        const frame = event?.senderFrame;
+        const session = viewerSessions.get(sender);
+        if (
+            !session ||
+            !sender ||
+            sender.isDestroyed?.() ||
+            sender !== session.viewerContents ||
+            !frame ||
+            frame !== sender.mainFrame ||
+            frame.detached ||
+            !isApplicationPageUrl(frame.url, ['modules/text-viewer.html'], projectRoot) ||
+            !isApplicationPageUrl(sender.getURL?.(), ['modules/text-viewer.html'], projectRoot)
+        ) {
+            return null;
+        }
+        return session;
+    }
+
+    ipcMain.handle('text-viewer:navigate-floor', async (event, payload = {}) => {
+        try {
+            const session = resolveViewerSession(event);
+            if (!session) {
+                return { ok: false, code: 'FORBIDDEN', error: '无权调用翻页接口' };
+            }
+            if (session.fallbackOnly || !session.scope) {
+                return { ok: false, code: 'NAV_DISABLED', error: '当前只读模式不支持翻页' };
+            }
+            const hasTargetFloor = payload?.targetFloor !== undefined && payload?.targetFloor !== null;
+            const targetFloor = payload?.targetFloor;
+            const delta = payload?.delta;
+            if (hasTargetFloor) {
+                if (!Number.isInteger(targetFloor) || targetFloor <= 0) {
+                    return { ok: false, code: 'INVALID_FLOOR', error: '楼层号必须是正整数' };
+                }
+            } else if (!Number.isInteger(delta)) {
+                return { ok: false, code: 'INVALID_DELTA', error: '翻页步长必须是整数' };
+            }
+
+            const queue = getHistoryMutationQueue();
+            const histResult = await readHistorySafely({
+                queue,
+                scope: session.scope,
+                userDataDir: context?.USER_DATA_DIR,
+            });
+            if (!histResult.ok) {
+                return { ok: false, code: histResult.code, error: histResult.error };
+            }
+
+            const index = await getFloorIndex(histResult.history);
+            if (index.items.length === 0) {
+                return { ok: false, code: 'EMPTY_TOPIC', error: '当前话题暂无可阅读楼层' };
+            }
+
+            let nextIndex;
+            let notice;
+            if (hasTargetFloor) {
+                if (!index.byFloorNumber.has(targetFloor)) {
+                    return { ok: false, code: 'FLOOR_NOT_FOUND', error: `未找到 #${targetFloor} 楼层` };
+                }
+                nextIndex = index.byFloorNumber.get(targetFloor);
+            } else {
+                const anchor = resolveNavigationAnchor(index, session);
+                notice = anchor.notice;
+                nextIndex = Math.max(0, Math.min(index.items.length - 1, anchor.baseIndex + delta));
+            }
+            const item = index.items[nextIndex];
+            const entry = histResult.history[item.arrayIndex];
+            session.cursorIndex = nextIndex;
+            session.anchorMessageId = item.messageId;
+
+            const dto = await buildFloorDTO({
+                entry,
+                item,
+                total: index.items.length,
+                scope: session.scope,
+                theme: session.theme || 'dark',
+                notice,
+                deps: speakerDeps,
+            });
+            return { ok: true, dto };
+        } catch (error) {
+            console.error('[Main Process] text-viewer:navigate-floor failed:', error);
+            return { ok: false, code: error?.code || 'INTERNAL_ERROR', error: error?.message || String(error) };
+        }
+    });
+
+    ipcMain.handle('text-viewer:get-tool-records', async (event, payload = {}) => {
+        try {
+            const session = resolveViewerSession(event);
+            if (!session) {
+                return { success: false, code: 'FORBIDDEN', error: '无权读取工具调用记录' };
+            }
+            if (!Array.isArray(payload?.ids)) {
+                return { success: false, code: 'INVALID_ARGS', error: '记录 ID 列表参数无效。' };
+            }
+            const ids = Array.from(new Set(
+                payload.ids
+                    .filter(id => typeof id === 'string' && id.trim().length > 0)
+                    .map(id => id.trim())
+            ));
+            if (ids.length > 1) {
+                return { success: false, code: 'INVALID_ARGS', error: '单次仅支持查询一条工具记录。' };
+            }
+            if (ids.length === 1 && !TOOL_RECORD_ID_RE.test(ids[0])) {
+                return { success: false, code: 'INVALID_ARGS', error: '工具记录 ID 格式无效。' };
+            }
+            if (session.fallbackOnly || !session.scope?.itemId || !session.scope?.topicId) {
+                return {
+                    success: true,
+                    code: 'NO_SESSION_SCOPE',
+                    data: {
+                        records: {},
+                        missingIds: ids,
+                        authStatus: 'unavailable',
+                        errorMessage: '当前只读模式未绑定聊天会话',
+                    },
+                };
+            }
+            if (!ids.length) {
+                return {
+                    success: true,
+                    data: { records: {}, missingIds: [], authStatus: 'ok' },
+                };
+            }
+            const reader = typeof context?.getToolRecordReader === 'function'
+                ? context.getToolRecordReader()
+                : getToolRecordReader();
+            if (!reader) {
+                return {
+                    success: true,
+                    data: {
+                        records: {},
+                        missingIds: ids,
+                        authStatus: 'unconfigured',
+                        errorMessage: '工具记录查询尚未启用',
+                    },
+                };
+            }
+            const data = await reader.getRecords({
+                ids,
+                view: payload?.view === 'summary' ? 'summary' : 'detail',
+            });
+            return { success: true, data };
+        } catch (error) {
+            console.error('[Main Process] text-viewer:get-tool-records failed:', error);
+            return { success: false, code: error?.code || 'INTERNAL_ERROR', error: error?.message || String(error) };
+        }
     });
 
     ipcHandlersRegistered = true;
