@@ -303,7 +303,7 @@ VCPDesktop 是 VChat 向操作系统桌面延伸的**可编程桌面画布**。�
 
 *   **VchatCLI 内置终端**：在侧栏列表中切换多个 Agent 的持久终端，支持 PowerShell、WSL 与多指令流，提供命令行 AST 审查。
 *   **VchatManager 数据库与数据维护中心**：独立 Electron 可视化数据工具。支持对 `AppData` 数据进行一致性校验与修复，提供原始 JSON 深度编辑器、分类附件浏览器与多维度全局检索 (`Ctrl+F`)。
-*   **VCP 人类工具箱 (HumanToolBox)**：自动将分布式服务器上的所有插件转化为直观的 GUI 控制表单，人类用户无需记忆代码即可直接配置并执行高阶 VCP 工具；支持精细化的流程条件与数据转换节点编排。
+*   **VCP 人类工具箱 (HumanToolBox V2)**：基于后端 `GET /v1/human/catalog`（SSOT Manifest 契约 + ETag 304 协商）零配置实时生成全量本地与分布式插件原生类型表单，挂载 V6 超级渲染表面与 `tcr-*` SQLite 执行账本溯源；内置无头工作流调优舱，提供微应用表单（App View）、纯 SVG 自动分层拓扑镜（Lens View）、SSE 状态实时投影与 `Pin-Data`（`tcr-*`）断点增量重放。
 *   **插件管理中心 (PluginManager)**：支持插件配置热更新监控与 README 快速阅读，提供规范的 JevCall 权限声明机制。
 
 ---

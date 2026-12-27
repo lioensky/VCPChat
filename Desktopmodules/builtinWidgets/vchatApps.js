@@ -340,7 +340,7 @@
             animatedIcon: null,
             svgIcon: SVG_ICONS.toolbox,
             emoji: '🧰',
-            description: '高级插件管理和调度器（独立应用）',
+            description: 'SSOT 同源插件甲板、无头工作流拓扑镜与 tcr 账本调优舱',
             appAction: 'launch-human-toolbox',
         },
         {
