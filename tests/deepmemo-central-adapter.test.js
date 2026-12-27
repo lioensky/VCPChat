@@ -439,3 +439,22 @@ test('任一 Rerank 批次失败时按最终限制回退 CDS 原始排名', asyn
     assert.doesNotMatch(result, /CDS 第二名|CDS 第三名|不应泄漏/);
     assert.ok(warnings.some(message => message.includes('Rerank failed')));
 });
+
+test('最终字符预算包含片段标题与分隔符，优先保留完整片段', async () => {
+    const windows = [memoryWindow(1, '甲'), memoryWindow(2, '乙')];
+    const expected = deepMemo._test.formatMemoryWindows(windows.slice(0, 1));
+    const all = deepMemo._test.formatMemoryWindows(windows);
+    deepMemo.initialize({ chatDataService: createFacade(async () => ({ windows })) });
+    const run = maxChars => deepMemo.processToolCall({ maid: 'Example', keyword: '甲', maxChars, rerank: false });
+    assert.equal(await run(Array.from(all).length - 1), expected);
+    assert.equal(await run(Array.from(all).length), all);
+    windows[0] = memoryWindow(1, '🌙'.repeat(90));
+    for (const budget of [1, 8, 35, 40]) {
+        const result = await run(budget);
+        assert.ok(Array.from(result).length <= budget);
+        assert.ok(result.endsWith('…'));
+        assert.doesNotMatch(result, /[\uD800-\uDFFF]/u);
+    }
+    deepMemo.initialize({ chatDataService: createFacade(async () => ({ windows: [], formattedResult: '甲'.repeat(60) })) });
+    assert.equal(await run(10), '甲'.repeat(9) + '…');
+});

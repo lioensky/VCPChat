@@ -81,7 +81,7 @@ async function processToolCall(rawArgs = {}, executionContext = {}) {
                     finalResultLimit,
                     finalMaxChars
                 );
-                const formatted = formatMemoryWindows(selected);
+                const formatted = formatMemoryWindows(selected, finalMaxChars);
                 if (formatted) return formatted;
             } catch (error) {
                 runtime.logger.warn?.(
@@ -92,15 +92,15 @@ async function processToolCall(rawArgs = {}, executionContext = {}) {
                     finalResultLimit,
                     finalMaxChars
                 );
-                const fallbackFormatted = formatMemoryWindows(fallbackWindows);
+                const fallbackFormatted = formatMemoryWindows(fallbackWindows, finalMaxChars);
                 if (fallbackFormatted) return fallbackFormatted;
             }
         }
 
         const hasMessages = response.windows.some(window => Array.isArray(window?.messages));
         const formatted = hasMessages
-            ? formatMemoryWindows(selectWindowsWithinBudget(response.windows, finalResultLimit, finalMaxChars))
-            : cleanMemoryOutput(response.formattedResult);
+            ? formatMemoryWindows(selectWindowsWithinBudget(response.windows, finalResultLimit, finalMaxChars), finalMaxChars)
+            : fitMemoText(cleanMemoryOutput(response.formattedResult), finalMaxChars);
         return formatted || `[DeepMemo] 未找到与关键词“${args.keyword}”相关的回忆。`;
     } catch (error) {
         runtime.logger.warn?.(
@@ -272,15 +272,28 @@ function formatWindowDocument(window) {
     return [topic ? `主题: ${topic}` : '', ...messages].filter(Boolean).join('\n');
 }
 
-function formatMemoryWindows(windows) {
+function fitMemoText(text, cap) {
+    if (!Number.isFinite(cap) || estimateTokens(text) <= cap) return text;
+    return truncateToTokenBudget(text, cap - 1).trimEnd() + '…';
+}
+
+function formatMemoryWindows(windows, cap = Infinity) {
     if (!Array.isArray(windows)) return '';
-    return windows
-        .map((window, index) => {
-            const document = formatWindowDocument(window);
-            return document ? `[回忆片段${index + 1}]:\n${document}` : '';
-        })
-        .filter(Boolean)
-        .join('\n\n');
+    const blocks = [];
+    let used = 0;
+    for (const [index, window] of windows.entries()) {
+        const document = formatWindowDocument(window);
+        if (!document) continue;
+        const block = `[回忆片段${index + 1}]:\n${document}`;
+        const cost = estimateTokens(block) + (blocks.length ? 2 : 0);
+        if (used + cost > cap) {
+            if (!blocks.length) return fitMemoText(block, cap);
+            break;
+        }
+        used += cost;
+        blocks.push(block);
+    }
+    return blocks.join('\n\n');
 }
 
 function estimateTokens(content) {
