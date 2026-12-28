@@ -2,6 +2,7 @@ import '../tavernRulesEngine.js';
 import { stripHiddenToolResults } from '../renderer/toolResultRegions.js';
 import { effectiveContextHistory, isContextCheckpoint } from './contextCompactionState.js';
 import { expandHostedHistoryMessage } from './hostedToolHistory.js';
+import { reasoningEffortParam } from './reasoningEffort.js';
 
 function requireDependency(value, name) {
     if (!value) throw new Error(`SingleChatRequestOrchestrator requires ${name}`);
@@ -361,6 +362,8 @@ function buildModelConfig(agentConfig = {}, overrides = {}) {
             && agentConfig.top_k !== ''
             ? { top_k: Number.parseInt(agentConfig.top_k, 10) }
             : {}),
+        // 只在请求所用模型就是选择时的模型时发送
+        ...reasoningEffortParam(agentConfig, overrides.model || agentConfig.model || 'gemini-pro'),
         stream,
         ...overrides,
     };

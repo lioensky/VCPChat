@@ -360,6 +360,31 @@ async fn options_given_with_the_submit_reach_the_request() {
     drop(feed);
 }
 
+/// 推理强度绑定选择时的模型：所用模型相同才发送；没有选择、换了模型或档位无效时请求里没有这个键。
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reasoning_effort_is_sent_only_for_the_model_it_was_chosen_for() {
+    let rig = rig().await;
+    let topic = of("solo", "t");
+    rig.write_to(&topic, "[]");
+    let config = |effort: Value| json!({ "name": "独", "model": "vmp/own-model", "reasoningEffort": effort });
+    let cases = [
+        (json!({ "model": "vmp/own-model", "level": "high" }), json!({}), Some("high")),
+        (json!({ "model": "vmp/own-model", "level": "high" }), json!({ "model": "side-model" }), None),
+        (json!({ "model": "older-model", "level": "high" }), json!({}), None),
+        (json!({ "model": "vmp/own-model", "level": "turbo" }), json!({}), None),
+        (json!(null), json!({}), None),
+    ];
+    for (index, (effort, options, expected)) in cases.into_iter().enumerate() {
+        rig.agent("solo", config(effort));
+        let feed = rig.feed();
+        rig.tell(&topic, json!({ "message": message(&format!("u{index}"), "user"), "options": options })).await;
+        let request = rig.request(index + 1).await;
+        assert_eq!(request.get("reasoning_effort").and_then(|v| v.as_str()), expected, "case {index}");
+        feed.send(Ok(DONE.to_vec())).await.unwrap();
+        rig.until(request["requestId"].as_str().unwrap(), Phase::Completed).await;
+    }
+}
+
 /// 辅助对话的子话题是普通的单聊话题；父话题的快照固化在它的目录里，排在它自己的历史之前进请求。
 #[tokio::test(flavor = "multi_thread")]
 async fn a_side_chat_sends_the_parent_snapshot_before_its_own_history() {

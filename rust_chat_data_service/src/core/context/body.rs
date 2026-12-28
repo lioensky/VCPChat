@@ -154,6 +154,8 @@ fn sanitize_messages(messages: &mut Vec<Message>, depth: Option<&Value>, keep: b
 
 // ---- 请求体 ----
 
+const REASONING_LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 /// `buildModelConfig` 之后经过 `omitUnsetOptionalModelParams`：键的顺序即写出的顺序。
 fn model_config(config: &Value) -> Vec<(&'static str, Value)> {
     let set_value = |key: &str| {
@@ -172,8 +174,16 @@ fn model_config(config: &Value) -> Vec<(&'static str, Value)> {
         ("top_p", set_value("top_p").and_then(|v| number(parse_float(Some(v))))),
         ("top_k", set_value("top_k").and_then(|v| number(parse_int(Some(v))))),
     ];
+    // 推理强度（`reasoningEffort.js` 的 `reasoningEffortParam`）：只在所用模型就是选择时的模型时发送。
+    let choice = config.get("reasoningEffort");
+    let level = str_of(choice.and_then(|choice| choice.get("level")))
+        .map(|level| String::from_utf16_lossy(trim(level)).to_lowercase())
+        .filter(|level| REASONING_LEVELS.contains(&level.as_str()));
+    let bound = str_of(choice.and_then(|choice| choice.get("model"))).map(trim);
+    let effort = level.filter(|_| bound.is_some_and(|bound| !bound.is_empty() && str_of(Some(&model)).map(trim) == Some(bound)));
     let mut out = vec![("model", model)];
     out.extend(optional.into_iter().filter_map(|(key, value)| Some((key, value?))));
+    out.extend(effort.map(|level| ("reasoning_effort", text(&level))));
     out.push(("stream", Value::Bool(stream)));
     out
 }
