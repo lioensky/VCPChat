@@ -1,4 +1,4 @@
-import { collectToolBatchRanges } from '../renderer/toolBatchRegions.js';
+import { TOOL_BATCH_START_PREFIX, collectToolBatchRanges } from '../renderer/toolBatchRegions.js';
 
 const ROLE_START = /^\s*<<<\[ROLE_DIVIDE_USER\]>>>\s*/u;
 const ROLE_END = /^\s*<<<\[END_ROLE_DIVIDE_USER\]>>>[ \t]*(?:\r?\n|$)/u;
@@ -14,6 +14,30 @@ export function splitLeadingReceipt(text) {
     if (opening && !closing) return null;
     const end = batch.end + (closing?.[0].length ?? 0);
     return { receipt: text.slice(batch.start, batch.end), raw: text.slice(0, end), rest: text.slice(end) };
+}
+
+const ROLE_START_MARKER = '<<<[ROLE_DIVIDE_USER]>>>';
+const ROLE_END_MARKER = '<<<[END_ROLE_DIVIDE_USER]>>>';
+
+/**
+ * 调用之后的这一段是否还可能封成回执：标记还没收全、批次还没闭合，或只差外层的角色结束符。
+ * 这时它还不是正文，流式投影不应先把工具结果当正文画出来，等封口后再收进工具卡。
+ */
+export function mayBecomeReceipt(segments, index) {
+    const segment = segments?.[index];
+    if (!segments[index - 1]?.tool_calls || typeof segment?.content !== 'string' || segment.receipt) return false;
+    let head = segment.content.trimStart();
+    if (ROLE_START_MARKER.startsWith(head)) return true;
+    const wrapped = head.startsWith(ROLE_START_MARKER);
+    if (wrapped) head = head.slice(ROLE_START_MARKER.length).trimStart();
+    if (TOOL_BATCH_START_PREFIX.startsWith(head)) return true;
+    if (!head.startsWith(TOOL_BATCH_START_PREFIX)) return false;
+    const [batch] = collectToolBatchRanges(head);
+    // 批次开头还没写完：只要还没出现结束括号和换行，就仍可能是回执。
+    if (!batch) return !/\]>>>|[\r\n]/.test(head);
+    if (batch.start !== 0) return false;
+    if (!batch.closed) return true;
+    return wrapped && ROLE_END_MARKER.startsWith(head.slice(batch.end).trimStart());
 }
 
 /** One boundary rule for the session snapshot and the live DOM projection. */

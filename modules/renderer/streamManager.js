@@ -1,7 +1,7 @@
 import { createLiveCalls } from './liveFcCards.js';
 import { frameBudget, createPreviewQueue } from './streamBudget.js';
 import { createHostedToolCallCard, renderHostedAssistantSegments } from './hostedToolCallRendering.js';
-import { appendAssistantSegmentText } from '../chat/hostedToolHistory.js';
+import { appendAssistantSegmentText, mayBecomeReceipt } from '../chat/hostedToolHistory.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 import { createStreamIslandGate } from './streamIslandGate.js';
 import { findExplicitStablePrefix, createStableBoundaryState } from './streamStableBoundary.js';
@@ -1174,6 +1174,8 @@ function renderStreamFrame(messageId) {
         }
         if (toolsChanged) refs.presentStreamTools?.(messageRoot);
         if (!activeTail) return true;
+        // 还可能封成回执的尾段不当正文画：工具结果不会先整块展开，再在封口时收进工具卡。
+        if (mayBecomeReceipt(segmentState.hostedSegments, segmentState.hostedSealedCount)) return true;
         contentDiv = activeTail;
         if (segmentState.activeHostedTail !== activeTail) {
             segmentState.activeHostedTail = activeTail;
