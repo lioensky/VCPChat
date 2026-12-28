@@ -15,26 +15,26 @@
 
 ## Preload 方法与底层 IPC 通道映射表
 
-| `window.utilityAPI` 方法 | 底层 IPC 通道 | 类型 | 说明 |
+| `window.utilityAPI` 方法 | 底层 IPC 通道 | 类型 | 成功返回结构（`humanToolboxHandlers.js`） |
 | :--- | :--- | :--- | :--- |
-| `htComfyGetConfig()` | `comfyui:get-config` | `invoke` | 读取 `comfyui-settings.json` |
-| `htComfySaveConfig(config)` | `comfyui:save-config` | `invoke` | 保存连接地址、默认模型、尺寸、步数与 LoRA 配置 |
-| `htComfyGetWorkflows()` | `comfyui:get-workflows` | `invoke` | 列出 `Plugin/ComfyUIGen/workflows/*.json` 模板清单 |
-| `htComfyReadWorkflow(payload)` | `comfyui:read-workflow` | `invoke` | 读取指定工作流模板 JSON |
-| `htComfySaveWorkflow(payload)` | `comfyui:save-workflow` | `invoke` | 保存工作流模板 JSON（含文件名路径遍历拦截） |
-| `htComfyDeleteWorkflow(payload)` | `comfyui:delete-workflow` | `invoke` | 删除指定工作流模板 |
-| `htComfyGetPluginPath()` | `comfyui:get-plugin-path` | `invoke` | 查询已解析的 `Plugin/ComfyUIGen` 目录信息 |
-| `htComfyImportWorkflow(workflowData, workflowName)` | `import-and-convert-workflow` | `invoke` | 调用后端 `WorkflowTemplateProcessor.js` 转换并保存导入的 API 格式模板 |
-| `htComfyValidateWorkflow(workflowData)` | `validate-workflow-template` | `invoke` | 校验 ComfyUI API 格式工作流 JSON 结构合法性 |
-| `onHtComfyWorkflowsChanged(cb)` | `comfyui:workflows-changed` | `onSignal` | 订阅工作流模板列表变更通知（返回取消订阅函数） |
+| `htComfyGetConfig()` | `comfyui:get-config` | `invoke` | `{ success: true, data: ComfyConfig }`（文件不存在时返回内置默认配置对象） |
+| `htComfySaveConfig(config)` | `comfyui:save-config` | `invoke` | `{ success: true, path: string }`（写入 `comfyui-settings.json`） |
+| `htComfyGetWorkflows()` | `comfyui:get-workflows` | `invoke` | `{ success: true, workflows: Array<{ name, displayName, size, modified }> }` |
+| `htComfyReadWorkflow({ name })` | `comfyui:read-workflow` | `invoke` | `{ success: true, data: object }`（`name` 须匹配 `/^[A-Za-z0-9_-]{1,80}$/`） |
+| `htComfySaveWorkflow({ name, data })` | `comfyui:save-workflow` | `invoke` | `{ success: true, path: string }`（保存后向工具箱窗口广播 `comfyui:workflows-changed`） |
+| `htComfyDeleteWorkflow({ name })` | `comfyui:delete-workflow` | `invoke` | `{ success: true }`（删除后向工具箱窗口广播 `comfyui:workflows-changed`） |
+| `htComfyGetPluginPath()` | `comfyui:get-plugin-path` | `invoke` | `{ success: true, path: string }`（返回已解析的 `<VCPToolBox>/Plugin/ComfyUIGen` 目录路径） |
+| `htComfyImportWorkflow(workflowData, workflowName)` | `import-and-convert-workflow` | `invoke` | `{ success: true, path: string, metadata: object }`（调 `WorkflowTemplateProcessor.convertToTemplate` 转换落盘并广播变更） |
+| `htComfyValidateWorkflow(workflowData)` | `validate-workflow-template` | `invoke` | `{ success: true, validation: { isValid: boolean, errors: string[], warnings: string[] } }` |
+| `onHtComfyWorkflowsChanged(cb)` | `comfyui:workflows-changed` | `onSignal` | 订阅工作流模板列表变更通知（返回 `unsubscribe` 取消订阅函数） |
 
 ## 统一响应与错误约定
 
-所有 `invoke` 通道均返回结构化对象，不在跨进程边界裸抛系统路径堆栈：
+所有 `invoke` 通道均返回带布尔字段 `success` 的结构化对象，不在跨进程边界裸抛异常堆栈：
 
 ```javascript
-// 成功
-{ success: true, data: { /* ... */ } }
+// 成功（按具体通道携带 data / workflows / path / metadata / validation 字段，详见上表）
+{ success: true, /* ...channelSpecificFields */ }
 
 // 失败
 { success: false, error: '错误原因摘要' }

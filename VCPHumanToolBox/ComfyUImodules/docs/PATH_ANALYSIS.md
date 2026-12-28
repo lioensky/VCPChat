@@ -13,10 +13,11 @@
 3. **模块与工作目录相对回退**：检查 `VCPHumanToolBox/ComfyUImodules` 向上三级目录及 `process.cwd()` 同级/子级 `VCPToolBox`。
 4. **平台常见安装目录**：按 `win32` / `darwin` / `linux` 检查标准应用安装与用户数据目录。
 5. **向上逐级搜索**：从当前模块目录向上最多回溯 5 层查找 `VCPToolBox`。
-6. **用户目录兜底初始化**：若以上路径均未命中，回退至 `~/.vcpchat/VCPToolBox/Plugin/ComfyUIGen` 确保配置面板仍可读写默认配置。
+6. **用户/临时目录兜底初始化**：若以上路径均未命中，依次尝试在 `~/.vcpchat/VCPToolBox`（或 `<os.tmpdir()>/vcpchat/VCPToolBox`）下自动创建 `Plugin/ComfyUIGen` 目录并返回该 `VCPToolBox` 根路径，确保配置面板仍可读写默认配置。
 
 ## 解析产物方法
 
+- `getPluginPath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen`
 - `getConfigFilePath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen/comfyui-settings.json`
 - `getWorkflowsPath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen/workflows`
-- `getWorkflowProcessorPath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen/WorkflowTemplateProcessor.js`
+- `getWorkflowProcessorPath()` ➔ `<VCPToolBox>/Plugin/ComfyUIGen/WorkflowTemplateProcessor.js`（文件不存在时抛错）

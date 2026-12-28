@@ -21,7 +21,7 @@ preloads/
 | 角色 | 用于 | 全局对象 |
 |------|------|----------|
 | chat | 主聊天、划词助手、语音聊天 | `chatAPI` |
-| utility | 笔记、音乐、画布、主题、翻译、骰子、RAG、论坛、施工图等子窗口 | `utilityAPI` |
+| utility | 笔记、音乐、画布、主题、翻译、骰子、RAG、论坛、施工图、人类工具箱等子窗口 | `utilityAPI` |
 | desktop | VCP 桌面 | `desktopAPI` |
 
 三个角色都另外暴露 `electronPath` 和 `electronAPI`。`electronAPI` 是兼容层：本角色可见的 API 是真实函数，其余是隔离桩，调用时打印 `权限已隔离: 名称`。

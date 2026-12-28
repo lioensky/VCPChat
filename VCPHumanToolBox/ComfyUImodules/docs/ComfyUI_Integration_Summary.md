@@ -31,5 +31,5 @@ VCPChat/
 
 ## 维护与验证
 
-1. **打开方式**：在 VCPChat 主界面、托盘或桌面启动「人类工具箱」（`WINDOW_APP_IDS.HUMAN_TOOLBOX`），进入 `ComfyUIGen` 卡片点击顶栏模板配置按钮。
+1. **打开方式**：在 VCPChat 主界面、托盘或桌面启动「人类工具箱」（`WINDOW_APP_IDS.HUMAN_TOOLBOX`），进入 `ComfyUIGen` 卡片详情页，点击表单底部操作栏右侧的「`⚙️ ComfyUI 模板与连接配置`」按钮。
 2. **契约回归测试**：运行 `node --test tests/inf-gui-and-workflow-contract.test.js tests/human-toolbox-ipc.test.cjs` 校验 preload 角色白名单与主进程 IPC 处理链。

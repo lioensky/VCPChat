@@ -190,6 +190,14 @@ class PathResolver {
     }
 
     /**
+     * 获取 ComfyUIGen 插件根目录完整路径
+     */
+    async getPluginPath() {
+        const toolboxPath = await this.findVCPToolBoxPath();
+        return path.join(toolboxPath, 'Plugin', this.pluginDirName);
+    }
+
+    /**
      * 获取配置文件完整路径
      */
     async getConfigFilePath() {
