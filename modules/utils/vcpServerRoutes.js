@@ -11,6 +11,7 @@
         interrupt: '/v1/interrupt',
         humanTool: '/v1/human/tool',
         weather: '/admin_api/weather',
+        asyncResults: '/v1/async-results',
     });
 
     // The global VCP setting denotes an HTTP origin, never an API endpoint.

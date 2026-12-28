@@ -271,6 +271,7 @@ let historyMutationQueue = null;
 let topicSubmission = null;
 let chatCoreHost = null;
 let topicConversationResolver = null;
+let asyncResultDelivery = null; // 带发起对话的后台结果送回原话题
 let pluginAgentOperationService = null;
 let chartService = null;
 let gameService = null;
@@ -768,6 +769,7 @@ async function performQuitCleanup() {
         workspaceHandlers.dispose();
         chatCoreHost?.stop();
         topicConversationResolver = null;
+        asyncResultDelivery = null;
         await historyMutationQueue?.dispose?.();
         historyMutationQueue = null;
         pluginAgentOperationService = null;
@@ -1356,6 +1358,12 @@ if (!gotTheLock) {
                 .createTopicMessageAdmissionStore(path.join(APP_DATA_ROOT_IN_PROJECT, 'TopicMessageQueue', 'pending.json')),
             command: (name, body) => chatCoreHost.command(name, body),
         }).catch(error => console.warn('[Admission] 旧版排队未能交给聊天核心，暂留在日志中:', error?.message || error));
+        // 后台结果送回发起的话题：核心就绪、VCPLog 连上、收到带发起对话的推送时同步。
+        const { createAsyncResultDelivery, createAsyncResultLedger } = require('./modules/services/asyncResultDelivery');
+        asyncResultDelivery = createAsyncResultDelivery({
+            submission: topicSubmission, resolver: topicConversationResolver,
+            ledger: createAsyncResultLedger({ readSettings: () => appSettingsManager.readSettings() }),
+        });
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
             submission: topicSubmission,
@@ -1423,6 +1431,7 @@ if (!gotTheLock) {
             });
             chatDataService.lifecycle.on('ready', () => {
                 topicArchiveStartup = topicArchiveStartup.then(recoverArchives);
+                void asyncResultDelivery?.sync();
             });
             chatDataService.lifecycle.on('state', state => chatCoreHost?.serviceState(state));
             topicArchiveStartup = chatDataService.start().then(() => undefined);
@@ -2378,6 +2387,7 @@ if (!gotTheLock) {
                 clearTimeout(vcpLogReconnectInterval); // Corrected: Use clearTimeout for setTimeout
                 vcpLogReconnectInterval = null;
             }
+            void asyncResultDelivery?.sync(); // 断线期间错过的后台结果
         };
 
         vcpLogWebSocket.onmessage = (event) => {
@@ -2385,6 +2395,7 @@ if (!gotTheLock) {
             try {
                 const data = JSON.parse(event.data.toString());
                 require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data); // 游戏请求在审批挂着时不熔断
+                asyncResultDelivery?.handlePush(data); // 带发起对话的后台结果：去同步；通知照常显示
                 if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-message', data);
             } catch (e) {
                 console.error('VCPLog 解析消息失败:', e);
