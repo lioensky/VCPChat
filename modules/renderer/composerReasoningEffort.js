@@ -99,7 +99,6 @@ export function mountComposerReasoningEffort({
                     ? [{ id: DEFAULT_ID, label: '默认' }, ...levels.map(level => ({ id: level.id, label: level.label }))]
                     : [{ type: 'label', text: NO_LEVELS_NOTE }, { id: DEFAULT_ID, label: '默认' }],
                 selectedId: reasoningEffortFor(configOf(item)) || DEFAULT_ID,
-                portal: true,
                 side: 'top',
                 compact: true,
                 onSelect: id => {
