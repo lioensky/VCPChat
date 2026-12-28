@@ -18,6 +18,8 @@ import { normalizeDivIslandTagLiterals } from './streamStableBoundary.js';
 import { PIPELINE_MODES } from '../chat/contentModes.js';
 import { stripEmotionTags } from '../emotion/emotionTags.js';
 import { findInterruptedRequestStarts } from './toolRequestScanner.js';
+import { HTML_TAG_OR_COMMENT_RE, findMarkdownTableRows, isEscaped, replaceLatexMathDomains } from './inlineDollarMath.js';
+import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
 import {
     collectClosedToolResultRanges,
     maskToolResults,
@@ -144,59 +146,221 @@ function sealRawSvgBlocks(text, seal) {
     return cursor ? result + text.slice(cursor) : text;
 }
 
-// 粗体不跨空行（CommonMark 的强调只在同一段落内配对），所以开、关按段落分别计数。
-// 从整条回复开头计数时，正文里一处不成对的 `**`（如 **kwargs、2**10）会让之后所有段落的
-// 开关都判反，分隔注释插错位置，marked 认不出粗体，后文成段显示成 **文字**。
-function normalizeAdjacentBoldBoundaries(text) {
-    if (typeof text !== 'string' || !text.includes('**')) return text;
-    return text.split(/(\n[ \t]*\n)/).map(normalizeParagraphBoldBoundaries).join('');
+const BOLD_PUNCT_OR_SYM_RE = /^(?!\*)[\p{P}\p{S}]/u;
+const BOLD_OPEN_PRECEDING_OK_RE = /^(?![*_])[\s\p{P}\p{S}]/u;
+const BOLD_CLOSE_FOLLOWING_OK_RE = /^[\s\p{P}\p{S}]/u;
+const BLOCK_HTML_TAG_NAME_RE = /^<\/?(?:div|p|table|thead|tbody|tfoot|tr|td|th|caption|colgroup|col|ul|ol|li|dl|dt|dd|blockquote|pre|hr|h[1-6]|section|article|aside|header|footer|nav|details|summary|figure|figcaption|main|form|fieldset)\b/i;
+
+const readNextCodePoint = (s, i) => (i < s.length ? String.fromCodePoint(s.codePointAt(i)) : '');
+function readPrevCodePoint(s, i) {
+    if (i <= 0) return '';
+    const low = s.charCodeAt(i - 1);
+    if (i >= 2 && low >= 0xDC00 && low <= 0xDFFF) {
+        const high = s.charCodeAt(i - 2);
+        if (high >= 0xD800 && high <= 0xDBFF) return s.slice(i - 2, i);
+    }
+    return s[i - 1];
+}
+function countQuoteDepth(line) {
+    const m = /^(?:[ \t]{0,3}>[ \t]?)+/.exec(line);
+    if (!m) return 0;
+    let n = 0;
+    for (let i = 0; i < m[0].length; i++) if (m[0][i] === '>') n++;
+    return n;
 }
 
-function normalizeParagraphBoldBoundaries(text) {
-    if (!text.includes('**')) return text;
-    // 本段 `**` 为单数，说明含有字面星号，无法判断哪一处是开、哪一处是关，原样交给 marked。
-    if ((text.split('**').length - 1) % 2) return text;
-
-    // marked/CommonMark 的 emphasis 边界算法在中文/引号无空格相邻时会把
-    // **“文字a”**文字b**""文字c""**
-    // 解析成嵌套 strong。HTML 注释是 Markdown 认可的不可见边界，
-    // 可强制结束前一个粗体并重新开始后一个粗体，不改变可见文本。
-    const separator = '<!-- -->';
-    let result = '';
-    let cursor = 0;
-    let inBold = false;
-
-    const needsSeparatorAfter = (char) => !!char && !/\s/.test(char) && char !== '<' && char !== '*';
-    const needsSeparatorBefore = (char) => !!char && !/\s/.test(char) && char !== '>' && char !== '*';
-
-    while (cursor < text.length) {
-        const markerIndex = text.indexOf('**', cursor);
-        if (markerIndex === -1) {
-            result += text.slice(cursor);
-            break;
-        }
-
-        const previousChar = markerIndex > 0 ? text[markerIndex - 1] : '';
-
-        result += text.slice(cursor, markerIndex);
-
-        if (!inBold && result && !result.endsWith(separator) && needsSeparatorBefore(previousChar)) {
-            result += separator;
-        }
-
-        result += '**';
-        cursor = markerIndex + 2;
-        inBold = !inBold;
-
-        if (!inBold) {
-            const nextChar = text[cursor] || '';
-            if (needsSeparatorAfter(nextChar)) {
-                result += separator;
+// 仅在 CommonMark/marked 星号粗体侧翼规则真正失灵处（内侧紧贴 [\p{P}\p{S}] 标点/符号、外侧紧贴非空白非标点文字）
+// 补入不可见 HTML 注释 `<!-- -->`；先隔离代码、LaTeX 公式、HTML 标签/注释与 URL，并严格在单个 CommonMark 内联作用域内配对。
+function normalizeInlineBoldScope(segment) {
+    if (!segment.includes('**')) return segment;
+    const runs = [];
+    for (let i = 0; i < segment.length;) {
+        if (segment[i] !== '*' || isEscaped(segment, i)) { i++; continue; }
+        let end = i + 1;
+        while (end < segment.length && segment[end] === '*') end++;
+        const len = end - i;
+        if (len === 2 || len === 3) {
+            const prevCp = readPrevCodePoint(segment, i);
+            const nextCp = readNextCodePoint(segment, end);
+            const canOpen = Boolean(nextCp) && !/\s/.test(nextCp);
+            const canClose = Boolean(prevCp) && !/\s/.test(prevCp);
+            if (canOpen || canClose) {
+                runs.push({ start: i, end, len, nextCp, prevUnit: i > 0 ? segment[i - 1] : '', canOpen, canClose });
             }
         }
+        i = end;
+    }
+    if (runs.length < 2) return segment;
+
+    const stack = [];
+    const pairs = [];
+    for (const run of runs) {
+        const top = stack[stack.length - 1];
+        if (top && top.len === run.len && run.canClose) {
+            stack.pop();
+            pairs.push([top, run]);
+        } else if (run.canOpen) {
+            stack.push(run);
+        }
+    }
+    if (stack.length > 0 || pairs.length === 0) return segment;
+
+    const marks = new Set();
+    for (const [open, close] of pairs) {
+        if (BOLD_PUNCT_OR_SYM_RE.test(readNextCodePoint(segment, open.end))
+            && open.prevUnit && !BOLD_OPEN_PRECEDING_OK_RE.test(open.prevUnit)) {
+            marks.add(open.start);
+        }
+        if (BOLD_PUNCT_OR_SYM_RE.test(readPrevCodePoint(segment, close.start))
+            && close.nextCp && !BOLD_CLOSE_FOLLOWING_OK_RE.test(close.nextCp)) {
+            marks.add(close.end);
+        }
+    }
+    if (marks.size === 0) return segment;
+
+    const separator = '<!-- -->';
+    let out = '';
+    let cursor = 0;
+    for (const pos of [...marks].sort((a, b) => a - b)) {
+        out += segment.slice(cursor, pos);
+        if (!out.endsWith(separator) && !segment.startsWith(separator, pos)) out += separator;
+        cursor = pos;
+    }
+    return out + segment.slice(cursor);
+}
+
+function normalizeBlockChunkBold(chunk) {
+    if (!chunk.includes('**')) return chunk;
+    return chunk.split(/(%%VCP_BOLD_BLK_\d+%%)/).map((part, idx) =>
+        (idx % 2 === 1 ? part : normalizeInlineBoldScope(part))).join('');
+}
+
+function normalizeTableRowBold(line) {
+    if (!line.includes('**')) return line;
+    let out = '';
+    let cellStart = 0;
+    for (let i = 0; i < line.length; i++) {
+        if (line[i] === '|' && !isEscaped(line, i)) {
+            out += normalizeBlockChunkBold(line.slice(cellStart, i)) + '|';
+            cellStart = i + 1;
+        }
+    }
+    return out + normalizeBlockChunkBold(line.slice(cellStart));
+}
+
+function normalizeAdjacentBoldBoundaries(text, ctx = null) {
+    if (typeof text !== 'string' || !text.includes('**')) return text;
+
+    const reserved = new Set(text.match(/%%VCP_BOLD_(?:BLK|ATM)_\d+%%/g) || []);
+    const shieldMap = new Map();
+    let seq = 0;
+    const register = (kind, raw) => {
+        let token;
+        do { token = `%%VCP_BOLD_${kind}_${seq++}%%`; } while (reserved.has(token));
+        shieldMap.set(token, raw);
+        return token;
+    };
+    const registerBlock = raw => register('BLK', raw);
+    const registerAtom = raw => register('ATM', raw);
+
+    let work = text;
+    const codeMap = ctx?.state?.codeBlockMap;
+    work = work.replace(/<!--VCP_[A-Z_]+_\d+-->|__VCP_CODE_BLOCK_PLACEHOLDER_\d+__/g, token => {
+        if (token.startsWith('<!--')) return registerBlock(token);
+        const rawCode = codeMap?.get(token);
+        return typeof rawCode === 'string' && /^[ \t]{0,3}(?:`{3,}|~{3,})/.test(rawCode)
+            ? registerBlock(token) : registerAtom(token);
+    });
+    if (work.includes('`') || work.includes('~~~')) {
+        work = replaceMarkdownCodeDomains(work, (domain, meta) =>
+            (meta.kind === 'fence' ? registerBlock(domain) : registerAtom(domain)));
+    }
+    if (work.includes('<')) {
+        work = work.replace(/<(script|style|svg|pre|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, registerBlock);
+    }
+    if (work.includes('$') || work.includes('\\(') || work.includes('\\[')) {
+        work = replaceLatexMathDomains(work, (raw, meta) =>
+            (meta.kind === 'display' ? registerBlock(raw) : registerAtom(raw)), { codeProtected: true });
+        if (work.includes('\\[')) {
+            work = work.replace(/\\\[[\s\S]*?\\\](?!\s*[([])/g, match =>
+                (match.includes('**') && /[\\^_{}=]/.test(match) ? registerBlock(match) : match));
+        }
+    }
+    if (work.includes('<')) {
+        work = work.replace(HTML_TAG_OR_COMMENT_RE, match =>
+            (match.startsWith('<!--') || !BLOCK_HTML_TAG_NAME_RE.test(match) ? registerAtom(match) : registerBlock(match)));
+    }
+    if (work.includes('**') && (work.includes('](') || /https?:\/\//i.test(work))) {
+        work = work.replace(/\](\(\s*(?:<[^>\r\n]*>|[^\s()]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\))/g,
+            (full, dest) => (dest.includes('**') ? `]${registerAtom(dest)}` : full));
+        work = work.replace(/https?:\/\/[^\s<>"')]+/gi,
+            url => (url.includes('**') ? registerAtom(url) : url));
     }
 
-    return result;
+    if (!work.includes('**')) return text;
+
+    const tableRows = findMarkdownTableRows(work);
+    const parts = work.split(/(\r?\n)/);
+    let output = '';
+    let paraBuffer = '';
+    let paraQuoteDepth = 0;
+    let offset = 0;
+    const flushPara = () => {
+        if (!paraBuffer) return;
+        output += normalizeBlockChunkBold(paraBuffer);
+        paraBuffer = '';
+    };
+
+    for (let idx = 0; idx < parts.length; idx += 2) {
+        const line = parts[idx];
+        const eol = parts[idx + 1] || '';
+        const lineStart = offset;
+        offset += line.length + eol.length;
+
+        if (/^[ \t]*$/.test(line) || /^(?:[ \t]{0,3}>[ \t]?)*[ \t]{0,3}(?:(?:[-*_][ \t]*){3,}|=+|-+)[ \t]*$/.test(line)) {
+            flushPara();
+            paraQuoteDepth = 0;
+            output += line + eol;
+            continue;
+        }
+        if (tableRows?.has(lineStart)) {
+            flushPara();
+            paraQuoteDepth = 0;
+            output += normalizeTableRowBold(line) + eol;
+            continue;
+        }
+        const headingMatch = /^((?:[ \t]{0,3}>[ \t]?)*[ \t]{0,3}#{1,6}(?:[ \t]+|$))([\s\S]*)$/.exec(line);
+        if (headingMatch) {
+            flushPara();
+            paraQuoteDepth = 0;
+            output += headingMatch[1] + normalizeBlockChunkBold(headingMatch[2]) + eol;
+            continue;
+        }
+        const listMatch = /^((?:[ \t]{0,3}>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)([\s\S]*)$/.exec(line);
+        if (listMatch) {
+            flushPara();
+            paraQuoteDepth = countQuoteDepth(listMatch[1]);
+            output += listMatch[1];
+            paraBuffer = listMatch[2] + eol;
+            continue;
+        }
+        const quoteDepth = countQuoteDepth(line);
+        if (quoteDepth !== paraQuoteDepth) {
+            flushPara();
+            paraQuoteDepth = quoteDepth;
+        }
+        paraBuffer += line + eol;
+    }
+    flushPara();
+
+    if (shieldMap.size === 0) return output;
+    const shieldTokenRe = /%%VCP_BOLD_(?:BLK|ATM)_\d+%%/g;
+    const restoreShields = value => value.replace(shieldTokenRe, token => {
+        if (!shieldMap.has(token)) return token;
+        const raw = shieldMap.get(token);
+        return raw.includes('%%VCP_BOLD_') ? restoreShields(raw) : raw;
+    });
+    return restoreShields(output);
 }
 
 function createContentPipeline(deps = {}) {
