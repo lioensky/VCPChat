@@ -131,7 +131,7 @@ GET /v1/chat/attachments/5f1c…?thumb=200
 
 - 插件回信与派工、桌宠闲聊统一走 `modules/services/topicSubmission.js`，单聊与群聊话题都交给 `submit`（群话题的 `ownerType` 为 `group`，不带 `prompt`）。窗口里的发送、重新回复、续写、心跳、停止，以及群聊的邀请、JEV 开场与继续、重做，都是 `chatCoreCommand`。
 - 群话题的 `prepare`（`kind:"plan"`，JEV 裁决）由主进程的 `modules/services/chatCoreGroup.js` 答复，不转给窗口；它同时照事件流做一轮结束后的自动命名。成员的请求体由核心组装，调用轨迹由 `chatCoreEffects.js` 照 `sent` 记录。
-- 后台结果：`modules/services/asyncResultDelivery.js` 只有一条路径 `sync()`——向 VCPToolBox 取带发起对话、未确认的异步结果（`GET /v1/async-results/undelivered`），逐条作为署名“后台任务”的来信交给那个话题，核心收下后确认（`POST /v1/async-results/ack`）。核心就绪、VCPLog 连上、收到带 `conversation` 的推送时各同步一次，推送本身只当提醒。消息标识与回执按“插件 + 任务”生成，重交不多一条、不多一轮。发布不超过 10 分钟的请求回复（`unlessSent`，群话题用 `speakers` 请发起的成员接着说），更早的只放进话题（`trigger: "none"`）。结果正文由服务器换入历史里的 `{{VCP_ASYNC_RESULT::…}}` 占位符。
+- 后台结果：`modules/services/asyncResultDelivery.js`。派出后台任务时工具结果里的 `{{VCP_ASYNC_RESULT::插件::任务}}` 存在哪个话题的历史里，结果就属于哪个话题。收到 VCPLog 的 `plugin_callback_notification` 时，在近一天写过的话题里找这个占位符（只认助手回复里的），作为署名“后台任务”的来信交给那个话题，请发起的 Agent 接着做（`unlessSent`，群话题用 `speakers` 请发出占位符的成员接着说）。消息标识与回执按“插件 + 任务”生成，重交不多一条、不多一轮；交不成的 30 秒、2 分钟、10 分钟后再交。服务器不需要知道结果送去哪里；Chat 没连着时收不到推送，结果照样在下一次对话时填进占位符，只是不另写来信。
 - 派工的幂等凭据是话题配置里的 `taskDispatch` 与固定的首条消息标识；核心按标识去重，重发不重复写入、不重复回复。
 - 主进程交出去的 `submit` 一律带回执（调用方没给的由 `chatCoreHost` 生成）：没等到答复（超时、连接断开）时带着同一份回执再问，核心已经收下的原样答复（`replayed`），只有明确被拒或根本没发出去才算失败；始终问不到的以 `SUBMIT_UNCONFIRMED` 如实说明，答复里带着这次用的 `receipt`。窗口把草稿放回输入框时记下这份回执与消息标识（`modules/renderer/unconfirmedSubmits.js`，存在 `localStorage`，窗口重新加载后仍在）；用户原样重发时带上同一份，已经收下的不会多出一条。草稿改过、被清掉或过了一天的，按新消息发。会在占住的话题上等着的 `submit`、`import`、`history` 等 45 秒，比核心替持有方占的 30 秒久。
 - 心流锁的派工请求一步一记：`pending` →（认领）`claimed` →（第一轮心跳已交给核心）`consumed`。第一轮心跳带回执 `flowlock:<requestId>`；停在 `claimed` 的请求下次启动时接着做，不漏也不多发一轮。
