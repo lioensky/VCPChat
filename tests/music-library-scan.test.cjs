@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { Worker } = require('node:worker_threads');
 const { scanFolder, collectAudioFiles, fillFolderCovers } = require('../modules/musicLibraryScanner');
 
 // 曲库扫描的三条约定：同时在读的文件有上限、没动过的文件不再读、结果按磁盘顺序且途中成批送出。
@@ -594,5 +595,120 @@ test('Batch 132: collectAudioFiles walks subdirectories with bounded concurrency
     } finally {
         fs.promises.readdir = origReaddir;
         fs.rmSync(lib.root, { recursive: true, force: true });
+    }
+});
+
+// 下面几条用真实的 musicScannerWorker.js 和 music-metadata，音频文件现场拼出来。
+const REAL_WORKER = path.join(__dirname, '..', 'modules', 'musicScannerWorker.js');
+
+function id3(frames) {
+    const body = Buffer.concat(Object.entries(frames).map(([frameId, text]) => {
+        const data = Buffer.from(`\0${text}`, 'latin1');
+        const head = Buffer.alloc(10);
+        head.write(frameId, 0, 'latin1');
+        head.writeUInt32BE(data.length, 4);
+        return Buffer.concat([head, data]);
+    }));
+    const n = body.length;
+    return Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, (n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f]), body]);
+}
+
+// 没有 Xing 头的 VBR MP3：128 / 160 kbps 的帧交替，每帧 1152 个采样，44.1 kHz。
+function vbrMp3(frameCount, tags = { TIT2: 'vbr' }) {
+    const frame = (bitrateByte, size) => { const f = Buffer.alloc(size); f.set([0xff, 0xfb, bitrateByte, 0x00]); return f; };
+    const pair = Buffer.concat([frame(0x90, 417), frame(0xa0, 522)]);
+    return Buffer.concat([id3(tags), ...Array(frameCount / 2).fill(pair)]);
+}
+
+// 在真 worker 前面垫一层：每次读文件都记一笔再走 readBody，并把 30 秒的解析超时缩短到 timeoutMs。
+function startPatchedWorker(root, { readBody, timeoutMs }) {
+    const readLog = path.join(root, 'reads.log');
+    const file = path.join(root, 'patched-worker.js');
+    fs.writeFileSync(readLog, '');
+    fs.writeFileSync(file, `
+const fs = require('fs');
+const realSetTimeout = setTimeout;
+globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 30000 ? ${timeoutMs} : ms, ...args);
+(async () => {
+    const handle = await fs.promises.open(__filename);
+    const proto = Object.getPrototypeOf(handle);
+    await handle.close();
+    const realRead = proto.read;
+    proto.read = async function (...args) {
+        fs.appendFileSync(${JSON.stringify(readLog)}, 'r');
+        ${readBody}
+        return realRead.apply(this, args);
+    };
+    require(${JSON.stringify(REAL_WORKER)});
+})();`);
+    const worker = new Worker(file, { workerData: { coverCachePath: root } });
+    return {
+        worker,
+        reads: () => fs.statSync(readLog).size,
+        parse: (filePath) => new Promise((resolve, reject) => {
+            worker.once('message', resolve);
+            worker.once('error', reject);
+            worker.postMessage({ id: 1, filePath });
+        })
+    };
+}
+
+test('real worker maps track, disc, year, genre and album artist tags', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'music-scan-tags-'));
+    const file = path.join(root, 'tagged.mp3');
+    fs.writeFileSync(file, vbrMp3(20, {
+        TIT2: 'Title', TPE1: 'Artist', TALB: 'Album', TPE2: 'Album Artist', TRCK: '3/12', TPOS: '2/4', TYER: '2001', TCON: 'Jazz'
+    }));
+    const { tracks } = await scanFolder({ filePaths: [file], coverCachePath: path.join(root, 'covers') });
+    const { title, artist, album, albumArtist, trackNo, discNo, year, genre } = tracks[0];
+    assert.deepEqual({ title, artist, album, albumArtist, trackNo, discNo, year, genre }, {
+        title: 'Title', artist: 'Artist', album: 'Album', albumArtist: 'Album Artist', trackNo: 3, discNo: 2, year: 2001, genre: 'Jazz'
+    });
+});
+
+test('real worker estimates the duration of a VBR MP3 without a Xing header from a few reads', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'music-scan-vbr-'));
+    const file = path.join(root, 'vbr.mp3');
+    fs.writeFileSync(file, vbrMp3(10000));
+    const patched = startPatchedWorker(root, { readBody: '', timeoutMs: 30000 });
+    try {
+        const result = await patched.parse(file);
+        assert.equal(result.status, 'success', result.error);
+        const expected = 10000 * 1152 / 44100;
+        assert.ok(Math.abs(result.data.duration - expected) / expected < 0.02, `duration ${result.data.duration}, expected about ${expected}`);
+        assert.ok(patched.reads() < 100, `read ${patched.reads()} times`);
+    } finally {
+        await patched.worker.terminate();
+    }
+});
+
+test('real worker stops reading the file once parsing timed out', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'music-scan-timeout-'));
+    const file = path.join(root, 'slow.mp3');
+    fs.writeFileSync(file, vbrMp3(10000));
+    const patched = startPatchedWorker(root, { readBody: 'await new Promise((r) => realSetTimeout(r, 100));', timeoutMs: 250 });
+    try {
+        const result = await patched.parse(file);
+        assert.equal(result.status, 'error');
+        assert.match(result.error, /Parsing timed out/);
+        const readsAtTimeout = patched.reads();
+        await new Promise((r) => setTimeout(r, 500));
+        assert.equal(patched.reads(), readsAtTimeout, 'no reads after the timeout');
+    } finally {
+        await patched.worker.terminate();
+    }
+});
+
+test('real worker still reports a timeout when a read never returns', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'music-scan-hang-'));
+    const file = path.join(root, 'hang.mp3');
+    fs.writeFileSync(file, vbrMp3(20));
+    const patched = startPatchedWorker(root, { readBody: 'await new Promise(() => {});', timeoutMs: 100 });
+    try {
+        const result = await patched.parse(file);
+        assert.equal(result.status, 'error');
+        assert.match(result.error, /Parsing timed out/);
+    } finally {
+        await patched.worker.terminate();
     }
 });

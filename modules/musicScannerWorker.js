@@ -86,13 +86,23 @@ function ensureCover(fullCoverPath, data) {
 }
 
 async function parseTrack(filePath) {
+    const controller = new AbortController();
     let timer = null;
     let metadata;
     try {
-        const parsePromise = musicMetadata.parseFile(filePath, { duration: true });
+        const parsePromise = musicMetadata.parseFile(filePath, {
+            duration: true,
+            estimateDuration: true, // 没有 Xing 头的 MP3 抽样估算时长，不必逐帧读完整个文件
+            signal: controller.signal
+        });
         parsePromise.catch(() => {}); // 超时后底层延迟抛错时不触发 worker 未捕获拒绝
         const timeoutPromise = new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('Parsing timed out')), PARSE_TIMEOUT_MS);
+            timer = setTimeout(() => {
+                const error = new Error('Parsing timed out');
+                // signal 让解析停止读文件；reject 仍然保留：卡死的单次读取（如断开的网络盘）不会响应 signal
+                controller.abort(error);
+                reject(error);
+            }, PARSE_TIMEOUT_MS);
         });
         metadata = await Promise.race([parsePromise, timeoutPromise]);
     } finally {
@@ -121,11 +131,11 @@ async function parseTrack(filePath) {
         artist: metadata.common.artist,
         album: metadata.common.album,
         // 专辑里按碟号、曲号排；歌曲信息里显示年份、流派、专辑歌手
-        trackNo: metadata.common.track && metadata.common.track.no || undefined,
-        discNo: metadata.common.disk && metadata.common.disk.no || undefined,
+        trackNo: metadata.common.trackNumber || undefined,
+        discNo: metadata.common.discNumber || undefined,
         year: metadata.common.year || undefined,
-        genre: Array.isArray(metadata.common.genre) && metadata.common.genre[0] || undefined,
-        albumArtist: metadata.common.albumartist || undefined,
+        genre: Array.isArray(metadata.common.genres) && metadata.common.genres[0] || undefined,
+        albumArtist: metadata.common.albumArtist || undefined,
         albumArt: coverPath, // a file path, not raw data
         bitrate: metadata.format.bitrate,
         // 曲目档案卡显示的规格；旧歌单没有这些字段时界面按扩展名降级
