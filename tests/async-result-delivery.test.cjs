@@ -21,7 +21,7 @@ const item = (taskId, ageMs = 1000, extra = {}) => ({
 });
 
 /** 服务器的未确认列表：确认过的不再列出。 */
-function fixture({ results = [], answers = [], failAck = 0, submission } = {}) {
+function fixture({ results = [], answers = [], failAck = 0, submission, schedule } = {}) {
     const acked = [];
     const submitted = [];
     const ledger = {
@@ -44,7 +44,7 @@ function fixture({ results = [], answers = [], failAck = 0, submission } = {}) {
                 return { success: true };
             },
         },
-        resolver, ledger, logger: { warn() {} }, now: () => NOW,
+        resolver, ledger, logger: { warn() {} }, now: () => NOW, ...(schedule ? { schedule } : {}),
     });
     return { delivery, ledger, acked, submitted, results };
 }
@@ -174,4 +174,17 @@ test('服务器接口：带聊天密钥；旧版服务器（404）或未配置�
     assert.deepEqual((await old.list()).results, []);
     const unset = createAsyncResultLedger({ readSettings: async () => ({}), fetchImpl: async () => { throw new Error('不该请求'); } });
     assert.deepEqual((await unset.list()).results, []);
+});
+
+test('有条目没交成时稍后自己再同步一次，间隔逐次加倍；全部交成后不再安排', async () => {
+    const timers = [];
+    const schedule = (fn, ms) => { timers.push({ fn, ms }); return {}; };
+    const ctx = fixture({ results: [item('atr-1')], answers: ['CORE_UNAVAILABLE', 'CORE_UNAVAILABLE'], schedule });
+    await ctx.delivery.sync();
+    assert.deepEqual(timers.map(t => t.ms), [30000]);
+    await timers[0].fn();
+    assert.deepEqual(timers.map(t => t.ms), [30000, 60000]);
+    await timers[1].fn();
+    assert.deepEqual(ctx.acked, ['atr-1']);
+    assert.equal(timers.length, 2, '交成后不再安排重试');
 });

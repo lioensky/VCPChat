@@ -14,6 +14,8 @@ const { createHash } = require('crypto');
 const { vcpServerEndpoint } = require('../utils/vcpServerRoutes');
 
 const WAKE_WINDOW_MS = 10 * 60 * 1000;
+const RETRY_MIN_MS = 30 * 1000;
+const RETRY_MAX_MS = 10 * 60 * 1000;
 const SIMPLE_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const NAME = /^[A-Za-z0-9_.-]{1,128}$/;
 const SPEAKER = '后台任务';
@@ -81,7 +83,7 @@ function createAsyncResultLedger({ readSettings, fetchImpl = fetch }) {
     };
 }
 
-function createAsyncResultDelivery({ submission, resolver, ledger, logger = console, now = Date.now }) {
+function createAsyncResultDelivery({ submission, resolver, ledger, logger = console, now = Date.now, schedule = setTimeout }) {
     async function locate({ agentId, topicId }) {
         try {
             return (await resolver.resolve({ topicId, itemId: agentId, itemType: 'agent' })).scope;
@@ -111,20 +113,35 @@ function createAsyncResultDelivery({ submission, resolver, ledger, logger = cons
     // 同一时刻只跑一次；跑的时候又被叫，跑完再跑一遍。
     let running = null;
     let again = false;
+    // 有条目没交成时，过一会儿再同步一次（30 秒起，逐次加倍，最长 10 分钟）；全部交成后复位。
+    let retryDelay = RETRY_MIN_MS;
+    let retryTimer = null;
+    function retryLater() {
+        if (retryTimer) return;
+        retryTimer = schedule(() => { retryTimer = null; return sync(); }, retryDelay);
+        retryTimer?.unref?.();
+        retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+    }
     function sync() {
         if (running) {
             again = true;
             return running;
         }
         running = (async () => {
+            let failed = false;
             do {
                 again = false;
+                failed = false;
                 const { now: serverNow, results } = await ledger.list();
                 for (const result of results.map(readItem).filter(Boolean)) {
-                    await deliver(result, Number.isFinite(serverNow) ? serverNow : now()).catch(error =>
-                        logger.warn?.(`[AsyncResult] ${result.pluginName}/${result.taskId} 未送达，下次同步再交: ${error?.message || error}`));
+                    await deliver(result, Number.isFinite(serverNow) ? serverNow : now()).catch(error => {
+                        failed = true;
+                        logger.warn?.(`[AsyncResult] ${result.pluginName}/${result.taskId} 未送达，稍后再交: ${error?.message || error}`);
+                    });
                 }
             } while (again);
+            if (failed) retryLater();
+            else retryDelay = RETRY_MIN_MS;
         })().catch(error => logger.warn?.(`[AsyncResult] 同步失败: ${error?.message || error}`))
             .finally(() => { running = null; });
         return running;
