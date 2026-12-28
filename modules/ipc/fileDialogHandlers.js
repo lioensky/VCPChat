@@ -1,5 +1,5 @@
 // modules/ipc/fileDialogHandlers.js
-const { ipcMain, dialog, shell, clipboard, net, nativeImage, BrowserWindow, Menu, app, screen } = require('electron');
+const { ipcMain, dialog, shell, clipboard, net, nativeImage, BrowserWindow, Menu, app, screen, nativeTheme } = require('electron');
 const { spawn } = require('child_process');
 const { fileURLToPath } = require('url');
 const fs = require('fs-extra');
@@ -13,6 +13,7 @@ const { readFileAsBase64Frames } = require('../services/attachmentFrames');
 const { isApplicationPageUrl, createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 const { getToolRecordReader } = require('../toolRecordReader');
 const {
+    FLOOR_SHIFT_NOTICE,
     createReaderScope,
     readHistorySafely,
     getFloorIndex,
@@ -22,6 +23,12 @@ const {
     buildFallbackFloorDTO,
 } = require('../services/textViewerSession');
 const TOOL_RECORD_ID_RE = /^tcr-[a-zA-Z0-9_-]{1,124}$/;
+const {
+    createTextViewerRestoreStore,
+    resolveRestoredWindowBounds,
+    sanitizeBounds,
+    sanitizeScrollY,
+} = require('../services/textViewerRestoreStore');
 // sharp is now lazy-loaded
 
 /**
@@ -35,6 +42,7 @@ const TOOL_RECORD_ID_RE = /^tcr-[a-zA-Z0-9_-]{1,124}$/;
  */
 let ipcHandlersRegistered = false;
 let attachmentEditSessionManager = null;
+let activeTextViewerLifecycle = null;
 
 function disposeAttachmentEditSessions() {
     if (attachmentEditSessionManager) {
@@ -397,6 +405,61 @@ function initialize(mainWindow, context) {
         getWebContents: () => resolveWindowWebContents(getMainWindow),
     });
 
+    const restoreStore = createTextViewerRestoreStore({
+        appDataRoot: context?.APP_DATA_ROOT_IN_PROJECT || app.getPath('userData'),
+    });
+    const SCROLL_CAPTURE_TIMEOUT_MS = 150;
+    let launchRestoreStarted = false;
+    let quitPersistPromise = null;
+    let activeRestoreTheme = null;
+
+    const normalizeMessageId = (value) => (
+        value !== null && value !== undefined && String(value) !== '' ? String(value) : null
+    );
+
+    if (nativeTheme && typeof nativeTheme.on === 'function') {
+        nativeTheme.on('updated', () => {
+            if (typeof nativeTheme.shouldUseDarkColors !== 'boolean') return;
+            const nextTheme = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+            if (activeRestoreTheme !== null) activeRestoreTheme = nextTheme;
+            for (const session of viewerSessions.values()) {
+                session.theme = nextTheme;
+            }
+        });
+    }
+
+    async function resolveLiveThemeAsync(fallbackTheme = 'dark') {
+        const fallback = fallbackTheme === 'light' ? 'light' : 'dark';
+        const systemTheme = typeof nativeTheme?.shouldUseDarkColors === 'boolean'
+            ? (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
+            : fallback;
+        try {
+            const settings = await context?.settingsManager?.readSettings?.();
+            const mode = settings?.currentThemeMode;
+            if (mode === 'light' || mode === 'dark') return mode;
+            if (mode === 'system') return systemTheme;
+        } catch {
+            // Fall back to system/default theme
+        }
+        return systemTheme;
+    }
+
+    function captureWindowBounds(win, prevBounds = null, { preservePendingMaximize = false } = {}) {
+        if (!win || win.isDestroyed?.()) return prevBounds ? { ...prevBounds } : null;
+        const raw = typeof win.getNormalBounds === 'function'
+            ? win.getNormalBounds()
+            : (typeof win.getBounds === 'function' ? win.getBounds() : null);
+        const clean = sanitizeBounds(raw);
+        if (!clean) return prevBounds ? { ...prevBounds } : null;
+        const rawMaximized = typeof win.isMaximized === 'function'
+            ? Boolean(win.isMaximized())
+            : Boolean(prevBounds?.maximized);
+        return {
+            ...clean,
+            maximized: preservePendingMaximize ? (rawMaximized || Boolean(prevBounds?.maximized)) : rawMaximized,
+        };
+    }
+
     const speakerDeps = {
         AGENT_DIR: context?.AGENT_DIR,
         APP_DATA_ROOT_IN_PROJECT: context?.APP_DATA_ROOT_IN_PROJECT,
@@ -424,6 +487,10 @@ function initialize(mainWindow, context) {
         const payload = textViewerPayloads.get(sender);
         if (!payload || event.senderFrame !== sender.mainFrame) return null;
         textViewerPayloads.delete(sender);
+        const session = viewerSessions.get(sender);
+        if (payload.mode === 'chat' && session?.theme) {
+            payload.theme = session.theme;
+        }
         return payload;
     });
 
@@ -432,15 +499,31 @@ function initialize(mainWindow, context) {
         return path.join(baseDir, 'text-viewer-window-bounds.json');
     };
 
-    function createTextViewerWindow({ initialPayload, title, theme, openerWindow, isChatReader = false, sessionInit = null, mode = null }) {
+    function createTextViewerWindow({
+        initialPayload,
+        title,
+        theme,
+        openerWindow,
+        isChatReader = false,
+        sessionInit = null,
+        mode = null,
+        restoreMode = false,
+        initialBounds = null,
+    }) {
         const boundsFile = getTextViewerBoundsFile();
-        const workAreas = screen.getAllDisplays().map((display) => display.workArea);
-        const restoredBounds = restoreBounds(readSavedBounds(boundsFile), workAreas, { minWidth: 500, minHeight: 400 });
+        let targetBounds = null;
+        if (restoreMode) {
+            targetBounds = initialBounds || null;
+        } else {
+            const workAreas = screen.getAllDisplays().map((display) => display.workArea);
+            targetBounds = restoreBounds(readSavedBounds(boundsFile), workAreas, { minWidth: 500, minHeight: 400 });
+        }
 
+        const hasExplicitPos = targetBounds && Number.isFinite(targetBounds.x) && Number.isFinite(targetBounds.y);
         const textViewerWindow = new BrowserWindow({
-            width: restoredBounds?.width || 800,
-            height: restoredBounds?.height || 700,
-            ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
+            width: targetBounds?.width || 800,
+            height: targetBounds?.height || 700,
+            ...(hasExplicitPos ? { x: targetBounds.x, y: targetBounds.y } : {}),
             minWidth: 500, minHeight: 400,
             title: title || '阅读模式',
             modal: false, show: false,
@@ -457,16 +540,32 @@ function initialize(mainWindow, context) {
 
         let boundsSaveTimer = null;
         let boundsTrackingTimer = null;
+        let pendingMaximizeTimer = null;
         let boundsTrackingReady = false;
         let sessionCleaned = false;
         let hasCommittedInitialPage = false;
+        let sessionRecord = null;
+
+        const updateTrackedBounds = ({ forceMaximized = null } = {}) => {
+            if (!sessionRecord || isQuitting() || textViewerWindow.isDestroyed?.()) return;
+            const next = captureWindowBounds(textViewerWindow, sessionRecord.lastKnownBounds, {
+                preservePendingMaximize: sessionRecord.pendingInitialMaximize,
+            });
+            if (next) {
+                if (typeof forceMaximized === 'boolean') {
+                    next.maximized = forceMaximized;
+                }
+                sessionRecord.lastKnownBounds = next;
+            }
+        };
 
         const saveViewerBounds = () => {
-            if (textViewerWindow.isDestroyed()) return;
+            if (isQuitting() || textViewerWindow.isDestroyed()) return;
             writeSavedBounds(boundsFile, textViewerWindow, 'TextViewer');
         };
         const scheduleBoundsSave = () => {
-            if (!boundsTrackingReady || textViewerWindow.isDestroyed()) return;
+            if (!boundsTrackingReady || isQuitting() || textViewerWindow.isDestroyed()) return;
+            updateTrackedBounds();
             if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
             boundsSaveTimer = setTimeout(() => {
                 boundsSaveTimer = null;
@@ -532,15 +631,20 @@ function initialize(mainWindow, context) {
 
         textViewerPayloads.set(viewerContents, initialPayload);
         if (sessionInit) {
-            viewerSessions.set(viewerContents, {
+            sessionRecord = {
+                window: textViewerWindow,
                 viewerContents,
                 scope: sessionInit.scope || null,
                 cursorIndex: Number.isInteger(sessionInit.cursorIndex) ? sessionInit.cursorIndex : 0,
                 anchorMessageId: sessionInit.anchorMessageId ?? null,
                 fallbackOnly: Boolean(sessionInit.fallbackOnly),
                 theme: theme === 'light' ? 'light' : 'dark',
+                lastKnownBounds: sanitizeBounds(targetBounds),
+                lastKnownScrollY: sanitizeScrollY(sessionInit.initialScrollY),
+                pendingInitialMaximize: Boolean(targetBounds?.maximized),
                 cleanup: cleanupViewerSession,
-            });
+            };
+            viewerSessions.set(viewerContents, sessionRecord);
         }
 
         viewerContents.on('did-navigate', (_event, url) => {
@@ -564,35 +668,65 @@ function initialize(mainWindow, context) {
         openChildWindows.push(textViewerWindow);
         textViewerWindow.setMenu(null);
 
+        const armPendingMaximizeGuard = () => {
+            clearTimeout(pendingMaximizeTimer);
+            pendingMaximizeTimer = setTimeout(() => {
+                pendingMaximizeTimer = null;
+                if (sessionRecord) sessionRecord.pendingInitialMaximize = false;
+            }, 600);
+        };
+
+        const handleMaximizeStateChange = (maximized) => {
+            clearTimeout(pendingMaximizeTimer);
+            pendingMaximizeTimer = null;
+            if (sessionRecord) sessionRecord.pendingInitialMaximize = false;
+            if (!isQuitting()) {
+                updateTrackedBounds({ forceMaximized: maximized });
+                if (boundsTrackingReady) scheduleBoundsSave();
+            }
+        };
+
         textViewerWindow.once('ready-to-show', () => {
+            if (isQuitting() || textViewerWindow.isDestroyed()) return;
             syncViewerZoom();
-            if (restoredBounds?.maximized) textViewerWindow.maximize();
-            textViewerWindow.show();
+            if (restoreMode) {
+                (textViewerWindow.showInactive || textViewerWindow.show).call(textViewerWindow);
+                if (targetBounds?.maximized) textViewerWindow.maximize?.();
+            } else {
+                if (targetBounds?.maximized) textViewerWindow.maximize();
+                textViewerWindow.show();
+            }
+            if (targetBounds?.maximized) {
+                armPendingMaximizeGuard();
+            } else {
+                updateTrackedBounds();
+            }
             boundsTrackingTimer = setTimeout(() => {
                 boundsTrackingTimer = null;
                 boundsTrackingReady = true;
+                if (!isQuitting() && sessionRecord && !sessionRecord.pendingInitialMaximize) {
+                    updateTrackedBounds();
+                }
             }, 250);
         });
 
         textViewerWindow.on('resize', scheduleBoundsSave);
         textViewerWindow.on('move', scheduleBoundsSave);
+        textViewerWindow.on('maximize', () => handleMaximizeStateChange(true));
+        textViewerWindow.on('unmaximize', () => handleMaximizeStateChange(false));
         textViewerWindow.on('close', () => {
-            if (boundsSaveTimer) {
-                clearTimeout(boundsSaveTimer);
-                boundsSaveTimer = null;
-            }
-            if (boundsTrackingReady) saveViewerBounds();
+            clearTimeout(boundsSaveTimer);
+            boundsSaveTimer = null;
+            if (boundsTrackingReady && !isQuitting()) saveViewerBounds();
         });
 
         textViewerWindow.on('closed', () => {
-            if (boundsSaveTimer) {
-                clearTimeout(boundsSaveTimer);
-                boundsSaveTimer = null;
-            }
-            if (boundsTrackingTimer) {
-                clearTimeout(boundsTrackingTimer);
-                boundsTrackingTimer = null;
-            }
+            clearTimeout(boundsSaveTimer);
+            clearTimeout(boundsTrackingTimer);
+            clearTimeout(pendingMaximizeTimer);
+            boundsSaveTimer = null;
+            boundsTrackingTimer = null;
+            pendingMaximizeTimer = null;
             cleanupViewerSession();
             if (Array.isArray(openChildWindows)) {
                 const index = openChildWindows.indexOf(textViewerWindow);
@@ -722,6 +856,9 @@ function initialize(mainWindow, context) {
             }
 
             const openerWindow = BrowserWindow.fromWebContents(event.sender);
+            if (!sessionInit.fallbackOnly && sessionInit.scope) {
+                restoreStore.markTouched();
+            }
             createTextViewerWindow({
                 initialPayload: dto,
                 title: dto.windowTitle,
@@ -806,8 +943,14 @@ function initialize(mainWindow, context) {
             }
             const item = index.items[nextIndex];
             const entry = histResult.history[item.arrayIndex];
+            const prevCursorIndex = session.cursorIndex;
+            const prevAnchorMessageId = session.anchorMessageId;
             session.cursorIndex = nextIndex;
             session.anchorMessageId = item.messageId;
+            const floorChanged = prevCursorIndex !== nextIndex || (prevAnchorMessageId ?? null) !== (item.messageId ?? null);
+            if (floorChanged || notice === FLOOR_SHIFT_NOTICE) {
+                session.lastKnownScrollY = 0;
+            }
 
             const dto = await buildFloorDTO({
                 entry,
@@ -888,11 +1031,249 @@ function initialize(mainWindow, context) {
         }
     });
 
+    async function captureSessionScrollY(session) {
+        const fallbackY = sanitizeScrollY(session.lastKnownScrollY);
+        const wc = session.viewerContents;
+        if (
+            !wc ||
+            wc.isDestroyed?.() ||
+            wc.isCrashed?.() ||
+            wc.isLoadingMainFrame?.() ||
+            typeof wc.executeJavaScript !== 'function'
+        ) {
+            return fallbackY;
+        }
+        let timer = null;
+        try {
+            const res = await Promise.race([
+                Promise.resolve().then(() => wc.executeJavaScript('window.__vcpReadTextViewerScrollState?.()', true)),
+                new Promise((resolve) => {
+                    timer = setTimeout(() => resolve(null), SCROLL_CAPTURE_TIMEOUT_MS);
+                }),
+            ]);
+            if (!res || typeof res !== 'object') return fallbackY;
+            if (normalizeMessageId(res.messageId) !== normalizeMessageId(session.anchorMessageId)) return fallbackY;
+            if (res.cursorIndex !== session.cursorIndex) return fallbackY;
+            if (typeof res.scrollY !== 'number' || !Number.isFinite(res.scrollY) || res.scrollY < 0) return fallbackY;
+            return sanitizeScrollY(res.scrollY);
+        } catch {
+            return fallbackY;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    async function restoreTextViewersOnLaunchImpl() {
+        if (launchRestoreStarted) {
+            return { restored: 0, skipped: 0, aborted: false, alreadyRan: true };
+        }
+        if (isQuitting()) {
+            return { restored: 0, skipped: 0, aborted: true, alreadyRan: false };
+        }
+        launchRestoreStarted = true;
+
+        // Synchronously claim & burn the persisted restore file before any await
+        const { entries } = restoreStore.consumePersisted();
+        if (!entries.length) {
+            return { restored: 0, skipped: 0, aborted: false, alreadyRan: false };
+        }
+
+        let restored = 0;
+        let skipped = 0;
+        let aborted = false;
+        let fallbackCascadeIndex = 0;
+
+        const restoreSingleEntry = async (entry) => {
+            try {
+                let scope;
+                try {
+                    scope = createReaderScope(entry.scope);
+                } catch {
+                    return 'skipped';
+                }
+
+                const histResult = await readHistorySafely({
+                    queue: getHistoryMutationQueue(),
+                    scope,
+                    userDataDir: context?.USER_DATA_DIR,
+                });
+                if (isQuitting()) return 'aborted';
+                if (!histResult.ok) return 'skipped';
+
+                const index = await getFloorIndex(histResult.history);
+                if (isQuitting()) return 'aborted';
+                if (index.items.length === 0) return 'skipped';
+
+                const anchor = resolveNavigationAnchor(index, {
+                    cursorIndex: entry.cursorIndex,
+                    anchorMessageId: entry.anchorMessageId,
+                });
+                const exactMatch = !anchor.notice && (entry.anchorMessageId !== null || anchor.baseIndex === entry.cursorIndex);
+                const initialScrollY = (exactMatch && entry.scrollY > 0) ? sanitizeScrollY(entry.scrollY) : 0;
+
+                const item = index.items[anchor.baseIndex];
+                const dto = await buildFloorDTO({
+                    entry: histResult.history[item.arrayIndex],
+                    item,
+                    total: index.items.length,
+                    scope,
+                    theme: activeRestoreTheme || 'dark',
+                    notice: anchor.notice,
+                    deps: speakerDeps,
+                });
+                if (isQuitting()) return 'aborted';
+                if (initialScrollY > 0) dto.initialScrollY = initialScrollY;
+
+                const workAreas = (screen.getAllDisplays?.() || []).map((display) => display.workArea);
+                const primaryWorkArea = screen.getPrimaryDisplay?.()?.workArea || workAreas[0] || null;
+                const resolvedBounds = resolveRestoredWindowBounds(entry.bounds, workAreas, {
+                    primaryWorkArea,
+                    fallbackIndex: fallbackCascadeIndex,
+                });
+                if (resolvedBounds.usedFallback) fallbackCascadeIndex += 1;
+
+                // Synchronously create window (registers into viewerSessions) and pop pending queue with zero awaits between
+                createTextViewerWindow({
+                    initialPayload: dto,
+                    title: dto.windowTitle,
+                    theme: dto.theme,
+                    openerWindow: null,
+                    isChatReader: true,
+                    restoreMode: true,
+                    initialBounds: resolvedBounds,
+                    sessionInit: {
+                        scope,
+                        cursorIndex: anchor.baseIndex,
+                        anchorMessageId: item.messageId,
+                        fallbackOnly: false,
+                        initialScrollY,
+                    },
+                });
+                restoreStore.completePendingEntry(entry);
+                return 'restored';
+            } catch (error) {
+                console.warn('[Main Process] Failed to restore text viewer window:', error?.message || error);
+                return isQuitting() ? 'aborted' : 'skipped';
+            }
+        };
+
+        activeRestoreTheme = await resolveLiveThemeAsync('dark');
+        try {
+            for (const entry of entries) {
+                if (isQuitting()) {
+                    aborted = true;
+                    break;
+                }
+                const status = await restoreSingleEntry(entry);
+                if (status === 'aborted') {
+                    aborted = true;
+                    break;
+                }
+                if (status === 'restored') {
+                    restored += 1;
+                } else {
+                    restoreStore.completePendingEntry(entry);
+                    skipped += 1;
+                }
+            }
+        } finally {
+            activeRestoreTheme = null;
+        }
+
+        return { restored, skipped, aborted, alreadyRan: false };
+    }
+
+    async function flushAndPersistTextViewersBeforeQuitImpl() {
+        if (quitPersistPromise) {
+            return quitPersistPromise;
+        }
+        quitPersistPromise = (async () => {
+            const state = restoreStore.getState();
+            if (!state.hasHydrated && !state.touched) {
+                return restoreStore.persistOnExitSync([]);
+            }
+
+            const targets = [];
+            for (const session of viewerSessions.values()) {
+                if (session.fallbackOnly || !session.scope) continue;
+                const win = session.window;
+                if (win && win.isDestroyed?.()) continue;
+
+                let bounds = session.lastKnownBounds ? { ...session.lastKnownBounds } : null;
+                const canLiveSample = Boolean(
+                    win &&
+                    !win.isDestroyed?.() &&
+                    !session.pendingInitialMaximize &&
+                    (typeof win.isVisible !== 'function' || win.isVisible()),
+                );
+                if (canLiveSample) {
+                    bounds = captureWindowBounds(win, bounds);
+                } else if (!bounds && win && !win.isDestroyed?.()) {
+                    bounds = captureWindowBounds(win, null, {
+                        preservePendingMaximize: session.pendingInitialMaximize,
+                    });
+                }
+
+                targets.push({
+                    session,
+                    scope: {
+                        itemType: session.scope.itemType,
+                        itemId: session.scope.itemId,
+                        topicId: session.scope.topicId,
+                    },
+                    anchorMessageId: session.anchorMessageId ?? null,
+                    cursorIndex: session.cursorIndex,
+                    fallbackScrollY: sanitizeScrollY(session.lastKnownScrollY),
+                    bounds,
+                });
+            }
+
+            const settled = await Promise.allSettled(targets.map((target) => captureSessionScrollY(target.session)));
+            const liveEntries = targets.map((target, idx) => {
+                const outcome = settled[idx];
+                const scrollY = (outcome && outcome.status === 'fulfilled')
+                    ? sanitizeScrollY(outcome.value)
+                    : target.fallbackScrollY;
+                return {
+                    scope: target.scope,
+                    anchorMessageId: target.anchorMessageId,
+                    cursorIndex: target.cursorIndex,
+                    scrollY,
+                    ...(target.bounds ? { bounds: target.bounds } : {}),
+                };
+            });
+
+            return restoreStore.persistOnExitSync(liveEntries);
+        })();
+        return quitPersistPromise;
+    }
+
+    activeTextViewerLifecycle = {
+        restoreTextViewersOnLaunch: restoreTextViewersOnLaunchImpl,
+        flushAndPersistTextViewersBeforeQuit: flushAndPersistTextViewersBeforeQuitImpl,
+    };
+
     ipcHandlersRegistered = true;
+}
+
+async function restoreTextViewersOnLaunch() {
+    if (!activeTextViewerLifecycle) {
+        return { restored: 0, skipped: 0, aborted: false, alreadyRan: false, uninitialized: true };
+    }
+    return activeTextViewerLifecycle.restoreTextViewersOnLaunch();
+}
+
+async function flushAndPersistTextViewersBeforeQuit() {
+    if (!activeTextViewerLifecycle) {
+        return { wrote: false, count: 0, skipped: true, uninitialized: true };
+    }
+    return activeTextViewerLifecycle.flushAndPersistTextViewersBeforeQuit();
 }
 
 module.exports = {
     initialize,
     disposeAttachmentEditSessions,
     disposeAttachmentEditSessionsSync,
+    restoreTextViewersOnLaunch,
+    flushAndPersistTextViewersBeforeQuit,
 };

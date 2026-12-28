@@ -52,8 +52,225 @@ document.addEventListener('DOMContentLoaded', async () => {
     let userMarkedParser = null;
     let pyodideExecChain = Promise.resolve();
     const MAX_FLOOR_SCROLL_CACHE = 200;
+    const SCROLL_INTENT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
     const floorScrollPositions = new Map();
     const userPurifier = typeof window.DOMPurify === 'function' ? window.DOMPurify(window) : null;
+    let scrollYBeforeEdit = null;
+    let pendingRenderScrollTargetY = null;
+    let activeScrollRestoreTargetY = null;
+    let activeScrollRestoreCleanup = null;
+    let settingsSettled = true;
+    let onSettingsSettledScrollRetry = null;
+
+    function isGlobalEditActive() {
+        return Boolean(document?.querySelector?.('.global-edit-textarea'));
+    }
+
+    function readRawWindowScrollY() {
+        return Math.max(0, Math.round(window.scrollY ?? document?.documentElement?.scrollTop ?? 0));
+    }
+
+    function readEffectiveScrollY() {
+        if (isGlobalEditActive() && typeof scrollYBeforeEdit === 'number' && Number.isFinite(scrollYBeforeEdit)) {
+            return Math.max(0, Math.round(scrollYBeforeEdit));
+        }
+        if (typeof activeScrollRestoreTargetY === 'number' && Number.isFinite(activeScrollRestoreTargetY)) {
+            return Math.max(0, Math.round(activeScrollRestoreTargetY));
+        }
+        return readRawWindowScrollY();
+    }
+
+    function getMaxWindowScrollY() {
+        const docEl = document?.documentElement;
+        const body = document?.body;
+        const scrollHeight = Math.max(docEl?.scrollHeight || 0, body?.scrollHeight || 0);
+        const viewportHeight = Number.isFinite(window.innerHeight) ? window.innerHeight : (docEl?.clientHeight || 0);
+        return Math.max(0, Math.round(scrollHeight - viewportHeight));
+    }
+
+    function isPendingAnimationFrame(frame) {
+        if (!frame) return false;
+        if (typeof frame.getClientRects === 'function' && frame.getClientRects().length === 0) {
+            return false;
+        }
+        if (typeof frame.getBoundingClientRect === 'function') {
+            const rect = frame.getBoundingClientRect();
+            if (rect && typeof rect.height === 'number' && Number.isFinite(rect.height)) {
+                return rect.height <= 2;
+            }
+        }
+        return true;
+    }
+
+    function hasPendingAsyncLayout(containers) {
+        return Array.isArray(containers) && containers.some((el) => {
+            if (!el?.querySelectorAll) return false;
+            if (Array.from(el.querySelectorAll('.vcp-document-animation-frame')).some(isPendingAnimationFrame)) {
+                return true;
+            }
+            return Array.from(el.querySelectorAll('img')).some((img) => {
+                const loading = String(img?.loading || img?.getAttribute?.('loading') || '').toLowerCase();
+                return !img?.complete && loading !== 'lazy';
+            });
+        });
+    }
+
+    function cancelActiveScrollRestore() {
+        const cleanup = activeScrollRestoreCleanup;
+        activeScrollRestoreCleanup = null;
+        activeScrollRestoreTargetY = null;
+        onSettingsSettledScrollRetry = null;
+        if (typeof cleanup === 'function') {
+            try { cleanup(); } catch { /* ignore */ }
+        }
+    }
+
+    function startScrollRestoreWatcher(targetY, token, containers) {
+        cancelActiveScrollRestore();
+        if (!Number.isFinite(targetY) || targetY <= 0 || isGlobalEditActive()) return;
+        const hasResizeObserver = typeof window.ResizeObserver === 'function';
+        const currentY = readRawWindowScrollY();
+        const needsAsyncFollow = (currentY < targetY - 2) || hasPendingAsyncLayout(containers) || !settingsSettled;
+        if (!needsAsyncFollow || (!hasResizeObserver && settingsSettled && currentY >= targetY - 2)) {
+            return;
+        }
+
+        let disposed = false;
+        let lastAppliedY = currentY;
+        let programmaticScrollDepth = 0;
+        let maxTimer = null;
+        let settleTimer = null;
+        let observer = null;
+        const docElStyle = document?.documentElement?.style || null;
+        const prevOverflowAnchor = docElStyle ? docElStyle.overflowAnchor : null;
+        if (docElStyle) docElStyle.overflowAnchor = 'none';
+        activeScrollRestoreTargetY = targetY;
+
+        const dispose = () => {
+            if (disposed) return;
+            disposed = true;
+            clearTimeout(maxTimer);
+            clearTimeout(settleTimer);
+            maxTimer = null;
+            settleTimer = null;
+            try { observer?.disconnect(); } catch { /* ignore */ }
+            observer = null;
+            window.removeEventListener?.('wheel', dispose);
+            window.removeEventListener?.('touchstart', dispose);
+            window.removeEventListener?.('keydown', onUserScrollKey);
+            window.removeEventListener?.('scroll', onWindowScroll);
+            window.removeEventListener?.('resize', applyTargetScroll);
+            document?.removeEventListener?.('click', onInteractiveClick, true);
+            if (docElStyle) docElStyle.overflowAnchor = prevOverflowAnchor || '';
+            if (activeScrollRestoreCleanup === dispose) {
+                activeScrollRestoreCleanup = null;
+                activeScrollRestoreTargetY = null;
+                onSettingsSettledScrollRetry = null;
+            }
+        };
+
+        const scheduleSettleCheck = () => {
+            if (disposed) return;
+            clearTimeout(settleTimer);
+            settleTimer = null;
+            if (Math.abs(readRawWindowScrollY() - targetY) > 2) return;
+            if (!settingsSettled || hasPendingAsyncLayout(containers)) return;
+            settleTimer = setTimeout(() => {
+                settleTimer = null;
+                if (
+                    !disposed &&
+                    settingsSettled &&
+                    !hasPendingAsyncLayout(containers) &&
+                    Math.abs(readRawWindowScrollY() - targetY) <= 2
+                ) {
+                    dispose();
+                }
+            }, 350);
+        };
+
+        const applyTargetScroll = () => {
+            if (disposed || token !== renderSeq || isGlobalEditActive()) {
+                dispose();
+                return;
+            }
+            programmaticScrollDepth += 1;
+            try {
+                window.scrollTo(0, targetY);
+                lastAppliedY = readRawWindowScrollY();
+            } finally {
+                Promise.resolve().then(() => {
+                    programmaticScrollDepth = Math.max(0, programmaticScrollDepth - 1);
+                });
+            }
+            scheduleSettleCheck();
+        };
+
+        const onUserScrollKey = (event) => {
+            if (SCROLL_INTENT_KEYS.has(event.key)) dispose();
+        };
+        const onInteractiveClick = (event) => {
+            const target = event?.target;
+            if (!Array.isArray(containers) || !containers.some((el) => el?.contains?.(target))) return;
+            const interactive = target?.closest?.(
+                'button, a, summary, .vcp-tool-use-bubble, .vcp-tool-result-bubble, .vcp-tool-call-summary-chip, .vcp-thought-chain-bubble',
+            );
+            if (interactive) dispose();
+        };
+        const onWindowScroll = () => {
+            if (disposed || programmaticScrollDepth > 0) return;
+            const actualY = readRawWindowScrollY();
+            if (Math.abs(actualY - lastAppliedY) <= 2 || Math.abs(actualY - targetY) <= 2) return;
+            const maxY = getMaxWindowScrollY();
+            if (actualY < lastAppliedY && Math.abs(actualY - maxY) <= 2) return;
+            dispose();
+        };
+
+        activeScrollRestoreCleanup = dispose;
+        onSettingsSettledScrollRetry = applyTargetScroll;
+
+        window.addEventListener?.('wheel', dispose, { passive: true, once: true });
+        window.addEventListener?.('touchstart', dispose, { passive: true, once: true });
+        window.addEventListener?.('keydown', onUserScrollKey);
+        window.addEventListener?.('scroll', onWindowScroll, { passive: true });
+        window.addEventListener?.('resize', applyTargetScroll, { passive: true });
+        document?.addEventListener?.('click', onInteractiveClick, true);
+
+        if (hasResizeObserver) {
+            try {
+                observer = new window.ResizeObserver(() => applyTargetScroll());
+                for (const el of containers || []) {
+                    if (el && typeof el === 'object') observer.observe(el);
+                }
+            } catch {
+                observer = null;
+            }
+        }
+
+        maxTimer = setTimeout(() => {
+            maxTimer = null;
+            dispose();
+        }, 2500);
+
+        scheduleSettleCheck();
+    }
+
+    function readTextViewerScrollState() {
+        if (!currentDto || currentDto.mode !== 'chat') return null;
+        const nav = currentDto.navigation || {};
+        const cursorIndex = Number.isInteger(nav.position) && nav.position > 0 ? nav.position - 1 : -1;
+        if (cursorIndex < 0) return null;
+        const messageId = (nav.messageId !== null && nav.messageId !== undefined && String(nav.messageId) !== '')
+            ? String(nav.messageId)
+            : null;
+
+        if (!activeRenderCompleted) {
+            if (typeof pendingRenderScrollTargetY === 'number' && Number.isFinite(pendingRenderScrollTargetY) && pendingRenderScrollTargetY >= 0) {
+                return { messageId, cursorIndex, scrollY: Math.round(pendingRenderScrollTargetY) };
+            }
+            return null;
+        }
+        return { messageId, cursorIndex, scrollY: readEffectiveScrollY() };
+    }
 
     function getFloorScrollKey(dto) {
         if (!dto || dto.mode !== 'chat') return null;
@@ -71,7 +288,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (!activeRenderCompleted || !currentDto || currentDto.mode !== 'chat') return;
         const key = getFloorScrollKey(currentDto);
         if (!key) return;
-        const y = Math.max(0, Math.round(window.scrollY ?? document.documentElement?.scrollTop ?? 0));
+        const y = readEffectiveScrollY();
         if (floorScrollPositions.has(key)) {
             floorScrollPositions.delete(key);
         }
@@ -201,6 +418,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const isEmbedded = params.get('embedded') === '1';
     if (isEmbedded) {
         document.documentElement.classList.add('embedded-mode');
+    } else {
+        window.__vcpReadTextViewerScrollState = () => readTextViewerScrollState();
     }
     const initialTheme = params.get('theme') || 'dark';
     applyTheme(initialTheme);
@@ -222,18 +441,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     async function applyViewerSettings() {
+        settingsSettled = false;
         try {
             if (typeof viewerAPI?.loadSettings !== 'function') return;
             const settings = await viewerAPI.loadSettings();
             applyViewerSettingsPayload(settings);
         } catch (err) {
             console.warn('[TextViewer] Failed to sync global settings:', err);
+        } finally {
+            settingsSettled = true;
+            onSettingsSettledScrollRetry?.();
         }
     }
     const settingsReady = applyViewerSettings();
 
-    if (viewerAPI) {
-        viewerAPI.onThemeUpdated(applyTheme);
+    let themeUpdatedFromHost = false;
+    let disposeThemeListener = null;
+    if (viewerAPI?.onThemeUpdated) {
+        disposeThemeListener = viewerAPI.onThemeUpdated((nextTheme) => {
+            themeUpdatedFromHost = true;
+            applyTheme(nextTheme);
+        });
     } else {
         console.log('[TextViewer] viewer API not found. Theme updates will not be received.');
     }
@@ -953,6 +1181,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     window.addEventListener('pagehide', () => {
+        cancelActiveScrollRestore();
+        pendingRenderScrollTargetY = null;
+        scrollYBeforeEdit = null;
+        if (!isEmbedded && window.__vcpReadTextViewerScrollState) {
+            delete window.__vcpReadTextViewerScrollState;
+        }
+        if (typeof disposeThemeListener === 'function') {
+            disposeThemeListener();
+            disposeThemeListener = null;
+        }
         summaryViewer?.dispose?.();
         cancelPendingImageWait();
         stopMediaPlayback(contentDiv);
@@ -1033,6 +1271,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const globalDoneIconSVGString = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41L9 16.17z"/></svg>`;
 
     function resetEditAllUI() {
+        scrollYBeforeEdit = null;
         const existingTextarea = document.querySelector('.global-edit-textarea');
         if (existingTextarea) existingTextarea.remove();
         if (contentDiv) contentDiv.style.display = '';
@@ -1071,6 +1310,18 @@ document.addEventListener('DOMContentLoaded', async () => {
                         .catch(error => console.error('[TextViewer] Preview update failed', error));
                 }
             } else { // === Entering edit mode ===
+                if (currentDto?.mode === 'chat') {
+                    if (activeRenderCompleted) {
+                        scrollYBeforeEdit = readEffectiveScrollY();
+                    } else if (typeof pendingRenderScrollTargetY === 'number' && Number.isFinite(pendingRenderScrollTargetY)) {
+                        scrollYBeforeEdit = Math.max(0, Math.round(pendingRenderScrollTargetY));
+                    } else {
+                        scrollYBeforeEdit = null;
+                    }
+                } else {
+                    scrollYBeforeEdit = null;
+                }
+                cancelActiveScrollRestore();
                 summaryViewer?.closeAll?.();
                 contentDiv.style.display = 'none'; // Hide rendered content
 
@@ -1472,9 +1723,17 @@ ${codeContent}
      * @param {number} [timeoutMs=1800] Max wait duration in milliseconds.
      * @returns {Promise<void>}
      */
-    function waitForImages(container, timeoutMs = 1800) {
+    function waitForImages(containers, timeoutMs = 1800) {
         cancelPendingImageWait();
-        const images = Array.from(container?.querySelectorAll?.('img') || []).filter(img => !img.complete);
+        const list = Array.isArray(containers) ? containers : [containers];
+        const images = [];
+        for (const container of list) {
+            if (!container?.querySelectorAll) continue;
+            for (const img of container.querySelectorAll('img')) {
+                const loading = String(img?.loading || img?.getAttribute?.('loading') || '').toLowerCase();
+                if (!img.complete && loading !== 'lazy') images.push(img);
+            }
+        }
         if (images.length === 0) return Promise.resolve();
 
         return new Promise((resolve) => {
@@ -1561,14 +1820,30 @@ ${codeContent}
         if (activeRenderCompleted && prevScrollKey && prevScrollKey !== targetScrollKey) {
             rememberCurrentFloorScroll();
         }
-        const savedScrollY = (options?.restoreScroll !== false && targetScrollKey && floorScrollPositions.has(targetScrollKey))
-            ? floorScrollPositions.get(targetScrollKey)
-            : null;
+        cancelActiveScrollRestore();
+        let savedScrollY = null;
+        if (options?.restoreScroll !== false && targetScrollKey && floorScrollPositions.has(targetScrollKey)) {
+            savedScrollY = floorScrollPositions.get(targetScrollKey);
+        } else if (
+            options?.useInitialScroll === true &&
+            options?.restoreScroll !== false &&
+            typeof dto.initialScrollY === 'number' &&
+            Number.isFinite(dto.initialScrollY) &&
+            dto.initialScrollY > 0
+        ) {
+            savedScrollY = Math.round(dto.initialScrollY);
+        }
+        const token = ++renderSeq;
+        activeRenderCompleted = false;
+        pendingRenderScrollTargetY = savedScrollY;
         let userIntervenedScroll = false;
-        const markUserScrolled = () => { userIntervenedScroll = true; };
+        const markUserScrolled = () => {
+            userIntervenedScroll = true;
+            if (token === renderSeq) pendingRenderScrollTargetY = null;
+        };
         const onScrollKey = (event) => {
-            if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
-                userIntervenedScroll = true;
+            if (SCROLL_INTENT_KEYS.has(event.key)) {
+                markUserScrolled();
             }
         };
         const detachScrollGuards = () => {
@@ -1582,8 +1857,6 @@ ${codeContent}
             window.addEventListener('keydown', onScrollKey);
         }
 
-        const token = ++renderSeq;
-        activeRenderCompleted = false;
         const isCurrent = () => token === renderSeq && Boolean(contentDiv?.isConnected);
         try {
             summaryViewer?.closeAll?.();
@@ -1633,33 +1906,43 @@ ${codeContent}
 
             renderAttachments(dto.attachments);
 
-            if (savedScrollY !== null) {
-                if (!userIntervenedScroll) {
-                    window.scrollTo(0, savedScrollY);
+            if (!isGlobalEditActive()) {
+                if (savedScrollY !== null) {
+                    if (!userIntervenedScroll) {
+                        window.scrollTo(0, savedScrollY);
+                    }
+                } else if (options?.scrollToTop !== false && !userIntervenedScroll) {
+                    window.scrollTo(0, 0);
                 }
-            } else if (options?.scrollToTop !== false && !userIntervenedScroll) {
-                window.scrollTo(0, 0);
             }
 
-            await waitForImages(contentDiv);
+            await waitForImages([contentDiv, attachmentsEl]);
             if (token !== renderSeq) return;
 
             if (window.pretextBridge && window.pretextBridge.isReady()) {
                 const containerWidth = contentDiv.clientWidth;
                 window.pretextBridge.estimateHeight(scopeId, originalRawContent, 'viewer', containerWidth);
             }
-            if (savedScrollY !== null) {
-                if (!userIntervenedScroll) {
-                    window.scrollTo(0, savedScrollY);
+            if (!isGlobalEditActive()) {
+                if (savedScrollY !== null) {
+                    if (!userIntervenedScroll) {
+                        window.scrollTo(0, savedScrollY);
+                        if (savedScrollY > 0) {
+                            startScrollRestoreWatcher(savedScrollY, token, [contentDiv, attachmentsEl]);
+                        }
+                    }
+                } else if (options?.scrollToTop !== false && !userIntervenedScroll) {
+                    window.scrollTo(0, 0);
                 }
-            } else if (options?.scrollToTop !== false && !userIntervenedScroll) {
-                window.scrollTo(0, 0);
             }
 
+            pendingRenderScrollTargetY = null;
             activeRenderCompleted = true;
         } catch (error) {
             if (token !== renderSeq) return;
+            pendingRenderScrollTargetY = null;
             activeRenderCompleted = false;
+            cancelActiveScrollRestore();
             cancelPendingImageWait();
             stopMediaPlayback(contentDiv);
             stopMediaPlayback(attachmentsEl);
@@ -1668,6 +1951,9 @@ ${codeContent}
             console.error('[TextViewer] renderFloorDTO failed:', error);
             if (contentDiv) contentDiv.textContent = `内容渲染失败：${error?.message || String(error)}`;
         } finally {
+            if (token === renderSeq && !activeRenderCompleted) {
+                pendingRenderScrollTargetY = null;
+            }
             detachScrollGuards();
         }
     }
@@ -1675,6 +1961,8 @@ ${codeContent}
     async function renderDecodedContent(decodedText, nextSegments, options = {}) {
         const token = ++renderSeq;
         activeRenderCompleted = false;
+        pendingRenderScrollTargetY = null;
+        cancelActiveScrollRestore();
         try {
             summaryViewer?.closeAll?.();
             if (messageShellEl) {
@@ -1875,8 +2163,8 @@ ${codeContent}
                 if (usesPayload) {
                     const payload = await viewerAPI?.consumeTextViewerPayload?.();
                     if (payload?.mode === 'chat') {
-                        if (payload.theme) applyTheme(payload.theme);
-                        await renderFloorDTO(payload, { scrollToTop: true });
+                        if (payload.theme && !themeUpdatedFromHost) applyTheme(payload.theme);
+                        await renderFloorDTO(payload, { scrollToTop: true, useInitialScroll: true });
                         return;
                     }
                     if (typeof payload?.text !== 'string') throw new Error('阅读窗口未收到正文');
