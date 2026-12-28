@@ -1,4 +1,5 @@
 import { escapeHtml } from '../ui-system/text-escape.js';
+import { formatDailyNoteBody } from '../chat/dailyNoteBody.js';
 
 export function renderDailyNoteCard(note, renderBody) {
     const { command, maid, valet, date, fileName, folder, content, tag, target, replace } = note;
@@ -21,6 +22,6 @@ export function renderDailyNoteCard(note, renderBody) {
     const title = escapeHtml(fileName || `${label}'s Diary`);
     const dateHtml = date ? `<span class="diary-date">${escapeHtml(date)}</span>` : '';
     const meta = name || folderName ? `<div class="diary-maid-info">${name ? `<span class="diary-maid-label">${label}:</span> ${name}` : ''}${separator}${folderName ? `<span class="diary-folder-label">Folder:</span> ${folderName}` : ''}</div>` : '';
-    const body = (content || '[日记内容解析失败]') + (tag ? `\n\nTag:${tag}` : '');
+    const body = formatDailyNoteBody(content, tag, '[日记内容解析失败]');
     return `${start}<div class="diary-header"><span class="diary-title">${title}</span>${dateHtml}</div>${meta}<div class="diary-content">${renderBody(body)}</div></div>`;
 }

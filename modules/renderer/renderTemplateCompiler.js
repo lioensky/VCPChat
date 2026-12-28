@@ -423,23 +423,23 @@ function transformSpecialBlocks(text, codeBlockMap, thoughtChainMap = null, tool
         // 2) 如果没有 create/update 指令，但同时存在 target 和 replace 字段，也按 update 渲染；
         // 3) tool_name 为 DailyNote 且 command 为 create 时渲染为日记创建；
         // 4) 如果没有 create/update 指令，但存在 content 字段，也按 create 渲染。
-        const dailyNoteContent = extractMarkedField(source, /Content:\s*/i);
-        const dailyNoteTarget = extractMarkedField(source, /target:\s*/i);
-        const dailyNoteReplace = extractMarkedField(source, /replace:\s*/i);
         const isDailyNoteTool = normalizedToolName === 'dailynote';
+        const dailyNoteContent = isDailyNoteTool ? readToolRequestField(source, 'Content') : null;
+        const dailyNoteTarget = isDailyNoteTool ? readToolRequestField(source, 'target') : null;
+        const dailyNoteReplace = isDailyNoteTool ? readToolRequestField(source, 'replace') : null;
         const isDailyNoteUpdate = isDailyNoteTool && (normalizedCommand === 'update' || (!normalizedCommand && dailyNoteTarget && dailyNoteReplace));
         const isDailyNoteCreate = isDailyNoteTool && !isDailyNoteUpdate && (normalizedCommand === 'create' || (!normalizedCommand && dailyNoteContent));
 
         if (isDailyNoteCreate || isDailyNoteUpdate) {
             const card = renderDailyNoteCard({
                 command: isDailyNoteUpdate ? 'update' : 'create',
-                maid: extractMarkedField(source, /(?:maid|maidName):\s*/i),
-                valet: extractMarkedField(source, /(?:valet|valetName):\s*/i),
-                date: extractMarkedField(source, /Date:\s*/i),
-                fileName: extractMarkedField(source, /fileName:\s*/i),
-                folder: extractMarkedField(source, /folder:\s*/i),
+                maid: readToolRequestField(source, 'maid') || readToolRequestField(source, 'maidName'),
+                valet: readToolRequestField(source, 'valet') || readToolRequestField(source, 'valetName'),
+                date: readToolRequestField(source, 'Date'),
+                fileName: readToolRequestField(source, 'fileName'),
+                folder: readToolRequestField(source, 'folder'),
                 content: dailyNoteContent,
-                tag: extractMarkedField(source, /Tag:\s*/i),
+                tag: readToolRequestField(source, 'Tag'),
                 target: dailyNoteTarget,
                 replace: dailyNoteReplace,
             }, renderMarkdownField);

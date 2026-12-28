@@ -1,6 +1,7 @@
 import { COMPACTION_KIND, validateCheckpoint } from './contextCompactionState.js';
 import { auditCheckpointFidelity } from './contextCompactionFidelity.js';
 import { auditCheckpointContinuity } from './contextCompactionContinuity.js';
+import { formatDailyNoteBody } from './dailyNoteBody.js';
 
 export const DEFAULT_COMPACTION_PROMPT = `# Role: VCP Context Compaction & State Serialization Engine
 你是一个工作在 AI Agent 旁路的“无损状态压缩引擎”。你的唯一职责是将冗长的历史对话（包含用户指令、AI 思考/回复、工具调用请求与回执）压缩为一份高密度、零歧义的 <context_checkpoint> 状态快照，供主 Agent 在上下文清理后无缝接续工作。
@@ -184,7 +185,7 @@ export function createCheckpointMessage(state, response, settings = {}, options 
                 ['文件', diary.fileName], ['目录', diary.folder],
                 ['作者', diary.agent], ['日期', diary.date],
             ].filter(([, value]) => value).map(([label, value]) => `- ${label}：${value}`).join('\n');
-            return `### 日记 ${index + 1}\n${metadata}\n\n${diary.content}${diary.tag ? `\n\nTag:${diary.tag}` : ''}`;
+            return `### 日记 ${index + 1}\n${metadata}\n\n${formatDailyNoteBody(diary.content, diary.tag)}`;
         }).join('\n\n')
         : '【宿主保留：当前无日记】';
     let content = config.mainPrompt;
