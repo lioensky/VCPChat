@@ -63,6 +63,8 @@ pub const CAPABILITIES: &[&str] = &[
     "materials.ask",
     // `submit` 的回执。
     "submit.receipt",
+    // `submit` 的 `unlessSent`：排队期间有请求发出，入场不再请求回复。
+    "submit.unlessSent",
     // `history` 的 `expect`。
     "history.expect",
 ];

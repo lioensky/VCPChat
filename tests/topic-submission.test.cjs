@@ -28,6 +28,11 @@ test('单聊话题的投递交给聊天核心，回执形状与旧排队相同',
     assert.equal(core[1].body.prompt, '请回应');
     await submission.submit({ scope: single, message: letter, triggerPolicy: 'reply' });
     assert.equal(Object.hasOwn(core[2].body, 'prompt'), false);
+    assert.equal(Object.hasOwn(core[2].body, 'unlessSent'), false);
+    await submission.submit({ scope: single, message: letter, triggerPolicy: 'reply', unlessSent: true });
+    assert.equal(core[3].body.unlessSent, true);
+    await submission.submit({ scope: single, message: letter, unlessSent: true });
+    assert.equal(Object.hasOwn(core[4].body, 'unlessSent'), false, '不请求回复时无意义，不带');
     assert.equal(queued.length, 0);
 });
 
@@ -51,6 +56,17 @@ test('群聊指定发言者和本次指令交给核心，仅在请求回复时�
     assert.deepEqual(core[0].body.options, options);
     await submission.submit(request);
     assert.equal(Object.hasOwn(core[1].body, 'options'), false);
+});
+
+test('群聊的 speakers 只在请求回复时带上，提示随邀请带给他们', async () => {
+    const { submission, core } = fixture();
+    await submission.submit({ scope: group, message: letter, triggerPolicy: 'reply', speakers: ['Nova'], invitePrompt: '接着做' });
+    assert.deepEqual(core[0].body.speakers, ['Nova']);
+    assert.equal(core[0].body.prompt, '接着做');
+    await submission.submit({ scope: group, message: letter, speakers: ['Nova'] });
+    assert.equal(Object.hasOwn(core[1].body, 'speakers'), false);
+    await submission.submit({ scope: single, message: letter, triggerPolicy: 'reply', speakers: ['Nova'] });
+    assert.equal(Object.hasOwn(core[2].body, 'speakers'), false, '单聊不带');
 });
 
 test('核心没有接受或没有启动时抛出，由调用方保留原文；无效的消息不会发给核心', async () => {

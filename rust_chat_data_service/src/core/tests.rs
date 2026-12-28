@@ -474,6 +474,104 @@ async fn a_waiting_message_takes_over_at_the_tool_boundary() {
     assert_eq!(rig.ids("t"), ["u1", &one, "u2", &two]);
 }
 
+/// 后台结果的来信（`modules/services/asyncResultDelivery.js`）依赖的时机：等工具时到的，在工具返回处由它接手，
+/// 原来的任务带着它接着做，总共仍是两次请求，不另叫醒一轮。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_during_a_tool_wait_takes_over_without_another_wake() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    let (first, second) = (rig.feed(), rig.feed());
+    rig.send("t", "u1").await;
+    let one = rig.dispatch("t").await;
+    send_all(&first, &["后台画图"]).await;
+    rig.until(&one, Phase::Streaming).await;
+    rig.core.topics.submit(rig.submit_as("t", json!({ "message": message("result", "assistant"), "trigger": "reply", "unlessSent": true }))).await.unwrap();
+    send_all(&first, &[RECEIPT]).await;
+    rig.wait("让出通知", || !rig.backend.interrupts.lock().is_empty()).await;
+    first.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&one, Phase::Completed).await;
+    let two = rig.dispatch("t").await;
+    second.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&two, Phase::Completed).await;
+    rig.wait("记录清空", || rig.records() == 0).await;
+    assert_eq!(rig.ids("t"), ["u1", &one, "result", &two]);
+    assert_eq!(rig.backend.requests.lock().len(), 2);
+}
+
+/// 模型已在写最后一段时到的来信（含恰在回复结束前后到的）：等回复存好再入场，只请求一次回复。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_during_the_last_round_wakes_once_after_it() {
+    for late in [false, true] {
+        let rig = rig().await;
+        rig.write("t", "[]");
+        let (first, second) = (rig.feed(), rig.feed());
+        rig.send("t", "u1").await;
+        let one = rig.dispatch("t").await;
+        send_all(&first, &["最后一段"]).await;
+        rig.until(&one, Phase::Streaming).await;
+        let letter = || rig.submit_as("t", json!({ "message": message("result", "assistant"), "trigger": "reply", "unlessSent": true }));
+        if !late {
+            rig.core.topics.submit(letter()).await.unwrap();
+        }
+        first.send(Ok(DONE.to_vec())).await.unwrap();
+        if late {
+            rig.core.topics.submit(letter()).await.unwrap();
+        }
+        rig.until(&one, Phase::Completed).await;
+        let two = rig.dispatch("t").await;
+        second.send(Ok(DONE.to_vec())).await.unwrap();
+        rig.until(&two, Phase::Completed).await;
+        rig.wait("记录清空", || rig.records() == 0).await;
+        // 同一封信再交一次（断线补发）：已在历史里，不再回复。
+        rig.core.topics.submit(letter()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(rig.backend.interrupts.lock().is_empty(), "late={late}: 没有工具返回处，不中止");
+        assert_eq!(rig.ids("t"), ["u1", &one, "result", &two], "late={late}");
+        assert_eq!(rig.backend.requests.lock().len(), 2, "late={late}");
+    }
+}
+
+/// `unlessSent`：来信排队期间这个话题已有请求发出（那次请求开头已看到它报告的结果），入场时不再请求回复。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_seen_by_a_later_request_enters_without_another_reply() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    let (first, second) = (rig.feed(), rig.feed());
+    rig.send("t", "u1").await;
+    let one = rig.dispatch("t").await;
+    send_all(&first, &["最后一段"]).await;
+    rig.until(&one, Phase::Streaming).await;
+    rig.send("t", "u2").await;
+    rig.core.topics.submit(rig.submit_as("t", json!({ "message": message("result", "assistant"), "trigger": "reply", "unlessSent": true }))).await.unwrap();
+    first.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&one, Phase::Completed).await;
+    // 用户的那一轮先回复，它的请求在来信入场之后发出。
+    let two = rig.dispatch("t").await;
+    second.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&two, Phase::Completed).await;
+    rig.wait("来信入场", || rig.ids("t").len() == 5).await;
+    rig.wait("记录清空", || rig.records() == 0).await;
+    assert!(rig.asked_within("t", 20).await.is_none(), "不再多一轮");
+    assert_eq!(rig.ids("t"), ["u1", &one, "u2", &two, "result"]);
+    assert_eq!(rig.backend.requests.lock().len(), 2);
+}
+
+/// 空闲话题：没有别的请求，来信照常请求一次回复。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_letter_to_an_idle_topic_still_wakes_once() {
+    let rig = rig().await;
+    rig.write("t", r#"[{"id":"u0","role":"user","content":"画只猫"}]"#);
+    let feed = rig.feed();
+    rig.core.topics.submit(rig.submit_as("t", json!({ "message": message("result", "assistant"), "trigger": "reply", "unlessSent": true }))).await.unwrap();
+    let one = rig.dispatch("t").await;
+    feed.send(Ok(DONE.to_vec())).await.unwrap();
+    rig.until(&one, Phase::Completed).await;
+    rig.wait("记录清空", || rig.records() == 0).await;
+    assert!(rig.asked_within("t", 20).await.is_none());
+    assert_eq!(rig.ids("t"), ["u0", "result", &one]);
+    assert_eq!(rig.backend.requests.lock().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_full_context_is_compressed_and_the_task_goes_on() {
     let rig = rig().await;
@@ -1382,6 +1480,7 @@ async fn replacing_from_a_message_that_is_gone_is_refused() {
         speakers: None,
         remove: None,
         opening: None,
+        unless_sent: false,
     };
     let store = Store::new(rig.dir.path().join("databases/chat_core"));
     store.save(&Record { queue: vec![left], ..Record::new(topic("r")) }).unwrap();
@@ -2128,6 +2227,36 @@ async fn the_plan_of_a_round_survives_a_restart() {
     // 旧核心仍开着同一个目录（测试里的“重启”不杀它），所以这里不看记录文件。
     rig.wait("这一轮结束", || rig.round("t").is_null()).await;
     assert_eq!(rig.authors("t"), ["a3", "a1", "a2"]);
+}
+
+/// 群聊里后台结果的来信指定发起的成员（`speakers`）。别的成员的请求在它排队时发出，不算替他看过：
+/// 来信入场后照样请他说；只有他自己的请求在它排队时发出，才不再多请一次。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_group_letter_is_only_settled_by_its_own_speaker() {
+    for (initiator, expected) in [("a2", ["a3", "a2", "a1"]), ("a3", ["a3", "a1", "a2"])] {
+        let rig = rig().await;
+        rig.group("sequential", sequential());
+        rig.gwrite("t", "[]");
+        rig.say("t", "u1", "大家好").await;
+        // a3 的请求还没发出时，来信到了。
+        let feed = rig.feed();
+        let first = rig.asked("t").await;
+        assert_eq!(first["speaker"], "a3");
+        let letter = json!({ "id": "result", "role": "assistant", "name": "后台任务", "content": "结果", "isGroupMessage": true, "groupId": "g1" });
+        rig.gsubmit("t", json!({ "message": letter, "speakers": [initiator], "prompt": "请接着做", "unlessSent": true })).await.unwrap();
+        let id = rig.speak(&first).await;
+        send_all(&feed, &["三"]).await;
+        feed.send(Ok(DONE.to_vec())).await.unwrap();
+        rig.until(&id, Phase::Completed).await;
+        for (index, speaker) in expected.iter().enumerate().skip(1) {
+            rig.turn("t", speaker, &format!("第{index}位")).await;
+        }
+        rig.wait("这一轮结束", || rig.round("t").is_null() && rig.records() == 0).await;
+        assert!(rig.asked_within("t", 20).await.is_none(), "initiator={initiator}");
+        let authors: Vec<_> = rig.ghistory("t").into_iter().filter(|m| m["role"] == "assistant" && m["id"] != "result").map(|m| m["agentId"].clone()).collect();
+        assert_eq!(authors, expected.map(Value::from), "initiator={initiator}");
+        assert!(rig.gids("t").contains(&"result".to_owned()));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
