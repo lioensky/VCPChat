@@ -109,6 +109,9 @@ pub struct Submit {
     pub remove: Option<String>,
     /// JEV 群：随机一位开场，或强制再裁决一次。
     pub opening: Option<Opening>,
+    /// 与 `trigger: reply` 同用：排队期间这个话题有请求发出时，入场不再请求回复（见 `Entry::unless_sent`）。
+    #[serde(default)]
+    pub unless_sent: bool,
 }
 
 /// 停止的范围。单聊只有 `all`。
@@ -1244,6 +1247,7 @@ impl Owner {
                     speakers: None,
                     remove: None,
                     opening: None,
+                    unless_sent: false,
                 };
                 let list = if back { &mut self.record.returned } else { &mut self.record.queue };
                 list.push(entry);
@@ -1356,6 +1360,7 @@ impl Owner {
             speakers: submit.speakers,
             remove: submit.remove,
             opening: submit.opening,
+            unless_sent: submit.unless_sent && !user,
         };
         let entry_id = entry.id.clone();
         let done = Submitted { id: Some(entry_id.clone()), message_id: id, replayed: false, queued: busy };
@@ -2030,6 +2035,7 @@ impl Owner {
                 speakers: None,
                 remove: None,
                 opening: None,
+                unless_sent: false,
             },
             after,
             sent: false,
@@ -2183,6 +2189,15 @@ impl Owner {
         self.shared.views.close_prepare(id);
         if let Some(reply) = &mut self.record.reply {
             reply.sent = true;
+        }
+        // 这次请求开头会看到排队里来信报告的事，它们入场时不再请求回复。
+        // 群聊只认来信指定的那位成员（`speakers`）的这一轮：别人的发言不替他回应，他不会被跳过。
+        let (group, speaker) = (self.group(), self.record.reply.as_ref().and_then(|reply| reply.speaker.clone()));
+        for entry in self.record.queue.iter_mut().filter(|entry| entry.unless_sent) {
+            let seen = !group || entry.speakers.as_ref().zip(speaker.as_ref()).is_some_and(|(all, speaker)| all.contains(speaker));
+            if seen {
+                entry.trigger = Trigger::None;
+            }
         }
         if let Err(error) = self.persist().await {
             // 记不下“已发出”就不发，否则重启后可能重复执行工具。
@@ -2470,6 +2485,7 @@ impl Owner {
                 speakers: None,
                 remove: None,
                 opening: None,
+                unless_sent: false,
             }),
         }
     }

@@ -63,6 +63,10 @@ pub struct Entry {
     /// JEV 群：开场或继续。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<Opening>,
+    /// 排队期间这个话题有请求发出时，入场不再请求回复：那次请求已看到它报告的事
+    /// （后台结果的来信：服务器在请求开头把历史里的占位符换成结果）。群聊只算 `speakers` 里成员的请求。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unless_sent: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
