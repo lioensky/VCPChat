@@ -1,0 +1,1 @@
+{"manifestVersion":"1.0.0","name":"StablePrefixAnchorUI","displayName":"缓存预填充","version":"0.1.0","description":"在上下文压力旁显示单聊首轮缓存率，支持立即预填充最近一次发送时的可缓存历史。需要后端缓存预填充插件。","author":"mxf & Kerr","pluginType":"renderer","frontend":{"script":"plugin.js","style":"plugin.css"},"capabilities":{"invocationCommands":[]}}

@@ -1478,6 +1478,17 @@ mainChatSettingsPresentationOwner.configureStartup({
     });
     ownedRendererSubscriptions.add(composerContextPressureController);
 
+    // Renderer extensions only need the active identity, never history or settings.
+    const reportConversationScope = event => {
+        const selected = currentSelectedItemRef.get();
+        const topicId = currentTopicIdRef.get();
+        if (selected?.type === 'agent' && selected.id && topicId) {
+            event.detail?.accept?.({ agentId: selected.id, topicId, ownerType: 'agent', isGroupMessage: false });
+        }
+    };
+    document.addEventListener('vcp-current-conversation-scope', reportConversationScope);
+    ownedRendererSubscriptions.add({ dispose: () => document.removeEventListener('vcp-current-conversation-scope', reportConversationScope) });
+
     // 「显示提问导航条」设置：关掉时整个卸载（不留观察器），设置加载或保存后按新值挂上或卸下
     let conversationTurnNavigator = null;
     const syncConversationTurnNavigator = () => {

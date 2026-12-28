@@ -1,0 +1,88 @@
+html .vcp-ui-scope button.cpf-chip.chat-context-pressure-button {
+  background: transparent;
+  border-color: transparent;
+}
+
+html .vcp-ui-scope button.cpf-chip:is(:hover,.is-popover-open) {
+  background: var(--vcp-ui-interactive-hover, var(--vcp-ui-composer-control-hover));
+}
+
+.cpf-chip svg, .cpf-pop strong {
+  color: var(--vcp-pressure-color);
+}
+
+.cpf-pop progress {
+  appearance: none;
+  width: 100%;
+  height: 7px;
+}
+
+.cpf-pop progress::-webkit-progress-bar {
+  background: color-mix(in srgb, currentcolor 12%, transparent);
+  border-radius: 8px;
+}
+
+.cpf-pop progress::-webkit-progress-value {
+  background: var(--vcp-pressure-color);
+  border-radius: 8px;
+}
+
+.cpf-pop p, .cpf-pop small {
+  margin: 0;
+  white-space: pre-line;
+  color: var(--vcp-ui-text-2);
+  font-size: calc(var(--vcp-ui-text-sm) - 1px);
+}
+
+.cpf-settings {
+  display: grid;
+  gap: 7px;
+  border-block: 1px solid var(--vcp-ui-composer-border);
+  padding: 9px 0;
+}
+
+.cpf-modes {
+  display: flex;
+  border: none;
+  padding: 0;
+  margin: 0;
+  gap: 3px;
+}
+
+.cpf-modes legend {
+  margin-bottom: 6px;
+}
+
+.cpf-settings button {
+  flex: 1;
+  border: 1px solid var(--vcp-ui-composer-border);
+  border-radius: 8px;
+  padding: 4px;
+  background: transparent;
+  color: var(--vcp-ui-text-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.cpf-settings button:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+.cpf-settings button:hover:not(:disabled) {
+  background: var(--vcp-ui-interactive-hover, var(--vcp-ui-composer-control-hover));
+}
+
+.cpf-modes button[aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--vcp-ui-accent);
+  background: var(--vcp-ui-interactive-hover, var(--vcp-ui-composer-control-hover));
+  color: var(--vcp-ui-text-0);
+  border-color: var(--vcp-ui-text-2);
+}
+
+.cpf-range {
+  display: block;
+  width: 100%;
+  margin: 6px 0 0;
+  accent-color: var(--vcp-ui-accent);
+}
