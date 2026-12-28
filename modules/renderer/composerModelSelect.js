@@ -23,7 +23,10 @@
 .vcp-model-select-trigger svg { width: 12px; height: 12px; opacity: .7; flex: none; }
 `;
 
-    function init({ electronAPI, selectedItemRef, nameObserveTarget, sendMessageBtn, chatManager }) {
+    /**
+     * extendModelSave(agentId, modelId)：可选，返回随模型一起保存的其他字段（如推理强度）。
+     */
+    function init({ electronAPI, selectedItemRef, nameObserveTarget, sendMessageBtn, chatManager, extendModelSave }) {
         const actions = document.querySelector('.chat-input-actions');
         if (!actions || !electronAPI || !selectedItemRef) return { dispose() {} };
 
@@ -70,12 +73,12 @@
             return (item?.config?.model ?? item?.model ?? '') || '';
         };
 
-        const syncAgentModelEverywhere = (agentId, modelId) => {
-            window.itemListManager?.updateLoadedItemConfig?.(agentId, 'agent', { model: modelId });
+        const syncAgentModelEverywhere = (agentId, modelId, patch = { model: modelId }) => {
+            window.itemListManager?.updateLoadedItemConfig?.(agentId, 'agent', patch);
             const latest = currentItem();
             if (isAgent(latest) && latest.id === agentId) {
                 const next = { ...latest, model: modelId };
-                if (latest.config) next.config = { ...latest.config, model: modelId };
+                if (latest.config) next.config = { ...latest.config, ...patch };
                 selectedItemRef.set(next);
             }
             const settingsInput = document.getElementById('agentModel');
@@ -107,10 +110,11 @@
                     state.optimisticModel = modelId;
                     if (!disposed) refresh();
                     try {
-                        const result = await electronAPI.saveAgentConfig(agentId, { model: modelId });
+                        const patch = { ...(extendModelSave?.(agentId, modelId) || {}), model: modelId };
+                        const result = await electronAPI.saveAgentConfig(agentId, patch);
                         if (!result?.success) throw new Error(result?.error || 'save-failed');
                         if (disposed) continue;
-                        syncAgentModelEverywhere(agentId, modelId);
+                        syncAgentModelEverywhere(agentId, modelId, patch);
                     } catch (error) {
                         console.error('[ComposerModelSelect] 切换模型失败:', error);
                         if (!disposed) {

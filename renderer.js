@@ -28,6 +28,7 @@ import {
 import { getSharedAttachmentTransferCoordinator } from './modules/renderer/attachmentTransferCoordinator.js';
 import { mountInputOptimization } from './modules/renderer/inputOptimization.js';
 import { mountComposerContextPressure } from './modules/renderer/composerContextPressure.js';
+import { mountComposerReasoningEffort } from './modules/renderer/composerReasoningEffort.js';
 import { createMainChatSendOwner } from './modules/renderer/mainChatSendOwner.js';
 import { createTopicAdmissionQueueView } from './modules/renderer/topicAdmissionQueueView.js';
 import { compactForCore, createCorePrepareResponder } from './modules/chat/coreReplyRequest.js';
@@ -1436,14 +1437,23 @@ mainChatSettingsPresentationOwner.configureStartup({
     }
 
     if (window.ComposerModelSelect) {
+        let composerReasoningEffort = null;
         const composerModelSelect = window.ComposerModelSelect.init({
             electronAPI: window.electronAPI || chatAPI,
             selectedItemRef: currentSelectedItemRef,
             nameObserveTarget: currentChatNameH3,
             sendMessageBtn,
             chatManager,
+            extendModelSave: (agentId, modelId) => composerReasoningEffort?.patchForModel(agentId, modelId) || {},
         });
         ownedRendererSubscriptions.add({ dispose: () => composerModelSelect.dispose?.() });
+        composerReasoningEffort = mountComposerReasoningEffort({
+            electronAPI: window.electronAPI || chatAPI,
+            selectedItemRef: currentSelectedItemRef,
+            modelSelect: document.querySelector('.chat-input-actions > .vcp-model-select'),
+            chatManager,
+        });
+        ownedRendererSubscriptions.add(composerReasoningEffort);
     }
 
     const inputOptimization = mountInputOptimization({

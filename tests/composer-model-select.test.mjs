@@ -240,7 +240,7 @@ test('ComposerModelSelect: 全选与清空操作正确更新持久化与候选�
 
     instance.dispose();
 });
-function setupDelayedSwitch(t) {
+function setupDelayedSwitch(t, { extendModelSave } = {}) {
     const { dom, window, document } = setupTestEnv();
     let select;
     window.ModelPickerPopup.createModelPickerPopup = options => {
@@ -258,7 +258,8 @@ function setupDelayedSwitch(t) {
             })
         },
         selectedItemRef: { get: () => current, set: value => { current = value; } },
-        sendMessageBtn: document.getElementById('sendMessageBtn')
+        sendMessageBtn: document.getElementById('sendMessageBtn'),
+        extendModelSave
     });
     t.after(() => { instance.dispose(); dom.window.close(); });
     return {
@@ -284,6 +285,19 @@ test('ComposerModelSelect: 保存未完成时保留最后选择并按Agent串行
     assert.equal(h.current.config.temperature, 0.6);
     assert.equal(h.document.querySelector('.vcp-model-select-label').textContent, 'model-c');
     assert.equal(h.document.getElementById('agentModel').value, 'model-c');
+});
+
+test('ComposerModelSelect: extendModelSave 返回的字段随模型一起保存并同步到选中项', async t => {
+    const h = setupDelayedSwitch(t, {
+        extendModelSave: (agentId, modelId) => ({ reasoningEffort: { model: modelId, level: 'high' } })
+    });
+    h.select('model-b');
+    // 脚本在 JSDOM 的上下文里运行，对象原型不同，按 JSON 比较
+    assert.equal(JSON.stringify(h.calls[0].config), JSON.stringify({ reasoningEffort: { model: 'model-b', level: 'high' }, model: 'model-b' }));
+    h.calls[0].resolve({ success: true });
+    await h.flush();
+    assert.equal(JSON.stringify(h.current.config.reasoningEffort), JSON.stringify({ model: 'model-b', level: 'high' }));
+    assert.equal(h.current.config.model, 'model-b');
 });
 
 test('ComposerModelSelect: 保存期间选择原模型也必须执行', async t => {
