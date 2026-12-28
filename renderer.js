@@ -1497,6 +1497,7 @@ mainChatSettingsPresentationOwner.configureStartup({
             bookmarkIO: chatAPI.setTurnMark && {
                 type: () => currentSelectedItemRef.get()?.type,
                 read: scope => chatAPI.getTurnMarks(scope),
+                subscribe: chatAPI.onTurnMarksChanged,
                 write: (scope, id, color) => chatAPI.setTurnMark(scope, id, color),
                 error: () => uiHelperFunctions.showToastNotification('楼层标记读写失败，请检查话题目录和 bookmarks.json。', 'error'),
             },

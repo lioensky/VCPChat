@@ -1,6 +1,6 @@
 const fs = require('fs').promises;
 const path = require('path');
-const cheerio = require('cheerio');
+
 const { projectMemoryProtocols } = require('../../shared/memoryProtocolProjection');
 const { locateTopic } = require('../../../modules/services/topicArchiveLocation');
 const holdsTopic = (owner, id) => [owner.topics, owner.archivedTopics].some(rows => rows?.some(t => t?.id === id));
@@ -837,7 +837,7 @@ function cleanHtmlContent(htmlContent) {
     }
 
     try {
-        const $ = cheerio.load(working, {
+        const $ = require('cheerio').load(working, {
             decodeEntities: true,
             xmlMode: false,
         });
@@ -871,6 +871,8 @@ function cleanHtmlContent(htmlContent) {
 
 if (require.main === module) main();
 module.exports = {
+    prepareTurns,
+    bookmarkColors,
     cleanHtmlContent,
     getTopicContent,
     outlineTopic,

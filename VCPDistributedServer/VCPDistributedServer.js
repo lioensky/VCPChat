@@ -62,6 +62,7 @@ class DistributedServer {
         this.scriptoriumAgentControl = config.scriptoriumAgentControl || null;
         this.scholarAgent = config.scholarAgent || null;
         this.pluginAgentOperationService = config.pluginAgentOperationService || null;
+        this.updateTurnBookmarks = config.updateTurnBookmarks;
         this.chartService = config.chartService || null;
         this.gameService = config.gameService || null;
         this.workspaceService = config.workspaceService || null; // 工作区只读门面（白名单来源）
@@ -173,6 +174,7 @@ class DistributedServer {
             scriptoriumAgentControl: this.scriptoriumAgentControl,
             scholarAgent: this.scholarAgent,
             pluginAgentOperationService: this.pluginAgentOperationService,
+            updateTurnBookmarks: this.updateTurnBookmarks,
             chartService: this.chartService,
             gameService: this.gameService,
             workspaceService: this.workspaceService,

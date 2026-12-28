@@ -98,6 +98,27 @@ test('same IDs in other topics are isolated; detached palette cannot write', asy
     assert.equal(f.color('m3'), '');
 });
 
+test('agent refresh keeps queued manual toggles on the same map and ignores other topics', async t => {
+    let notify, reads = 0;
+    const writes = [];
+    const f = await fixture(t, {
+        subscribe(fn) { notify = fn; return () => { notify = null; }; },
+        read: () => ++reads === 1 ? {} : { m0: '#19abcd', m3: '#bb91ff' },
+        write: (_, id, color) => writes.push([id, color])
+    });
+    const scope = { itemType: 'agent', itemId: 'agent', topicId: 'a' };
+    notify({ ...scope, topicId: 'b' });
+    notify({ ...scope, itemId: 'other' });
+    notify(scope);
+    f.right('m3');
+    await settle();
+    assert.equal(reads, 2);
+    assert.equal(f.color('m0'), '#19abcd');
+    assert.equal(f.color('m3'), '');
+    assert.deepEqual(writes, [['m3', null]]);
+    assert.equal(f.w.localStorage.length, 0);
+});
+
 test('late bookmark reads never repaint another topic', async t => {
     let release;
     const f = await fixture(t, {read: ({topicId}) => topicId === 'a' ? new Promise(r => { release = r; }) : { m0: '#ff647c' }});
