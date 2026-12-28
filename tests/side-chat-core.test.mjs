@@ -159,6 +159,13 @@ test('重新回复没能发出请求：旧回答按磁盘放回', async t => {
     await regenerate(f, 'a1');
     await f.frame({ turns: [{ id: 'r2', topic: TOPIC, replaces: ['a1'], phase: 'waiting' }], activity: [{ id: 'r2', topic: TOPIC }] });
     assert.deepEqual(texts(f), ['问', '']);
+    // 等待首包期间收起侧栏再重新展开：磁盘尚未删旧回答，重连首帧凭 replaces 继续保持收起，失败后照常按磁盘放回
+    f.handle.suspend();
+    await settle();
+    f.handle.resume();
+    await settle();
+    await f.frame({ reset: true, turns: [{ id: 'r2', topic: TOPIC, replaces: ['a1'], phase: 'waiting' }], activity: [{ id: 'r2', topic: TOPIC }] });
+    assert.deepEqual(texts(f), ['问', ''], 'Waiting 期间切回侧栏标签不诈尸旧回答');
     await f.frame({ turns: [{ id: 'r2', phase: 'failed', error: '组装失败' }], activity: [],
         queues: [{ topic: TOPIC, queue: [{ id: 'q1', continuation: false, preview: '' }], returned: [], paused: '组装失败' }] });
     assert.deepEqual(texts(f), ['问', '旧回答'], '历史没动，旧回答回到画面');
