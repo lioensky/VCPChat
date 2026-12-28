@@ -1061,8 +1061,8 @@ export const chatManager = (() => {
         const root = elements.chatMessagesDiv;
         const port = root?.closest?.('.chat-messages-container');
         if (!port?.clientHeight) return;
-        // 停在底部或回复还在生成：下次照常落底。
-        if (port.scrollHeight - port.clientHeight - port.scrollTop <= 120 || root.querySelector('.message-item.streaming, .message-item.thinking')) {
+        // 停在底部：下次照常落底。
+        if (port.scrollHeight - port.clientHeight - port.scrollTop <= 120) {
             readingPositions.save(owner.key, null);
             return;
         }
@@ -1074,7 +1074,6 @@ export const chatManager = (() => {
         const reach = top + port.clientHeight * 1.5;
         const last = rows.find(row => row.getBoundingClientRect().bottom > reach) || rows.at(-1);
         readingPositions.save(owner.key, {
-            tail: rows.at(-1).dataset.messageId,
             id: first.dataset.messageId,
             lastId: last.dataset.messageId,
             offset: first.getBoundingClientRect().top - top,
@@ -1255,13 +1254,13 @@ export const chatManager = (() => {
             currentChatHistoryRef.set(historyForProjection);
             notifySendStateChanged();
             if (messageRenderer) {
-                // 「回到上次离开的位置」：离开后没有新消息、也没有进行中的回复时，首批只画上次那一屏并直接定位。
+                // 「回到上次离开的位置」：记下的消息仍在、且没有进行中的回复时，首批只画上次那一屏并直接定位；离开后的新消息接在下方。
                 const readingKey = JSON.stringify([itemType, itemId, topicId]);
                 const resumeEnabled = topicSwitchSetting('topicResumeReading');
                 if (resumeEnabled) readingPositions ??= createReadingPositionStore(elements.chatMessagesDiv, captureReadingPosition);
                 const saved = resumeEnabled ? readingPositions.get(readingKey) : null;
-                const anchor = saved && !activeStreamSnapshots.length && historyForProjection.at(-1)?.id === saved.tail
-                    ? saved : null;
+                const anchor = saved && !activeStreamSnapshots.length
+                    && historyForProjection.some(message => message.id === saved.id) ? saved : null;
                 // 使用优化的分批渲染策略
                 const renderOptions = {
                     initialBatch: 5,    // 首先显示最新的5条消息

@@ -4,12 +4,12 @@ const LIMIT = 32;
 
 function cleanAnchor(value) {
     if (!value) return null;
-    const { tail, id, lastId, offset } = value;
-    if (![tail, id, lastId].every(part => typeof part === 'string' && part.length > 0 && part.length <= 512)) {
+    const { id, lastId, offset } = value;
+    if (![id, lastId].every(part => typeof part === 'string' && part.length > 0 && part.length <= 512)) {
         return null;
     }
     if (!Number.isFinite(offset) || Math.abs(offset) > 34_000_000) return null;
-    return { tail, id, lastId, offset };
+    return { id, lastId, offset };
 }
 
 function loadPositions(view) {
