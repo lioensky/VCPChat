@@ -320,6 +320,8 @@ class SettingsManager extends EventEmitter {
             streamAnimationPreset: 'slide-left',
             streamAnimationDurationMs: 500,
             streamAnimationCustomCss: '',
+            topicSwitchInstant: false,
+            topicResumeReading: false,
             uiMode: 'next',
             showTopbarWeather: true,
             showComposerContextPressure: true,

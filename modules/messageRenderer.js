@@ -2988,6 +2988,7 @@ function removeMessageById(messageId, saveHistory = false, root = mainRendererRe
 }
 
 function clearChat(root = mainRendererReferences.chatMessagesDiv) {
+    if (root?.dataset?.vcpHistoryPresentation === 'stale') delete root.dataset.vcpHistoryPresentation;
     for (const controller of [...activeMermaidRepairControllers]) {
         try { controller.abort(); } catch { /* abort cleanup */ }
     }
@@ -3031,6 +3032,61 @@ function clearChat(root = mainRendererReferences.chatMessagesDiv) {
     mainRendererReferences.messageCommands.updateSendButtonState?.();
 }
 
+
+/**
+ * 切换话题时旧内容先留在原位（设置「切话题直接显示」），等新历史首批挂载的那一帧由
+ * replaceStaleHistory 整体换掉。这里先停掉旧话题的媒体和未完成的分批渲染。
+ * 没有可留的内容时返回 false，调用方照常 clearChat。
+ */
+function markHistoryStale(root = mainRendererReferences.chatMessagesDiv) {
+    if (!root?.querySelector?.('.message-item')) return false;
+    invalidateRenderSession(root);
+    for (const controller of [...activeMermaidRepairControllers]) {
+        try { controller.abort(); } catch { /* abort cleanup */ }
+    }
+    activeMermaidRepairControllers.clear();
+    summaryViewer?.closeAll?.();
+    root.querySelectorAll('audio, video').forEach(media => { try { media.pause(); } catch { /* detached */ } });
+    root.dataset.vcpHistoryPresentation = 'stale';
+    return true;
+}
+
+function isHistoryStale(root = mainRendererReferences.chatMessagesDiv) {
+    return root?.dataset?.vcpHistoryPresentation === 'stale';
+}
+
+// 新消息刚挂上的两帧按真实高度排版（chat.css 的 [data-vcp-history-swap]）：
+// content-visibility: auto 的占位高度会让同一帧里的滚动定位算错。
+function layoutAtRealHeight(root) {
+    if (!root?.dataset) return;
+    root.dataset.vcpHistorySwap = '';
+    const view = root.ownerDocument?.defaultView;
+    view?.requestAnimationFrame?.(() => view.requestAnimationFrame(() => { delete root.dataset.vcpHistorySwap; }));
+}
+
+/**
+ * 与 clearChat 撤下旧消息的方式相同，但在新历史首批的 HTML 已生成之后才执行：
+ * 不清懒加载工具内容和完整结果表（新消息已登记进去，旧消息的登记由逐条清理释放），
+ * 不动内存历史，保留话题创建时间气泡。
+ */
+function replaceStaleHistory(root) {
+    if (!root) return;
+    refreshCachedScrollbarMetrics(root);
+    const shellWidth = root.clientWidth || cachedShellWidth;
+    const containerWidth = root.closest?.('.chat-messages-container')?.clientWidth || shellWidth;
+    cachedShellWidth = shellWidth;
+    const allMessages = [...root.querySelectorAll('.message-item')];
+    for (const item of allMessages) recordKnownMessageHeight(item, { shellWidth, rootWidth: containerWidth });
+    for (const node of [...root.childNodes]) {
+        if (node.nodeType === 1 && node.id === 'topicTimestampBubble') continue;
+        root.removeChild(node);
+    }
+    for (const item of allMessages) cleanupMessageDomResources(item, item.dataset?.messageId || null);
+    chartEmbedHost?.clear();
+    // 旧内容撤下和新内容挂上在同一帧，不再淡入。
+    delete root.dataset.vcpHistoryPresentation;
+    layoutAtRealHeight(root);
+}
 
 function initializeMessageRenderer(refs) {
     rendererDisposed = false;
@@ -3120,6 +3176,17 @@ function initializeMessageRenderer(refs) {
 
     summaryViewer?.dispose?.();
     summaryViewer = createMessageSummaryViewer(mainRendererReferences);
+
+    // 旧话题内容留着等替换的那一会儿不接鼠标，免得点到旧话题的按钮。
+    // 不用 CSS pointer-events：它会继承，挂标记时整棵旧内容要重算样式。
+    const blockStaleHistoryPointer = (event) => {
+        if (!event.target?.closest?.('[data-vcp-history-presentation="stale"]')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    for (const type of ['pointerdown', 'mousedown', 'click', 'dblclick', 'auxclick', 'contextmenu']) {
+        ownRendererListener(mainRendererReferences.chatMessagesDiv.ownerDocument, type, blockStaleHistoryPointer, true);
+    }
 
     // --- Event Delegation ---
     ownRendererListener(mainRendererReferences.chatMessagesDiv, 'scroll', (e) => {
@@ -5680,12 +5747,18 @@ function prepareUserMessageText(text) {
  * @param {number} options.initialBatch - Number of latest messages to show first (default: 5)
  * @param {number} options.batchSize - Size of subsequent batches (default: 10)
  * @param {number} options.batchDelay - Delay between batches in ms (default: 100)
+ * @param {boolean} options.replaceExisting - 旧内容（markHistoryStale）留到首批挂载的同一帧再撤
+ * @param {[string, string]|null} options.anchorRange - 续读：首批只画这两条消息之间（从前一条的上一条起），更新的随后接在下面
+ * @param {Function|null} options.resumeReading - 首批挂上后定位到续读位置，返回 false 时照常落底
+ * @param {Function|null} options.onFirstMount - 首批挂上的同一帧调用
  */
 async function renderHistory(history, options = {}) {
     const renderRoot = options.root || mainRendererReferences.chatMessagesDiv;
     cachedShellWidth = renderRoot?.clientWidth || cachedShellWidth;
     renderRoot.setAttribute('data-vcp-projectforge-root', '');
     projectForgeTopicSurface.replaceHistory(renderRoot, history || []);
+    // 让新会话之前先看旧内容是否在等替换：作废旧会话会清掉这个标记。
+    const replaceExisting = options.replaceExisting === true && isHistoryStale(renderRoot);
     const renderSessionId = invalidateRenderSession(renderRoot);
     const sessionRemovedIds = new Set();
     if (renderRoot) sessionRemovedIdsByRoot.set(renderRoot, sessionRemovedIds);
@@ -5693,7 +5766,7 @@ async function renderHistory(history, options = {}) {
     // One presentation boundary per history load, not one animation per card.
     // Reveal the mounted base before time-sliced math; keep layout available
     // for the existing scroll scheduler throughout preparation.
-    renderRoot.dataset.vcpHistoryPresentation = 'preparing';
+    renderRoot.dataset.vcpHistoryPresentation = replaceExisting ? 'stale' : 'preparing';
     const revealFirstBatch = async () => {
         await renderTaskOwner.animationFrame(renderRoot, () => {
             if (!isRenderSessionActive(renderSessionId)) return;
@@ -5703,11 +5776,18 @@ async function renderHistory(history, options = {}) {
 
     try {
         const {
-            initialBatch = 5,
             batchSize = 10,
             batchDelay = 100
         } = options;
-        const lockHistoryPhase = renderRoot === mainRendererReferences.chatMessagesDiv
+        // 续读：首批从锚点的上一条画到多记的那半屏，newerCount 条更新的消息随后接在下面。
+        const indexOf = id => (id ? (history || []).findIndex(message => message?.id === id) : -1);
+        const anchorIndex = indexOf(options.anchorRange?.[0]);
+        const lastIndex = Math.max(anchorIndex, indexOf(options.anchorRange?.[1]));
+        const anchorBatch = anchorIndex < 0 ? 0 : history.length - Math.max(0, anchorIndex - 1);
+        const initialBatch = anchorBatch || (options.initialBatch ?? 5);
+        const newerCount = anchorBatch ? history.length - 1 - lastIndex : 0;
+        const lockHistoryPhase = !anchorBatch
+            && renderRoot === mainRendererReferences.chatMessagesDiv
             && history?.length > initialBatch;
 
         // 核心修复：在开始批量渲染前，只等待一次依赖项。
@@ -5724,6 +5804,8 @@ async function renderHistory(history, options = {}) {
             root: options.root || null,
             deferHeavy: true,
             expectedShellWidth,
+            // 只在第一次挂载时撤旧内容；后面补更早消息的批次沿用同一个上下文。
+            beforeFirstMount: replaceExisting ? () => { if (isHistoryStale(renderRoot)) replaceStaleHistory(renderRoot); } : null,
             onFirstBatchMounted: async () => {
                 if (!isRenderSessionActive(renderSessionId)) return;
                 if (lockHistoryPhase) {
@@ -5737,9 +5819,12 @@ async function renderHistory(history, options = {}) {
                         renderRoot._vcpHistoryPhase = { anchor, spacer, active: true };
                     }
                 }
+                options.onFirstMount?.();
                 // Commit the starting viewport before any first-batch hot-zone decision.
-                mainRendererReferences.uiHelper.scrollToBottom({ immediate: true });
-                await revealFirstBatch();
+                if (!options.resumeReading?.()) {
+                    mainRendererReferences.uiHelper.scrollToBottom({ immediate: true });
+                }
+                if (!replaceExisting) await revealFirstBatch();
                 // 首批已在画面上：告诉调用方可以往后面接内容了（进行中的回复）。
                 options.onFirstBatchMounted?.();
                 // A second frame gives the revealed base content a paint
@@ -5749,14 +5834,14 @@ async function renderHistory(history, options = {}) {
         };
 
         // 如果消息数量很少，直接使用原来的方式渲染
-        if (history.length <= initialBatch) {
+        if (history.length <= initialBatch && !newerCount) {
             return await renderHistoryLegacy(history, renderSessionId, renderContext);
         }
 
         // 若已知尾部少于 initialBatch 条消息的累计实测高度已超 3200px，则 initialBatch 内
         // 更靠上的已淘汰大消息不必先全量挂载再立即回收，直接归入 olderMessages 走冷壳直出。
         let effectiveInitialCount = Math.min(initialBatch, history.length);
-        if (offscreenWindow && expectedShellWidth > 0 && effectiveInitialCount > 2) {
+        if (!anchorBatch && offscreenWindow && expectedShellWidth > 0 && effectiveInitialCount > 2) {
             const liveWidth = renderRoot?.clientWidth || cachedShellWidth || 0;
             let tailHeight = 0;
             let keepCount = 0;
@@ -5794,8 +5879,21 @@ async function renderHistory(history, options = {}) {
         const hitsBeforeInitial = renderHtmlCacheStats.hits;
         const missesBeforeInitial = renderHtmlCacheStats.misses;
         const skipsBeforeInitial = renderHtmlCacheStats.skips;
-        await renderMessageBatch(latestMessages, true, renderSessionId, renderContext);
+        const firstMessages = latestMessages.slice(0, latestMessages.length - newerCount);
+        const newerMessages = latestMessages.slice(firstMessages.length);
+        const firstMounted = await renderMessageBatch(firstMessages, true, renderSessionId, {
+            ...renderContext, anchored: anchorBatch > 0,
+        });
         if (!isRenderSessionActive(renderSessionId)) return;
+        // 接在首批最后一条后面；这期间新发的消息已经在末尾，不会被插到前面。
+        let tail = firstMounted?.at?.(-1) || null;
+        for (let i = 0; i < newerMessages.length; i += 5) {
+            const mounted = await renderMessageBatch(newerMessages.slice(i, i + 5), false, renderSessionId, {
+                ...renderContext, beforeFirstMount: null, onFirstBatchMounted: null, insertAfter: tail,
+            });
+            if (!isRenderSessionActive(renderSessionId)) return;
+            tail = mounted?.at?.(-1) || tail;
+        }
         const initialCacheSignal = {
             hits: renderHtmlCacheStats.hits - hitsBeforeInitial,
             misses: renderHtmlCacheStats.misses - missesBeforeInitial,
@@ -5939,10 +6037,14 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
                 mounted.push(el);
                 fragment.appendChild(el);
             }
+            context.beforeFirstMount?.();
             let before = context.prependHistory ? renderRoot.firstChild : null;
             while (before === renderRoot._vcpHistoryPhase?.spacer
                 || before?.classList?.contains('topic-timestamp-bubble')) before = before.nextSibling;
+            if (context.insertAfter?.parentNode === renderRoot) before = context.insertAfter.nextSibling;
             renderRoot.insertBefore(fragment, before);
+            // 续读首批只有一屏多，按占位高度算会不够滚到原位置。
+            if (context.anchored) layoutAtRealHeight(renderRoot);
             if (floorProjectionEnabled) {
                 const historyAtCommit = mainRendererReferences.currentChatHistoryRef.get();
                 if (historyAtCommit !== batchHistoryAtBuild) {
@@ -6120,6 +6222,8 @@ const messageRenderer = {
     renderFullMessage,
     renderFullMessageProjection,
     clearChat,
+    markHistoryStale,
+    isHistoryStale,
     removeMessageById,
     updateMessageContent, // Expose the new function
     inspectMessageContextVisibility,
