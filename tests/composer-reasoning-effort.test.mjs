@@ -115,7 +115,7 @@ test('菜单选项跟随模型的档位；列表没给档位的模型只有“�
     const picker = await mount(env);
     const label = env.window.document.querySelector('.vcp-reasoning-effort-label');
     assert.equal(label.textContent, '推理 默认');
-    assert.deepEqual((await openMenuLabels(env)).items, ['默认', '低', '中', '高', '更高', '最高']);
+    assert.deepEqual((await openMenuLabels(env)).items, ['默认', 'low', 'medium', 'high', 'xhigh', 'max']);
 
     env.selectedItemRef.set({ ...env.agent(), config: { model: 'plain-model' } });
     picker.refresh();
@@ -133,7 +133,7 @@ test('启动时缓存为空：主动刷新一次；之后 models-updated 带来�
 
     env.emitModels([{ id: 'vmp/gpt-a', reasoning_levels: LEVELS }]);
     await tick();
-    assert.deepEqual((await openMenuLabels(env)).items, ['默认', '低', '中', '高', '更高', '最高']);
+    assert.deepEqual((await openMenuLabels(env)).items, ['默认', 'low', 'medium', 'high', 'xhigh', 'max']);
     picker.dispose();
 });
 
@@ -143,7 +143,7 @@ test('选择档位后写入 Agent 配置并绑定当前模型；选“默认”�
     await picker.choose('high');
     assert.deepEqual(env.saves.at(-1), { id: 'agent_1', patch: { reasoningEffort: { model: 'vmp/gpt-a', level: 'high' } } });
     assert.deepEqual(env.agent().config.reasoningEffort, { model: 'vmp/gpt-a', level: 'high' });
-    assert.equal(env.window.document.querySelector('.vcp-reasoning-effort-label').textContent, '推理 高');
+    assert.equal(env.window.document.querySelector('.vcp-reasoning-effort-label').textContent, '推理 high');
 
     // 模型不支持的档位不保存
     const before = env.saves.length;

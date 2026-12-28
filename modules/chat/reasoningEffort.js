@@ -7,13 +7,13 @@
 
 /** 网关认得的档位，按从低到高排列；菜单按这个顺序列出模型支持的那些。 */
 export const REASONING_EFFORT_LEVELS = Object.freeze([
-    Object.freeze({ id: 'none', label: '关闭' }),
-    Object.freeze({ id: 'minimal', label: '最少' }),
-    Object.freeze({ id: 'low', label: '低' }),
-    Object.freeze({ id: 'medium', label: '中' }),
-    Object.freeze({ id: 'high', label: '高' }),
-    Object.freeze({ id: 'xhigh', label: '更高' }),
-    Object.freeze({ id: 'max', label: '最高' }),
+    Object.freeze({ id: 'none', label: 'none' }),
+    Object.freeze({ id: 'minimal', label: 'minimal' }),
+    Object.freeze({ id: 'low', label: 'low' }),
+    Object.freeze({ id: 'medium', label: 'medium' }),
+    Object.freeze({ id: 'high', label: 'high' }),
+    Object.freeze({ id: 'xhigh', label: 'xhigh' }),
+    Object.freeze({ id: 'max', label: 'max' }),
 ]);
 
 const KNOWN_LEVELS = new Set(REASONING_EFFORT_LEVELS.map(level => level.id));

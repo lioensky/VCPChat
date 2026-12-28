@@ -18,6 +18,7 @@ const NO_LEVELS_NOTE = '模型列表未提供此模型的推理档位';
 const CSS = `
 .vcp-reasoning-effort { position: relative; display: inline-flex; flex: 0 0 auto; margin-right: 2px; }
 .vcp-reasoning-effort[hidden] { display: none !important; }
+.vcp-reasoning-effort .vcp-uiux-menu-list { min-width: 0; width: max-content; }
 .vcp-reasoning-effort-trigger {
     display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px 4px 4px 10px;
     border: 0; border-radius: 8px; background: transparent; cursor: pointer; white-space: nowrap;
