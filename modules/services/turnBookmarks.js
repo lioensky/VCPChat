@@ -40,26 +40,41 @@ function createTurnBookmarks(queue) {
         });
     }
 
+    async function apply(file, doc, changes) {
+        const marks = new Map(Object.entries(doc.marks));
+        const rows = changes.map(({ id, color, seq }) => {
+            if (typeof id !== 'string' || !id || id.length > 512 || (color !== null && !validColor(color))) {
+                throw new TypeError('无效的楼层标记');
+            }
+            const previous = marks.get(id)?.color.toLowerCase() ?? null;
+            color = color?.toLowerCase() ?? null;
+            if (color === null) marks.delete(id);
+            else marks.set(id, { ...marks.get(id), color });
+            return { seq, message_id: id, previous, color };
+        });
+        const changed = rows.some(row => row.previous !== row.color);
+        if (changed && !marks.size) await fs.unlink(file);
+        else if (changed) {
+            doc.marks = Object.fromEntries(marks);
+            await replaceFile(file, JSON.stringify(doc, null, 2) + '\n');
+        }
+        return { changed, rows };
+    }
+
     return {
+        // Resolve against the same serialized snapshot as the write. Never mutate cached messages.
+        updateTurns(scope, resolveTurns) {
+            return run(scope, true, async (file, doc) => {
+                const history = await queue.readCached(scope, { clone: false });
+                return apply(file, doc, resolveTurns(history));
+            });
+        },
         read(scope) {
             return run(scope, false, (_, { marks }) =>
                 Object.fromEntries(Object.entries(marks).map(([id, mark]) => [id, mark.color.toLowerCase()])));
         },
         async set(scope, id, color) {
-            if (typeof id !== 'string' || !id || id.length > 512 || (color !== null && !validColor(color))) {
-                throw new TypeError('无效的楼层标记');
-            }
-            return run(scope, true, async (file, doc) => {
-                const marks = new Map(Object.entries(doc.marks));
-                if (color === null) {
-                    if (!marks.delete(id)) return;
-                } else {
-                    marks.set(id, { ...marks.get(id), color: color.toLowerCase() });
-                }
-                if (!marks.size) return fs.unlink(file);
-                doc.marks = Object.fromEntries(marks);
-                await replaceFile(file, JSON.stringify(doc, null, 2) + '\n');
-            });
+            await run(scope, true, (file, doc) => apply(file, doc, [{ id, color }]));
         }
     };
 }

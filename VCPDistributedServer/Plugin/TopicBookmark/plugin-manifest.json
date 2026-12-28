@@ -1,0 +1,31 @@
+{
+  "manifestVersion": "1.0.0",
+  "name": "TopicBookmark",
+  "displayName": "提问导轨书签写入",
+  "version": "1.0.0",
+  "author": "JuBenXia",
+  "pluginType": "hybridservice",
+  "description": "在桌面端活跃单聊或群聊中修改用户可见的提问书签。每次必传 topic_id；可同时传 item_type（agent/group）和 item_id（归属 ID）直接定位，归属不唯一时必传。seq 为 TopicMemo 有效楼号，回复归到前一条有效提问，latest 表示最后一条有效提问。返回 changed 和 rows（实际提问 seq、message_id、previous、color；null 表示无标记）。查看用 TopicMemo / OutlineTopic / bookmarks=all。",
+  "entryPoint": { "script": "TopicBookmark.js" },
+  "communication": { "protocol": "direct" },
+  "capabilities": {
+    "invocationCommands": [
+      {
+        "commandIdentifier": "Mark",
+        "command": "Mark",
+        "description": "添加或覆盖颜色，不切换。必传 topic_id 和 seq（正整数或 latest）；color 可选，默认金，支持红、橙、金、绿、蓝、紫或 #RRGGBB。",
+        "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」TopicBookmark「末」,\ncommand:「始」Mark「末」,\ntopic_id:「始」topic_1766100505346「末」,\nseq:「始」3「末」,\ncolor:「始」紫「末」\n<<<[END_TOOL_REQUEST]>>>"
+      },
+      {
+        "commandIdentifier": "Unmark",
+        "command": "Unmark",
+        "description": "删除整条书签（包括附加字段）。必传 topic_id 和 seq（正整数或 latest），不要传 color；已无标记时不写盘。"
+      },
+      {
+        "commandIdentifier": "Batch",
+        "command": "Batch",
+        "description": "同一 topic_id 下传 items：1–100 项 JSON 数组，每项为 Mark（默认）或 Unmark。示例 [{\"seq\":1,\"color\":\"蓝\"},{\"seq\":\"latest\",\"command\":\"Unmark\"}]。目标重复或任一项无效时整批不写。"
+      }
+    ]
+  }
+}

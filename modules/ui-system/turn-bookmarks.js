@@ -9,23 +9,34 @@ export function mountTurnBookmarks(root, getScope, hasTurn, repaint, io) {
     const win = doc.defaultView;
     let scope, marks, closePicker, disposed = false, generation = 0;
     let writes = Promise.resolve();
-    async function sync(next) {
+    function refresh() {
+        const token = generation, current = JSON.parse(scope);
+        writes = writes.then(async () => {
+            if (disposed || token !== generation) return;
+            const rows = await io.read(current);
+            if (disposed || token !== generation) return;
+            // Pending toggles retain this Map; update it in place.
+            marks ??= new Map();
+            marks.clear();
+            for (const [id, color] of Object.entries(rows)) {
+                if (/^#[0-9a-f]{6}$/i.test(color)) marks.set(id, color);
+            }
+            repaint();
+        }).catch(error => { if (!disposed && token === generation) io.error(error); });
+        return writes;
+    }
+    const unsubscribe = io.subscribe?.(changed => {
+        if (disposed || !scope || scope !== getScope()) return;
+        const current = JSON.parse(scope);
+        if (['itemType', 'itemId', 'topicId'].every(k => changed?.[k] === current[k])) refresh();
+    });
+    function sync(next) {
         if (scope === next) return;
         closePicker?.();
         scope = next;
         marks = null;
-        const token = ++generation;
-        if (!scope) return;
-        try {
-            await writes;
-            if (disposed || token !== generation) return;
-            const rows = await io.read(JSON.parse(next));
-            if (disposed || token !== generation) return;
-            marks = new Map(Object.entries(rows).filter(([, color]) => palette.has(color)));
-            repaint();
-        } catch (error) {
-            if (!disposed && token === generation) io.error(error);
-        }
+        ++generation;
+        if (scope) return refresh();
     }
 
     function forTurn(id) {
@@ -89,6 +100,7 @@ export function mountTurnBookmarks(root, getScope, hasTurn, repaint, io) {
         dispose() {
             closePicker?.();
             disposed = true;
+            unsubscribe?.();
         }
     };
 }

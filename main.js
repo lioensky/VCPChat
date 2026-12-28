@@ -487,6 +487,10 @@ function startDistributedServerAfterRenderer() {
                 scriptoriumAgentControl,
                 scholarAgent,
                 pluginAgentOperationService,
+                updateTurnBookmarks: (target, ops) => require('./VCPDistributedServer/Plugin/TopicBookmark/TopicBookmark')
+                    .updateBookmarks(target, ops, topicConversationResolver, historyMutationQueue, scope => {
+                        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('turn-marks-changed', scope);
+                    }),
                 chartService,
                 gameService,
                 // 工作区只读门面：direct 插件据此动态获取写入白名单
