@@ -52,7 +52,7 @@ function fakeServer(t) {
     return { connections, failures };
 }
 
-function harness(t, { scope = scopeA, gates = {}, confirm = () => false, commandResult = { success: true }, flush = () => {} } = {}) {
+function harness(t, { scope = scopeA, gates = {}, confirm = () => false, commandResult = { success: true }, flush = () => {}, catchUp = false } = {}) {
     const server = fakeServer(t);
     const log = [];
     const errors = [];
@@ -73,6 +73,7 @@ function harness(t, { scope = scopeA, gates = {}, confirm = () => false, command
             appendStreamChunk: (id, chunk, ctx, operation) => record('append', id, chunk, ctx, operation),
             discardStreamingMessage: id => record('discard', id),
             async projectStreamTerminal(id, reason, ctx, payload) { record('terminal', id, reason, ctx, payload); },
+            ...(catchUp ? { catchUpStreamFrame: id => record('catchUp', id) } : {}),
         },
         history: {
             async sync(target) { record('sync', target); await gates.sync; },
@@ -138,6 +139,18 @@ test('首帧带着进行中的回复：先读历史，再起气泡并补上全�
         '已经', { vcpHostedToolCalls: [{ name: '工具' }] }, '写了', { vcpFcPreview: { replace: true, parts: [{ text: '草稿' }] } },
     ]);
     assert.equal(h.of('append')[0][3], 'reply-1');
+});
+
+test('刚接上的进行中回复：已生成的正文追加完后立即画出，之后的帧照常追加', async t => {
+    const h = harness(t, { catchUp: true });
+    const connection = await h.open();
+    connection.send({ reset: true, turns: [reply({ append: [{ part: 0, text: '已经写了' }] })] });
+    await until(() => h.of('catchUp').length === 1, '首帧补画');
+    assert.deepEqual(h.names(), ['sync', 'start', 'append', 'catchUp']);
+    connection.send({ turns: [reply({ append: [{ part: 0, text: '一些' }] })] });
+    await until(() => h.of('append').length === 2, '后续追加');
+    await settle();
+    assert.deepEqual(h.names(), ['sync', 'start', 'append', 'catchUp', 'append']);
 });
 
 test('后续帧按序追加文字、工具调用和草稿；草稿清除只在给出 null 时发生', async t => {

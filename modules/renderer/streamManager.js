@@ -1371,6 +1371,7 @@ function renderStreamFrame(messageId) {
     });
     const rawHtml = patched ? null : prepareChatMediaHtml(parsed, ownerDocument());
 
+    const quietEnter = segmentState.quietEnter === true;
     if (!patched && refs.morphdom) {
         try {
             refs.morphdom(tailRoot, `<div>${rawHtml}</div>`, {
@@ -1497,7 +1498,7 @@ function renderStreamFrame(messageId) {
                         ? Math.min(2000, Math.max(100, rawDuration))
                         : 500;
 
-                    if (animationPreset !== 'none') {
+                    if (animationPreset !== 'none' && !quietEnter) {
                         node.classList.add('vcp-stream-element-fade-in');
 
                         // 清理时间跟随设置时长，额外保留一帧级缓冲供 morphdom 继承动态类。
@@ -1991,6 +1992,21 @@ function shouldBypassSmoothQueue(messageId, textToAppend, accumulatedText) {
  * 必须连同前文一起推进 visibleTextLength，否则可见前缀会跳过前文、破坏文本顺序。
  * 实际场景中工具执行存在等待间隙，前文队列此时通常已排空。
  */
+/**
+ * 视图重新订阅后，核心第一帧带来这条回复已生成的全部正文：在气泡出现的同一帧画到位并保持落底，
+ * 不留到下一帧再从“思考中”长出来；这些文字此前已经显示过，不再播入场动画。
+ */
+function catchUpStreamFrame(messageId) {
+    if (disposed || !activeStreamingMessages.has(messageId)
+        || messageInitializationStatus.get(messageId) !== 'ready') return;
+    const segmentState = getOrCreateStreamSegmentState(messageId);
+    if (!segmentState.queuedChars && !pendingDirectRenderMessages.has(messageId)) return;
+    flushSmoothQueueForBurst(messageId);
+    segmentState.quietEnter = true;
+    processAndRenderSmoothChunk(messageId);
+    segmentState.quietEnter = false;
+}
+
 function flushSmoothQueueForBurst(messageId) {
     const segmentState = getOrCreateStreamSegmentState(messageId);
     segmentState.queuedChars = 0;
@@ -2630,6 +2646,7 @@ return Object.freeze({
     isStreamFrameParked,
     snapshotConversation,
     reconcileConversation: (...args) => trackAsyncOperation(reconcileConversation(...args)),
+    catchUpStreamFrame,
     isMessageInitialized: (messageId) => {
         // Check if message is being tracked by streamManager
         return messageInitializationStatus.has(messageId);
