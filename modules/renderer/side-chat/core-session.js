@@ -117,6 +117,16 @@ export function createSideChatCoreSession({
             api,
             getScope: () => scope,
             describe,
+            preview: {
+                start(turn) {
+                    if (!turn.replaces?.length) return;
+                    for (const id of turn.replaces) hidden.add(id);
+                    drop(turn.replaces);
+                },
+                end() {},
+                admit() {},
+                reset() {},
+            },
             stream: {
                 startStreamingMessage: message => renderer.startStreamingMessage(message),
                 appendStreamChunk: (id, chunk, context) => renderer.appendStreamChunk(id, chunk, context),

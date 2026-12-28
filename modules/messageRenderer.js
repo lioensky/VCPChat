@@ -2851,10 +2851,12 @@ const renderSessionAuthority = createRenderSessionAuthority({
     resolveDefaultRoot: () => mainRendererReferences?.chatMessagesDiv || null,
 });
 const renderTaskOwner = createSurfaceTaskOwner();
+const sessionRemovedIdsByRoot = new WeakMap();
 
 function invalidateRenderSession(root = null) {
     const ownerRoot = root || mainRendererReferences?.chatMessagesDiv || null;
     if (ownerRoot) {
+        sessionRemovedIdsByRoot.delete(ownerRoot);
         // Navigation/teardown must never leave a retained root visually hidden.
         delete ownerRoot.dataset.vcpHistoryPresentation;
         ownerRoot._vcpHistoryPhase?.spacer.remove();
@@ -2880,6 +2882,11 @@ function escapeCssAttributeValue(value) {
         return ownerWindow.CSS.escape(str);
     }
     return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function queryMessageItemById(root, messageId) {
+    if (messageId === undefined || messageId === null || messageId === '') return null;
+    return root?.querySelector?.(`.message-item[data-message-id="${escapeCssAttributeValue(messageId)}"]`) || null;
 }
 
 function cleanupScopedStylesForMessage(messageItem, messageId = null) {
@@ -2938,8 +2945,11 @@ function cleanupMessageDomResources(messageItem, messageId = null, cleanupOption
 }
 
 function removeMessageById(messageId, saveHistory = false, root = mainRendererReferences.chatMessagesDiv) {
+    if (root && messageId !== undefined && messageId !== null) {
+        sessionRemovedIdsByRoot.get(root)?.add(String(messageId));
+    }
     projectForgeTopicSurface.remove(root, messageId);
-    const item = root?.querySelector?.(`.message-item[data-message-id="${messageId}"]`);
+    const item = queryMessageItemById(root, messageId);
     if (item) {
         // --- NEW: Cleanup dynamic content before removing from DOM ---
         cleanupMessageDomResources(item, messageId);
@@ -4826,7 +4836,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
     // 同一个 Surface 内，message id 是外层气泡的唯一身份。历史批次、活动流补建
     // 和文件同步可能并发请求渲染；默认复用已挂载节点，禁止生成第二个气泡。
     // 只有显式的离屏 UI 替换流程可以请求创建新节点。
-    const existingMessageDom = renderRoot.querySelector(`.message-item[data-message-id="${message.id}"]`);
+    const existingMessageDom = queryMessageItemById(renderRoot, message.id);
     if (existingMessageDom && renderContext.replaceExisting !== true) {
         if (floorProjectionEnabled) {
             applyMessageFloor(existingMessageDom, existingMessageDom.dataset?.messageId ?? message.id, computeFloorMap(currentChatHistory));
@@ -5375,7 +5385,7 @@ async function renderMessage(message, isInitialLoad = false, appendToDom = true,
 }
 
 function startStreamingMessage(message, messageItem = null) {
-    const item = messageItem || mainRendererReferences.chatMessagesDiv.querySelector(`.message-item[data-message-id="${message.id}"]`);
+    const item = messageItem || queryMessageItemById(mainRendererReferences.chatMessagesDiv, message?.id);
     if (item) offscreenWindow?.unobserve(item);
     return streamManager.startStreamingMessage(message, messageItem);
 }
@@ -5404,7 +5414,7 @@ async function renderFullMessage(messageId, fullContent, agentName, agentId, opt
     console.debug(`[MessageRenderer renderFullMessage] Rendering full message for ID: ${messageId}`);
     const { chatMessagesDiv: defaultChatMessagesDiv, electronAPI, uiHelper, markedInstance } = mainRendererReferences;
     const chatMessagesDiv = options.root || defaultChatMessagesDiv;
-    const coldItem = chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
+    const coldItem = queryMessageItemById(chatMessagesDiv, messageId);
     if (coldItem) offscreenWindow?.unobserve(coldItem);
     const currentChatHistoryArray = mainRendererReferences.currentChatHistoryRef.get();
     const currentSelectedItem = mainRendererReferences.currentSelectedItemRef.get();
@@ -5426,7 +5436,7 @@ async function renderFullMessage(messageId, fullContent, agentName, agentId, opt
         // Even if not in history, we might still want to render it if the DOM element exists (e.g., from a 'thinking' state)
     }
 
-    const messageItem = chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
+    const messageItem = queryMessageItemById(chatMessagesDiv, messageId);
     if (!messageItem) {
         console.debug(`[renderFullMessage] No DOM element for ${messageId}. History updated, UI skipped.`);
         return; // No UI to update, but history is now consistent.
@@ -5574,10 +5584,10 @@ async function renderFullMessageProjection(messageId, fullContent, agentName, ag
 }
 
 function updateMessageContent(messageId, newContent) {
-    const coldItem = mainRendererReferences.chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
+    const coldItem = queryMessageItemById(mainRendererReferences.chatMessagesDiv, messageId);
     if (coldItem) offscreenWindow?.unobserve(coldItem);
     const { chatMessagesDiv, markedInstance, globalSettingsRef } = mainRendererReferences;
-    const messageItem = chatMessagesDiv.querySelector(`.message-item[data-message-id="${messageId}"]`);
+    const messageItem = queryMessageItemById(chatMessagesDiv, messageId);
     if (!messageItem) return;
 
     const contentDiv = messageItem.querySelector('.md-content');
@@ -5677,6 +5687,8 @@ async function renderHistory(history, options = {}) {
     renderRoot.setAttribute('data-vcp-projectforge-root', '');
     projectForgeTopicSurface.replaceHistory(renderRoot, history || []);
     const renderSessionId = invalidateRenderSession(renderRoot);
+    const sessionRemovedIds = new Set();
+    if (renderRoot) sessionRemovedIdsByRoot.set(renderRoot, sessionRemovedIds);
     mainRendererReferences.uiHelper.resetChatScrollFollow?.();
     // One presentation boundary per history load, not one animation per card.
     // Reveal the mounted base before time-sliced math; keep layout available
@@ -5815,6 +5827,9 @@ async function renderHistory(history, options = {}) {
         mainRendererReferences.uiHelper.scrollToBottom({ immediate: !!renderRoot._vcpHistoryPhase?.active });
         console.debug(`[MessageRenderer] 所有 ${history.length} 条消息渲染完成`);
     } finally {
+        if (renderRoot && sessionRemovedIdsByRoot.get(renderRoot) === sessionRemovedIds) {
+            sessionRemovedIdsByRoot.delete(renderRoot);
+        }
         // Retain the final spacer height until navigation, but stop adjusting it.
         if (isRenderSessionActive(renderSessionId) && renderRoot._vcpHistoryPhase) {
             renderRoot._vcpHistoryPhase.active = false;
@@ -5886,6 +5901,9 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
     const batchOwned = new Set();
     const context = { ...renderContext, batchOwned };
     const build = async msg => {
+        if (msg?.id !== undefined && msg?.id !== null && sessionRemovedIdsByRoot.get(renderRoot)?.has(String(msg.id))) {
+            return null;
+        }
         try { return await renderMessage(msg, true, false, renderSessionId, context); }
         catch (error) { console.error(`Failed to render message ${msg.id}:`, error); return null; }
     };
@@ -5909,11 +5927,12 @@ async function renderMessageBatch(messages, scrollToBottom = false, renderSessio
             const seen = new Set();
             // Resolve each slot at commit. Until now a borrowed node remained
             // connected and a cancelled batch could not steal a stream's DOM.
+            const removedIds = sessionRemovedIdsByRoot.get(renderRoot);
             for (const snapshot of snapshots) {
                 if (!snapshot) continue;
                 const id = snapshot.dataset.messageId;
-                if (seen.has(id)) continue;
-                const live = renderRoot.querySelector(`.message-item[data-message-id="${escapeCssAttributeValue(id)}"]`);
+                if (seen.has(id) || removedIds?.has(String(id))) continue;
+                const live = queryMessageItemById(renderRoot, id);
                 const el = live || (batchOwned.has(snapshot) ? snapshot : null);
                 if (!el) continue;
                 seen.add(id);
@@ -6134,7 +6153,7 @@ const messageRenderer = {
         ...renderHtmlCacheStats
     }),
     updateMessageUI: async (messageId, updatedMessage, root = mainRendererReferences.chatMessagesDiv) => {
-        const existingMessageDom = root?.querySelector?.(`.message-item[data-message-id="${messageId}"]`);
+        const existingMessageDom = queryMessageItemById(root, messageId);
         if (!existingMessageDom) return;
         const newMessageDom = await renderMessage(
             updatedMessage,
@@ -6164,7 +6183,7 @@ const messageRenderer = {
     },
     isMessageInitialized: (messageId, root = mainRendererReferences.chatMessagesDiv) => {
         // Check if message exists in DOM or is being tracked by streamManager
-        const messageInDom = root?.querySelector?.(`.message-item[data-message-id="${messageId}"]`);
+        const messageInDom = queryMessageItemById(root, messageId);
         if (messageInDom) return true;
 
         // Also check if streamManager is tracking this message

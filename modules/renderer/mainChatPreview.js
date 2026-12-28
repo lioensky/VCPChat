@@ -78,10 +78,31 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
     }
 
     function start(turn, message) {
-        active = { id: turn.id, question: turn.questionId, at: performance.now() - turn.questionAgeMs };
-        // 后端开始答复前，旧消息还在历史中。预览交接后继续收起，失败时原地还原。
-        active.replaced = (turn.replaces || []).map(bubble).filter(Boolean);
-        for (const node of active.replaced) node.dataset.pendingReplacement = turn.id;
+        if (active) end(active);
+        // 后端开始答复前，旧消息还在历史中。预览交接后继续收起（含随后分批上屏的旧批次），失败时原地还原。
+        const replaceIds = new Set(turn.replaces || []);
+        const replaced = new Set();
+        const claim = node => {
+            if (!node || !replaceIds.has(node.dataset?.messageId) || replaced.has(node)) return;
+            node.dataset.pendingReplacement = turn.id;
+            node.classList.add('regenerate-hidden');
+            replaced.add(node);
+        };
+        if (replaceIds.size > 0) {
+            for (const node of root.children) claim(node);
+        }
+        const Observer = replaced.size < replaceIds.size ? root?.ownerDocument?.defaultView?.MutationObserver : null;
+        const observer = Observer ? new Observer(records => {
+            for (const record of records) {
+                for (const node of record.addedNodes) claim(node);
+            }
+            if (replaced.size >= replaceIds.size) observer.disconnect();
+        }) : null;
+        observer?.observe(root, { childList: true });
+        active = {
+            id: turn.id, question: turn.questionId, at: performance.now() - turn.questionAgeMs,
+            replaced, observer,
+        };
         const target = thinking;
         if (!target) return;
         if ((target.entry && target.entry !== turn.entryId)
@@ -131,6 +152,7 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
 
     function end(turn) {
         if (active?.id === turn.id) {
+            active.observer?.disconnect();
             for (const node of active.replaced) {
                 delete node.dataset.pendingReplacement;
                 node.classList.remove('regenerate-hidden');
