@@ -1,3 +1,5 @@
+import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
+
 const ASCII_WORD = /[A-Za-z0-9_]/;
 const ASCII_LETTER = /[A-Za-z]/;
 const WHITESPACE = /\s/;
@@ -12,7 +14,7 @@ const LETTER_ATTACHED_SINGLE_ARG = /^\((?:[+-]?[A-Za-z](?:\d{0,2}'*|'*)|[+-]?(?:
 const LETTER_ATTACHED_WRAPPED = /^(?:\([^()\r\n]+\)|\[[^[\]\r\n]+\])$/;
 const PROSE_PHRASE = /\b[A-Za-z]{2,}\s+[A-Za-z]{2,}\b/;
 
-function isEscaped(source, offset) {
+export function isEscaped(source, offset) {
     let start = offset;
     while (start > 0 && source[start - 1] === '\\') start--;
     return (offset - start) % 2 === 1;
@@ -60,7 +62,7 @@ function looksLikeLetterAttachedMath(body) {
 export function replaceInlineDollarMath(source, replace, { isTableRow = () => false } = {}) {
     if (!source.includes('$')) return source;
     // Explicit math and opaque pre-Markdown slots are hard boundaries.
-    const tokens = /^[ \t]*\$\$[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*\$\$[ \t]*(?=\r?$)|^[ \t]*\$\$[^\r\n]+?\$\$[ \t]*(?=\r?$)|\r\n?|\n|\\\([^\r\n]*?\\\)|\\\[[\s\S]*?\\\]|%%(?:LATEX_BLOCK|CODEFENCE_FOR_LATEX)_\d+%%|\$+/gm;
+    const tokens = /^[ \t]*\$\$[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*\$\$[ \t]*(?=\r?$)|^[ \t]*\$\$[^\r\n]+?\$\$[ \t]*(?=\r?$)|\r\n?|\n|\\\([^\r\n]*?\\\)|\\\[[\s\S]*?\\\]|%%[A-Z0-9_]+_\d+%%|__VCP_CODE_BLOCK_PLACEHOLDER_\d+__|\$+/gm;
     let open = -1;
     let openFromLetter = false;
     let copied = 0;
@@ -133,4 +135,129 @@ export function findMarkdownTableRows(source) {
         offset += raw.length + 1;
     }
     return rows.size ? rows : null;
+}
+
+export const HTML_TAG_OR_COMMENT_RE = /<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>|<(?:https?|ftp|mailto):[^\s<>]+>/gi;
+
+function replaceInlineParenMath(source, onMatch) {
+    if (!source.includes('\\(')) return source;
+    let result = '';
+    let cursor = 0;
+    while (cursor < source.length) {
+        const open = source.indexOf('\\(', cursor);
+        if (open === -1) break;
+        if (isEscaped(source, open)) {
+            result += source.slice(cursor, open + 2);
+            cursor = open + 2;
+            continue;
+        }
+        let depth = 0;
+        let firstClose = -1;
+        let matchedClose = -1;
+        for (let i = open + 2; i < source.length; i++) {
+            if (source.startsWith('\\)', i) && !isEscaped(source, i)) {
+                if (firstClose === -1) firstClose = i;
+                if (depth <= 0) {
+                    matchedClose = i;
+                    break;
+                }
+                i++;
+                continue;
+            }
+            if (depth === 0 && source.startsWith('\\(', i) && !isEscaped(source, i)) {
+                firstClose = -1;
+                matchedClose = -1;
+                break;
+            }
+            if (source[i] === '%' && /^%%(?:LATEX_BLOCK|VCP_BOLD_BLK)_\d+%%/.test(source.slice(i))) {
+                firstClose = -1;
+                matchedClose = -1;
+                break;
+            }
+            const ch = source[i];
+            if (ch === '\\') {
+                i++;
+            } else if (ch === '{') {
+                depth++;
+            } else if (ch === '}') {
+                if (depth > 0) depth--;
+            } else if (ch === '\n' && /^[ \t]*(?:\r?\n|$)/.test(source.slice(i + 1))) {
+                break;
+            }
+        }
+        const close = matchedClose !== -1 ? matchedClose : firstClose;
+        if (close === -1) {
+            result += source.slice(cursor, open + 2);
+            cursor = open + 2;
+            continue;
+        }
+        const raw = source.slice(open, close + 2);
+        result += source.slice(cursor, open) + onMatch(raw, source.slice(open + 2, close));
+        cursor = close + 2;
+    }
+    return cursor ? result + source.slice(cursor) : source;
+}
+
+/**
+ * Single-source LaTeX math domain scanner shared by pre-Markdown bold boundary
+ * normalization and protectLatexBlocks. Honors Markdown code domains, HTML tags
+ * and comments, GFM table cells, and standalone display-math delimiter rules.
+ */
+export function replaceLatexMathDomains(source, replacer, { codeProtected = false } = {}) {
+    if (typeof source !== 'string' || (!source.includes('$') && !source.includes('\\(') && !source.includes('\\['))) {
+        return source;
+    }
+    const reserved = new Set(source.match(/%%CODEFENCE_FOR_LATEX_\d+%%/g) || []);
+    const codeFenceMap = new Map();
+    let codeSeq = 0;
+    let processed = !codeProtected && (source.includes('`') || source.includes('~~~'))
+        ? replaceMarkdownCodeDomains(source, block => {
+            let token;
+            do { token = `%%CODEFENCE_FOR_LATEX_${codeSeq++}%%`; } while (reserved.has(token));
+            codeFenceMap.set(token, block);
+            return token;
+        })
+        : source;
+
+    const restoreCode = value => (codeFenceMap.size > 0 && value.includes('%%CODEFENCE_FOR_LATEX_')
+        ? value.replace(/%%CODEFENCE_FOR_LATEX_\d+%%/g, token => codeFenceMap.get(token) ?? token)
+        : value);
+    const emitMath = (raw, kind, syntax, body) =>
+        replacer(restoreCode(raw), { kind, syntax, body: restoreCode(body) });
+
+    // 1. Display $$...$$ (standalone delimiter lines or single standalone line).
+    processed = processed.replace(/(^|\n)([ \t]*)\$\$[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\$\$[ \t]*(?=\r?\n|$)/g, (match, linePrefix, _indent, body) =>
+        `${linePrefix}${emitMath(match.slice(linePrefix.length), 'display', '$$', body)}`);
+    processed = processed.replace(/(^|\n)([ \t]*)\$\$([^\r\n]*?\S[^\r\n]*?)\$\$[ \t]*(?=\r?\n|$)/g, (match, linePrefix, _indent, body) =>
+        `${linePrefix}${emitMath(match.slice(linePrefix.length), 'display', '$$', body)}`);
+
+    // 2. Display \[...\] (standalone single-line or multi-line; allows trailing closing HTML tags like \]</p> or \]</li> without swallowing later blocks).
+    processed = processed.replace(/(^|\n)([ \t]*)\\\[[ \t]*\r?\n?((?:(?!\\\]|%%[A-Z0-9_]+_\d+%%)[\s\S])*?)\r?\n?[ \t]*\\\][ \t]*(?=(?:<\/[A-Za-z][A-Za-z0-9:-]*\s*>[ \t]*)*(?:\r?\n|$))/g, (match, linePrefix, _indent, body) =>
+        `${linePrefix}${emitMath(match.slice(linePrefix.length), 'display', '\\[', body)}`);
+
+    // 3. Inline \(...\) with brace-group depth awareness.
+    processed = replaceInlineParenMath(processed, (raw, body) =>
+        emitMath(raw, 'inline', '\\(', body));
+
+    // 4. Safe inline $...$ outside HTML tags/comments and table cell pipes.
+    if (processed.includes('$')) {
+        const tableRows = findMarkdownTableRows(processed);
+        const protectSlice = (start, end) => replaceInlineDollarMath(
+            processed.slice(start, end),
+            body => emitMath(`$${body}$`, 'inline', '$', body),
+            { isTableRow: offset => tableRows?.has(processed.lastIndexOf('\n', start + offset - 1) + 1) },
+        );
+        let out = '';
+        let cursor = 0;
+        for (const match of processed.matchAll(HTML_TAG_OR_COMMENT_RE)) {
+            out += protectSlice(cursor, match.index) + match[0];
+            cursor = match.index + match[0].length;
+        }
+        processed = out + protectSlice(cursor);
+    }
+
+    if (codeFenceMap.size > 0) {
+        processed = processed.replace(/%%CODEFENCE_FOR_LATEX_\d+%%/g, token => codeFenceMap.get(token) ?? token);
+    }
+    return processed;
 }

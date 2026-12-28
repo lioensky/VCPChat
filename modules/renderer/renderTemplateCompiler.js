@@ -4,7 +4,7 @@ import { createMermaidPlaceholderTransform } from '../chat/contentTransforms.js'
 import { transformChartReferences } from '../chat/chartEmbedTransform.js';
 import { replaceToolRequestBlocks, readToolRequestField } from './toolRequestScanner.js';
 import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
-import { findMarkdownTableRows, replaceInlineDollarMath } from './inlineDollarMath.js';
+import { replaceLatexMathDomains } from './inlineDollarMath.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 import { splitToolBatchDomains, composeToolBatchHtml } from './toolBatchDomains.js';
 import { collectClosedToolResultRanges, isToolResultHidden } from './toolResultRegions.js';
@@ -76,86 +76,27 @@ export function renderTopicRiverQuote(rows) {
 
 export function protectLatexBlocks(text) {
     const map = new Map();
-    let id = 0;
+    if (typeof text !== 'string' || (!text.includes('$') && !text.includes('\\(') && !text.includes('\\['))) {
+        return { text, map };
+    }
 
     const createLatexPlaceholder = (latexSource) => {
-        const placeholder = `%%LATEX_BLOCK_${id}%%`;
+        const placeholder = `%%LATEX_BLOCK_${map.size}%%`;
         map.set(placeholder, latexSource);
-        id++;
         return placeholder;
     };
 
-    const protectInlineDollarMath = source => {
-        const tableRows = findMarkdownTableRows(source);
-        const protect = (start, end) => replaceInlineDollarMath(source.slice(start, end),
-            body => createLatexPlaceholder(`\\(${body}\\)`), {
-                isTableRow: offset => tableRows?.has(source.lastIndexOf('\n', start + offset - 1) + 1),
-            });
-        // HTML 标签和注释是不透明边界；不能把属性中的美元与正文配对。
-        const tags = /<!--[\s\S]*?-->|<\/?[A-Za-z][A-Za-z0-9:-]*(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?\s*\/?>/g;
-        let result = '';
-        let cursor = 0;
-        for (const match of source.matchAll(tags)) {
-            result += protect(cursor, match.index) + match[0];
-            cursor = match.index + match[0].length;
-        }
-        return result + protect(cursor);
-    };
-
-    // 公式保护与结构修正共享代码域规则，包含行内代码、可变长围栏和波浪号。
-    // 保留此处保护：特殊块转换可能生成新内容，不能假定流水线早期的代码占位符仍覆盖全部输入。
-    const codeFenceMap = new Map();
-    let processed = replaceMarkdownCodeDomains(text, block => {
-        const placeholder = `%%CODEFENCE_FOR_LATEX_${codeFenceMap.size}%%`;
-        codeFenceMap.set(placeholder, block);
-        return placeholder;
-    });
-
-    // 保护顺序很重要：先保护 display math ($$...$$)，再保护 inline math。
-    // 块级 $$ 只接受“独占一行”的定界符，避免把 `$10`、`$$` 字符串或表格内容误贪成跨段公式。
-    // 同时保护 \[...\] 和 \(...\)。
-
-    // 1. 保护 $$...$$ (display math)。
-    // 支持两种常见模型输出：
-    //   A) 定界符独占行：
-    //      $$
-    //      ...
-    //      $$
-    //   B) 整个块压在同一独立行：
-    //      $$...$$
-    // 同时保持“定界符所在行必须独立”，避免把 `$10`、代码字符串或表格内容误吞成跨段公式。
-    processed = processed.replace(/(^|\n)([ \t]*)\$\$[ \t]*\n([\s\S]*?)\n[ \t]*\$\$[ \t]*(?=\n|$)/g, (match, linePrefix) => {
-        return `${linePrefix}${createLatexPlaceholder(match.slice(linePrefix.length))}`;
-    });
-    processed = processed.replace(/(^|\n)([ \t]*)\$\$([^\n]*?\S[^\n]*?)\$\$[ \t]*(?=\n|$)/g, (match, linePrefix) => {
-        return `${linePrefix}${createLatexPlaceholder(match.slice(linePrefix.length))}`;
-    });
-
-    // 2. 保护 \[...\] (display math) - 支持多行
-    processed = processed.replace(/(^|\n)([ \t]*)\\\[[ \t]*\n?([\s\S]*?)\n?[ \t]*\\\][ \t]*(?=\n|$)/g, (match, linePrefix) => {
-        return `${linePrefix}${createLatexPlaceholder(match.slice(linePrefix.length))}`;
-    });
-
-    // 3. 保护 \(...\) (inline math)
-    processed = processed.replace(/\\\(([\s\S]*?)\\\)/g, (match) => {
-        return createLatexPlaceholder(match);
-    });
-
-    // 4. 保护安全的 $...$ (inline math)。
-    // 为避免 KaTeX auto-render 的单美元误触发，这里把安全单美元公式转换为 \( ... \) 形式交给后处理渲染。
-    // 闭合的 $x$、$n$、$abc$ 与 $O(L^2) \to O(1)$ 会渲染；
-    // 不闭合的 $10、$PATH、模板 ${value}、表格跨列 $...|...$ 不会触发。
-    // 行内公式内部允许出现转义美元 \$，并且不安全价格候选不会吞掉后续真实公式。
-    processed = protectInlineDollarMath(processed);
+    // 复用单真源公式域扫描器（覆盖代码域隔离、独立行 $$...$$、\[...\]、配平括号 \(...\) 与安全单美元 $...$）。
+    let processed = replaceLatexMathDomains(text, (raw, meta) =>
+        createLatexPlaceholder(meta.syntax === '$' ? `\\(${meta.body}\\)` : raw));
 
     // 如果安全单美元公式原本是缩进独立行，Markdown 会把它当作缩进代码块。
     // 这里仅对“整行只有 LaTeX 占位符”的行去缩进，不影响列表项、引用块或普通缩进文本。
-    processed = processed.replace(/(^|\n)[ \t]{4,}(%%LATEX_BLOCK_\d+%%)(?=[ \t]*(?:\n|$))/g, (match, linePrefix, placeholder) => {
-        return `${linePrefix}${placeholder}`;
-    });
-
-    // 🟢 恢复代码围栏（占位符 → 原始代码块）
-    processed = processed.replace(/%%CODEFENCE_FOR_LATEX_\d+%%/g, token => codeFenceMap.get(token) ?? token);
+    if (map.size > 0) {
+        processed = processed.replace(/(^|\n)[ \t]{4,}(%%LATEX_BLOCK_\d+%%)(?=[ \t]*(?:\r?\n|$))/g, (match, linePrefix, placeholder) => {
+            return `${linePrefix}${placeholder}`;
+        });
+    }
 
     return { text: processed, map };
 }
