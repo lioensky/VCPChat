@@ -16,6 +16,7 @@ function fixture(t, result = { success: true }) {
     const render = model => {
         const node = root.appendChild(doc.createElement('div'));
         node.dataset.messageId = model.id;
+        node.previewModel = model;
         node.className = model.isThinking ? 'thinking' : '';
         return node;
     };
@@ -169,4 +170,27 @@ test('重新回复等待首包期间切回话题或视图重连：turn.replaces 
     root.appendChild(afterEnd);
     await new Promise(resolve => setTimeout(resolve, 0));
     assert.equal(afterEnd.classList.contains('regenerate-hidden'), false);
+});
+
+test('圈人首位访客首屏署名正确，流式接管复用同一气泡', t => {
+    const { preview, root } = fixture(t);
+    const guest = { agentId: 'b', name: '乙', avatarUrl: 'b.png', avatarColor: 'blue' };
+    preview.begin(message, guest);
+    const node = root.lastChild;
+    assert.equal(node.previewModel.isGuestMessage, true);
+    for (const [key, value] of Object.entries(guest)) assert.equal(node.previewModel[key], value);
+    preview.start(turn, { ...guest, isGuestMessage: true });
+    assert.equal(root.lastChild, node);
+    assert.equal(node.dataset.messageId, turn.id);
+});
+
+test('首帧为访客时移除错误主场占位，停止仍交给真实回复', async t => {
+    const { preview, root, calls } = fixture(t);
+    const local = preview.begin(message);
+    const node = root.lastChild;
+    const stopping = preview.stop({ ...stop, reply: local.id });
+    preview.start(turn, { agentId: 'b', isGuestMessage: true });
+    await stopping;
+    assert.equal(node.isConnected, false);
+    assert.deepEqual(calls, [['stop', stop]]);
 });

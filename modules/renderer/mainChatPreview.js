@@ -19,17 +19,18 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
         if (!reply) bubble(target.id)?.remove();
     }
 
-    function begin(message = null) {
+    function begin(message = null, guest = null) {
         if (thinking || active) return null;
         const item = selected();
         let resolve;
         const ready = new Promise(done => { resolve = done; });
         const target = thinking = {
-            id: 'pending_' + crypto.randomUUID(), message, resolve, ready, at: performance.now(),
+            id: 'pending_' + crypto.randomUUID(), message, resolve, ready, at: performance.now(), guestId: guest?.agentId,
         };
         const model = {
             id: target.id, role: 'assistant', name: item.name, isThinking: true, timestamp: Date.now(),
             avatarUrl: item.avatarUrl, avatarColor: item.config?.avatarCalculatedColor, content: '',
+            ...(guest ? { ...guest, hostAgentId: item.id, isGuestMessage: true } : {}),
         };
         Promise.resolve(render(model)).then(node => {
             if (thinking !== target && node?.dataset.messageId === target.id) node.remove();
@@ -112,7 +113,10 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
         }
         // 同一气泡交给 streamManager，避免两次入场动画。
         const node = bubble(target.id);
-        if (node) {
+        // 旧占位的署名和头像已画入 DOM，作者不同时由流式渲染器重建。
+        if (node && target.guestId !== (message?.isGuestMessage ? message.agentId : undefined)) {
+            node.remove();
+        } else if (node) {
             node.dataset.messageId = turn.id;
             node._vcpMessageModel = message;
         }

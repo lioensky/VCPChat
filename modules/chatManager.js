@@ -2602,6 +2602,8 @@ export const chatManager = (() => {
         const earlier = unconfirmedSubmits().take(coreTopic, userMessage);
         if (earlier) userMessage.id = earlier.id;
         const historyBeforeSend = currentChatHistoryRef.get();
+        const directAgents = !request && content.includes('@') ? (itemListManager?.getLoadedItems?.() ?? []) : [];
+        const directSpeakers = directAgents.length ? resolveDirectGuestMentionSpeakers(content, currentSelectedItem, directAgents) : undefined;
         // 主输入框发送且话题空闲时先出气泡、清空输入框；回复进行中的仍走暂挂队列。
         let sentOptimistically = false;
         let local = null;
@@ -2632,7 +2634,10 @@ export const chatManager = (() => {
                     // 渲染完成前已撤回或已切走话题
                     if (!isSendContextCurrent() || !currentChatHistoryRef.get().some(message => message.id === userMessage.id)) item?.remove?.();
                 }).catch(error => console.error('[ChatManager] Failed to render outgoing message:', error));
-                local = preview?.begin(userMessage);
+                const first = directSpeakers?.[0];
+                const guest = first && first !== currentSelectedItem.id
+                    ? directAgents.find(a => a?.type === 'agent' && a.id === first) : null;
+                local = preview?.begin(userMessage, guest ? { ...describeGuestAgent(guest), agentId: first } : null);
             }
         }
         // 只串行提交，后一次点击的排队行不等前一次回执。
@@ -2681,12 +2686,9 @@ export const chatManager = (() => {
             const host = isSendContextCurrent() ? currentSelectedItemRef.get() : currentSelectedItem;
             const rawAllowed = findAgentTopic(host, sendContext.topicId)?.allowedGuests;
             const existingAllowed = Array.isArray(rawAllowed) ? rawAllowed : [];
-            const loadedAgents = content.includes('@') ? (itemListManager?.getLoadedItems?.() ?? []) : [];
-            const speakers = content.includes('@')
-                ? (!request
-                    ? resolveDirectGuestMentionSpeakers(content, host, loadedAgents)
-                    : (existingAllowed.length ? resolveGuestMentionSpeakers(content, host, existingAllowed, loadedAgents) : undefined))
-                : undefined;
+            const speakers = !request ? directSpeakers : (existingAllowed.length && content.includes('@')
+                ? resolveGuestMentionSpeakers(content, host, existingAllowed, itemListManager?.getLoadedItems?.() ?? [])
+                : undefined);
             // 仅真实用户输入（!request）允许直通扩展当前话题 allowedGuests，阻断气泡快捷回复等注入路径。
             if (!request && speakers?.length && host?.id) {
                 const existingSet = new Set(existingAllowed);
