@@ -399,19 +399,24 @@ test('GroupRenderer 跨群切换与保存互不串写各自的 JEV 成员触发�
             currentSelectedItemRef: { get: () => selected, set: value => { selected = value; } },
             currentTopicIdRef: { get: () => 'topic-1', set() {} },
             currentChatHistoryRef: { get: () => [], set() {} },
-            messageRenderer: { setCurrentItemAvatar() {}, setCurrentItemAvatarColor() {} },
-            uiHelper: { showToastNotification() {}, showSaveFeedback() {} },
+            messageRenderer: {},
+            uiHelper: { showToastNotification(message, type) { if (type === 'error') saveErrors.push(message); }, showSaveFeedback() {} },
             mainRendererElements: {},
             mainRendererFunctions: { setCroppedFile() {}, getCroppedFile: () => null, loadItems: async () => {} }
         });
 
+        const saveErrors = [];
         const submitCurrentGroupForm = async () => {
             const form = document.getElementById('groupSettingsForm');
             const saved = new Promise(resolve => {
                 form.addEventListener('vcp-settings-save-result', event => resolve(event.detail), { once: true });
             });
             form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
-            return saved;
+            const result = await saved;
+            // 保存成功事件早于 loadItems 后的界面刷新。
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(saveErrors, []);
+            return result;
         };
 
         // 在群 Alpha 修改成员 1 的提示词并保存

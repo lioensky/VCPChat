@@ -440,10 +440,6 @@ window.GroupRenderer = (() => {
         if (!managedByChatManager) {
             currentSelectedItemRef.set({ id: groupId, type: 'group', name: groupName, avatarUrl: groupAvatarUrl, config: groupConfig });
             currentTopicIdRef.set(null); // Reset topic
-            messageRenderer.setCurrentSelectedItem(currentSelectedItemRef.get());
-            messageRenderer.setCurrentTopicId(null);
-            messageRenderer.setCurrentItemAvatar(groupAvatarUrl);
-            messageRenderer.setCurrentItemAvatarColor(groupConfig?.avatarCalculatedColor || null);
 
             if (mainRendererElements.currentChatNameH3) {
                 if (window.vcpChatHeader) window.vcpChatHeader.setTitle({ classic: `与群组 ${groupName} 聊天中`, capsule: `${groupName} (群组)` });
@@ -471,7 +467,6 @@ window.GroupRenderer = (() => {
                         topicToLoadId = rememberedTopicId;
                     }
                     currentTopicIdRef.set(topicToLoadId);
-                    messageRenderer.setCurrentTopicId(topicToLoadId);
                     await loadGroupChatHistory(groupId, topicToLoadId);
                 } else if (topics.error) {
                     console.error(`加载群组 ${groupId} 的话题列表失败:`, topics.error);
@@ -482,7 +477,6 @@ window.GroupRenderer = (() => {
                     const defaultTopicResult = await electronAPI.createNewTopicForGroup(groupId, "主要群聊");
                     if (defaultTopicResult.success) {
                         currentTopicIdRef.set(defaultTopicResult.topicId);
-                        messageRenderer.setCurrentTopicId(defaultTopicResult.topicId);
                         await loadGroupChatHistory(groupId, defaultTopicResult.topicId);
                     } else {
                         messageRenderer.renderMessage({ role: 'system', content: `创建默认话题失败: ${defaultTopicResult.error}`, timestamp: Date.now() });
@@ -1069,8 +1063,6 @@ window.GroupRenderer = (() => {
                     if (chatAgentAvatar && result.agentGroup.avatarUrl) {
                         chatAgentAvatar.src = result.agentGroup.avatarUrl;
                     }
-                    messageRenderer.setCurrentItemAvatar(result.agentGroup.avatarUrl);
-                    messageRenderer.setCurrentItemAvatarColor(result.agentGroup.avatarCalculatedColor); // Update avatar color
                 }
                 const titleSpan = selectedItemNameForSettingsElementFromRenderer || document.getElementById('selectedItemNameForSettings') || document.getElementById('selectedAgentNameForSettings');
                 if (titleSpan) {
@@ -1152,10 +1144,6 @@ window.GroupRenderer = (() => {
                         if (mainRendererElements && mainRendererElements.messageInput) mainRendererElements.messageInput.disabled = true;
                         if (mainRendererElements && mainRendererElements.sendMessageBtn) mainRendererElements.sendMessageBtn.disabled = true;
                         if (mainRendererElements && mainRendererElements.attachFileBtn) mainRendererElements.attachFileBtn.disabled = true;
-                        if (messageRenderer) {
-                            messageRenderer.setCurrentItemAvatar(null);
-                            messageRenderer.setCurrentItemAvatarColor(null);
-                        }
                         clearInviteAgentButtons(); // Clear invite buttons on delete
 
                         // Reset the owned settings surface. It physically
@@ -1242,7 +1230,6 @@ window.GroupRenderer = (() => {
             await mainRendererFunctions.selectTopic(topicId);
         } else {
             currentTopicIdRef.set(topicId);
-            messageRenderer.setCurrentTopicId(topicId);
             await loadGroupChatHistory(groupId, topicId);
             localStorage.setItem(`lastActiveTopic_${groupId}_group`, topicId);
         }
@@ -1272,7 +1259,6 @@ window.GroupRenderer = (() => {
                 // uiHelper.showToastNotification(`群组话题 "${topicName}" 已删除。`); // 移除成功提示
                 if (currentTopicIdRef.get() === topicId) {
                     currentTopicIdRef.set(null);
-                    messageRenderer.setCurrentTopicId(null);
                     messageRenderer.clearChat();
                     // Load first available topic or show "no topic"
                     const topics = await electronAPI.getGroupTopics(groupId);
