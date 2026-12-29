@@ -68,7 +68,7 @@ pf_query(projectId, code, format?, timeoutMs?, scope?, commit?, reason?, todo?, 
 - `lines=head:N|tail:N|M-N|N`；默认带行号，`showLine=false` 关闭；单文件源码读取底部自动投影本地直接导入符号签名契约。
 - `find` 是大小写敏感的字面子串匹配：多关键词 `a|b` 分别按字面匹配后取并集，`\|` 匹配字面竖线，`||` 始终按字面量，多行查询不拆分；返回匹配行、所在函数及上下文。
 - 符号默认包含紧邻前置注释 / JSDoc / 装饰器；`range=body` 从签名行起；`context` 扩展上下文。同名定义用 `pick` 或近似 `line` 消歧。
-- AST 符号读取、大纲、查找、引用分层和符号编辑覆盖 12 种语言：JavaScript、TypeScript、TSX、Vue（`.vue` SFC 零偏移原位解析）、Python、Rust、C、C++、Go、Java、C#、Lua（含 `.exe/.dll/.so/.node/.wasm` 二进制节区与导出透视）。资产读取可返回多模态内容或文档提取文本。
+- AST 符号读取、大纲、查找、引用分层和符号编辑覆盖 13 种语言：JavaScript、TypeScript、TSX、Vue（`.vue` SFC 零偏移原位解析）、Python、Rust、C、C++、Go、Java、C#、Lua、Lean 4（纯 Rust 嵌套注释与作用域解析，默认忽略 `.lake`；含 `.exe/.dll/.so/.node/.wasm` 二进制节区与导出透视）。资产读取可返回多模态内容或文档提取文本。
 - `pf_outline` 返回符号层级与行范围（支持 `@alias/rel/path` 联邦跨仓只读）；`pf_find_symbol` 按 AST 定位，遵守忽略规则，`exact=true` 为全等或限定名后缀匹配，`limit` 默认 20、最大 500。
 - 返回的 `文件#限定名` 可直接回填读取、编辑或代码块操作，免手算行号。
 
@@ -118,7 +118,7 @@ pf_resolve_edit(ticketId, pick)
 - 所有步骤以编辑前同一原始快照定位，重叠区间自动拦截。`mode="atomic"` 默认全部成功才写，`mode="bestEffort"` 单文件跳过失败步骤。
 - `after=0` 插入开头；`expect` 校验原文并允许在 `±drift` 行内（默认 20，支持顶层、文件或步骤级设置）双向定位校正。
 - 编辑的 `target` 可使用首行、独立一行 `...`、尾行的首尾锚定，也可直接粘贴带 `N | ` 的原文（自动剥除行号前缀并对齐缩进）；字面能匹配时优先字面匹配，空 `replace` 删除区间。
-- 符号编辑默认带前置注释，`range="body"` 保留原注释。`todo` 关联待办；`revertOnSyntaxError` 默认开启（`true`，豁免传 `false`），写后自动执行语法门禁、导入/导出符号契约对账、跨仓协议波及以及导出变更波及与关联测试提示。
+- 符号编辑默认带前置注释，`range="body"` 保留原注释。`todo` 关联待办；`revertOnSyntaxError` 默认开启（`true`，豁免传 `false`；Lean 4 走纯 Rust 保守词法门禁），写后自动执行语法门禁、导入/导出符号契约对账、跨仓协议波及、导出变更波及与关联测试提示，以及 `.lean` 落盘后的常驻 `🔬 Lean 4 热态核验`（`PROVED` / `Try this` / 光标级 `⊢ Goal` 与同批上游阻断去级联）。
 - 多处匹配返回候选与 `ticketId`（30 分钟有效），调用 `pf_resolve_edit` 选择：`pick="2"`、`"1,3"`、`"all"` 或多步骤 `"2:1;5:3"`。
 
 例如，对已读取且确认原文的同一个文件提交一次多点替换（示意 ID 必须替换为工具实际返回值）：
@@ -179,8 +179,9 @@ pf_eval_symbol(projectId, path, args?, kwargs?, setup?, timeoutMs?, symbol?, pic
 - `path=文件#符号`，`pick` / `line` 用于 AST 消歧。JS/CJS/ESM 调用真实可访问导出函数 / 对象方法并保留 `this`；Python 按包导入，`kwargs` 为 JSON 对象字符串（如 `'{"limit": 10}'`）。
 - `args` 为标量数组或 JSON 数组字符串（含嵌套对象/数组时传 JSON 字符串），默认 `[]`；`setup` 是对应语言的异步准备函数体，返回参数数组，与 `args` 互斥。
 - Rust 仅运行已有标准 `#[test]`，可用 `package` / `features` 限定构建、`target` / `testPick` 消歧；不支持 Rust `setup` 或临时 harness。零命中或 ignored 不算通过。
-- `timeoutMs`：JS / Python 默认 5000，Rust 默认 100000，上限 110000。工程根 `.projectforge-eval.json` 可指定 node / python / cargo；Python 按配置 → `.venv` → PATH 选择，失败不换环境。
-- `returned` 仅表示函数返回，`passed` 才表示实际测试通过；查看阶段错误、typed-v1 值、源码 hash 与有界日志。TS 裸文件、局部闭包或需实例化场景交由 `pf_bash` 或终端构建测试验证。
+- Lean 4 基于常驻热态 ScratchPool 零写盘执行三模态：无参默认核验 Elaborated 类型与 `#print axioms` 三公理健全性；`args` 传候选策略字符串数组（如 `["grind", "omega", "linarith"]`，配可选 `line`）在符号孔位并发试跑并返回闭合目标的 `winningTactic`；`setup` 传 `#eval ...` 表达式即时求值。
+- `timeoutMs`：JS / Python 默认 5000，Lean 4 默认 25000，Rust 默认 100000，上限 110000。工程根 `.projectforge-eval.json` 可指定 node / python / cargo / leanPython / elanHome；Python 按配置 → `.venv` → PATH 选择，失败不换环境。
+- `returned` 仅表示函数或 `#eval` 返回，`passed` 才表示实际测试或 Lean 健全性/策略试跑通过；查看阶段错误、typed-v1 值、源码 hash 与有界日志。TS 裸文件、局部闭包或需实例化场景交由 `pf_bash` 或终端构建测试验证。
 
 ## 可选 Bash
 
@@ -189,7 +190,7 @@ pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
 ```
 
 - 仅在宿主与桥配置显式启用后可用，且面向可写工程，专司构建、测试和诊断。
-- 脚本以非交互方式在真实工作区环境运行；`workdir` 省略时为工程根（写盘不生成 Forge 回滚快照）。运行 `node --test`、`pytest`、`cargo test` 时自动附带 `[PASS]/[FAIL]/[FAKE_GREEN]` 真值回执及活体二进制漂移提示。
+- 脚本以非交互方式在真实工作区环境运行；`workdir` 省略时为工程根（写盘不生成 Forge 回滚快照）。运行 `node --test`、`pytest`、`cargo test`、`lake build` / `lake env lean` 时自动附带 `[PASS]/[FAIL]/[FAKE_GREEN]` 真值回执（自动甄别 0 用例、全跳过或含 `sorry` 的假绿）及活体二进制漂移提示。
 - 分别核验 `stdout`、`stderr`、退出码、超时和截断；遇非零退出或超时前先检查工程状态再决定是否重跑。
 ## 可选话题协作（TopicSponsor / TopicMemo）
 
