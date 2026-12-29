@@ -10,6 +10,10 @@ mod lang;
 mod sfc;
 
 #[allow(dead_code)]
+#[path = "../src/lean.rs"]
+mod lean;
+
+#[allow(dead_code)]
 #[path = "../src/ast_util.rs"]
 mod ast_util;
 

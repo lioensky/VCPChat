@@ -133,6 +133,41 @@ pub fn native_review(file_path: &str, before: &str, after: &str) -> Result<Revie
             existing: 0,
         });
     };
+    if lang == crate::lang::Lang::Lean {
+        let before_diags = crate::lean::lex_issues(before);
+        let after_diags = crate::lean::lex_issues(after);
+        let existing = before_diags.len();
+        let mut prev = HashMap::<(&'static str, String), usize>::new();
+        for d in before_diags {
+            *prev.entry((d.rule_id, d.message)).or_default() += 1;
+        }
+        let mut introduced = Vec::new();
+        for d in after_diags {
+            let key = (d.rule_id, d.message.clone());
+            let count = prev.entry(key).or_default();
+            if *count > 0 {
+                *count -= 1;
+            } else {
+                introduced.push(Diagnostic {
+                    line: d.line,
+                    column: d.column,
+                    severity: "error".into(),
+                    message: d.message,
+                    rule_id: Some(d.rule_id.into()),
+                    fatal: true,
+                });
+            }
+        }
+        return Ok(Review {
+            file_path: file_path.into(),
+            before_text_hash: hash(before),
+            after_text_hash: hash(after),
+            supported: true,
+            validator_version: version,
+            introduced,
+            existing,
+        });
+    }
     fn walk_errors(root: Node<'_>, mut on_error: impl FnMut(Node<'_>) -> bool) {
         let mut cursor = root.walk();
         loop {
@@ -452,5 +487,31 @@ mod tests {
         assert_eq!(unchanged_err.existing, 1);
         assert!(unchanged_err.introduced.is_empty());
         assert!(!unchanged_err.rejects_syntax(true));
+    }
+
+    #[test]
+    fn native_lean_review_gates_lexical_corruption_and_supports_symbol_edits() {
+        assert!(native_review_supported("MyPkg/Proof.lean"));
+        assert!(!ecosystem_worker_supported("MyPkg/Proof.lean"));
+
+        let before = "namespace Demo\n/-- doc -/\ntheorem t (n : Nat) : n = n := by\n  rfl\nend Demo\n";
+        let with_sorry = "namespace Demo\n/-- doc -/\ntheorem t (n : Nat) : n = n := by\n  sorry\nend Demo\n";
+        let ok = native_review("Demo.lean", before, with_sorry).unwrap();
+        assert!(ok.supported && !ok.rejects_syntax(true) && ok.introduced.is_empty());
+
+        let unclosed = "namespace Demo\n/- unclosed\ntheorem t : True := trivial\nend Demo\n";
+        let bad = native_review("Demo.lean", before, unclosed).unwrap();
+        assert!(bad.supported && bad.rejects_syntax(true));
+        assert_eq!(bad.introduced[0].rule_id.as_deref(), Some("lean-unclosed-comment"));
+
+        // Verify native symbol-level edit works end-to-end on Lang::Lean while preserving doc comment with body=true
+        let snap = crate::text_snapshot::TextSnapshot::decode(before.as_bytes().to_vec()).unwrap();
+        let steps: Vec<crate::edit::Step> = serde_json::from_value(serde_json::json!([
+            {"step": 1, "op": "symbol", "symbol": "Demo.t", "content": "theorem t (n : Nat) : n = n := rfl", "body": true}
+        ])).unwrap();
+        let plan = snap.prepare_with_language(&steps, false, crate::lang::Lang::Lean).unwrap().ok().unwrap();
+        let updated = String::from_utf8(plan.bytes).unwrap();
+        assert!(updated.contains("/-- doc -/"), "body=true must preserve doc comment: {updated}");
+        assert!(updated.contains("theorem t (n : Nat) : n = n := rfl"));
     }
 }

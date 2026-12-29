@@ -105,6 +105,8 @@ pub struct ContractDigest {
     pub has_rest: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub return_keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

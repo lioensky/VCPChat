@@ -98,6 +98,9 @@ fn line_count(source: &str) -> usize {
 }
 
 pub fn outline(lang: Lang, raw: &str, parser: &mut Parser) -> Result<Outline, String> {
+    if lang == Lang::Lean {
+        return Ok(crate::lean::outline(raw));
+    }
     let normalized = prepare_source(raw);
     // .vue 先经 SFC 剥壳：script 块按原始字节位置保留，行列即原文件行列（见 sfc.rs）。
     let (prepared, lang_eff) = crate::sfc::prepare(lang, &normalized);
@@ -125,6 +128,9 @@ pub fn outline_cancellable(
     parser: &mut Parser,
     should_stop: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<Outline>, String> {
+    if lang == Lang::Lean {
+        return Ok(Some(crate::lean::outline(raw)));
+    }
     let source = prepare_source(raw);
     parser
         .set_language(&lang.ts_language())
@@ -309,6 +315,7 @@ impl Extractor<'_> {
             Family::Go => matches!(kind, "block" | "func_literal"),
             Family::Java | Family::CSharp => matches!(kind, "block" | "lambda_expression"),
             Family::Lua => matches!(kind, "block" | "function_definition"),
+            Family::Lean => false,
         }
     }
 
@@ -426,6 +433,7 @@ impl Extractor<'_> {
             Family::Java => self.extract_java(node, parent_kind),
             Family::CSharp => self.extract_csharp(node, parent_kind),
             Family::Lua => self.extract_lua(node),
+            Family::Lean => None,
         }
     }
 

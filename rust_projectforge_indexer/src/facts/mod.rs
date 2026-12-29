@@ -36,6 +36,38 @@ pub fn extract_facts_with_outline(
     bridge: &[String],
     file_path: Option<&std::path::Path>,
 ) -> Result<(FileFacts, Outline), String> {
+    if lang == Lang::Lean {
+        let (outline, extras) = crate::lean::outline_with_extras(raw);
+        let mut facts = FileFacts {
+            kind: "lean",
+            has_error: outline.has_error,
+            ..Default::default()
+        };
+        for (spec, line) in extras.imports {
+            facts.imports.push(types::ModuleRef {
+                spec,
+                line,
+                dynamic: false,
+                bindings: Some(vec!["*".to_string()]),
+            });
+        }
+        for name in extras.exports {
+            facts.add_export(name);
+        }
+        for (name, line, sig) in extras.contracts {
+            facts.contracts.push(types::ContractDigest {
+                name,
+                line,
+                params: Vec::new(),
+                param_keys: Vec::new(),
+                param_object_index: None,
+                has_rest: false,
+                return_keys: Vec::new(),
+                signature_override: Some(sig),
+            });
+        }
+        return Ok((facts, outline));
+    }
     if lang.family() == Family::Js {
         return js_facts_with_outline(lang, raw, parser, bridge);
     }
@@ -72,7 +104,7 @@ pub fn extract_facts_with_outline(
         Family::Lua => {
             csharp_lua::extract_lua_facts(&source, root, &mut facts);
         }
-        Family::Js => unreachable!(),
+        Family::Js | Family::Lean => unreachable!(),
     }
 
     Ok((facts, outline))

@@ -197,7 +197,7 @@ const tools = [
     tool('GetNodeDiff', '查看节点或批次diff（node 与 batch 二选一）。', {
         ...project, node: reference, batch: reference, maxLines: positive,
     }, ['projectId'], true),
-    tool('EvalSymbol', '执行可信工程代码，非沙箱，可写盘联网；JS/Python函数或Rust已有测试。须提供symbol或path#symbol；args（标量数组或JSON数组字符串）与setup互斥，kwargs为JSON对象字符串（仅Python）；testPick为Rust测试消歧。', {
+    tool('EvalSymbol', '执行可信工程代码或Lean4零写盘核验；支持JS/Python函数、Rust已有测试及Lean4定理三模态（默认三公理体检、args策略数组并发试跑、setup=#eval求值）。须提供symbol或path#symbol；args与setup互斥，kwargs仅Python；testPick为Rust测试消歧。', {
         ...project, path: nonempty, symbol: nonempty, pick: positive, line: positive,
         args: { anyOf: [nonempty, { type: 'array', items: evalScalar }] },
         kwargs: nonempty,

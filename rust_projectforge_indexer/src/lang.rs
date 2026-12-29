@@ -29,6 +29,9 @@ pub enum Lang {
     /// Vue 单文件组件：本身不是 tree-sitter 语言，须先经 [`crate::sfc`] 剥出
     /// `<script>` 块，再按推断出的 JS/TS 解析（设计说明见 sfc.rs）。
     Vue,
+    /// Lean 4 源码：动态可扩展宏语法不适合 C 版 tree-sitter grammar，
+    /// 由 [`crate::lean`] 提供纯 Rust 零依赖词法、符号区间、契约与保守门禁。
+    Lean,
 }
 
 /// 源文件语言：优先 Tree-sitter grammar，缺失时回退几何档案（二期①）。
@@ -88,10 +91,11 @@ pub enum Family {
     Java,
     CSharp,
     Lua,
+    Lean,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 12] = [
+    pub const ALL: [Lang; 13] = [
         Lang::JavaScript,
         Lang::TypeScript,
         Lang::Tsx,
@@ -104,6 +108,7 @@ impl Lang {
         Lang::CSharp,
         Lang::Lua,
         Lang::Vue,
+        Lang::Lean,
     ];
 
     pub fn name(self) -> &'static str {
@@ -120,6 +125,7 @@ impl Lang {
             Lang::CSharp => "c_sharp",
             Lang::Lua => "lua",
             Lang::Vue => "vue",
+            Lang::Lean => "lean",
         }
     }
 
@@ -134,6 +140,7 @@ impl Lang {
             Lang::Java => Family::Java,
             Lang::CSharp => Family::CSharp,
             Lang::Lua => Family::Lua,
+            Lang::Lean => Family::Lean,
         }
     }
 
@@ -153,6 +160,7 @@ impl Lang {
             "lua" => Some(Lang::Lua),
             // Vue SFC：扩展名 .vue 与语言名 vue 都认（outline 分支可能收到 lang 或 path）。
             "vue" => Some(Lang::Vue),
+            "lean" | "lean4" => Some(Lang::Lean),
             _ => None,
         }
     }
@@ -193,6 +201,8 @@ impl Lang {
             // 兜底：Vue 的真实解析语言由 sfc::prepare 推断并覆盖；走到这里说明
             // 调用方未经 prepare 直接解析 .vue，用 TS 超集尽量兜住（见 sfc.rs 第 4 条）。
             Lang::Vue => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            // 兜底：Lean 4 全链路已在 symbols / facts / validation 入口分派至 crate::lean。
+            Lang::Lean => tree_sitter_lua::LANGUAGE.into(),
         }
     }
 }
@@ -213,5 +223,8 @@ mod tests {
         assert_eq!(Lang::from_name("vue"), Some(Lang::Vue));
         // 归族是 .vue 能进入 facts/findSymbols 扫描的前提，单独锁死。
         assert_eq!(Lang::Vue.family(), Family::Js);
+        assert_eq!(Lang::from_path(Path::new("MyPkg/Basic.lean")), Some(Lang::Lean));
+        assert_eq!(Lang::from_name("lean4"), Some(Lang::Lean));
+        assert_eq!(Lang::Lean.family(), Family::Lean);
     }
 }
