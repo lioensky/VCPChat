@@ -1,74 +1,95 @@
-# 桌宠语音唤醒
+# 桌宠语音唤醒架构与使用说明
 
-## 使用
+本文说明 VCPChat 桌宠后台语音唤醒（Keyword Spotting, KWS）的配置流程、多进程运行拓扑、拼音与中文唤醒词编译规则、回应音频签名缓存机制及运行边界。
 
-1. 在全局设置的语音设置中安装现有 SenseVoice 本地识别资源包。
-2. 打开全局设置 → 桌宠，选择目标助手。
-3. 在“语音唤醒”区下载唤醒模型，或导入已解压的中文 wenetspeech mobile 模型目录。
-4. 填写唤醒词，例如“小克小克”“诺娃诺娃”“nuowanuowa”。
-5. 推荐使用明确声调的拼音，例如“nuo4 wa2 nuo4 wa2”。多个别名用竖线分隔。
-6. 填写回应文案，点击“生成语音”，再点击“试听语音”检查。
-7. 开启该助手的语音唤醒，点击“保存唤醒设置”，保持该桌宠可见。
-8. 呼叫唤醒词，等待回应结束后说话；持续静音约 1.2 秒后转写。
-9. 可选择自动发送，或将识别文字放入桌宠输入条确认。
+关联文档：[主聊天 7 态语音输入与本地 SenseVoice 架构](./MAIN_CHAT_VOICE_COMPOSER_ARCHITECTURE.md) · [本地 (`sovits5cpp`) 与网络 TTS 架构及推理协议](./local-sovits-tts-server-compatibility.md)
 
-回应语音复用助手的主 TTS 音色、语速和导演提示词。
-生成语音可能调用已配置的外部 TTS 服务；日常唤醒播放使用已保存的本地音频。
-未生成回应音频时，唤醒仍可通过桌宠文字提示进入录音。
-文案、音色、语速、导演提示词或服务配置变化后，需重新生成回应音频。
+---
 
-## 运行方式
+## 1. 配置与使用流程
 
-- 与 SenseVoice 共用 sherpa-onnx-node 运行时，不新增第二套 ONNX Runtime。
-- KWS 使用独立子进程，避免 SenseVoice 同步 CPU 转写阻塞实时监听。
-- 多个助手共用一个后台麦克风采集窗口和一个 KWS 实例，关键词映射到对应助手。
-- 仅配置开启且可见的桌宠参与监听；没有参与目标时释放采集窗口。
-- 唤醒时并行预热 SenseVoice，并播放本地回应。
-- 首版为半双工：回应期间不接收正式输入，回应结束后留出约 250 毫秒回声尾部。
-- 实时 Silero VAD 检测尾部静音；8 秒未开口则取消，录音最长约 60 秒。
-- 锁屏、睡眠、免打扰、桌宠隐藏和退出时停止监听。
-- 桌宠手动录音期间暂停后台唤醒；手动录音结束后恢复。
-- 应用窗口正在出声时暂停关键词检测，避免朗读或试听自唤醒。
-- 自动发送使用独立文本请求，不携带原有草稿、附件或新话题开关。
-- 助手忙碌或发送失败时将文本保留在输入条，不静默丢弃。
+1. 在**全局设置 → 语音设置 → 本地语音资源包**中下载安装 SenseVoice 本地识别资源包（提供离线语音转写模型及共用的 `silero_vad.onnx` 端点检测模型）。
+2. 打开**全局设置 → 桌宠**，选择目标助手并定位至**语音唤醒**配置区。
+3. 点击下载唤醒模型，或选择本地已解压的 `sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01-mobile` 模型目录完成校验导入。
+4. 填写唤醒词（例如 `小克小克`、`诺娃诺娃` 或带明确数字声调的拼音 `nuo4 wa2 nuo4 wa2`），多个唤醒别名之间以竖线 `|` 或换行分隔。
+5. 填写唤醒回应文案，点击**生成语音**并通过**试听语音**核验效果。
+6. 开启该助手的语音唤醒开关并点击**保存唤醒设置**，保持对应桌宠处于桌面可见状态。
+7. 呼叫唤醒词，待桌宠播放完回应提示后开口说话；停止说话并持续静音约 `1.2 秒` 后自动执行本地 SenseVoice 转写，按助手的 `autoSend` 配置直接发送消息或填入桌宠输入条等待确认。
 
-## 模型与本地数据
+回应音频生成与缓存语义：
+- 生成回应语音复用该助手配置的 `ttsVoicePrimary`、`ttsSpeed`、`ttsDirectorPrompts` 以及全局当前激活的本地/网络 TTS 服务（通过 `sovitsHandlers.generateAudio` 离线合成，不打断当前窗口朗读）。
+- 日常唤醒触发时直接播放本地持久化的回应音频，零外部网络请求；若尚未生成回应音频或配置变更导致签名过期，唤醒后通过桌宠气泡文字提示直接进入录音阶段。
+- 当回应文案、主音色、语速、导演提示词或全局 TTS 模式/服务地址发生变化后，音频签名自动标记为 `stale`，重新点击**生成语音**即可刷新。
 
-模型资源存入应用数据目录下的 VoiceModels/kws。
-每个助手的唤醒配置及持久回应音频存入应用数据目录下的 deskpet/wake。
-这些是运行数据，不需要提交到 Git。
+---
 
-本地导入与在线下载均校验固定版本的四个文件及 SHA-256。
-在线下载使用稳定 GitHub release 地址，不依赖短期签名 URL。
-安装只提取固定白名单成员，系统需要支持 bzip2 的 tar；缺少工具时可使用本地导入。
-当前下载不支持断点续传，失败后重试会重新下载。
+## 2. 架构拓扑与协调器状态机
 
-拼音输入表示中文读音，不是英语。
-无声调拼音会展开受限声调候选，重复音节保持相同读音；单别名最多 64 个候选。
-连写拼音按最长候选切分，重复短语优先；有歧义时应以空格和数字声调明确读音。
-不同助手不能配置相同声学读音。
+桌宠语音唤醒由主进程协调器 [modules/deskpet/wake/coordinator.js](../modules/deskpet/wake/coordinator.js) 统一编排，与 SenseVoice 共用 `sherpa-onnx-node` 原生运行时，但将实时关键词检测隔离在独立子进程中，避免离线大模型同步 CPU 转写阻塞实时音频流。
 
-## 已验证
+| 模块路径 | 核心符号 | 架构职责 |
+| :--- | :--- | :--- |
+| [modules/deskpet/wake/coordinator.js](../modules/deskpet/wake/coordinator.js) | `createWakeCoordinator` | 唤醒总控状态机：筛选开启且可见的桌宠、管理隐藏采集窗口与 KWS 子进程生命周期、协调半双工回应播放、VAD 录音截断、SenseVoice 转写投递及锁屏/休眠/免打扰/手动录音联动。 |
+| [modules/deskpet/wake/kwsWorker.js](../modules/deskpet/wake/kwsWorker.js) · [workerClient.js](../modules/deskpet/wake/workerClient.js) | `KwsWorkerClient` | `ELECTRON_RUN_AS_NODE=1` 独立 KWS 推理子进程：在 `listen` 模式下运行 `sherpa.KeywordSpotter`（Zipformer Transducer，`keywordsScore: 1.5`、`keywordsThreshold: 0.35`），在 `record` 模式下运行 `sherpa.Vad`（Silero VAD）。 |
+| [DeskPetmodules/wake-capture.js](../DeskPetmodules/wake-capture.js) | 隐藏采集页脚本 | 运行于独立隔离分区 `deskpet-wake-capture`（仅授予纯音频媒体权限、开启 `sandbox` 与 `contextIsolation`、禁用后台节流）：以 `16000 Hz` 单声道 `ScriptProcessorNode`（`1024` 样本块）聚合音频帧并播放唤醒回应，队列积压超过 `16000` 样本（1 秒）时主动报错停机防失控积压。 |
+| [modules/deskpet/wake/keywords.js](../modules/deskpet/wake/keywords.js) | `compileKeywords` | 中文与拼音唤醒词编译器：校验音节合法性、展开无声调候选并执行跨助手声学读音冲突检测，编译生成 `keywords.txt` 与 `@wake_N → agentId` 路由表。 |
+| [modules/deskpet/wake/modelManager.js](../modules/deskpet/wake/modelManager.js) · [assets.json](../modules/deskpet/wake/assets.json) | `WakeModelManager` | KWS 模型下载、白名单 `tar` 流式提取、四文件字节长度与 SHA-256 校验及带 `.previous` 回滚备份的原子提交。 |
+| [modules/deskpet/wake/store.js](../modules/deskpet/wake/store.js) | `WakeStore` | 助手唤醒设置 `settings.json` 原子持久化、回应音频 SHA-256 身份签名计算与音频文件生命周期管理。 |
 
-- 桌宠完整测试集：316 项通过。
-- 设置结构测试：30 项通过。
-- 新增测试覆盖中文/拼音、读音冲突、模型导入校验、回应音频持久化与配置失效、
-  生成失败保护、WAV 编码、状态机路由和隐藏后取消迟到转写。
-- 使用开发者提供的真实 mobile 模型，在 Node 子进程中正确命中官方测试音频关键词。
-- Electron 隐藏采集窗口使用虚拟麦克风通过冒烟测试，停止后无遗留窗口。
+```mermaid
+stateDiagram-v2
+    [*] --> off
+    off --> unprepared : "存在可见启用桌宠但缺少 KWS 或 SenseVoice 模型"
+    off --> loading : "编译 keywords.txt · 启动 KWS 子进程与隐藏采集窗"
+    loading --> listening : "deskpet-wake:capture-ready (20s 初始化超时守卫)"
+    loading --> failed : "模型校验失败 / 麦克风不可用 / 超时"
 
-冒烟测试入口：scripts/deskpet/test-wake-electron.cjs。
-终端若继承 ELECTRON_RUN_AS_NODE，需要先对测试进程清除该环境标记。
+    listening --> responding : "KWS 命中唤醒词 · 并行预热 SenseVoice (warmup)"
+    responding --> recording : "回应音频播放完毕 + 250ms 回声尾部\n(或无可用回应音频时立即进入)"
+    responding --> failed : "回应播放超过 15s 超时"
 
-## 尚需实际场景验收
+    recording --> transcribing : "已检测到人声且 Silero VAD 静音满 1.2s\n(或单次录音达到 60s 上限)"
+    recording --> cooldown : "8s 内未检测到有效说话"
 
-- 真实麦克风、不同距离、口音和噪声环境下的误唤醒/漏唤醒率。
-- 实际 TTS 服务生成、扬声器回应回声和真实 SenseVoice 冷启动转写。
-- 在线 GitHub 下载链路与各平台系统解压工具。
-- 完整安装包运行验收；已增加 KWS 子进程解包声明，但没有执行完整打包。
-- 不支持回应播放中抢话，不支持声纹身份验证或英语关键词。
-- 主窗口及独立语音窗口的手动录音尚未统一纳入桌宠手动录音互斥。
-- 麦克风采集目前使用 ScriptProcessor，后续可迁移至 AudioWorklet。
+    transcribing --> cooldown : "SenseVoice 转写完成并投递 deskpet:wake-text"
+    cooldown --> listening : "1s 冷却期结束且 KWS 流重置完成"
 
-仓库功能边界检查仍报告既有的语音会话/音乐等跨模块引用；
-本次新增冒烟脚本位于桌宠专属目录，没有放宽边界检查。
+    listening --> off : "全部参与桌宠隐藏 · 免打扰 · 锁屏休眠 · 桌宠手动录音"
+    recording --> off : "目标桌宠隐藏 · 状态切换立即递增 generation 作废会话"
+    transcribing --> off : "目标桌宠隐藏或关闭 · 拦截迟到转写投递"
+```
+
+多助手复用与半双工运行契约：
+- **单采集窗多助手共享路由**：所有开启唤醒且当前可见的桌宠共享同一个隐藏采集窗口与同一个 `KeywordSpotter` 实例，命中标签 `@wake_N` 后精确路由至对应 `agentId`；当没有任何开启且可见的目标桌宠时，立即销毁隐藏采集窗口与 KWS 子进程释放麦克风（系统麦克风指示灯熄灭）。
+- **自唤醒抑制与半双工时序**：`listening` 阶段若检测到应用内正在执行 TTS 朗读（`ctx.voice.anySpeaking()`）或任意非采集窗口正在出声（`webContents.isCurrentlyAudible()`），自动跳过该帧关键词检测，杜绝朗读或试听音频自唤醒；`responding` 播放回应期间不接收语音输入，播放结束后留出 `250 ms` 扬声器回声消散尾部再开启 `recording`。
+- **端点检测与安全投递**：`recording` 阶段以 `8 秒` 为未开口超时自动恢复监听，检测到说话后最长录制 `60 秒`，由 Silero VAD（`minSilenceDuration: 1.2s`、`minSpeechDuration: 0.25s`）判定语句结束；转写结果通过 `deskpet:wake-text` 发送至目标桌宠窗口，自动发送走独立纯文本请求（不携带原有输入条草稿、附件或新话题开关），若目标助手正忙或发送失败则将识别文本保留在桌宠输入条中供用户确认。
+
+---
+
+## 3. 模型资产、唤醒词编译与本地数据布局
+
+运行时数据均存放于应用数据目录 `<AppData>/` 下（不属于 Git 跟踪资产）：
+
+- **KWS 模型目录**：`<AppData>/VoiceModels/kws/wenetspeech-mobile-2024-01-01/`，固定校验 `assets.json` 定义的 4 个文件（`encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx`、`decoder-epoch-12-avg-2-chunk-16-left-64.onnx`、`joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx`、`tokens.txt`）的常规文件属性、精确字节数与 SHA-256。在线下载使用稳定 GitHub Release 归档（上限 `24 MiB`，180 秒超时），通过系统 `tar -xOf` 仅流式提取白名单成员，不展开归档内任意路径或符号链接；缺少支持 `bzip2` 的系统 `tar` 时可通过目录选择对话框执行本地导入。
+- **唤醒配置与回应音频目录**：`<AppData>/deskpet/wake/`，包含 `settings.json`、运行时生成的 `keywords.txt` 以及按 `SHA-256(agentId)` 哈希命名的子目录（内存放 `<signature>.audio` 与 `audio.json`）。`WakeStore.identity(agentId)` 基于 `{ text, voice, speed, directorPrompts }` 与 `{ voiceMode, baseUrl }` 计算 SHA-256 签名，生成期间若配置变更或助手被删除则自动中止落盘。
+
+唤醒词编译不变量（`modules/deskpet/wake/keywords.js`）：
+- 每个启用助手可配置 `1–8` 个唤醒别名，每个别名长度需为 `2–12` 个中文音节（推荐 4 音节叠词或短语）。
+- 支持纯中文词组（通过 `pinyin-pro` 转为带调音节）或纯中文拼音（支持声调符号、数字声调 `1–5`、`v`/`u:` 表示 `ü` 及连写最长音节优先切分，对称重复短语优先对半切分）；拼音表示中文普通话声学读音。
+- 无声调拼音按“不同无调音节”展开合法声调组合，重复出现的同一音节在单条候选中保持相同声调；单别名展开上限为 `64` 个候选，所有启用助手的候选总数上限为 `256` 条。
+- 不同助手之间若编译出完全相同的声学音素序列，`compileKeywords` 立即抛出冲突提示，保证多桌宠同时在线时唤醒路由唯一确定。
+
+---
+
+## 4. 运行边界与验证入口
+
+### 4.1 现行运行边界与互斥约束
+
+- **交互双工与语种范围**：当前为半双工唤醒交互（回应播放期间不支持语音打断抢话），唤醒词声学模型面向中文及中文拼音音节，不包含声纹身份核验或英语单词唤醒；唤醒后的正式指令转写由多语言 SenseVoice 模型处理。
+- **录音互斥范围**：桌宠自身的胶囊手动录音（[DeskPetmodules/dictation.js](../DeskPetmodules/dictation.js)）通过 `deskpet-wake:manual-capture` 与后台唤醒严格互斥（手动录音开启时立即释放唤醒采集窗，结束后自动恢复）；锁屏、系统休眠、全局免打扰、桌宠隐藏及应用退出时均立即停止后台监听。主聊天窗口及独立语音聊天窗口的手动录音与桌宠后台唤醒各自独立管理媒体流。
+- **采集节点实现**：隐藏采集窗口 `DeskPetmodules/wake-capture.js` 当前采用 16kHz `ScriptProcessorNode` 执行分块音频聚合，再通过 IPC 交由独立 KWS 子进程推理。
+
+### 4.2 自动化测试与冒烟脚本
+
+- **单元与状态机测试集**：[tests/deskpet-wake.test.mjs](../tests/deskpet-wake.test.mjs)，覆盖中文/拼音编译、跨助手同音冲突拦截、模型导入 SHA-256 校验、回应音频持久化与配置签名失效、生成失败保护、16kHz WAV 编码、协调器完整状态流转及桌宠隐藏后迟到转写取消。
+- **Electron 虚拟麦克风冒烟脚本**：[scripts/deskpet/test-wake-electron.cjs](../scripts/deskpet/test-wake-electron.cjs)，通过 Chromium `--use-fake-device-for-media-stream` 虚拟音频设备验证隐藏采集窗口权限隔离、音频帧持续投递与 `dispose()` 后零窗口残留（不访问物理麦克风，不请求外部网络）。若当前终端环境变量继承了 `ELECTRON_RUN_AS_NODE=1`，执行该 Electron 冒烟脚本前需先清除该环境变量。

@@ -367,7 +367,7 @@ timely_contact 是 VCP 的定时任务语法。配合 TopicSponsor 可以实现�
 ### 9.5 退役入口与配置
 
 `topicsponsor.js` 仅为失败关闭的退役入口，执行或 require 均拒绝，不再读取或修改 AppData。
-旧实现封存于 `docs/archive/topicsponsor-legacy.js.txt`，仅供考古，不得恢复为运行入口。
+旧实现封存于 `docs/归档/topicsponsor-legacy.js.txt`，仅供考古，不得恢复为运行入口。
 实际入口始终以 manifest 的 `topicsponsor-service.js` 为准。
 
 将本插件目录的 `config.env.example` 复制为 `config.env`，按需设置并重新加载插件服务：

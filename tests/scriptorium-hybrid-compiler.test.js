@@ -10,7 +10,7 @@ const compiler = require('../ScriptoriumModules/vdoc-hybrid-compiler.js');
 
 function run() {
     const source = fs.readFileSync(
-        path.resolve(__dirname, '..', 'test.md'),
+        path.resolve(__dirname, 'fixtures', 'scriptorium-hybrid-compiler-fixture.md'),
         'utf8'
     );
     const compiled = compiler.compile(source);
@@ -82,7 +82,7 @@ function run() {
         && compiled.blocks.some((block) => block.type === 'mermaid')
         && compiled.blocks.some((block) => block.type === 'math-inline')
         && compiled.blocks.some((block) => block.type === 'math-display'),
-        'temporary block index should describe every syntax domain present in test.md'
+        'temporary block index should describe every syntax domain present in scriptorium-hybrid-compiler-fixture.md'
     );
     compiled.blocks.forEach((block, index) => {
         assert(block.sourceRange.start >= 0);

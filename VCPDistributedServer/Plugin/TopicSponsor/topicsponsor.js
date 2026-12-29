@@ -1,7 +1,7 @@
 'use strict';
 
 // Retired stdio entry. Never read or write AppData from this process.
-// Historical implementation: docs/archive/topicsponsor-legacy.js.txt
+// Historical implementation: docs/归档/topicsponsor-legacy.js.txt
 const error = {
     status: 'error',
     code: 'TOPIC_SPONSOR_STDIO_RETIRED',

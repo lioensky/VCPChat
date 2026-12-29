@@ -83,7 +83,7 @@ for (const contract of contracts.filter(item => ['event', 'source-review'].inclu
 }
 const consumerReportPath = process.env.VCPCHAT_CONSUMER_REPORT_INPUT
     ? path.resolve(process.env.VCPCHAT_CONSUMER_REPORT_INPUT)
-    : path.join(root, 'docs/chat-kernel-consumer-report.json');
+    : path.join(root, 'docs/contracts/generated/chat-kernel-consumer-report.json');
 if (fs.existsSync(consumerReportPath)) {
     const consumerReport = JSON.parse(fs.readFileSync(consumerReportPath, 'utf8'));
     const facades = consumerReport.ambientFacades || {};

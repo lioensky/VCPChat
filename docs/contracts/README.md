@@ -1,25 +1,36 @@
-# Chat contract evidence
+# Chat Contract Evidence
 
-本目录保存聊天内核证据契约和生成报告。契约 `id` 必须稳定；源码事实由脚本生成，人工决策只记录 owner、动态入口、退役条件和证据状态。
+本目录保存聊天内核的契约登记表、校验 Schema 与脚本生成的静态源码证据报告。契约 `id` 必须保持稳定；源码事实由脚本扫描生成，人工登记仅维护 `owner`、动态站点审查理由、公共门面退役条件与证据状态。
 
-- `chat-contract.schema.json`：E0 证据记录的机器校验 schema。
-- `chat-contracts.json`：人工维护的公共契约登记（不存在时允许为空）。
-- `generated/chat-event-graph.json`：由 `build-chat-event-graph.mjs` 生成，不手工编辑。
+## 1. 目录文件清单
 
-运行 `npm run check:chat-contracts` 校验 schema、生成 graph 并检查 generated 文件没有过期。动态事件入口必须在契约的 `dynamicSites` 中登记；登记结果写入 `registeredDynamic`，未登记入口写入 `undiscovered` 并使 gate 失败，不能用无关 allowlist 隐藏。
+| 文件 | 维护方式 | 用途 |
+|---|---|---|
+| `docs/contracts/chat-contract.schema.json` | 人工维护 | 契约记录的机器校验 Schema（定义 `event`、`facade`、`snapshot`、`source-review` 四类 `kind` 与 `dynamicSites` 操作枚举） |
+| `docs/contracts/chat-contracts.json` | 人工维护 | 公共事件、全局门面（`facade`）、快照与已审查动态入口登记表 |
+| `docs/contracts/generated/chat-event-graph.json` | `scripts/build-chat-event-graph.mjs` 生成 | 静态与已登记动态事件、IPC 与 preload 通道图谱，禁止手工编辑 |
+| `docs/contracts/generated/chat-kernel-consumer-report.json` | `npm run guard:chat-kernel-consumers` 生成 | 聊天内核消费者基线与全局公共门面（`ambientFacades`）生产引用报告，禁止手工编辑 |
 
-生成器通过 Babel 语法树识别实际调用，忽略注释、正则和字符串里的示例代码；`win.CustomEvent`、常量别名与词法遮蔽均按源码处理。只有不可变的局部字符串可以静态解析。导入值、参数、可变绑定和运行时表达式保持未解析，不会套用外层同名常量。显式 CustomEvent、DOM/EventEmitter 监听、IPC 与 preload 通道声明保留所有静态名称，不再用聊天关键词过滤 get-agents、git:status 等有效通道。preload 的 onArgs、onSignal 与 custom 声明也按实际 channel 参数处理，null 表示无 IPC 通道。preload 订阅名称来自现行纯 Node 注册表，普通 `onChange` 回调不会凭名称被认作订阅。
+## 2. 校验门禁与生成脚本
 
-这是一份源码入口清单，不是运行时消息传递证明。`custom-event-create` 表示构造事件对象；`preload-channel-definition` 表示声明通道，两者不保证执行或送达。DOM/EventEmitter 监听记为 consumer，IPC send/invoke 记为 producer。泛用 `emit`/`dispatch` 只记录静态领域名称，payload 调用不会被当作 IPC；任意自定义包装器、跨模块别名和字符串内注入的脚本仍需单独审查。`--check` 只校验生成文件是否新鲜，不等于契约 gate 或覆盖完整。
+- `npm run build:chat-event-graph`（`node scripts/build-chat-event-graph.mjs`）：结合 `preloads/core/registry.js` 的 `describeApis()` 订阅清单与 `scripts/chat-event-source.mjs` 的 Babel AST 扫描器，遍历 `main.js`、`renderer.js`、`preloads`、`modules`、`Flowlockmodules`、`VCPDistributedServer` 生成 `docs/contracts/generated/chat-event-graph.json`（传 `--check` 时仅校验产物无过期差异）。
+- `npm run guard:chat-kernel-consumers`（`node scripts/check-chat-kernel-consumers.mjs`）：校验聊天内核模块（`modules/chatManager.js`、`modules/messageRenderer.js`、`modules/renderer/streamManager.js`）的所有权边界、已退场渲染器全局变量禁令及生命周期释放不变量，并将生产/测试消费证据与公共门面（`VCPMainChatState`、`MainChatCommands`、`VCPAppearanceStudio`）账本写入 `docs/contracts/generated/chat-kernel-consumer-report.json`。
+- `npm run check:chat-contracts`（`node scripts/check-chat-contracts.mjs`）：
+  1. 按 `chat-contract.schema.json` 校验 `chat-contracts.json` 必填字段、唯一 `id` 与证据状态（含 `skipped` / `manual_required` / `failed` 证据的条目不得标为 `pass`）；
+  2. 执行 `scripts/build-chat-event-graph.mjs --check` 确保事件图谱新鲜，且 `undiscovered` 未登记动态站点为 `0`、所有已登记 `dynamicSites` 均在生成图谱中精确命中；
+  3. 读取 `docs/contracts/generated/chat-kernel-consumer-report.json`，与 `kind: "facade"` 契约双向对账：每个 `supported-public-facade` 必须拥有已登记的 `facade` 契约、匹配的 `owner` 定义文件及非空生产消费者证据。
 
-语法树扫描会暴露旧正则没有列出的动态 listener/channel 包装入口。`undiscovered` 是待核实的源码入口，不能直接解读成相同数量的运行时故障，也不能为消除报警批量标记 pass。先查包装器的调用者、身份和销毁约定，再登记有具体理由与证据状态的契约；解析失败直接报文件路径，不输出看似完整的局部图。
+## 3. AST 扫描规则与证据边界
 
-现有未声明 kind 的 `dynamicSites` 保持原来的 CustomEvent 构造入口语义，不会因此豁免同一行新增的监听或 IPC 操作。其他入口需显式声明 kind；登记绑定文件、行号和操作种类，源码移动后需要重新审查。
+- **词法精确解析**：`scripts/chat-event-source.mjs` 基于 Babel AST 识别真实调用，忽略注释、正则与字符串字面量内的示例代码；正确处理 `win.CustomEvent`、常量别名与词法遮蔽。只有不可变局部字符串绑定才参与静态求值；导入值、函数形参、可变变量和运行时表达式保持未解析。
+- **全量通道保留**：显式 `CustomEvent`、DOM / `EventEmitter` 监听、IPC 调用与 preload 通道声明保留全部静态名称，不按聊天关键词过滤 `get-agents`、`git:status` 等跨领域通道。preload 的 `onArgs`、`onSignal` 与 `custom` 按实际 `channel` 参数记录（`null` 表示无 IPC 通道）；preload 订阅识别严格依据 `preloads/core/registry.js`，普通 `onChange` 回调不会凭命名被误判为 IPC 订阅。
+- **静态清单非运行时送达证明**：`custom-event-create` 仅代表构造事件对象，`preload-channel-definition` 仅代表声明通道；DOM / `EventEmitter` 监听记为 `consumer`，IPC `send` / `invoke` 记为 `producer`，泛用 `emit` / `dispatch` 仅记录静态领域名称。跨模块包装器与动态注入脚本仍须独立审查。
+- **动态站点登记约束**：`undiscovered` 表示尚未核实的动态源码入口，不得为消除报警批量标 `pass`，也不得用无关 allowlist 隐藏。未显式声明 `kind` 的历史 `dynamicSites` 仅保留 `custom-event-create` 语义，不豁免同一行新增的监听或 IPC 操作；其余动态操作必须绑定精确 `file`、`line`、`kind`（`source-review` 还须绑定 `match` 原文与不少于 20 字的 `review` 理由），行号漂移后须重新核验。
+- **条件分支与同文件辅助函数**：条件表达式与不可变常量拼接支持最多 `64` 个有限字符串候选组合（超限或任一分支未知时同时保留已知候选与 `undiscovered`）。同文件内若本地不可变函数直接将未改写形参转发给从 `electron` 导入的 IPC receiver，扫描器按参数位置追踪调用实参，同时保留 helper 自身动态入口记录。
+- **`preload.registry.channel-adapters`**：专门登记 `preloads/core/define.js` 中经逐项审查的三个参数化 IPC 适配入口；状态保持 `manual_required`，不替代具体窗口与业务主进程送达链验收。
 
-条件表达式的两侧和常量别名可生成有限字符串候选；拼接采用候选组合，不执行条件，也不推断分支之间的相关性，因此清单不证明每个组合都能运行。每个表达式最多保留 64 个不同候选，达到分析上限或任一分支仍未知时，已知候选照常列出，同时保留 undiscovered，不会把部分结果认证为完整。
+## 4. 专用窗口 Preload 验证
 
-preload.registry.channel-adapters 只登记已逐项审查的 core/define.js 三个参数化调用。真实注册表构造的 IPC 替身测试验证了参数转发、订阅载荷与独立清理；Electron 角色暴露和全部主进程送达链尚未完成，因此状态保持 manual_required。这项登记不证明所有窗口或聊天流程已通过。
+独立窗口拥有 **8 个不经过角色注册表的专用 preload 脚本**：`preloads/chart.js`、`preloads/docx.js`、`preloads/loom.js`、`preloads/loom-page.js`、`preloads/scholar.js`、`preloads/shield.js`、`preloads/topic-library.js`、`preloads/voice-input-capture.js`（详见 [../../preloads/README.md](../../preloads/README.md)）。
 
-同文件的本地函数若直接把一个未改写参数交给明确从 Electron 导入的 IPC receiver，扫描器可把调用实参连到该操作。按参数位置与词法绑定追踪，支持不可变函数别名；不按 subscribe/invoke 名称猜协议。遮蔽、重新赋值、其他模块、返回闭包和嵌套回调不推断为外层调用；跨文件包装链也不分析。调用点与 helper 内部的动态入口同时保留，不以已知调用清单证明 helper 没有其他消费者。
-
-`node scripts/test-dedicated-preload-electron.mjs` 在隔离临时数据与隐藏窗口中验证 chart/docx/loom 的真实 contextBridge 暴露、IPC 参数/载荷和重复订阅独立解绑。主进程业务 handler 是受控端点，所以通过结果不覆盖生产业务或全部 IPC。
+运行 `npm run test:dedicated-preload`（`node scripts/test-dedicated-preload-electron.mjs`，子进程入口 `tests/helpers/dedicated-preload-electron.cjs`）会在隔离临时目录与隐藏窗口中启动独立 Electron 进程，实测 `chart`（`chartAPI`）、`docx`（`scriptoriumAPI`）、`loom`（`loomAPI`）三类专用 preload 的真实 `contextBridge` 暴露、IPC 参数往返、事件载荷投递、同一回调重复订阅的独立解绑及解绑后迟到消息拦截。测试主进程使用受控桩 handler，通过结果不代表生产业务 handler 或全部 IPC 已覆盖。

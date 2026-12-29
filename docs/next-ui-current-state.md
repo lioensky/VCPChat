@@ -1,158 +1,176 @@
-# 当前 UI 架构与交付基线
+# VChat 主窗口与渲染管线架构基线
 
-> 状态：当前权威事实文档<br>
-> 核对日期：2026-08-21<br>
-> 核对范围：当前工作树 `codex/chat-kernel-deep-decoupling-draft-20260821` 的实际代码、门禁与测试结果<br>
-> 后续施工顺序：[`next-ui-development-roadmap.md`](./next-ui-development-roadmap.md)
+> 定位：VCPChat 桌面端主进程、主窗口单一布局（`Next Shell`）、Rust `VChat-Core` 协同边界与消息渲染管线的当前权威架构地图。<br>
+> 说明：文件名保留历史路径 `docs/next-ui-current-state.md` 以兼容 CI 工作流与跨文档锚点；主窗口早已退役双布局运行时切换，`main.html` 静态锁定唯一规范布局 `data-ui-mode="next"`。
 
-> 文件名中的 `next-ui` 是历史命名。当前主窗口只有一套正式布局；`next` 是现行主窗口 presentation，不再与 Classic 构成可切换的双布局。Classic 仅保留给未迁移的业务子页面和兼容边界。
+---
 
-## 1. 文档用途
+## 1. 运行时基线与全局拓扑
 
-本文只回答四个问题：当前代码真实运行成什么样、哪些能力已有生产消费者、哪些能力只有测试或没有消费者、当前是否达到上游 PR 门槛。它不保存迁移过程，也不把计划中的能力写成已经交付。
+VCPChat 运行在 **Electron `^44.0.0`** 之上，主窗口采用 **零前端打包框架（原生 ES Modules + CSS Cascade Layers）+ Rust 本地核心服务（`VChat-Core`）+ 显式生命周期所有者（Named Owners & `LifecycleScope`）** 的多进程分层架构：
 
-事实发生变化时，必须在同一变更中更新本文、对应自动门禁和路线状态。历史方案可以保留，但不得继续自称“当前权威架构”。
+- **主窗口单一规范布局**：`main.html` 静态声明 `html[data-ui-mode="next"]`，不存在运行时换壳管理器或双套监听器；历史 `uiMode` 字段仅在 `modules/ui-system/appearance-engine.js` 中作为旧配置文件的只读兼容归一化输入。
+- **确定性调度与渲染分离**：单聊与群聊的请求体拼装、上游 LLM SSE 流式消费、工具循环续写、并发排队与 `history.json` 原子落盘全部由独立本地 Rust 进程 **`VChat-Core`（`vcp_chat_data_service`）** 持有；Electron 主进程负责窗口治理、系统级材料供给与子应用 IPC，主窗口渲染器（`renderer.js`）仅订阅核心视图流并专注于低延迟 DOM 投影与交互编排。
 
-## 2. 当前产品拓扑
+```mermaid
+flowchart TB
+    subgraph MainProc["Electron 主进程 (main.js · ~1633L)"]
+        Lifecycle["mainLifecycle.js + launchMarks.js\n启动阶段打点与逆序故障隔离回收"]
+        WinSvc["windowService.js + preloadPaths.js\n窗口注册表 / 置顶钉 / 角色化 Preload"]
+        CoreHost["chatCoreHost.js + chatCoreRuntime.js\nchatCoreMaterials.js + chatCoreGroup.js\ncoreHistoryWriter.js"]
+        DomainIPC["modules/ipc/* (60+ 处理器)\ndomainActivator.js 按需领域激活"]
+        EmbeddedMgr["embeddedAppSessionManager.js\nsenderTaskRegistry.js 原生子视图会话"]
+    end
 
-主窗口只有一套规范 presentation，并由 `main.html` 静态声明 `data-ui-mode="next"`。历史 `uiMode` 值只在 settings schema 中兼容归一化，不再对应运行时 manager、状态通道或可切换 UI。
+    subgraph RustCore["Rust VChat-Core 本地进程 (rust_chat_data_service)"]
+        CoreEngine["/v1/chat/submit · /v1/chat/events · /v1/chat/view\n上下文拼装 / 上游 SSE / 排队调度 / history.json 唯一写者"]
+    end
 
-```text
-上游聊天、助手、通知、设置与插件业务
-├── 既有 manager / renderer / IPC
-├── MainChatCommands（共享操作入口）
-└── 唯一主窗口 presentation
-    ├── NextShellController
-    │   ├── AppTabHost
-    │   ├── OverlayCoordinator
-    │   ├── EmbeddedAppController
-    │   ├── LaunchpadController
-    │   ├── CreationController
-    │   ├── AccountMenuController
-    │   └── AssistantSearchController
-    ├── VCPUI adapter
-    │   └── Web Awesome 离线内核 / native fallback
-    └── 上游共享消息、输入、列表和插件业务 DOM
+    subgraph RendererProc["主窗口渲染进程 (main.html + renderer.js · ~1476L)"]
+        NextShell["Next Shell 13 控制器 (modules/ui-system/next-shell/*)\n顶栏标签 / Overlay 租约 / 启动台 / 搜索 / 账户 / 通知 / 天气"]
+        ChatOwners["显式聊天领域 Owners (modules/renderer/mainChat*Owner.js)\nmainChatCoreSubscription.js + chatCoreClient.js (16ms 视图帧订阅)"]
+        MsgPipeline["消息与流式尾帧管线 (modules/messageRenderer.js · ~1998L)\nhistoryRenderScheduler / contentPipeline / renderWorker / streamTailRenderer / Pretext"]
+        SettingsUI["Schema M4/M5 设置与外观系统\nmodules/settings/* + VCPUI / Web Awesome 3.11.0 离线闭包 + modules/uiux/*"]
+        SidePane["工作区右栏宿主 (modules/ui-system/side-pane/*)\n文件树 / 代码与 Diff / 终端 / Git / 侧聊 / 浏览器 / 外观 / 立绘"]
+    end
+
+    Lifecycle --> WinSvc
+    Lifecycle --> CoreHost
+    Lifecycle --> DomainIPC
+    CoreHost <-->|"HTTP + NDJSON/SSE 本地回环"| CoreEngine
+    ChatOwners <-->|"chatAPI (preload.js) 意图与视图流"| CoreHost
+    NextShell <-->|"桌面子视图与窗口控制 IPC"| EmbeddedMgr
+    SettingsUI <-->|"Revision 差量保存与主题 IPC"| DomainIPC
+    SidePane <-->|"sidePaneIpcPolicy 门禁 IPC"| DomainIPC
+    ChatOwners --> MsgPipeline
 ```
 
-业务子页面不等于主窗口 presentation。当前 12 个被检查的子页面全部继续使用上游 Classic 页面，中央启用清单为空；没有生产 HTML 加载子页面 Next runtime。
+---
 
-## 3. 已完成且有证据的能力
+## 2. 主进程编排与核心服务层（`main.js` + `modules/services/*` + `modules/ipc/*`）
 
-| 能力 | 当前状态 | 生产证据或门禁 |
-|---|---|---|
-| 单一主窗口 presentation | 已完成 | Classic retirement 与 Next delta guard；主窗口不再运行时换壳 |
-| Shell 控制器拆分 | 已完成 | `next-shell/` 下 8 个窄控制器；`topTabManager` 为兼容 facade |
-| 动态 Surface 生命周期 | 已完成核心范围 | `LifecycleScope`、owner tree、幂等和异步 dispose 测试 |
-| Feedback Surface 所有权 | 已完成 | `feedback.owner(scope)` 隔离 Toast/Dialog/Loading；展示页 timer 归属 Scope |
-| Overlay 与原生 View 对账 | 已完成 | overlay lease、session 恢复、renderer reload/crash 测试 |
-| Ask Nova 取消与迟到结果隔离 | 已完成 | sender-owned task、取消、逆序完成和重开回归 |
-| WebContentsView 会话清理 | 已完成 | close/destroy 对账、Escape 隔离、进程与 View 压力测试 |
-| 主聊天操作序列 | 已完成可用基线 | 固定 seed、动作覆盖、故障注入、trace 重放 |
-| 生命周期诊断 | 已完成 | renderer/main 只读 snapshot，Scope、listener、task、session 指标 |
-| Web Awesome 离线闭包 | 已完成 | 固定版本、101 文件 closure、vendor 与 pack check |
-| 前端插件兼容边界 | 已完成 | Loader 恢复上游合同；Next 生命周期不接管插件运行时 |
-| 上游消息组件视觉语义 | 已保护 | Next 不重绘结构化消息内部组件，边界门禁存在 |
+### 2.1 启动生命周期与进程安全网
 
-历史完整证据基线（2026-08-17，P3）：UI System 74/74、Electron UI Apps 22/22、24 步主聊天序列通过；生命周期压力测试 3 次预热加 20 次测量后保持 407 个 listener、8 个 Scope、162 项受管资源和 5 个 Electron process，detached root/icon/option 为 0。该结果只证明当时已覆盖路径稳定，不代表当前分支或任意服务、GPU、休眠、第三方插件组合绝对无缺陷。
+`main.js`（约 1633 行）作为主进程编排根，配合 `modules/launchMarks.js`、`modules/diagnostics/bootProfile.js` 与 `modules/services/mainLifecycle.js` 管理全生命周期：
 
-## 4. 公共能力收口状态
+- **受管启动与致命证据留存**：在受管启动模式下（携带 `VCPCHAT_BOOTSTRAP_OPERATION_ID` 与 `VCPCHAT_STATE_DIR`），顶层挂载 `uncaughtExceptionMonitor` 将致命异常落盘为结构化 JSON 诊断证据，同时挂载 `stdout`/`stderr` 的 `EPIPE` 吸收守卫，防止管道断裂击穿主进程。
+- **核心恢复与逆序清理**：`modules/services/mainLifecycle.js` 提供 `waitForStableTask(current)` 等待核心重连衍生的恢复链彻底静止，以及 `runCleanupSteps(steps)` 按依赖逆序逐项执行退出清理（单项插件或子服务释放失败仅记入告警列表，不阻断后续数据落盘与子进程回收）。
+- **稳定性与快照导出**：`modules/stabilityLog.js` 与 `modules/diagnosticsSnapshot.js` 记录渲染器无响应、进程退出计数与启动时间线，供 `VCPLifecycleInspector.snapshotMain()` 与 `exportMain()` 只读读取（不含消息正文或密钥）。
 
-P2 已删除休眠子页面 Next runtime、mode 传播和测试专用 settlement/state facade。中央策略仍报告 `0 active rebuilt, 12 upstream classic`；未来只有在首个真实页面消费者与测试同时进入时才重新引入最小 runtime。设置、创建和 item list 测试改为等待真实 Promise、结果事件或 DOM 终态；具有真实 Electron 消费者的 `AppTabHost.whenSettled()` 继续保留。
+### 2.2 `VChat-Core` 主进程桥接簇
 
-### 4.1 Contribution Registry
+主进程不包含 JS 流式聊天状态机，而是通过 `modules/services/chatDataService/`（`modules/services/chatDataService/lifecycle.js` 进程监管与指数退避重启、`modules/services/chatDataService/client.js` NDJSON/HTTP 客户端）及以下五个职责单一的桥接服务与 Rust `VChat-Core` 协同（详细线协议见 [`./VChat-Core.md`](./VChat-Core.md)、[`./VChat-Core-Context.md`](./VChat-Core-Context.md) 与 [`./VChat-Core-Group.md`](./VChat-Core-Group.md)）：
 
-- `commands`：由 `MainChatCommands` 生产并由 Shell/facade 消费。
-- `apps`：由正式内部应用生产，并由 Launchpad、tab host 和 session restore 消费；“UI 组件库”是用户可见的正式内部应用。
-- `menus`：因没有生产注册者已删除。
-- `settings`：因没有生产 producer 或 consumer 已删除。
-
-保留 Registry 均满足 register → production use → owner dispose → absent；打开中的内部应用注销时，其 tab 与 Surface 同步关闭。
-
-### 4.2 VCPUI 组件成熟度
-
-组件清单现有 13 个 `stable` 和 19 个 `candidate`。Consumer gate 为每个 Stable 组件校验真实业务源码与 Electron 证据，并确认 32 个组件均继续出现在用户可见组件库；展示页独占组件只能保持 Candidate。
-
-## 5. 明确边界
-
-以下内容不属于当前路线：
-
-- 不改变前端插件 Loader、插件卸载或热重载协议。
-- 不为动态壁纸建立专属生命周期框架、测试矩阵或数据迁移。
-- 不迁移 Notes、Translator、Memo、Forum 等业务子页面的 presentation。
-- 不重写上游聊天、消息、输入、流式、附件和工具组件。
-- 不引入 React、Vue、Cordis 或新的全应用容器。
-- 不为了统一形式，把页面级稳定 singleton 全部迁入 `LifecycleScope`。
-
-若未来要改变任一边界，必须单独立项，并以真实消费者和独立 PR 证明必要性。
-
-## 6. 当前 PR 就绪判断
-
-当前 UI 拓扑已收敛为单一主窗口 presentation。Chat Kernel 深度解耦的 D5/D6 已在范围内通过：`renderer.js` 只承担 composition/lifecycle orchestration，本路线指定的 settings/filter/presentation ambient facade 已退休。D7 仍未完成，原因是缺少跨 Windows/打包/GPU-DPI 矩阵和 30–60 分钟人工 soak；不得将单主机自动化外推为最终发布就绪。D 阶段状态以 [`chat-kernel-vd7-final-audit.md`](./chat-kernel-vd7-final-audit.md) 为唯一权威，测试数字只以该审计及其记录的最近一次执行为准。
-
-以下 P0–P4、同步提交和历史 Windows/macOS 数字均为 2026-08-17 的阶段性验收记录，保留用于追溯，不代表当前分支的最新通过状态。
-
-Windows 生成的 `settingsManager.js` 基线曾错误绑定 CRLF 工作区字节；门禁现统一按 LF 文本语义计算 SHA-256，并用 LF/CRLF 等价断言防复发。Web Awesome 生成产物通过 `.gitattributes` 仅在 `vendor/webawesome-runtime/**` 禁用 text conversion 和 whitespace diagnostics；源码检查保持启用，pack check 会验证该属性没有丢失。
-
-当前分支自动证据（详细阶段状态以最终审计为准）：
-
-- Chat Kernel：146/146；UI System：97/97。
-- `npm run check:ui-system`：通过，包含 design subtraction、consumer、Classic、Next、应用运行时和 UI System 全链路。
-- Electron UI Apps：24/24；主聊天与辅助窗口证据、当前主机 Windows 矩阵见 [`chat-kernel-vd7-final-audit.md`](./chat-kernel-vd7-final-audit.md)。
-- 当前工作树 Windows matrix：六行全部通过，包含 60-cycle lifecycle；30 分钟 manual-soak 观察已生成 artifact，但 checklist 仍为 `manual_observation_required`。
-- Electron unpacked packaged 构建当前因 `electron-edge-js` MSBuild exit 1 失败；不能把 source/runtime smoke 外推为 packaged PASS。
-- Web Awesome closure 与 pack check：沿用既有通过证据，发布配置矩阵仍属于 D7 未完成项。
-
-尚未闭合的发布证据仍包括 30–60 分钟人工 soak、真实 packaged Electron runtime 和跨配置矩阵；`npm run check:chat-release-evidence` 会在这些证据缺失时明确失败。这不影响 C0–C7 实现退出条件，但不应把自动矩阵代替人工体验观察。本分支现提供 Chat Kernel 与 UI 的 PR 门禁工作流；跨配置 Windows、打包安装和人工 soak 仍需单独执行。
-
-当前文档权威关系已在 2026-08-20 收敛；历史文档可以保留当时的双 presentation 描述，但不得用于描述当前主窗口拓扑。
-
-P1 所有权缺陷已于 2026-08-17 关闭：组件展示页不再调用全局 `cancelAll()`，其 Feedback 与 timer 均由页面 Scope 持有。Windows 验证为 UI System 75/75、Electron UI Apps 22/22、生命周期压力 3 次预热 + 20 次测量通过；压力 checkpoint 保持 8 个 Scope、164 项受管资源、410 个 listener、5 个 Electron process，detached root/icon/option 为 0。
-
-P2 无消费者架构减法已于 2026-08-17 关闭：产品文件树不再携带休眠子页面 runtime、静态 mode facade 或 Settings/Creation/item list 测试 Store；负向边界门禁阻止这些接口在无生产消费者时回归。完整 Windows 验证为 UI System 75/75、Electron UI Apps 22/22、24 步主聊天序列和生命周期压力 3 次预热 + 20 次测量通过。
-
-P3 公共合同收口已于 2026-08-17 关闭：13 个 Stable 组件均具备生产与 Electron 证据，19 个 Candidate 继续用于正式组件库展示；Registry 仅保留 `commands/apps`，内部应用注销会关闭对应 tab 与 Surface。完整 Windows 验证为 UI System 74/74、Electron UI Apps 22/22、24 步主聊天序列和生命周期压力 3 次预热 + 20 次测量通过；压力 checkpoint 保持 8 个 Scope、162 项受管资源、407 个 listener、5 个 Electron process，detached root/icon/option 为 0。
-
-P4 自动门禁已关闭；同步后 Windows 复验和人工 soak 仍待补齐。动态壁纸、插件运行时和业务子页面迁移继续排除在本轮之外。
-
-Chat Kernel 的早期 C0–C7 子路线已有既有证据；当前工作转入 D0–D7 深度解耦路线。不要用早期 C0–C7 的通过记录替代 D5–D7 的退出证据。
-
-深度解耦已完成 D0–D6 的范围内退出：`MainChatSurfaceAdapter`、`StreamCoordinator`、`StreamTransientHistory`、operation-scoped `StreamProjection`、独立 Surface consumer 和 owner-scoped preload subscription 已接入生产；主题、设置/presentation、TTS、Flowlock、辅助 preload 事件、forward、附件和 DOM listener 均已有 named owner。D7 继续只补齐发布配置和人工观察证据，不以重写 UI 或增加 facade 为目标。
-
-D0 consumer baseline 已接入 `check:ui-system`：生产引用、测试引用和 Kernel 禁止反向依赖均由 `guard:chat-kernel-consumers` 重复检查。该报告只记录当前事实，不把 legacy facade 自动升级为稳定公共 API。
-
-D0–D6 已接入生产并具备各自的源码、静态门禁和自动化证据；D7 BLOCKED。历史复核的 115/115、129/129、85/85 等数字保留为历史记录，不能作为当前状态。当前 Chat Kernel、UI System、Electron 和 Windows 单主机证据统一记录在最终审计；多版本/打包/GPU-DPI 配置、packaged native rebuild 和人工 checklist 仍未完成。
-
-最新 vD5 增量已将主聊天选择、history 与 TTS 状态改为显式 capability/owner：`VCPMainChatState` 只读快照替代可变 selection globals，主 history 由 `MainChatStateAuthority` 持有，`TtsSurfaceOwner` 持有 AudioContext、队列和订阅；`TopicSelectionReadiness` 替代 renderer-ready/pending selection 全局字段。Flowlock、AutoTTS 和 Electron 序列测试均已迁移到真实 consumer。该增量当时为 Chat Kernel 113/113；当前测试数字只读取最终审计。辅助 Voice/Rust 并发流场景已纳入主聊天序列。
-
-并发流的终态持久化现在会在 stream terminal 显式 flush 并等待当前 topic 的 ChatRepository 保存；独立交互 Surface 的测试也在下一次请求前等待真实 `aria-busy=false` 终态，避免把 terminal 事件误当成发送 Promise 已完成。
-
-## 7. 文档权威关系
-
-| 文档 | 定位 |
+| 服务模块 | 核心职责与架构不变量 |
 |---|---|
-| 本文 | 当前主窗口拓扑和 UI 产品状态的权威 |
-| `chat-kernel-vd7-final-audit.md` | D0–D7 阶段状态、自动化证据与 D7 未完成项的唯一权威 |
-| `chat-kernel-deep-decoupling-roadmap.md` | D0–D7 仍有效的目标、行为合同、架构决策和退出条件 |
-| `next-ui-development-roadmap.md` | UI 后续施工顺序；不重复维护 D 阶段状态 |
-| `next-ui-lifecycle-architecture.md` | 生命周期合同和所有权规则 |
-| `main-chat-operation-sequence-testing.md` | 操作序列模型、覆盖与故障注入规则 |
-| `ui-engineering-standard.md` | 新代码的工程 Definition of Done |
-| `ui-interaction-accessibility-roadmap.md` | 键盘、焦点、ARIA、异步终态、主题/DPI/fallback 与任务级回归的完整施工路线 |
-| `classic-retirement-architecture.md` | 已完成的主窗口收敛决策与历史施工记录 |
-| `design-system-upstream-pr-convergence.md` | 历次 PR 审查和整改日志，不代表当前状态 |
-| `upstream-function-parity.md` | 历史双 presentation 验证记录，不再定义当前产品拓扑 |
-| `archive/2026-08-chat-kernel-and-ui-roadmaps/` | 已完成、已停止或按时间追加的历史路线；只用于追溯，不声明当前状态 |
+| `modules/services/chatCoreHost.js` | 主进程与 `VChat-Core` 的总枢纽：转发窗口意图（`submit`、`stop`、`withdraw`、`resume`、`confirm-returned`、`history`、`waiting`）；对超时或连接闪断等命运未知的 `submit` 按 `SUBMIT_RETRY_MS`（累计约 90s）幂等重询同一回执；订阅核心事件流以维护话题繁忙态并协调单聊 `prepare`（上下文压缩）握手 |
+| `modules/services/chatCoreRuntime.js` | 向 `POST /v1/chat/runtime` 整份推送仅主进程知晓的低频运行态：用户数据根目录、Agent 目录、当前播放曲目、追加系统提示词、话题绑定工程首页以及基于本机 `Date` 二分预计算的 `utcOffsets` 时区偏移表；任一源变更或核心重连后自动重推 |
+| `modules/services/chatCoreMaterials.js` | 监听核心事件流中的 `materials` 按需索取请求，按唯一询问凭据 `ask` 去重计算大体积或动态 JS 材料（图像/视频附件 Base64 帧、文档文本、源文件实时引用快照、工作区占位符展开、最新 Canvas 内容、上下文清洗）并回填 `POST /v1/chat/materials`，全程不经过渲染窗口 |
+| `modules/services/chatCoreGroup.js` | 群聊无窗口后台闭环：监听核心事件流中的群聊轮次终态（`completed`/`cancelled`/`failed`/`retracted`），直接读取核心写入的 `history.json` 触发群话题自动总结命名，并与 `modules/services/globalJevService.js` 协同发言裁决 |
+| `modules/services/coreHistoryWriter.js` | 将主进程侧对会话历史的“读—改—写”编辑转化为携带文件 SHA-256 版本校验的核心 `history` 命令（优先规划为回复进行中亦可安全执行的按 ID `remove`/`upsert`，无法按 ID 表达时回落 `replace`），冲突时自动重试最多 5 次，确保核心始终是 `history.json` 的唯一写者 |
 
-## 8. 更新规则
+此外，`modules/services/vcpLogConnection.js` 独立管理面向 VCPToolBox 后端的 `VCPLog` WebSocket 实时通知连接、代数（generation）隔离重连与工具状态广播。
 
-- “已完成”必须同时有生产消费者、自动证据和明确 owner。
-- 测试专用 API 不算产品能力；策略禁用的代码不算已交付能力。
-- 任何阶段只有全部退出条件满足后才能标为完成，不能用“按需完成”替代状态。
-- 新发现的问题先归因于上游或 Next delta，再决定是否进入本路线。
-- 路线变化必须保留删除项和非目标，防止后续会话重新扩张范围。
-历史证据保留其原始日期和计数；当前 D5/D6 结论与 D7 阻断项只读取最终审计。完整 Windows 配置矩阵和人工 soak 仍待完成。
+### 2.3 窗口治理、角色化 Preload 与按需 IPC 领域激活
 
-人工 soak 入口现为 `npm run test:manual-soak`，运行产物写入 `artifacts/manual-soak/` 并固定标记为 `manual_observation_required`；它只提供真实 Electron 采样和人工检查清单，不会替代人工交互或把单台 Windows 观察升级为发布证据。
+- **窗口与原生子视图管理**：`modules/services/windowService.js`、`modules/services/windowAppIds.js`、`modules/services/windowStateService.js`、`modules/services/windowPinService.js` 与 `modules/services/applicationMenus.js` 统一管理主窗口、托盘菜单及 20+ 独立业务子窗口的创建、就绪握手（`WINDOW_READY`）、尺寸持久化和置顶状态；`modules/services/embeddedAppSessionManager.js` 与 `modules/services/senderTaskRegistry.js` 管理内嵌于主窗口标签页的 `WebContentsView` 会话及绑定于 `webContents` 寿命的异步任务（页面导航或 `render-process-gone` 时自动中止释放）。
+- **角色化 Preload 最小权限边界**：`preload.js`、`modules/services/preloadPaths.js` 与 `preloads/` 按窗口角色（主窗口 `chatAPI`、`utility` 子应用 `utilityAPI`、内嵌视图等）注入最小化 `contextBridge` API，杜绝无关特权通道跨窗口暴露。
+- **IPC 处理器与按需领域激活**：`modules/ipc/` 下 60+ 个领域处理器（如 `modules/ipc/chatHandlers.js`、`modules/ipc/agentHandlers.js`、`modules/ipc/groupChatHandlers.js`、`modules/ipc/settingsHandlers.js`、`modules/ipc/workspaceHandlers.js`、`modules/ipc/projectForgeHandlers.js`、`modules/ipc/gitHandlers.js`、`modules/ipc/terminalHandlers.js`、`modules/ipc/sideChatHandlers.js`、`modules/ipc/humanToolboxHandlers.js`、`modules/ipc/scholarHandlers.js`、`modules/ipc/topicLibraryHandlers.js`、`modules/ipc/musicHandlers.js`、`modules/ipc/mijiaHandlers.js` 等）遵循 `modules/ipc/ipcContracts.js` 通道契约，配合 `modules/ipc/domainActivator.js`、`modules/ipc/senderLifetime.js`、`modules/ipc/stateSubscriptions.js` 与 `modules/ipc/sidePaneIpcPolicy.js` 实现重型服务的懒加载激活、发送者身份校验与窗口销毁自动退订。
 
-最新单机 Windows 串行矩阵 artifact 只在 [`chat-kernel-vd7-final-audit.md`](./chat-kernel-vd7-final-audit.md) 维护；resize CDP 仍为显式 skipped，矩阵不代表多版本或安装包覆盖。
+---
+
+## 3. 主渲染器组合根与显式 Owner 体系（`renderer.js` + `modules/renderer/*`）
+
+经过主聊天管线重构，`renderer.js`（约 1476 行）不再承载巨石业务逻辑或全局可变状态，而是作为纯粹的 **Composition Root（组合与生命周期装配根）**，将主界面职责拆解为边界清晰、可独立销毁的显式 Owner：
+
+| 模块路径 | 持有领域与生命周期职责 |
+|---|---|
+| `modules/renderer/mainChatCoreSubscription.js` + `modules/renderer/chatCoreClient.js` | 订阅当前选中话题的 `VChat-Core` `/v1/chat/view` SSE 视图流（16ms 帧节流反压，窗口画完一帧再取下一帧，慢帧由核心自动合并）；驱动流式气泡、排队队列（`modules/renderer/topicAdmissionQueueView.js`）、退回草稿回填、单聊压缩 `prepare` 响应及回复完成副作用（`modules/renderer/chatCoreFinishEffects.js`） |
+| `modules/renderer/mainChatSendOwner.js` | 统一持有发送按钮/停止按钮状态机、流式帧活跃指示、发送意图提交与停止命令派发 |
+| `modules/renderer/mainChatAttachmentOwner.js` + `modules/renderer/attachmentTransferCoordinator.js` | 持有输入框附件列表、拖拽排序（`modules/renderer/attachmentSortable.js`）、粘贴/选文件摄入管线（`modules/renderer/attachmentIngestPipeline.js`）与跨窗口传输协调 |
+| `modules/renderer/mainChatDraftOwner.js` | 持有各话题输入草稿的内存缓存与主进程 `modules/services/composerDraftStore.js` 异步落盘同步 |
+| `modules/renderer/mainChatSettingsOwner.js` + `modules/renderer/mainChatSettingsPresentationOwner.js` | 持有渲染端设置快照同步、全局设置弹窗/侧栏设置表单绑定及呈现模式切换响应 |
+| `modules/renderer/mainChatThemeOwner.js` | 持有主题样式表切换、壁纸状态同步与明暗模式信号分发 |
+| `modules/renderer/mainChatFlowlockOwner.js` | 持有心流锁（Flowlock）倒计时心跳、快捷入锁/退锁状态与自动续写触发 |
+| `modules/renderer/ttsSurfaceOwner.js` + `modules/renderer/streamSpeechOwner.js` | 持有 `AudioContext`、流式语音分句朗读队列与会话切换时的音频清理 |
+| `modules/renderer/mainChatAuxiliaryEventOwner.js` + `modules/renderer/forwardMessageOwner.js` | 持有跨窗口辅助事件路由、消息转发弹窗与桌面推送消费（`modules/renderer/desktopPushConsumer.js`） |
+| `modules/renderer/topicSelectionReadiness.js` | 以代数（generation）令牌协调启动时上次打开助手/话题恢复与用户显式点击切换之间的竞态 |
+| `modules/renderer/ownedPreloadSubscription.js` + `modules/renderer/domListenerOwner.js` | 统一收口 `preload` IPC 订阅返回值的释放句柄与主界面 DOM 事件监听器的成对卸载 |
+
+---
+
+## 4. 消息渲染与流式尾帧管线（`modules/messageRenderer.js` + `modules/renderer/*`）
+
+`modules/messageRenderer.js`（约 1998 行）组织了从原始 Markdown / VCP 工具协议文本到高性能增量 DOM 的全套渲染流水线，兼顾长历史秒开、流式高频吞吐与富媒体安全隔离：
+
+1. **会话权威与分帧历史调度**
+   - `modules/renderer/renderSessionAuthority.js` 与 `modules/renderer/surfaceTaskOwner.js` 为每次话题切换分配唯一渲染代数，自动丢弃旧会话的迟到异步渲染任务。
+   - `modules/renderer/historyRenderScheduler.js`、`modules/renderer/visibilityOptimizer.js` 与 `modules/renderer/floorProjection.js` 协同控制历史消息分批挂载、视口外虚拟化可见性事务（`modules/renderer/messageVisibilityTransaction.js`）与楼层号精确投影。
+   - **零重排高度预估**：`modules/renderer/messageLayoutCache.js` 与 `modules/renderer/pretextEstimateQueue.js` 基于 `@chenglou/pretext` 预估算未挂载消息的排版高度，配合 `modules/ui-system/conversation-turn-navigator.js`（左侧提问导航条）与 `modules/ui-system/chat-back-to-bottom.js` 消除长对话滚动跳动。
+2. **Markdown / LaTeX / VCP 协议编译与 Worker 卸载**
+   - `modules/renderer/contentPipeline.js`、`modules/renderer/contentProcessor.js`、`modules/renderer/markdownPolicy.js`、`modules/renderer/inlineCodeTagGuard.js`、`modules/renderer/inlineDollarMath.js` 与 `modules/renderer/mathRenderer.js` 处理 GFM、代码围栏扫描（`modules/renderer/markdownCodeDomainScanner.js`）与 KaTeX 公式渲染。
+   - 重型静态历史编译通过 `modules/renderer/renderWorkerClient.js` 卸载至后台 Web Worker（`modules/renderer/renderWorker.js` / `modules/renderer/renderWorkerRuntime.js`），结果存入容量受控（2500 条 / 64 MiB 上限）的 `modules/renderer/renderTemplateCache.js` 与 `modules/renderer/renderTemplateCompiler.js`。
+3. **流式稳定前缀切分与尾帧增量更新**
+   - `modules/renderer/streamManager.js` 维护当前活动流的帧缓冲与活动计数。
+   - `modules/renderer/streamStableBoundary.js`、`modules/renderer/streamTailRenderer.js` 与 `modules/renderer/streamBudget.js` 将流式增长文本切分为“已闭合稳定前缀”与“活跃尾帧”：稳定块仅编译一次并锁定 DOM，每帧仅对尾部增量执行 `morphdom` 最小差异修补，避免整条长回复在流式期间反复全量重排。
+4. **工具调用卡片、附件、作用域样式与按需动画岛**
+   - **工具协议渲染**：`modules/renderer/toolRequestScanner.js`、`modules/renderer/lazyToolRegistry.js`、`modules/renderer/toolPresentation.js`、`modules/renderer/toolBatchDomains.js` 与 `modules/renderer/hostedToolCallRendering.js` 解析 VCP `<<<[TOOL_REQUEST]>>>` 块与托管 Function Calling 卡片，支持 `legacy` / `compact` / `grouped` / `inline` / `process` 五种呈现模式及大载荷延迟展开（`modules/renderer/toolPayloadViewerCore.js`）。
+   - **多模态附件与图表**：`modules/renderer/messageAttachmentRenderer.js`、`modules/renderer/messageAttachmentDropZone.js`、`modules/renderer/messageAttachmentTransfer.js`、`modules/renderer/imageHandler.js`、`modules/renderer/audioPlayer.js`、`modules/renderer/peleDiagramRenderer.js` 与 `modules/renderer/chartEmbedHost.js` 统一管理媒体附件挂载与 `modules/renderer/mediaLifecycle.js` 释放。
+   - **CSS 隔离与动画岛**：`modules/renderer/messageScopedStyles.js` 对消息内嵌 `<style>` 进行作用域改写防污染全局外壳；`modules/renderer/messageAnimationIslands.js`、`modules/renderer/strictAnimationIsland.js` 与 `modules/renderer/streamIslandGate.js` 管控动态 HTML/SVG 动画岛的视口按需启停。
+   - **多表面复用**：`modules/renderer/internalChatRenderer.js` 与 `modules/renderer/documentContentSurface.js` 将同一套内容渲染管线复用于工作区侧聊（`modules/renderer/side-chat/*`）及 `VCPHumanToolBox` 等内部文档表面。
+
+---
+
+## 5. Next Shell 13 控制器体系（`modules/ui-system/next-shell/*`）
+
+主窗口外壳由 `modules/ui-system/next-shell/` 下的 **13 个窄职责模块** 协同驱动，所有动态资源均挂载于 `LifecycleScope` 所有权树下（`modules/topTabManager.js` 仅保留面向旧调用方的薄兼容门面）：
+
+| 模块路径 | 控制器 / 导出对象 | 核心职责与状态边界 |
+|---|---|---|
+| `modules/ui-system/next-shell/next-shell-controller.js` | `VCPNextShellController` | 主窗口外壳总装配器：管理 `mountScope`、顶部标签会话恢复（`vcpchat.nextUi.openTabs.v1`）、左右侧栏尺寸观察、窗口状态同步与 `getDiagnostics()` 汇总 |
+| `modules/ui-system/next-shell/app-tab-host.js` | `AppTabHost` | 顶部动态标签与主视图切换唯一权威（`home` 主聊天、Launchpad、内部应用与内嵌子视图标签），提供同步修订号与 `whenSettled()` 契约 |
+| `modules/ui-system/next-shell/overlay-coordinator.js` | `OverlayCoordinator` | 渲染层弹层与原生 `WebContentsView` 之间的唯一租约协调器：首个覆盖层租约自动隐藏原生子视图，全部租约释放后按 `AppTabHost` 当前选中项精确对账恢复 |
+| `modules/ui-system/next-shell/embedded-app-controller.js` | `EmbeddedAppController` | 原生内嵌子应用会话网关：对接 `desktopCreateEmbeddedVchatApp` IPC 与 `embedded-sessions` 状态通道，追踪创建/激活/销毁与性能打点 |
+| `modules/ui-system/next-shell/launchpad-controller.js` | `LaunchpadController` | 应用启动台（App Grid）目录渲染器：聚合外部独立窗口应用、可内嵌业务应用与 `VCPContributions.apps` 内部应用 |
+| `modules/ui-system/next-shell/launchpad-icons.js` | `LaunchpadIcons` | 启动台图标按需动画所有者：每次打开启动台仅维护单一 `requestAnimationFrame` 循环，响应 `prefers-reduced-motion` 与页面隐藏自动停帧 |
+| `modules/ui-system/next-shell/launchpad-icon-art.js` | `paintLaunchpadIcon` | 启动台 25+ 应用的 Canvas 2D 矢量图标绘制实现，与顶栏标签/托盘静态 SVG 解耦 |
+| `modules/ui-system/next-shell/creation-controller.js` | `CreationController` | 新建助手 / 新建群组模态流控制器：按需懒加载 Web Awesome `dialog`/`button`/`input`/`select`/`option`，管理模型目录拉取与提交锁 |
+| `modules/ui-system/next-shell/account-menu-controller.js` | `AccountMenuController` | 左下角账户菜单控制器：同步用户资料与当前主题状态，提供全局设置、外观工作台（`AppearanceStudio`）、主题商店入口与明暗模式一键切换 |
+| `modules/ui-system/next-shell/assistant-search-controller.js` | `AssistantSearchController` | 左侧栏助手/群组内联搜索展开、关键词过滤与焦点恢复控制器 |
+| `modules/ui-system/next-shell/notification-menu-controller.js` | `NotificationMenuController` | 右侧通知中心快捷操作菜单与通知过滤规则快捷开关控制器（共享底层 `MainChatCommands` 与 `filterManager`） |
+| `modules/ui-system/next-shell/escape-dispatcher.js` | `EscapeDispatcher` | 基于优先级的 `Escape` 键盘事件分发器：确保每次按键仅关闭当前最顶层的瞬态菜单、搜索框或弹层，不发生级联误关 |
+| `modules/ui-system/next-shell/topbar-weather.js` | 顶栏天气组件 | 顶栏实时天气、温度与预报浮层控制器（30 分钟定时刷新，受全局设置 `showTopbarWeather` 开关实时控制） |
+
+命令与内部应用扩展统一通过 `modules/ui-system/contribution-registry.js`（`window.VCPContributions`）的 `commands` 与 `apps` 两个可撤销注册表管理：当内部应用所属 `LifecycleScope` 销毁或主动注销时，`AppTabHost` 与 `LaunchpadController` 自动同步关闭对应标签页并刷新目录。
+
+---
+
+## 6. 工作区副屏、设计系统与设置单真源边界
+
+1. **工作区右侧副屏（Workspace Side Pane）**
+   - 由 `modules/ui-system/side-pane/*`（`modules/ui-system/side-pane/side-pane-controller.js`、`modules/ui-system/side-pane/side-pane-state.js`、`modules/ui-system/side-pane/side-pane-persistence.js`、`modules/ui-system/side-pane/side-pane-dormancy.js` 等）与 `modules/renderer/sidePaneWiring.js` 驱动，承载文件浏览器、代码查看与编辑（`modules/ui-system/side-pane/codeViewerSideProvider.js`）、终端、Git 图谱与提交（`modules/ui-system/side-pane/git/git-view.js` + `modules/ui-system/conversation-status-panel.js`）、分支侧聊（`modules/renderer/side-chat/*`）、内嵌浏览器、模型轨迹（`modules/ui-system/side-pane/modelTrajectorySideProvider.js`）、计划详情（`modules/ui-system/side-pane/planDetailSideProvider.js`）、快捷外观与角色立绘面板。完整架构见 [`./SIDE_PANE_ARCHITECTURE.md`](./SIDE_PANE_ARCHITECTURE.md)。
+2. **VCPUI 设计系统、Web Awesome 离线闭包与外观引擎**
+   - `modules/ui-system/vcp-ui.js` 与 `modules/ui-system/component-manifest.js` 管理 32 个组件（13 个 `stable`、19 个 `candidate`）。Web Awesome `3.11.0` 自包含离线闭包位于 `vendor/webawesome-runtime/`，仅在设置或关联 VCPUI 表面打开时由 `modules/ui-system/vcp-main-ui-runtime.js` 经 `modules/ui-system/webawesome-adapter.js` 按需激活；业务代码严禁直接书写 `<wa-*>` 或 `--wa-*`。详见 [`./ui-system.md`](./ui-system.md) 与 [`./ui-components-wa-matrix.md`](./ui-components-wa-matrix.md)。
+   - `modules/ui-system/appearance-engine.js` 与 `modules/ui-system/appearance-studio.js` 管理密度、圆角、字体缩放、壁纸作用域、表面材质与消息呈现模式的正交投影与事务化预览回滚。详见 [`./appearance-design-system.md`](./appearance-design-system.md)。
+3. **全局设置与侧栏设置 Schema 单真源**
+   - `modules/settings/schema/*.js`（10 个核心分区 + `modules/settings/schema/sidebar-surfaces.js`）与 `modules/settings/extensions.js`（如 `deskpet` 动态扩展分区）直接编译生成设置 DOM，配合 `modules/uiux/` 原语与 `modules/ui-system/settings/save-coordinator.js` 实现带版本冲突检测的差量自动保存。详见 [`./global-settings-section-ownership.md`](./global-settings-section-ownership.md)。
+4. **子应用独立表面与前端插件兼容边界**
+   - 独立窗口与内嵌标签子应用的启用策略由 `modules/ui-system/ui-surface-policy.js`（`ACTIVE_NEXT_UI_SURFACES = []`）与 `scripts/check-ui-applications.mjs` 守护，详见 [`./ui-active-surface-policy.md`](./ui-active-surface-policy.md)。
+   - 前端插件加载器（`VCPDistributedServer/frontend-plugin-loader.js`）保持独立兼容契约，`LifecycleScope` 不接管第三方前端插件内部运行时。
+
+---
+
+## 7. 权威文档导航与验证门禁
+
+| 领域 | 权威文档 | 核心验证命令 / 自动门禁 |
+|---|---|---|
+| Rust 聊天核心与上下文/群聊契约 | [`./VChat-Core.md`](./VChat-Core.md) · [`./VChat-Core-Context.md`](./VChat-Core-Context.md) · [`./VChat-Core-Group.md`](./VChat-Core-Group.md) | `npm run test:cds` · `npm run test:chat-kernel` |
+| 工作区右栏与多标签副屏架构 | [`./SIDE_PANE_ARCHITECTURE.md`](./SIDE_PANE_ARCHITECTURE.md) | `npm run test:side-pane` · `npm run test:workbench` |
+| 全局设置 Schema 与 10 分区所有权 | [`./global-settings-section-ownership.md`](./global-settings-section-ownership.md) | `npm run check:settings-ownership` · `npm run check:uiux` |
+| 外观设计系统与 Appearance Studio | [`./appearance-design-system.md`](./appearance-design-system.md) | `npm run test:appearance-engine` · `npm run test:appearance-studio` |
+| VCPUI 设计系统、WA 矩阵与工程规范 | [`./ui-system.md`](./ui-system.md) · [`./ui-components-wa-matrix.md`](./ui-components-wa-matrix.md) · [`./ui-engineering-standard.md`](./ui-engineering-standard.md) | `npm run check:ui-system` · `npm run pack:check` |
+| 业务子应用表面策略与 HumanToolBox V2 | [`./ui-active-surface-policy.md`](./ui-active-surface-policy.md) | `npm run check:ui-applications` · `npm run test:electron-ui-apps` |
+| 动态 Surface 生命周期与 Overlay 租约 | [`./next-ui-lifecycle-architecture.md`](./next-ui-lifecycle-architecture.md) | `npm run guard:next-delta` · `npm run test:electron-lifecycle-stress` |
+| 主聊天状态机操作序列与故障注入测试 | [`./main-chat-operation-sequence-testing.md`](./main-chat-operation-sequence-testing.md) | `npm run test:electron-main-chat-sequences` |
+| 全仓验证矩阵与发布前检查清单 | [`./verification.md`](./verification.md) | `npm run verify:development` |
+| 历史演进施工图与早期归档方案 | [`./施工图/界面系统设置与渲染/`](./施工图/界面系统设置与渲染/classic-retirement-architecture.md) · [`./施工图/聊天核心与话题调度/`](./施工图/聊天核心与话题调度/2026-08-早期路线图归档/README.md) | 仅作历史设计决策追溯，不声明现网运行态 |
