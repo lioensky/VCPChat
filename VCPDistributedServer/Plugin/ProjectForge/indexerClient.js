@@ -46,6 +46,9 @@ const SUPPORTED_EXT = new Map([
     // Vue SFC：索引器侧先剥出 <script> 块、按 lang 属性推断 JS/TS 再解析，
     // 位置采用原位填充，行列与 .vue 原文件严格一致（见 rust_projectforge_indexer/src/sfc.rs）。
     ['.vue', 'vue'], ['.svelte', 'svelte'],
+    // Lean 4：索引器侧由纯 Rust 模块 rust_projectforge_indexer/src/lean.rs 提供嵌套注释、
+    // 作用域栈、声明区间与契约提取（零外部 C grammar 依赖）。
+    ['.lean', 'lean'],
 ]);
 
 function isBinaryPath(filePath) {

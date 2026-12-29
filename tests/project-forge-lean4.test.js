@@ -12,6 +12,7 @@ const { parseTruthReceipt } = require('../VCPDistributedServer/Plugin/ProjectFor
 const { formatWriteImpactHint } = require('../VCPDistributedServer/Plugin/ProjectForge/writeImpact');
 const evalSymbol = require('../VCPDistributedServer/Plugin/ProjectForge/evalSymbol');
 const leanBridge = require('../VCPDistributedServer/Plugin/ProjectForge/leanBridge');
+const { IndexerClient, langOf } = require('../VCPDistributedServer/Plugin/ProjectForge/indexerClient');
 
 // Optional live Lake E2E target configured strictly via environment variables (no host-specific paths).
 const LIVE_LEAN_ROOT = process.env.PROJECTFORGE_LEAN_TEST_ROOT || '';
@@ -112,8 +113,37 @@ test('leanBridge detects Lake roots and intra-batch upstream module dependencies
         assert.deepEqual(upstreamModules, ['Demo.A']);
         assert.deepEqual(upstreamFiles, ['Demo/A.lean']);
         assert.equal(evalSymbol.languageOf(fileA), 'lean');
+        assert.equal(langOf(fileA), 'lean');
     } finally {
         await fsp.rm(tmp, { recursive: true, force: true });
+    }
+});
+
+test('IndexerClient accepts .lean via SUPPORTED_EXT and outlines Lean 4 symbols end-to-end', async t => {
+    const client = new IndexerClient({ logger: { warn() {} } });
+    assert.equal(langOf('MyPkg/Core/Sample.lean'), 'lean');
+    assert.equal(langOf('MyPkg/Core/Sample.LEAN'), 'lean');
+    assert.equal(client.supports('MyPkg/Core/Sample.lean'), true);
+    if (!fs.existsSync(client.binaryPath)) {
+        t.skip('Native projectforge_indexer binary not present on this host');
+        return;
+    }
+    try {
+        const sample = [
+            'namespace MyPkg.Core',
+            '/-- Sample theorem docstring. -/',
+            'theorem sample_bound (n : Nat) : n ≤ n := by',
+            '  exact le_rfl',
+            'end MyPkg.Core',
+            '',
+        ].join('\n');
+        const outline = await client.outline(sample, 'MyPkg/Core/Sample.lean');
+        assert.ok(outline, 'IndexerClient.outline should return a Lean outline instead of null');
+        assert.equal(outline.lang, 'lean');
+        assert.equal(outline.hasError, false);
+        assert.ok(outline.symbols.some(s => s.qualified === 'MyPkg.Core.sample_bound' && s.kind === 'theorem'));
+    } finally {
+        await client.stop();
     }
 });
 
