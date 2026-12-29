@@ -71,7 +71,8 @@ const RECEIPT_DAYS: i64 = 30;
 const MAX_RECEIPT_CHARS: usize = 256;
 const TARGET_GONE: &str = "要替换的消息已不在历史里，未作改动";
 const TOPIC_GONE: &str = "话题不存在或已删除";
-const GROUP_ONLY: &str = "speakers、remove、opening 只用于群聊话题";
+const GROUP_ONLY: &str = "remove、opening 只用于群聊话题";
+const GUEST_DENIED: &str = "指定的访客未获准进入当前话题";
 const REDO_GONE: &str = "要重做的消息已不在历史里，或不是这位成员的回复";
 /// 自然随机模式回看的条数，另加触发消息本身。
 const SCENE_LINES: usize = 8;
@@ -825,8 +826,9 @@ impl Owner {
         self.record.topic.owner_type == OwnerType::Group
     }
 
-    /// 请求没有发出的回复：单聊的意图回到队首，群聊的成员回到计划最前。
+    /// 请求没有发出的回复：单聊（含受邀访客）的意图回到队首，群聊的成员回到计划最前。
     fn put_back(&mut self, reply: ReplyRecord) {
+        let is_group = self.group();
         match (reply.speaker, &mut self.record.round) {
             (Some(speaker), Some(round)) => {
                 round.invited.retain(|invited| *invited != speaker);
@@ -838,6 +840,7 @@ impl Owner {
                     }
                 }
             }
+            (Some(_), None) if !is_group => self.record.queue.insert(0, again(reply.entry)),
             // 这一轮已经被停掉。
             (Some(_), None) => {}
             (None, _) => self.record.queue.insert(0, again(reply.entry)),
@@ -1265,12 +1268,59 @@ impl Owner {
         Ok(())
     }
 
-    /// 群聊才有的字段，在接受之前核对：被拒的意图当场告诉调用方，不留到轮到它时。
+    /// 单聊访客准入校验：每位 `id` 须为安全路径段、配置可读，且等于话题主或位于本话题 `allowedGuests` 内。
+    async fn check_guests(&self, speakers: &[String]) -> ServiceResult<()> {
+        let agents_dir = self.shared.groups.agents_dir.clone();
+        let owner_id = self.record.topic.owner_id.clone();
+        let topic_id = self.record.topic.topic_id.clone();
+        let unique = dedup_speakers(speakers);
+        let allowed = tokio::task::spawn_blocking(move || {
+            let Some(host) = read_agent_obj(&agents_dir, &owner_id) else {
+                return false;
+            };
+            let guests: HashSet<String> = host
+                .get("topics")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|topics| topics.iter().find(|topic| topic.get("id").and_then(serde_json::Value::as_str) == Some(topic_id.as_str())))
+                .and_then(|topic| topic.get("allowedGuests"))
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            unique.iter().all(|id| {
+                super::history::valid_segment(id)
+                    && (id == &owner_id || guests.contains(id))
+                    && read_agent_obj(&agents_dir, id).is_some()
+            })
+        })
+        .await
+        .map_err(ServiceError::internal)?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(ServiceError::InvalidRequest(GUEST_DENIED.into()))
+        }
+    }
+
+    /// 群聊字段与单聊访客准入在接受之前核对：被拒的意图当场告诉调用方，不留到轮到它时。
     async fn check_group(&self, submit: &Submit) -> ServiceResult<()> {
         let invalid = |reason: &str| Err(ServiceError::InvalidRequest(reason.into()));
         if !self.group() {
-            let plain = submit.speakers.is_none() && submit.remove.is_none() && submit.opening.is_none();
-            return if plain { Ok(()) } else { invalid(GROUP_ONLY) };
+            if submit.remove.is_some() || submit.opening.is_some() {
+                return invalid(GROUP_ONLY);
+            }
+            if let Some(speakers) = submit.speakers.as_deref() {
+                if submit.trigger != Trigger::Reply || speakers.is_empty() {
+                    return invalid("单聊访客邀请须指定 trigger: reply 且 speakers 非空");
+                }
+                if submit.remove_from.is_some() && speakers.len() != 1 {
+                    return invalid("重新回复访客时只能指定一位发言者");
+                }
+                self.check_guests(speakers).await?;
+            }
+            return Ok(());
         }
         if submit.remove_from.is_some() {
             return invalid("群聊话题的重做用 remove 与 speakers");
@@ -1357,7 +1407,7 @@ impl Owner {
             takeover: false,
             preview,
             options: submit.options,
-            speakers: submit.speakers,
+            speakers: if self.group() { submit.speakers } else { submit.speakers.map(|list| dedup_speakers(&list)) },
             remove: submit.remove,
             opening: submit.opening,
             unless_sent: submit.unless_sent && !user,
@@ -1857,17 +1907,47 @@ impl Owner {
                 // 回复的时间不早于它的提问。
                 self.started_at = stamp;
                 self.asked_at = (user && fresh).then(Instant::now);
+                let answers = entry.answers.clone().or_else(|| entry.message.as_deref().and_then(message_id));
+                let (speaker, entry_speakers, rest) = if let Some(speakers) = &entry.speakers {
+                    let mut iter = dedup_speakers(speakers).into_iter();
+                    match iter.next() {
+                        Some(first) => {
+                            let rest: Vec<String> = iter.collect();
+                            let speaker = (first != self.record.topic.owner_id).then_some(first.clone());
+                            (speaker, Some(vec![first]), (!rest.is_empty()).then_some(rest))
+                        }
+                        None => (None, None, None),
+                    }
+                } else {
+                    (None, None, None)
+                };
+                if let Some(rest) = rest {
+                    self.record.queue.insert(0, Entry {
+                        id: Uuid::new_v4().to_string(),
+                        message: None,
+                        remove_from: None,
+                        trigger: Trigger::Reply,
+                        prompt: entry.prompt.clone(),
+                        continuation: false,
+                        compress: false,
+                        answers: answers.clone(),
+                        takeover: false,
+                        preview: None,
+                        options: entry.options.clone(),
+                        speakers: Some(rest),
+                        remove: None,
+                        opening: None,
+                        unless_sent: false,
+                    });
+                }
                 self.record.reply = Some(ReplyRecord {
                     id: format!("reply_{}", Uuid::new_v4().simple()),
-                    entry: Entry {
-                        answers: entry.answers.clone().or_else(|| entry.message.as_deref().and_then(message_id)),
-                        ..entry
-                    },
+                    entry: Entry { answers, speakers: entry_speakers, ..entry },
                     after,
                     sent: false,
                     message: None,
                     replaced,
-                    speaker: None,
+                    speaker,
                     invite: None,
                 });
             }
@@ -2194,7 +2274,11 @@ impl Owner {
         // 群聊只认来信指定的那位成员（`speakers`）的这一轮：别人的发言不替他回应，他不会被跳过。
         let (group, speaker) = (self.group(), self.record.reply.as_ref().and_then(|reply| reply.speaker.clone()));
         for entry in self.record.queue.iter_mut().filter(|entry| entry.unless_sent) {
-            let seen = !group || entry.speakers.as_ref().zip(speaker.as_ref()).is_some_and(|(all, speaker)| all.contains(speaker));
+            let seen = if group {
+                entry.speakers.as_ref().zip(speaker.as_ref()).is_some_and(|(all, speaker)| all.contains(speaker))
+            } else {
+                speaker.as_ref().is_none_or(|speaker| entry.speakers.as_ref().is_some_and(|all| all.contains(speaker)))
+            };
             if seen {
                 entry.trigger = Trigger::None;
             }
@@ -2321,9 +2405,10 @@ impl Owner {
         }
     }
 
-    /// 群聊第一波不在工具返回处让出：消息等当前成员说完再入场。
+    /// 群聊第一波与单聊访客轮次不在工具返回处让出：消息等当前发言者说完再入场。
     fn has_waiting(&self) -> bool {
-        !self.group() && self.paused.is_none() && self.record.queue.iter().any(|entry| entry.message.is_some())
+        let guest = self.record.reply.as_ref().is_some_and(|reply| reply.speaker.is_some());
+        !self.group() && !guest && self.paused.is_none() && self.record.queue.iter().any(|entry| entry.message.is_some())
     }
 
     /// 排队或预算变化时，告诉支持的后端在下一个工具返回处让出，或收回。
@@ -2554,28 +2639,49 @@ impl Owner {
         let topic = &self.record.topic;
         let mut out;
         if let Some(speaker) = self.record.reply.as_ref().and_then(|record| record.speaker.as_deref()) {
-            out = "{\"role\":\"assistant\"".to_owned();
-            if let Some(name) = name {
-                out.push_str(&format!(",\"name\":{}", quote(name)));
+            if self.group() {
+                out = "{\"role\":\"assistant\"".to_owned();
+                if let Some(name) = name {
+                    out.push_str(&format!(",\"name\":{}", quote(name)));
+                }
+                out.push_str(&format!(",\"agentId\":{}", quote(speaker)));
+                if let Some(model) = author.and_then(|author| author.model.as_deref()) {
+                    let source = author.and_then(|author| author.model_source.as_ref());
+                    out.push_str(&format!(",\"model\":{},\"modelSource\":{}", quote(model), maybe(source)));
+                }
+                out.push(',');
+                reply.write_content(&mut out, outcome);
+                out.push_str(&format!(
+                    ",\"timestamp\":{},\"id\":{},\"isGroupMessage\":true,\"groupId\":{},\"topicId\":{}",
+                    self.started_at,
+                    quote(&self.reply_id()),
+                    quote(&topic.owner_id),
+                    quote(&topic.topic_id),
+                ));
+                if let Some(author) = author {
+                    out.push_str(&format!(",\"avatarUrl\":{},\"avatarColor\":{}", maybe(author.avatar_url.as_ref()), maybe(author.avatar_color.as_ref())));
+                }
+                out.push_str(",\"isThinking\":false");
+            } else {
+                out = format!("{{\"role\":\"assistant\",\"id\":{}", quote(&self.reply_id()));
+                if let Some(name) = name {
+                    out.push_str(&format!(",\"name\":{}", quote(name)));
+                }
+                out.push_str(&format!(
+                    ",\"agentId\":{},\"hostAgentId\":{},\"topicId\":{},\"isGuestMessage\":true,\"isGroupMessage\":false",
+                    quote(speaker),
+                    quote(&topic.owner_id),
+                    quote(&topic.topic_id),
+                ));
+                if let Some(author) = author {
+                    if let Some(model) = author.model.as_deref() {
+                        out.push_str(&format!(",\"model\":{},\"modelSource\":{}", quote(model), maybe(author.model_source.as_ref())));
+                    }
+                    out.push_str(&format!(",\"avatarUrl\":{},\"avatarColor\":{}", maybe(author.avatar_url.as_ref()), maybe(author.avatar_color.as_ref())));
+                }
+                out.push_str(&format!(",\"timestamp\":{},\"isThinking\":false,", self.started_at));
+                reply.write_content(&mut out, outcome);
             }
-            out.push_str(&format!(",\"agentId\":{}", quote(speaker)));
-            if let Some(model) = author.and_then(|author| author.model.as_deref()) {
-                let source = author.and_then(|author| author.model_source.as_ref());
-                out.push_str(&format!(",\"model\":{},\"modelSource\":{}", quote(model), maybe(source)));
-            }
-            out.push(',');
-            reply.write_content(&mut out, outcome);
-            out.push_str(&format!(
-                ",\"timestamp\":{},\"id\":{},\"isGroupMessage\":true,\"groupId\":{},\"topicId\":{}",
-                self.started_at,
-                quote(&self.reply_id()),
-                quote(&topic.owner_id),
-                quote(&topic.topic_id),
-            ));
-            if let Some(author) = author {
-                out.push_str(&format!(",\"avatarUrl\":{},\"avatarColor\":{}", maybe(author.avatar_url.as_ref()), maybe(author.avatar_color.as_ref())));
-            }
-            out.push_str(",\"isThinking\":false");
         } else {
             out = format!(
                 "{{\"id\":{},\"role\":\"assistant\",\"agentId\":{},\"topicId\":{}",
@@ -2730,6 +2836,29 @@ fn same(a: &RawValue, b: &RawValue) -> bool {
     // 与 JS 比较 `JSON.stringify` 的结果一致：数字按值，键按顺序。
     let value = |raw: &RawValue| js::parse(&js::u(raw.get())).ok();
     a.get() == b.get() || value(a).is_some_and(|a| Some(a) == value(b))
+}
+
+/// 去重保序的发言者标识列表。
+fn dedup_speakers(speakers: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    speakers.iter().filter(|id| seen.insert((*id).clone())).cloned().collect()
+}
+
+/// 读取 `agents_dir/<id>/config.json` 并确认其为无错误标记的 JSON 对象。
+fn read_agent_obj(agents_dir: &std::path::Path, id: &str) -> Option<serde_json::Value> {
+    if !super::history::valid_segment(id) {
+        return None;
+    }
+    let text = std::fs::read_to_string(agents_dir.join(id).join("config.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let has_error = value.get("error").is_some_and(|error| match error {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(flag) => *flag,
+        serde_json::Value::Number(num) => num.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        serde_json::Value::String(text) => !text.is_empty(),
+        _ => true,
+    });
+    (value.is_object() && !has_error).then_some(value)
 }
 
 /// 请求体是否流式。`stream: false` 时上游返回一份完整的 JSON。

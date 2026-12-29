@@ -1081,7 +1081,7 @@ function initializeMessageRenderer(refs) {
             isCurrent: context => {
                 const selected = mainRendererReferences.currentSelectedItemRef.get();
                 const topicId = mainRendererReferences.currentTopicIdRef.get();
-                const itemId = context?.groupId || context?.agentId;
+                const itemId = context?.groupId || context?.hostAgentId || context?.agentId;
                 return Boolean(selected?.id && topicId && itemId === selected.id && context?.topicId === topicId);
             }
         },

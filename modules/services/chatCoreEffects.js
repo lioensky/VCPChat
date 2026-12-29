@@ -8,6 +8,16 @@ const { beginTrajectoryCall, normalizeUsage, sessionKeyFromContext, sourceFromCo
 const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 const REPORTED_LIMIT = 500;
 
+function guestIdentity(topic, message, authorId) {
+    if (topic?.ownerType !== 'agent') return null;
+    if (message?.isGuestMessage !== true && (!authorId || authorId === topic.ownerId)) return null;
+    return {
+        isGuestMessage: true,
+        hostAgentId: topic.ownerId,
+        speakerAgentId: authorId || message?.speakerAgentId || message?.agentId || null,
+    };
+}
+
 /** 结束帧里的用量：兼容上游原样写法与 input/output 两种；没有时用保存消息里的首轮用量。 */
 function usageOf(turn, message) {
     const raw = turn.settled?.lastUsage || turn.settled?.usage || turn.usage || message?.contextUsage;
@@ -23,14 +33,15 @@ function usageOf(turn, message) {
 function beginTrackedCall({ id, context, body }) {
     const { observeAgentMood, teeCall } = require('../agentMood');
     const { messages, ...params } = body;
-    return teeCall(beginTrajectoryCall({
+    const call = beginTrajectoryCall({
         sessionKey: sessionKeyFromContext(context),
         requestId: id,
         source: sourceFromContext(context),
         model: body.model,
         params,
         messages,
-    }), observeAgentMood({ context, messages, messageId: id }));
+    });
+    return context.isGuestMessage ? call : teeCall(call, observeAgentMood({ context, messages, messageId: id }));
 }
 
 /** 群成员的一次请求只进调用记录（旧行为）：不观察心情，参数只记这三项。 */
@@ -62,7 +73,7 @@ function createChatCoreEffects({
 
     const emit = (id, reply, payload) => {
         // 群聊回复只进调用记录：挂钩功能（桌宠等）一向只收单聊的流。
-        if (reply.context?.isGroupMessage) return;
+        if (reply.context?.isGroupMessage || reply.context?.isGuestMessage || reply.message?.isGuestMessage === true) return;
         hooks.emit('chat:stream-payload', { ...payload, messageId: id, context: reply.context });
     };
 
@@ -120,13 +131,15 @@ function createChatCoreEffects({
         const body = sent.body && typeof sent.body === 'object' ? sent.body : {};
         // 群聊：这一条是哪位成员说的，随 sent 给出。
         const group = reply.topic.ownerType === 'group';
+        const guest = guestIdentity(reply.topic, reply.message, sent.author?.agentId);
+        if (guest) reply.guest = guest;
         const context = group ? {
             groupId: reply.topic.ownerId, topicId: reply.topic.topicId, agentId: sent.author?.agentId ?? null,
             agentName: sent.name ?? null, avatarUrl: sent.author?.avatarUrl ?? null, avatarColor: sent.author?.avatarColor ?? null,
             isGroupMessage: true,
         } : {
             agentId: reply.topic.ownerId, topicId: reply.topic.topicId, itemType: 'agent',
-            agentName: sent.name ?? null, coreReply: id,
+            agentName: sent.name ?? null, coreReply: id, ...guest,
         };
         reply.context = context;
         const guarded = (label, run) => {
@@ -137,7 +150,7 @@ function createChatCoreEffects({
             reply.call = guarded('call record not started', () => beginGroup({ id, context, body }));
             return;
         }
-        guarded('request-start hook failed', () => hooks.emit('chat:request-start', id, context));
+        if (!guest) guarded('request-start hook failed', () => hooks.emit('chat:request-start', id, context));
         guarded('model usage not recorded', () => Promise.resolve(recordModelUsage(body.model))
             .catch(error => logger.error('[ChatCore] model usage not recorded', error)));
         reply.call = guarded('call record not started', () => beginCall({ id, context, body }));
@@ -147,10 +160,11 @@ function createChatCoreEffects({
     // 存档生效的通知，各项没有就省略）；什么都没有时为 null。没在看这个话题的窗口靠它补上读数。
     // lost：没看到结局（见 drop），真实的结局要到历史里找。
     function finished(id, reply, phase, error, settled = null, lost = false) {
+        const guest = reply.guest || guestIdentity(reply.topic, reply.message);
         try {
             onFinished({
                 id, topic: reply.topic, phase, error: error || null, message: reply.message,
-                pressure: settled?.pressure || null, ...(lost ? { lost: true } : {}),
+                pressure: guest ? null : settled?.pressure || null, ...guest, ...(lost ? { lost: true } : {}),
             });
         } catch (failure) { logger.error('[ChatCore] finish listener failed', failure); }
     }

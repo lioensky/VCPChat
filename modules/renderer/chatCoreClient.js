@@ -46,9 +46,16 @@ export function createChatCoreClient({
 
     const command = (name, body) => api.chatCoreCommand(name, body);
 
-    // 回复属于谁：单聊是话题的 Agent；群聊是这一条的发言成员，名字与头像由窗口从成员表取（可以是异步的）。
+    // 群成员与单聊访客用各自的显示资料；访客发言不改变单聊话题的归属。
     async function speakerContext(topic, speaker) {
-        const member = await Promise.resolve(describe(toScope(topic), speaker)).catch(() => null) || {};
+        const member = await Promise.resolve().then(() => describe(toScope(topic), speaker)).catch(() => null) || {};
+        if (topic.ownerType === 'agent') {
+            return {
+                agentId: topic.ownerId, hostAgentId: topic.ownerId, speakerAgentId: speaker,
+                agentName: member.name || speaker, avatarUrl: member.avatarUrl ?? null, avatarColor: member.avatarColor ?? null,
+                topicId: topic.topicId, isGuestMessage: true, isGroupMessage: false,
+            };
+        }
         return {
             groupId: topic.ownerId, topicId: topic.topicId, agentId: speaker || undefined,
             agentName: member.name || speaker || undefined,
@@ -96,7 +103,8 @@ export function createChatCoreClient({
             turns.set(id, state);
         }
         const settled = SETTLED.has(turn.phase);
-        if (!state.context && state.topic.ownerType !== 'group') {
+        const guest = state.topic.ownerType === 'agent' && state.speaker && state.speaker !== state.topic.ownerId;
+        if (!state.context && state.topic.ownerType !== 'group' && !guest) {
             state.context = { agentId: state.topic.ownerId, topicId: state.topic.topicId };
         } else if (!state.context) {
             const context = await speakerContext(state.topic, state.speaker);
@@ -109,9 +117,12 @@ export function createChatCoreClient({
             const author = context.isGroupMessage ? {
                 name: context.agentName, avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
                 isGroupMessage: true, groupId: context.groupId,
+            } : context.isGuestMessage ? {
+                name: context.agentName, avatarUrl: context.avatarUrl, avatarColor: context.avatarColor,
+                hostAgentId: context.hostAgentId, speakerAgentId: context.speakerAgentId, isGuestMessage: true,
             } : describe(scope);
             const message = {
-                id, role: 'assistant', ...author, agentId: context.agentId, topicId: context.topicId,
+                id, role: 'assistant', ...author, agentId: context.isGuestMessage ? context.speakerAgentId : context.agentId, topicId: context.topicId,
                 content: '', isThinking: true, timestamp: Date.now(), context, streamOperationId: id,
             };
             if (!context.isGroupMessage) preview?.start(turn, message);

@@ -50,10 +50,17 @@ impl Owner {
     /// 一条回复刚开出来：从头组装。
     pub(super) fn begin_assembly(&mut self, automatic: bool) {
         let reply = self.record.reply.as_ref().expect("a reply was just opened");
+        let invite_cap = (!self.group()
+            && reply.speaker.is_none()
+            && self.asked_at.is_some()
+            && !automatic
+            && !reply.entry.continuation)
+            .then(|| format!("hg_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()));
         let origin = crate::core::view::Origin {
             entry: reply.entry.id.clone(),
             question: reply.entry.answers.clone().zip(self.asked_at),
             replaces: reply.replaced.clone(),
+            invite_cap: invite_cap.clone(),
         };
         self.shared.views.open(&reply.id, &self.record.topic, reply.speaker.as_deref(), origin);
         let request = Request {
@@ -69,7 +76,14 @@ impl Owner {
             options: reply.entry.options.as_ref().and_then(|options| parse_json(options.get()).ok()).map(|options| Options::parse(&options)).unwrap_or_default(),
         };
         let instruction = reply.invite.as_ref().and_then(|invite| invite.instruction.clone());
-        self.assembly = Some(Pending::new(Plan { request, compress: reply.entry.compress, speaker: reply.speaker.clone(), instruction }));
+        self.assembly = Some(Pending::new(Plan {
+            request,
+            compress: reply.entry.compress,
+            speaker: reply.speaker.clone(),
+            guest: !self.group() && reply.speaker.is_some(),
+            instruction,
+            invite_cap,
+        }));
         self.assemble(None);
     }
 

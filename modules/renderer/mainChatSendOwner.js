@@ -66,7 +66,7 @@ export function createMainChatSendOwner({
         const selected = selectedItemRef.get();
         const topicId = topicIdRef.get();
         if (!context || !selected?.id || !topicId) return false;
-        return (context.groupId || context.agentId) === selected.id && context.topicId === topicId;
+        return (context.groupId || context.hostAgentId || context.agentId) === selected.id && context.topicId === topicId;
     };
 
     const getCurrentProjection = () => {
@@ -97,7 +97,8 @@ export function createMainChatSendOwner({
             id: messageId,
             role: 'assistant',
             name: context.agentName || selected?.name || selected?.id,
-            agentId: context.agentId,
+            agentId: context.isGuestMessage ? context.speakerAgentId : context.agentId,
+            ...(context.isGuestMessage ? { hostAgentId: context.hostAgentId, isGuestMessage: true } : null),
             groupId: context.groupId,
             isGroupMessage: context.isGroupMessage === true,
             avatarUrl: context.avatarUrl || selected?.avatarUrl,
@@ -118,7 +119,7 @@ export function createMainChatSendOwner({
 
     const getParkedLightKey = ({ messageId, context }) => {
         if (!messageId || !isContextCurrent(context) || !streamProjection?.isStreamFrameParked?.(messageId)) return null;
-        return JSON.stringify([context.groupId || context.agentId, context.topicId, messageId, context.streamOperationId]);
+        return JSON.stringify([context.groupId || context.hostAgentId || context.agentId, context.topicId, messageId, context.streamOperationId]);
     };
 
     const clearParkedLight = () => {
@@ -219,7 +220,7 @@ export function createMainChatSendOwner({
     const stopSingleNow = async (activeMessage, selected) => {
         const id = activeMessage.id;
         const topic = {
-            ownerType: 'agent', ownerId: activeMessage.context?.agentId || activeMessage.agentId || selected?.id,
+            ownerType: 'agent', ownerId: activeMessage.context?.hostAgentId || activeMessage.hostAgentId || activeMessage.context?.agentId || activeMessage.agentId || selected?.id,
             topicId: activeMessage.context?.topicId || activeMessage.topicId || topicIdRef.get(),
         };
         try {

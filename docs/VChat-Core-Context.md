@@ -213,3 +213,14 @@ tests/core-request/
 - 用户正则每条规则对每段文本限时 1 秒：超时则该规则对这段文本不生效并记警告；超时的求值在后台跑完之前，同一规则直接跳过。
 
 沿用的旧行为：父话题快照与子话题历史连成一串后取最新检查点之后的部分，因此子话题压缩过后快照不再进入请求。
+
+## 7. 单聊主场访客会话（`allowedGuests` / `speakers`）
+
+单聊话题（`ownerType: "agent"`）支持在不改变话题归属与唯一历史文件（`UserData/<hostAgentId>/topics/<topicId>/history.json`）的前提下，按白名单邀请其他助手临时入场发言：
+
+- **话题级准入**：`Agents/<hostAgentId>/config.json` 中对应 `topics[]` 条目的可选字段 `allowedGuests: string[]`。`submit` 在 `!group` 且带 `speakers` 时须满足 `trigger == "reply"` 且列表非空；每位 `id` 须为合法路径段、`Agents/<id>/config.json` 可读，且等于 `ownerId` 或位于 `allowedGuests` 内，否则当场拒绝 `INVALID_REQUEST`（`"指定的访客未获准进入当前话题"`）。允许 `removeFrom` 搭配单元素 `speakers: [guestId]` 重做单条访客回复；`remove` 与 `opening` 仍仅限群聊。
+- **顺序出队与自动回落**：`speakers` 去重保序执行；队首出队时，剩余项以无 `message` 的内部续接项插回队首（`stop(all)` 会直接丢弃且不退回草稿框）。`first == ownerId` 视同话题主发言；否则作为访客轮次执行。全部说完后不触发自动裁决，下一条不带 `speakers` 的消息自动回落话题主。支持无 `message` 的纯邀请，未传 `prompt` 时缺省临时提示为 `"[系统提示:] 你作为受邀访客进入当前话题，请结合上下文直接发表你的见解。"`。
+- **组装隔离与主场压缩权**：访客轮次经 `context::inputs::load_for_guest` + `Wire::guest_step` 读取访客自身 `config.json`（及 `regex_rules.json`）与主场 `history.json`（经 `select::effective` 继承最新检查点），跳过 `fit` 触发压缩且 `prefixEstimate` / `budget` 置空，不追加话题主 `systemAppend`；系统前缀保留主场历史路径并追加 `当前会话主场归属: <HostName>（你正作为受邀访客参与本话题会诊，请保持自身身份独立回应）`。`requestContext` 保持 `ownerType: "agent", isGroupMessage: false`，并带 `agentId: guestId, hostAgentId: ownerId, isGuestMessage: true`。
+- **双向视角翻转**：当话题主轮次且有效历史不含 `isGuestMessage: true` 时完全短路原逻辑（既有单聊夹具逐字节不变）。进入访客轮次、或话题主轮次历史含 `isGuestMessage: true` 时，非当前发言主体的 `assistant` 消息在请求副本中翻转为 `role: "user"`（清除 `tool_calls`、`tool_call_id`、`name`），首段冠 `[话题主·<Name>的发言]: ` 或 `[访客·<Name>的发言]: `（已有同前缀不重复加）；当前发言主体自身的历史回复保持 `role: "assistant"`。
+- **终稿落盘**：单聊访客回复写入 `role: "assistant", id, name, agentId: guestId, hostAgentId: ownerId, topicId, isGuestMessage: true, isGroupMessage: false, model, modelSource, avatarUrl, avatarColor, timestamp, isThinking: false, content, finishReason, contextUsage`（不含 `prefixEstimate`）。
+- **回合级访客邀请令牌（`inviteCap` / `TopicSponsor:InviteGuest`）**：仅当 `!group && reply.speaker.is_none() && asked_at.is_some() && !automatic && !continuation` 时，`topic/assembly.rs` 为该回复签发一次高熵令牌（`hg_` + 双 UUIDv4 hex）；`view.rs` 仅在 `Scope::Host` 且未结算时输出 `"inviteCap"`（严禁发往窗口视图，结算即清除）；`context/wire.rs` 仅在 `Wire::step` 出站路径向 `messages[0]` 追加一次性使用说明（不改动 `context::build` / `assemble` 默认路径，既有夹具逐字节不变）。主进程 `chatCoreHost` 仅暴露内部只读 `getActiveTurn` 与恒定时间 SHA-256 `findActiveTurnByInviteCap`；`TopicSponsor:InviteGuest` 校验并按 `replyId` 暂存一次（零落盘、零提前入队），仅在 `onFinished` 且 `phase === 'completed'` 时先合并 `allowedGuests` 再以无 `message` 的 `submit(speakers)` 投递（`return_to_host` 时末尾追加话题主）。

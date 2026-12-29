@@ -43,8 +43,8 @@ fn created_at(value: &Value, runtime: &Runtime) -> Option<String> {
 }
 
 /// `buildConversationSystemPrefix`
-fn prefix(config: &Value, agent_id: &str, topic_id: &str, runtime: &Runtime) -> JsStr {
-    if !truthy(config.get("systemPrompt")) {
+fn prefix(config: &Value, agent_id: &str, topic_id: &str, runtime: &Runtime, guest_host: Option<(&Value, &[u16])>) -> JsStr {
+    if guest_host.is_none() && !truthy(config.get("systemPrompt")) {
         return Vec::new();
     }
     let mut lines: Vec<JsStr> = Vec::new();
@@ -52,18 +52,35 @@ fn prefix(config: &Value, agent_id: &str, topic_id: &str, runtime: &Runtime) -> 
         let path = history_path(&agent_data_path(&runtime.user_data_root, agent_id), topic_id);
         lines.push([&u("当前聊天记录文件路径: ")[..], &path].concat());
     }
-    let topic = config.get("topics").and_then(Value::as_arr).and_then(|topics| topics.iter().find(|topic| is(topic.get("id"), topic_id)));
+    let topic_config = guest_host.map_or(config, |(host_config, _)| host_config);
+    let topic = topic_config.get("topics").and_then(Value::as_arr).and_then(|topics| topics.iter().find(|topic| is(topic.get("id"), topic_id)));
     if let Some(created) = topic.and_then(|topic| topic.get("createdAt")).filter(|v| v.truthy()).and_then(|v| created_at(v, runtime)) {
         lines.push(u(&format!("当前话题创建于: {created}")));
+    }
+    if let Some((_, host_name)) = guest_host {
+        let anchor = [&u("当前会话主场归属: ")[..], host_name, &u("（你正作为受邀访客参与本话题会诊，请保持自身身份独立回应）")].concat();
+        lines.push(anchor);
     }
     lines.join(&10)
 }
 
 /// 规则与工作区占位符之前的系统提示词：话题前缀 + 替换过名字的提示词。
 pub fn base_prompt(config: &Value, agent_id: &str, topic_id: &str, runtime: &Runtime) -> JsStr {
-    let name = string_of(Some(&agent_name(config, agent_id)));
+    base_prompt_for(config, agent_id, agent_id, topic_id, runtime, None)
+}
+
+/// 单聊主场与受邀访客共用的系统提示词构造；访客轮次使用自身人设与名字，前缀保留主场路径与归属锚点。
+pub fn base_prompt_for(
+    config: &Value,
+    speaker_id: &str,
+    host_id: &str,
+    topic_id: &str,
+    runtime: &Runtime,
+    guest_host: Option<(&Value, &[u16])>,
+) -> JsStr {
+    let name = string_of(Some(&agent_name(config, speaker_id)));
     let body = replace_literal_all(&text_of(config.get("systemPrompt")), &u("{{AgentName}}"), &name);
-    let prefix = prefix(config, agent_id, topic_id, runtime);
+    let prefix = prefix(config, host_id, topic_id, runtime, guest_host);
     let parts: Vec<JsStr> = [trim(&prefix), trim(&body)].into_iter().filter(|part| !part.is_empty()).map(<[u16]>::to_vec).collect();
     parts.join(&[10u16, 10][..])
 }

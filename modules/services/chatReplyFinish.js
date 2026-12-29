@@ -42,7 +42,8 @@ function createChatReplyFinish({ core, ledger, flowlock, autoTitle, notify, read
         return Array.isArray(history) ? history.find(message => message?.id === id && message.role === 'assistant') || null : null;
     }
 
-    async function finish({ id, topic, phase, error = null, message = null, pressure = null, lost = false } = {}) {
+    async function finish({ id, topic, phase, error = null, message = null, pressure = null, lost = false,
+        isGuestMessage = false, speakerAgentId = null } = {}) {
         if (!id || !topic?.ownerId || !topic.topicId) return;
         if (lost) {
             // 没看到结局（核心重启、视图已清除）：回复若已经存进历史，以存下的为准。
@@ -61,7 +62,11 @@ function createChatReplyFinish({ core, ledger, flowlock, autoTitle, notify, read
         const record = step => ledger.step(id, step)
             .catch(failure => logger.error(`[ChatReplyFinish] ledger write failed (${step})`, failure));
 
-        const outcome = { id, topic, phase, error, message, pressure };
+        const guest = topic.ownerType === 'agent' && (isGuestMessage || message?.isGuestMessage === true);
+        const outcome = { id, topic, phase, error, message, pressure: guest ? null : pressure,
+            ...(guest ? { isGuestMessage: true, hostAgentId: topic.ownerId,
+                speakerAgentId: speakerAgentId || message?.speakerAgentId || message?.agentId || null } : null),
+        };
         // 窗口只刷新显示（话题列表、条数、表情收尾、上下文读数）；不在就不发，重新载入时它自己读现状。
         await guarded('window refresh failed', () => send('chat-core:finished', outcome));
 
@@ -84,7 +89,7 @@ function createChatReplyFinish({ core, ledger, flowlock, autoTitle, notify, read
                 effects.push(guarded('auto title failed', () => autoTitle.attempt({ agentId, topicId })).then(() => record('title')));
             }
         }
-        if (!began.has('flowlock')) effects.push(guarded('flowlock failed', () => flowlock.settle(outcome)).then(() => record('flowlock')));
+        if (!guest && !began.has('flowlock')) effects.push(guarded('flowlock failed', () => flowlock.settle(outcome)).then(() => record('flowlock')));
         await Promise.all(effects);
         await ledger.complete(id).catch(failure => logger.error('[ChatReplyFinish] ledger write failed (complete)', failure));
     }

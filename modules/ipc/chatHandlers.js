@@ -1369,9 +1369,51 @@ function initialize(mainWindow, context) {
         }
     });
 
+    ipcMain.handle('agent-topic:update-guests', (_event, hostAgentId, topicId, allowedGuests) => (
+        updateAgentTopicGuests(agentConfigManager, hostAgentId, topicId, allowedGuests)
+    ));
+
     ipcHandlersRegistered = true;
+}
+
+async function updateAgentTopicGuests(agentConfigManager, hostAgentId, topicId, allowedGuests, { merge = false } = {}) {
+    const isPathSegment = value => typeof value === 'string' && value.length > 0 && value.trim() === value
+        && !/[<>:"/\\|?*\x00-\x1f\x7f]|\.$/u.test(value)
+        && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(value);
+    if (!isPathSegment(hostAgentId) || !isPathSegment(topicId)
+        || !Array.isArray(allowedGuests) || !allowedGuests.every(isPathSegment)) {
+        return { success: false, error: '话题主、话题或访客 ID 无效。' };
+    }
+    if (!agentConfigManager) return { success: false, error: '话题配置服务未初始化。' };
+    try {
+        const hostKey = agentConfigManager.normalizeId(hostAgentId);
+        const normalizeGuests = list => {
+            const seen = new Set([hostKey]);
+            return list.filter(id => {
+                if (!isPathSegment(id)) return false;
+                const key = agentConfigManager.normalizeId(id);
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+        };
+        let savedGuests = [];
+        await agentConfigManager.updateAgentConfig(hostAgentId, config => {
+            const index = Array.isArray(config.topics) ? config.topics.findIndex(topic => topic?.id === topicId) : -1;
+            if (index < 0) throw new Error('未找到话题。');
+            const existing = merge && Array.isArray(config.topics[index].allowedGuests) ? config.topics[index].allowedGuests : [];
+            savedGuests = normalizeGuests(merge ? [...existing, ...allowedGuests] : allowedGuests);
+            const topics = config.topics.slice();
+            topics[index] = { ...topics[index], allowedGuests: savedGuests };
+            return { ...config, topics };
+        });
+        return { success: true, allowedGuests: savedGuests };
+    } catch (error) {
+        return { success: false, error: error.message };
+    }
 }
 
 module.exports = {
     initialize,
+    updateAgentTopicGuests,
 };
