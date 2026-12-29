@@ -368,3 +368,46 @@ html .side-browser-shield:not([data-count=""])[data-count]::after {
     font: 9px/1.1 monospace;
     border-radius: 6px;
 }
+
+/* Browser chrome follows the pane, not the guest reading-width preference. */
+html .side-browser-container:where(.vcp-ui-scope, .vcp-ui-scope *) { container: loom-pane / inline-size; }
+html .side-browser-quick { display: none; }
+html .side-browser-container .side-browser-menu { max-height: calc(100% - 60px); max-width: calc(100% - 20px); overflow: auto; box-sizing: border-box; }
+html .side-browser-container .side-browser-tabs { top: auto; bottom: 52px; left: 10px; max-height: calc(100% - 108px); }
+html .side-browser-tabs .side-browser-menu-item { flex: none; overflow-wrap: anywhere; white-space: normal; }
+html .side-browser-tabs [aria-current=true] { color: var(--vcp-ui-accent, currentColor); font-weight: bold; }
+@container loom-pane (width < 480px) {
+    html .side-browser-container .side-browser-body { margin-bottom: 48px; }
+    html .side-browser-toolbar .side-browser-nav,
+    html .side-browser-toolbar .side-browser-quick {
+        position: absolute; bottom: 5px; height: 38px; display: flex; align-items: center; justify-content: space-around;
+    }
+    html .side-browser-toolbar .side-browser-nav { left: 6px; width: calc(70% - 9px); }
+    html .side-browser-toolbar .side-browser-quick { right: 6px; width: calc(30% - 9px); }
+    html .side-browser-nav .side-browser-nav-divider { display: none; }
+    html .side-browser-toolbar .side-browser-btn { min-height: 32px; min-width: 30px; }
+    html .side-browser-container .side-browser-menu { max-height: calc(100% - 104px); }
+}
+@container loom-pane (width < 760px) {
+    html .side-browser-container .side-browser-toolbar { padding-inline: 6px; gap: 5px; }
+}
+html .side-browser-container .side-browser-menu[hidden] { display: none; }
+html .side-browser-container [hidden]:is(.side-browser-empty,.side-browser-webview,.loom-panel,.loom-find,.loom-favorites,.side-browser-notice) {display:none}
+html .side-browser-container .side-browser-menu-item {flex:none}
+html .side-browser-container .side-browser-field:has(.loom-star) input {padding-right:66px}
+html .loom-star {position:absolute;right:36px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--vcp-ui-accent,currentColor);cursor:pointer;font-size:18px}
+html .loom-panel {position:absolute;inset:46px 6px auto auto;width:min(410px,calc(100% - 12px));max-height:calc(100% - 56px);z-index:8;box-sizing:border-box;overflow:auto;padding:12px;border-radius:12px;background:var(--vcp-ui-color-popover,Canvas);box-shadow:0 5px 24px #0003;overflow-wrap:anywhere}
+html :is(.loom-panel,.loom-favorites,.loom-start,.loom-find) button {font:inherit;text-align:left;cursor:pointer;background:transparent;border:none;border-radius:7px;color:inherit;padding:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html :is(.loom-panel,.loom-favorites,.loom-start,.loom-find) button:hover {background:color-mix(in srgb,currentColor 10%,transparent)}
+html :is(.loom-panel,.loom-find) input {color:inherit;background:color-mix(in srgb,currentColor 6%,transparent);border:1px solid #8885;border-radius:8px;min-width:0;width:100%;padding:8px;box-sizing:border-box;margin:4px 0}
+html :is(.loom-line,.loom-find,.loom-favorites) {display:flex;align-items:center;gap:5px;padding-inline:6px}
+html .loom-line>:first-child {flex:1;min-width:0}
+html .loom-panel small {display:block;opacity:.65;overflow:hidden;text-overflow:ellipsis}
+html .loom-panel>button,html .loom-start button {display:block;max-width:100%}
+html .loom-favorites {overflow:auto;scrollbar-width:thin;flex:none;font-size:12px}
+html .loom-favorites button {max-width:155px;flex:none}
+html .loom-start {max-width:90%;overflow:auto;display:flex;flex-wrap:wrap;justify-content:center}
+html .side-browser-empty:has(.loom-start) {min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:15px}
+html .side-browser-empty strong {font-size:28px;letter-spacing:3px}
+@container loom-pane (width < 760px) {html .side-browser-container :is(.loom-favorites,.loom-detach) {display:none}}
+@container loom-pane (width < 480px) {html .loom-panel {max-height:calc(100% - 100px)}}

@@ -101,7 +101,8 @@ function isSideBrowserPopupContents(contents) {
 }
 
 const shield = require('../loom/shield');
-const CHANNELS = ['browser:shield', 'browser:open-external', 'browser:clear-data', 'browser:register-target',
+const browserCore = require('../loom/browserCore');
+const CHANNELS = ['browser:view', 'browser:shield', 'browser:open-external', 'browser:clear-data', 'browser:register-target',
     'browser:unregister-target', 'browser:agent-response', 'browser:active-target', 'browser:complete-assistance', 'browser:share-content'];
 const ownedGuests = new WeakMap();
 const popupOwnerHosts = new WeakMap();
@@ -435,7 +436,8 @@ function matchSidePaneShortcut(input, { mac = process.platform === 'darwin' } = 
     return null;
 }
 
-const isAllowedSender = createApplicationSenderGuard({ getMainWebContents: () => resolveWindowWebContents(getMainWindow) });
+const chatSender = createApplicationSenderGuard({ getMainWebContents: () => resolveWindowWebContents(getMainWindow) });
+const isAllowedSender = e => chatSender(e) || browserCore.isDesktop(e);
 
 function sanitizeBrowserUserAgent(rawUa) {
     if (typeof rawUa !== 'string' || !rawUa.trim()) return '';
@@ -774,6 +776,7 @@ function configureGuestSession(ses) {
             notifyDownloadState(host, { state: 'blocked', filename, reason: 'executable-inline' });
             return;
         }
+        if (item?.once && item?.getReceivedBytes) browserCore.track(item, filename);
         const defaultPath = resolveSafeDownloadDefaultPath(filename);
         if (defaultPath && typeof item?.setSaveDialogOptions === 'function') {
             item.setSaveDialogOptions({ defaultPath });
@@ -836,9 +839,22 @@ function attachToWindow(mainWindow) {
         });
     });
 
-    const guests = new Map();
+    ownedGuests.set(host, new Map());
+    host.on('did-attach-webview', (_event, guest) => secureGuest({w:guest, sender:host, win:mainWindow}));
+}
+function guestMap(host) {
+    if (!ownedGuests.has(host)) ownedGuests.set(host,new Map());
+    return ownedGuests.get(host);
+}
+function rebindGuest(t, previous) {
+    ownedGuests.get(previous)?.delete(t.w.id);
+    guestMap(t.sender).set(t.w.id,t.w);
+    popupOwnerHosts.set(t.w,t.sender);
+    shield.rebind(t.w, t.sender);
+}
+function secureGuest(t) {
     const activePopups = new WeakMap();
-    ownedGuests.set(host, guests);
+    const guest=t.w;
     const blockForeignProtocol = (event, url) => {
         if (!isAllowedGuestUrl(url)) {
             event.preventDefault();
@@ -862,7 +878,7 @@ function attachToWindow(mainWindow) {
         });
         const childContents = childWindow.webContents;
         if (!childContents) return;
-        popupOwnerHosts.set(childContents, host);
+        popupOwnerHosts.set(childContents, t.sender);
         childContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
         childContents.on?.('input-event', (_event, input) => {
             if (ACTIVATION_INPUTS.has(input?.type)) lastActivation.set(childContents, Date.now());
@@ -894,17 +910,19 @@ function attachToWindow(mainWindow) {
         childContents.on?.('will-redirect', blockForeignProtocol);
         childContents.on?.('will-attach-webview', event => event.preventDefault());
     };
-    host.on('did-attach-webview', (_event, guest) => {
-        guests.set(guest.id, guest);
-        shield.attach(guest, host);
-        guest.once('destroyed', () => guests.delete(guest.id));
+    {
+        const guestId=guest.id;
+        guestMap(t.sender).set(guestId, guest);
+        popupOwnerHosts.set(guest,t.sender);
+        shield.attach(guest, t.sender);
+        guest.once('destroyed', () => ownedGuests.get(t.sender)?.delete(guestId));
         // 最近一次真实输入；开过一个弹窗或交出一次下载就作废，下一个要等下一次输入
         guest.on('input-event', (_event, input) => {
             if (ACTIVATION_INPUTS.has(input?.type)) lastActivation.set(guest, Date.now());
         });
         guest.setWindowOpenHandler((details = {}) => {
             const { url } = details;
-            if (!isAllowedPopupUrl(url) || host.isDestroyed() || !consumeActivation(guest)) {
+            if (!isAllowedPopupUrl(url) || t.sender.isDestroyed() || !consumeActivation(guest)) {
                 return { action: 'deny' };
             }
             if (isPopupWindowRequest(details)) {
@@ -916,12 +934,12 @@ function attachToWindow(mainWindow) {
                 recordTopLevelSite(url);
                 return {
                     action: 'allow',
-                    overrideBrowserWindowOptions: buildLockedPopupWindowOptions(details.features, mainWindow, url),
+                    overrideBrowserWindowOptions: buildLockedPopupWindowOptions(details.features, t.win, url),
                 };
             }
             recordTopLevelSite(url);
             grantPopup(url);
-            host.send('browser:open-tab', { url });
+            t.sender.send('browser:open-tab', { url });
             return { action: 'deny' };
         });
         guest.on('did-create-window', (childWindow) => {
@@ -942,11 +960,11 @@ function attachToWindow(mainWindow) {
         guest.on('will-attach-webview', event => event.preventDefault());
         guest.on('before-input-event', (event, input) => {
             const shortcut = matchSidePaneShortcut(input);
-            if (!shortcut || host.isDestroyed()) return;
+            if (!shortcut || t.sender.isDestroyed()) return;
             event.preventDefault();
-            host.send('browser:side-pane-shortcut', shortcut);
+            t.sender.send('browser:side-pane-shortcut', shortcut);
         });
-    });
+    }
 }
 
 function initialize({
@@ -972,6 +990,14 @@ function initialize({
     configureGuestSession(ses);
     warmTopLevelSitesFromCookies(ses);
 
+    ipcMain.handle('browser:view', (event, request) => {
+        if (!isAllowedSender(event)) throw Error('Unauthorized sender');
+        return browserCore.dispatch(event.sender,request,{
+            main:getMainWindow,service:sideBrowser,valid:isAllowedGuestUrl,record:recordTopLevelSite,
+            secure:secureGuest,rebind:rebindGuest,
+            prefs:{partition:BROWSER_PARTITION,nodeIntegration:false,nodeIntegrationInWorker:false,nodeIntegrationInSubFrames:false,contextIsolation:true,sandbox:true,webSecurity:true,allowRunningInsecureContent:false,disableDialogs:true,webviewTag:false,plugins:true,navigateOnDragDrop:false,devTools:!app.isPackaged}
+        });
+    });
     const handleAgent = (channel, fn) => ipcMain.handle(channel, async (event, ...args) => {
         if (!isAllowedSender(event)) return { success: false, error: 'Unauthorized sender' };
         try {
@@ -983,7 +1009,7 @@ function initialize({
     handleAgent('browser:register-target', (service, sender, tabId, guestId) => {
         const guest = ownedGuests.get(sender)?.get(guestId);
         if (!guest || guest.isDestroyed()) throw new Error('网页不属于当前主窗口。');
-        return service.register(sender, tabId, guest);
+        return service.register(sender, tabId, guest, BrowserWindow.fromWebContents?.(sender));
     });
     handleAgent('browser:unregister-target', (service, sender, tabId, guestId) => service.unregister(sender, tabId, guestId));
     handleAgent('browser:agent-response', (service, sender, payload) => service.respond(sender, payload));
@@ -1033,6 +1059,7 @@ function dispose() {
 module.exports = {
     BROWSER_PARTITION,
     CHANNELS,
+    isBrowserWindowSender: browserCore.isDesktop,
     attachToWindow,
     initialize,
     dispose,

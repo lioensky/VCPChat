@@ -9,6 +9,9 @@ module.exports = {
     handlers: ['modules/ipc/browserHandlers.js'],
     roles: ['chat'],
     api: {
+        browserView: invoke('browser:view','request'),
+        onBrowserView: on('browser:view-event'),
+        onBrowserReceive: on('browser:receive'),
         onBrowserShield: on('loom:shield-state'),
         browserShield: invoke('browser:shield', 'guestId', 'action'),
         browserRegisterTarget: invoke('browser:register-target', 'tabId', 'guestId'),

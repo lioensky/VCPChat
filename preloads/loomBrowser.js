@@ -1,0 +1,5 @@
+'use strict';
+const {contextBridge,ipcRenderer}=require('electron');
+const call=name=>(...args)=>ipcRenderer.invoke('browser:'+name,...args);
+const on=name=>callback=>{const fn=(_,data)=>callback(data);ipcRenderer.on(name,fn);return ()=>ipcRenderer.removeListener(name,fn)};
+contextBridge.exposeInMainWorld('loom',{desktop:true,browserView:call('view'),onBrowserView:on('browser:view-event'),onBrowserReceive:on('browser:receive'),browserRegisterTarget:call('register-target'),browserUnregisterTarget:call('unregister-target'),browserActiveTarget:call('active-target'),browserOpenExternal:call('open-external'),browserClearData:call('clear-data'),browserShield:call('shield'),onBrowserShield:on('loom:shield-state'),onBrowserOpenTab:on('browser:open-tab'),onBrowserDownloadState:on('browser:download-state'),onBrowserAgentRequest:on('browser:agent-request'),browserAgentResponse:call('agent-response'),browserCompleteAssistance:call('complete-assistance')});

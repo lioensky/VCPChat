@@ -74,7 +74,7 @@ class SideBrowserService {
     }
 
     async request(action, params = {}) {
-        const win = this.host();
+        const win = this.targets.get(params.targetId)?.window || this.host();
         if (win.isMinimized()) win.restore();
         if (!win.isVisible()) win.show();
         const sender = win.webContents;
@@ -107,14 +107,15 @@ class SideBrowserService {
         return true;
     }
 
-    register(sender, tabId, guest) {
+    register(sender, tabId, guest, window = null) {
         if (!/^browser:[a-zA-Z0-9_-]+$/.test(tabId)) throw fail('INVALID_REQUEST', '浏览器标签标识无效。');
         const previous = this.targets.get(tabId);
+        if (previous && previous.sender !== sender) throw fail('INVALID_REQUEST','标签属于其他窗口');
         if (previous?.view.webContents === guest) return this.describe(previous);
         if (!previous && this.targets.size >= MAX_TABS) throw fail('BROWSER_TAB_LIMIT', '协作浏览器标签数量已达上限。');
         if (previous) this.unregister(sender, tabId, previous.view.webContents.id);
         const instance = {
-            appId: APP_ID, tabId, manifest: MANIFEST, window: this.host(), sender,
+            appId: APP_ID, tabId, manifest: MANIFEST, window: window || this.host(), sender,
             view: { webContents: guest }, loading: guest.isLoadingMainFrame?.() || false,
             documentGeneration: 1, webAgentReady: false, webAgentInitializationPromise: null,
             lastError: null, lastSuccessfulRender: null, assistance: null, busy: 0,
@@ -170,7 +171,7 @@ class SideBrowserService {
             instance.lastError = '页面进程已退出，请在侧栏重试。';
             ready();
         });
-        listen('destroyed', () => this.unregister(sender, tabId, guest.id));
+        listen('destroyed', () => this.unregister(instance.sender, tabId, guest.id));
         this.targets.set(tabId, instance);
         return this.describe(instance);
     }

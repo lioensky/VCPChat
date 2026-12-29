@@ -153,4 +153,5 @@ function openPanel(t) {
         .then(()=>{if(!panel.isDestroyed()) panel.show();})
         .catch(e=>{ if (!panel.isDestroyed()) panel.destroy(); warn(e); });
 }
-module.exports={start,install,block,intercept,attach,control,whenReady:()=>warm};
+function rebind(wc,owner){const t=tabs.get(wc.id);if(t){t.owner=owner;t.panel?.destroy()}}
+module.exports={start,install,block,intercept,attach,rebind,control,whenReady:()=>warm};

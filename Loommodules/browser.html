@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; base-uri 'none'"><title>Loom Browser</title>
+<link rel="stylesheet" href="../styles/ui-system/fonts.css"><link rel="stylesheet" href="../styles/ui-system/side-pane-browser.css">
+<style>
+:root{color-scheme:light dark;--vcp-ui-font-size:14px;--vcp-ui-color-popover:Canvas;--vcp-ui-accent:light-dark(#096b5c,#7de2c5);--secondary-text:CanvasText;--vcp-ui-port-color-fff:Canvas;--color-surface:Canvas}
+body{margin:0;height:100vh;display:flex;flex-direction:column;background:Canvas;color:CanvasText;font:14px system-ui;overflow:hidden}
+header,nav,nav>div{display:flex;align-items:center;gap:4px;min-width:0}header{padding:6px 10px;background:color-mix(in srgb,CanvasText 6%,Canvas)}header strong{color:var(--vcp-ui-accent);padding:0 10px}nav{overflow-x:auto;scrollbar-width:thin}nav>div{min-width:100px;max-width:210px;border-radius:9px}nav>div.current,header button:hover{background:Canvas}header button{cursor:pointer;color:inherit;background:transparent;border:0;border-radius:8px;padding:7px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}nav button:last-child{flex:none}main{flex:1;min-height:0}main>section{height:100%}output{position:fixed;top:0;right:0;background:Canvas;color:CanvasText;z-index:9;padding:6px} [hidden]{display:none!important}
+@media(max-width:479px){nav>div:not(.current){display:none}nav{flex:1}header>strong{font-size:12px}}
+html.overlay {
+ header{box-sizing:border-box;flex:none;height:var(--cap-h);width:var(--cap-w);margin-left:var(--cap-x);padding:0 24px 0 6px;app-region:drag;user-select:none}
+ header button,header nav{app-region:no-drag}header>button{flex:none}nav{scrollbar-width:none}nav>div{min-width:68px}output{top:42px}
+}
+@media(max-width:480px){header>strong{display:none}}
+</style></head><body class="vcp-ui-scope"><header><strong>◈ Loom</strong><nav aria-label="标签页"></nav><button title="新建标签页">＋</button></header><main></main><output hidden></output><script type="module" src="browser.js"></script></body></html>

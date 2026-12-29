@@ -58,6 +58,10 @@ export function sanitizeTab(tab, canPersist) {
         if (!isPlainObject(tab.payload)) return null;
         try {
             out.payload = JSON.parse(JSON.stringify(tab.payload));
+            if(tab.kind==='browser'&&out.payload.url){
+                const u=new URL(out.payload.url);
+                if(!/^https?:$/.test(u.protocol)||u.username||u.password||/\b(?:oauth2?|callback|sso|reset-password)\b/i.test(u.pathname)||/token|password|code=|secret|session|auth/i.test(u.hash)||[...u.searchParams.keys()].some(k=>/token|secret|password|session|signature|auth|api[_-]?key|^code$|^state$|^sig$/i.test(k)))return null;
+            }
         } catch {
             return null;
         }

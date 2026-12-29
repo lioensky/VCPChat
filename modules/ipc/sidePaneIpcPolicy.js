@@ -35,7 +35,7 @@ const DENIED = Object.freeze({ success: false, error: '当前窗口无权调用�
  * @param {string} domain SIDE_PANE_IPC_POLICY 的键
  * @param {() => any} getMainWindow 主窗口可能重建，每次现取
  */
-function createSidePaneSenderGuard(domain, getMainWindow) {
+function createSidePaneSenderGuard(domain, getMainWindow, registeredBrowser = null) {
     const policy = SIDE_PANE_IPC_POLICY[domain];
     if (!policy) throw new Error(`[SidePaneIpcPolicy] 未登记的领域：${domain}`);
     const open = new Set(policy.open || []);
@@ -43,7 +43,8 @@ function createSidePaneSenderGuard(domain, getMainWindow) {
         pages: [...policy.pages],
         getMainWebContents: () => resolveWindowWebContents(getMainWindow),
     });
-    return (event, channel) => open.has(channel) || isAllowed(event);
+    return (event, channel) => open.has(channel) || isAllowed(event)
+        || (domain === 'browser' && typeof registeredBrowser === 'function' && registeredBrowser(event) === true);
 }
 
 /** 给直接注册的模块用：handle 时先过调用方检查，没通过就返回统一的拒绝结果，不进 handler */

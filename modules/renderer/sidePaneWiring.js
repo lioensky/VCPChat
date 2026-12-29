@@ -103,6 +103,11 @@ export function initWorkspaceSidePane({
         // 激活轻量 IPC 桥并绑定主窗口；不会加载执行器或启动 shell。
         chatAPI.terminalViewResponse({}).catch(error => console.warn('[SideTerminal] Bridge activation failed:', error));
     }
+    const offBrowserReceive=chatAPI?.onBrowserReceive?.(async rows=>{
+        controller.setVisible(true);
+        for(const row of rows) await controller.openTab(row);
+    });
+    if(typeof offBrowserReceive==='function') subscriptions.add({dispose:offBrowserReceive});
     const offBrowserAgent = chatAPI?.onBrowserAgentRequest?.(async request => {
         try {
             const data = await browser.provider.handleAgentRequest(request);

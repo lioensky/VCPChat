@@ -12,6 +12,8 @@
 
 import { createSidePaneRootScope } from './side-pane-occurrence.js';
 import { moveMenuFocus } from './menu-position.js';
+import { createNativePage } from './browserNative.js';
+import { installLibrary } from './browserLibrary.js';
 
 export const BROWSER_PARTITION = 'persist:vcp-side-browser';
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'about:']); // 同 browserHandlers.js：不开 file: 本地页
@@ -167,6 +169,17 @@ export function createBrowserSideProvider({
 } = {}) {
     const kind = 'browser';
     let sequence = 0;
+    const native = !!(api?.browserView && api?.onBrowserView);
+    let moving=false;
+    async function transfer(id,all){
+        if(moving)return;
+        moving=true;
+        try{
+            const rows=sidePaneController.getSnapshot().tabs.filter(t=>t.kind===kind&&(all||t.id===id)).map(t=>({id:t.id,title:t.title,url:t.payload?.url,compact:t.payload?.compact,key:mounted.get(t.id)?.key()}));
+            await api.browserView({op:'move',rows});
+            for(const row of rows)await sidePaneController.closeTab(row.id,{discard:true});
+        }finally{moving=false}
+    }
     let memoryEngine = DEFAULT_BROWSER_ENGINE;
     const providerStorage = {
         getItem(key) {
@@ -213,7 +226,7 @@ export function createBrowserSideProvider({
         // 重启后恢复的浏览器标签也占着 browser:N，跳过已有的编号
         const openIds = new Set(sidePaneController.getSnapshot?.().tabs.map(tab => tab.id) || []);
         let id;
-        do { id = `browser:${++sequence}`; } while (openIds.has(id));
+        do { id = `browser:${native ? doc.defaultView.crypto.randomUUID() : ++sequence}`; } while (openIds.has(id));
         return sidePaneController.openTab({
             id,
             kind,
@@ -305,6 +318,7 @@ export function createBrowserSideProvider({
             const own = createSidePaneRootScope(viewScope, 'browser');
             const disposed = () => !own.active;
             let webview = null;
+            let library=null;
             let attached = false;
             let domReady = false;
             let currentUrl = '';
@@ -408,6 +422,8 @@ export function createBrowserSideProvider({
             confirmBox.append(confirmDesc, confirmActions);
             const setClearConfirmVisible = (visible) => {
                 openExternalItem.hidden = visible;
+                shareItem.hidden = visible || !!api?.desktop;
+                for(const item of library?.items || [])item.hidden=visible;
                 devtoolsItem.hidden = visible;
                 clearDataItem.hidden = visible;
                 widthItem.hidden = visible;
@@ -479,7 +495,44 @@ export function createBrowserSideProvider({
             own.listen(completeBtn, 'click', () => void finishAssistance(false));
             own.listen(cancelBtn, 'click', () => void finishAssistance(true));
 
-            container.append(toolbar, assistanceBox, body, menu);
+            const quick = el('div', 'side-browser-quick');
+            const add = iconButton('add', '新建标签页');
+            const list = iconButton('layers', '切换标签页');
+            quick.append(add, list);
+            toolbar.append(quick);
+            const drawer = el('div', 'side-browser-menu side-browser-tabs', { role: 'group', 'aria-label': '浏览器标签页' });
+            drawer.hidden = true;
+            const hideTabs = () => {
+                drawer.hidden = true;
+                list.setAttribute('aria-expanded', 'false');
+                drawer.replaceChildren();
+            };
+            own.listen(add, 'click', () => void openBrowserTab({ forceNew: true }).catch(e => toast(e.message, 'warning')));
+            own.listen(list, 'click', () => {
+                if (!drawer.hidden) return hideTabs();
+                for (const t of sidePaneController?.getSnapshot?.().tabs || []) {
+                    if (t.kind !== kind) continue;
+                    const row = el('button', 'side-browser-menu-item', { type: 'button', 'data-tab': t.id, 'aria-current': String(t.id === tab.id) });
+                    row.textContent = t.title || '新标签页';
+                    drawer.append(row);
+                }
+                drawer.hidden = false;
+                list.setAttribute('aria-expanded', 'true');
+                drawer.querySelector('button')?.focus();
+            });
+            own.listen(drawer, 'click', async e => {
+                const id = e.target.getAttribute('data-tab');
+                const selected = sidePaneController?.getSnapshot?.().tabs.find(t => t.kind === kind && t.id === id);
+                hideTabs();
+                if (selected) {
+                    try { await sidePaneController.openTab(selected); }
+                    catch (error) { toast(error.message, 'warning'); }
+                }
+            });
+            own.listen(drawer, 'keydown', e => {
+                if (e.key === 'Escape') { hideTabs(); list.focus(); }
+            });
+            container.append(toolbar, assistanceBox, body, menu, drawer);
             viewElement.appendChild(container);
 
             const hasPage = () => Boolean(webview);
@@ -533,6 +586,7 @@ export function createBrowserSideProvider({
                 currentUrl = url || '';
                 // 关掉后从「最近关闭」重新打开时回到最后看的页面
                 if (changed && /^https?:/i.test(currentUrl)) sidePaneController?.updateTab?.(tab.id, { payload: compact ? { url: currentUrl, compact } : { url: currentUrl } });
+                if(changed)void library?.refresh();
                 if (doc.activeElement !== address) address.value = currentUrl === 'about:blank' ? '' : currentUrl;
                 address.title = currentUrl;
             };
@@ -540,6 +594,11 @@ export function createBrowserSideProvider({
             // The first page is the guest's initial navigation (no about:blank entry in its history).
             const ensureWebview = (initialUrl) => {
                 if (webview) return webview;
+                if(native){
+                    webview=createNativePage({api,doc,id:tab.id,url:initialUrl,container,report:msg=>{rejectRegistration(Error(msg));toast(msg,'warning')}});
+                    webview.className='side-browser-webview';
+                    body.insertBefore(webview,notice);wireWebview(webview);webview.start();return webview;
+                }
                 webview = doc.createElement('webview');
                 webview.className = 'side-browser-webview';
                 webview.setAttribute('partition', BROWSER_PARTITION);
@@ -564,6 +623,8 @@ export function createBrowserSideProvider({
                     }
                     syncControls();
                 };
+                on('hotkey',e=>library?.hot(e.keyName,e.shift));
+                on('matches',e=>{if(library)library.matches.textContent=e.text});
                 on('did-attach', () => {
                     attached = true;
                     registerGuest();
@@ -736,10 +797,11 @@ export function createBrowserSideProvider({
                 moveMenuFocus(event, Array.from(menu.querySelectorAll('[role="menuitem"]:not([disabled]):not([hidden])')).filter(node => !node.closest('[hidden]')));
             });
             const onDocumentPointerDown = (event) => {
+                if (!drawer.hidden && !drawer.contains(event.target) && !list.contains(event.target)) hideTabs();
                 if (!menu.hidden && !menu.contains(event.target) && !moreBtn.contains(event.target)) closeMenu();
             };
             // 菜单就在 webview 上方：点进网页时主页面收不到 pointerdown，只会失焦
-            const onWindowBlur = () => { if (!menu.hidden) closeMenu(); };
+            const onWindowBlur = () => { if (!menu.hidden) closeMenu(); if (!drawer.hidden) hideTabs(); };
             own.listen(doc, 'pointerdown', onDocumentPointerDown, true, 'menu-outside-pointerdown');
             if (doc.defaultView) own.listen(doc.defaultView, 'blur', onWindowBlur, undefined, 'menu-window-blur');
 
@@ -779,14 +841,31 @@ export function createBrowserSideProvider({
                 event.preventDefault();
                 navigate(getBrowserEngineSpec(getEngine()).homeUrl);
             });
-            own.listen(moreBtn, 'click', () => {
-                if (menu.hidden) openMenu();
-                else closeMenu();
+            let popupPending = false;
+            own.listen(moreBtn, 'click', async () => {
+                if (!native) return menu.hidden ? openMenu() : closeMenu();
+                if (popupPending) return;
+                library?.hide(); hideTabs(); closeMenu(); syncControls();
+                const nodes = Array.from(menu.children).filter(n => n.dataset.action && !n.hidden);
+                const items = nodes.map(n => ({ action:n.dataset.action, label:n.lastElementChild.textContent, enabled:!n.disabled,
+                    separator:['loom-bookmark','loom-find','open-external','clear-data'].includes(n.dataset.action) }));
+                const rect = moreBtn.getBoundingClientRect();
+                popupPending = true;
+                moreBtn.setAttribute('aria-expanded','true');
+                try {
+                    const action = await api.browserView({op:'more',items,x:rect.right,y:rect.bottom+3});
+                    if (disposed() || !action || !container.getClientRects().length) return;
+                    syncControls();
+                    const node = action==='confirm-clear-data' ? confirmOkBtn : nodes.find(n=>n.dataset.action===action);
+                    if (node && !node.disabled) node.click();
+                } catch (e) { toast(e.message,'warning'); }
+                finally { popupPending=false; moreBtn.setAttribute('aria-expanded','false'); }
             });
             own.listen(menu, 'click', async (event) => {
                 const item = event.target.closest('[data-action]');
                 if (!item || item.disabled) return;
                 const action = item.getAttribute('data-action');
+                if (action.startsWith('loom-')) return;
                 if (action === 'clear-data') {
                     setClearConfirmVisible(true);
                     confirmCancelBtn.focus();
@@ -833,7 +912,12 @@ export function createBrowserSideProvider({
                 }
             });
 
-            if (typeof doc.createElement('webview').loadURL !== 'function') {
+            if(native){
+                library=installLibrary({doc,api,own,tab,controller:sidePaneController,container,toolbar,field,address,empty,menu,menuItem,closeMenu,open:openBrowserTab,navigate,current:()=>currentUrl,guest:()=>webview,toast,move:all=>transfer(tab.id,all)});
+                const detach=iconButton('open_in_new',api.desktop?'全部移回侧栏':'分离全部浏览器标签');
+                detach.classList.add('loom-detach');toolbar.insertBefore(detach,moreBtn);
+                own.listen(detach,'click',()=>transfer(tab.id,true).catch(e=>toast(e.message,'warning')));
+            } else if (typeof doc.createElement('webview').loadURL !== 'function') {
                 // <webview> not available in this window (e.g. not the main window): show an explanation instead
                 empty.querySelector('.side-browser-empty-text').textContent = '当前窗口不支持内置浏览器。';
             }
@@ -845,7 +929,7 @@ export function createBrowserSideProvider({
                 if (result?.url) navigate(result.url);
             }
 
-            const entry = { isBlank: () => !hasPage() && !pendingUrl, syncEngineUi };
+            const entry = { isBlank: () => !hasPage() && !pendingUrl, syncEngineUi, key:()=>webview?.loomKey };
             mounted.set(tab.id, entry);
             own.own(() => {
                 // A canceled mount may finish after a new page has reused its id.
@@ -879,6 +963,7 @@ export function createBrowserSideProvider({
                 },
                 resume() {
                     syncEngineUi();
+                    void library?.refresh();
                     void api?.browserActiveTarget?.(tab.id);
                 },
                 suspend() {},
@@ -917,6 +1002,7 @@ export function createBrowserSideProvider({
                 dispose() {
                     // DOM 同步清掉：scope 的释放是异步的，不能等它，免得把紧接着重新挂载的内容一起清掉
                     if (!disposed()) {
+                        if(native)webview?.remove();
                         webview = null;
                         viewElement.innerHTML = '';
                     }
