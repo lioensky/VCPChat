@@ -711,23 +711,30 @@ async function performQuitCleanup() {
     }
 
     appQuitCleanupPromise = (async () => {
-        try {
-            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                const flushedDrafts = await Promise.race([
-                    mainWindow.webContents.executeJavaScript(
-                        'typeof window.__vcpFlushComposerDrafts === "function" ? window.__vcpFlushComposerDrafts() : null',
-                        true
-                    ),
-                    new Promise(resolve => setTimeout(() => resolve(null), 250)),
-                ]);
-                if (flushedDrafts && typeof flushedDrafts === 'object') {
-                    composerDraftStore.setSnapshot(flushedDrafts);
+        await Promise.all([
+            (async () => {
+                try {
+                    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+                        const flushedDrafts = await Promise.race([
+                            mainWindow.webContents.executeJavaScript(
+                                'typeof window.__vcpFlushComposerDrafts === "function" ? window.__vcpFlushComposerDrafts() : null',
+                                true
+                            ),
+                            new Promise(resolve => setTimeout(() => resolve(null), 250)),
+                        ]);
+                        if (flushedDrafts && typeof flushedDrafts === 'object') {
+                            composerDraftStore.setSnapshot(flushedDrafts);
+                        }
+                    }
+                } catch (error) {
+                    console.warn('[Main] Failed to flush live composer drafts before quit:', error?.message || error);
                 }
-            }
-        } catch (error) {
-            console.warn('[Main] Failed to flush live composer drafts before quit:', error?.message || error);
-        }
-        composerDraftStore.persistOnExitSync();
+                composerDraftStore.persistOnExitSync();
+            })(),
+            fileDialogHandlers.flushAndPersistTextViewersBeforeQuit?.().catch((error) => {
+                console.warn('[Main] Failed to persist text viewer restore session before quit:', error?.message || error);
+            }),
+        ]);
 
         await getAgentMoodStore()?.flush().catch(() => {});
         await appFeatures.disposeAll();
@@ -2052,6 +2059,7 @@ if (!gotTheLock) {
         ipcMain.on('lifecycle:renderer-ready', event => {
             if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return;
             if (launchMarks.mark('renderer-ready')) stabilityLog.note('launch', launchMarks.summary());
+            void fileDialogHandlers.restoreTextViewersOnLaunch?.();
             // 兜底：即使启动耗时超过 20s 轮询死线或窗口处于后台不可见，收到就绪信号仍确保拉起分布式服务器
             setImmediate(() => {
                 void startDistributedServerAfterRenderer();
@@ -2265,13 +2273,14 @@ if (!gotTheLock) {
             return;
         }
 
+        event.preventDefault();
+        isFinalizingQuit = true;
+
         // 优化：立即隐藏所有窗口提供即时反馈，因为主进程清理（如音频引擎、分布式服务器）可能耗时数秒
         BrowserWindow.getAllWindows().forEach(w => {
             if (!w.isDestroyed()) w.hide();
         });
 
-        event.preventDefault();
-        isFinalizingQuit = true;
         try {
             await performQuitCleanup();
         } catch (error) {
