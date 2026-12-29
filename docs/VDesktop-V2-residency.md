@@ -1,4 +1,4 @@
-# VDesktop V2 常驻运行时（poq7c）
+# VDesktop V2 桌面组件常驻与遮挡冻结运行时
 
 基线 d5d48a42。Phase 0–3 只管显示和任务生命周期，不接工具执行。开发区构建 `npm run build:visibility`，自动发布到 `Desktopmodules/bin/win32-x64/vcp_visibility.exe`，Windows 安装包通过 asarUnpack 保留该相对路径。缺文件、非 Windows、环境变量 VCP_NO_VISIBILITY=1 时只保留页面级冻结。运行区未部署。开关沿用 visibilityFreezerEnabled。
 
