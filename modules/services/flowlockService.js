@@ -287,7 +287,7 @@ function createFlowlockService({
      */
     async function handleFinalizedMessage(event) {
         const { type, messageId, context, content, finishReason, error } = event || {};
-        if (!context || !context.topicId) return;
+        if (!context || !context.topicId || context.isGuestMessage === true) return;
 
         // 回复标识由聊天核心决定。心跳以 immediate 提交（话题当时空闲），此后本话题先结束的回复就是它。
         const waiting = context.isGroupMessage ? null : sessions.get(context.agentId);
@@ -609,10 +609,11 @@ function createFlowlockService({
      * 聊天核心的一条回复结束：换成心流锁认的形状再处理。辅助对话的子话题不参与。
      * @param {object} finished { id, topic, phase, error, message }
      */
-    function settle({ id, topic, phase, error = null, message = null } = {}) {
+    function settle({ id, topic, phase, error = null, message = null, isGuestMessage = false } = {}) {
         const { ownerType, ownerId, topicId } = topic || {};
         if (!id || !ownerId || !topicId || SIDE_CHAT_TOPIC.test(String(topicId))) return Promise.resolve();
         if (ownerType !== 'agent' && ownerType !== 'group') return Promise.resolve();
+        if (ownerType === 'agent' && (isGuestMessage || message?.isGuestMessage === true)) return Promise.resolve();
         const failed = phase === 'failed';
         const finishReason = message?.finishReason || phase;
         return handleFinalizedMessage({

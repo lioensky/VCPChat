@@ -128,7 +128,7 @@ const { createEmbeddedAppSessionManager } = require('./modules/services/embedded
 const { SenderTaskRegistry } = require('./modules/services/senderTaskRegistry');
 const { ChatDataServiceFacade } = require('./modules/services/chatDataService');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
-const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
+const { PluginAgentOperationService, createGuestInviteCoordinator } = require('./modules/services/pluginAgentOperationService');
 let embeddedAppSessions = null;
 let embeddedAppTasks = null;
 // --- Configuration Paths ---
@@ -984,9 +984,17 @@ if (!gotTheLock) {
             findAgent: (query, options) => pluginAgentOperationService.findAgent(query, options),
             prepareDispatchTopic: request => pluginAgentOperationService.prepareDispatchTopic(request),
         });
+        const guestInviteCoordinator = createGuestInviteCoordinator({
+            core: chatCoreHost,
+            agentConfigManager,
+            submission: topicSubmission,
+            updateGuests: chatHandlers.updateAgentTopicGuests,
+            logger: console,
+        });
         pluginAgentOperationService = new PluginAgentOperationService({
             topicDelivery,
             topicResolver: topicConversationResolver,
+            guestInviteCoordinator,
             agentDir: AGENT_DIR,
             userDataDir: USER_DATA_DIR,
             agentConfigManager,

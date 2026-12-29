@@ -437,6 +437,45 @@
           }
         },
         "shortDescription": "核验指定话题是否由给定的调用者名称创建"
+      },
+      {
+        "command": "InviteGuest",
+        "commandIdentifier": "InviteGuest",
+        "description": "在当前单聊主场话题的新鲜用户授权回合内，凭系统提示签发的一次性 turn_token 登记受邀访客助手，待本回合正常结束后自动加入 allowedGuests 并按顺序邀请发言（忽略调用参数中的身份与目标话题字段）。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "InviteGuest",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "required": [
+            "turn_token",
+            "guests"
+          ],
+          "properties": {
+            "turn_token": {
+              "type": "string",
+              "description": "本回合系统提示 [Host-Guest Turn Token] 提供的一次性回合令牌"
+            },
+            "guests": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "受邀助手 Agent ID 数组（1 至 8 项，可用 ListAgents 查询精确 ID）"
+            },
+            "prompt": {
+              "type": "string",
+              "description": "可选访客邀请提示（不超过 2000 字符）"
+            },
+            "return_to_host": {
+              "type": "boolean",
+              "description": "访客发言完成后是否自动轮回话题主总结（默认 false）"
+            }
+          }
+        },
+        "shortDescription": "凭一次性回合令牌在当前单聊话题结束后邀请指定助手入场会诊"
       }
     ]
   },

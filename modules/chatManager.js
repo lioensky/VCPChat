@@ -7,6 +7,229 @@ import { effectiveContextHistory, isContextCheckpoint } from './chat/contextComp
 import { createContextCompactionService } from './chat/contextCompactionService.js';
 import { unconfirmedSubmits } from './renderer/unconfirmedSubmits.js';
 import { createReadingPositionStore } from './chat/readingPositions.js';
+
+function* mentionTextSegments(text) {
+    const TAB_WIDTH = 4;
+    const clone = cur => ({ text: cur.text, pos: cur.pos, col: cur.col, pad: cur.pad });
+    const leadingCols = cur => {
+        let cols = cur.pad;
+        let col = cur.col + cur.pad;
+        for (let i = cur.pos; i < cur.text.length; i++) {
+            const ch = cur.text[i];
+            if (ch === ' ') {
+                cols++;
+                col++;
+            } else if (ch === '\t') {
+                const step = TAB_WIDTH - (col % TAB_WIDTH);
+                cols += step;
+                col += step;
+            } else {
+                break;
+            }
+        }
+        return cols;
+    };
+    const consumeCols = (source, maxCols) => {
+        const cur = clone(source);
+        let left = maxCols;
+        while (left > 0) {
+            if (cur.pad > 0) {
+                const take = Math.min(cur.pad, left);
+                cur.pad -= take;
+                cur.col += take;
+                left -= take;
+                continue;
+            }
+            const ch = cur.text[cur.pos];
+            if (ch === ' ') {
+                cur.pos++;
+                cur.col++;
+                left--;
+            } else if (ch === '\t') {
+                const step = TAB_WIDTH - (cur.col % TAB_WIDTH);
+                cur.pos++;
+                if (step <= left) {
+                    cur.col += step;
+                    left -= step;
+                } else {
+                    cur.col += left;
+                    cur.pad = step - left;
+                    left = 0;
+                }
+            } else {
+                break;
+            }
+        }
+        return cur;
+    };
+    const isBlank = cur => {
+        for (let i = cur.pos; i < cur.text.length; i++) {
+            const ch = cur.text[i];
+            if (ch !== ' ' && ch !== '\t') return false;
+        }
+        return true;
+    };
+    const rest = cur => (cur.pad ? ' '.repeat(cur.pad) : '') + cur.text.slice(cur.pos);
+    const tryBlockquote = cur => {
+        const indent = leadingCols(cur);
+        if (indent >= TAB_WIDTH) return null;
+        const next = consumeCols(cur, indent);
+        if (next.text[next.pos] !== '>') return null;
+        next.pos++;
+        next.col++;
+        return consumeCols(next, 1);
+    };
+    const tryListMarker = (cur, inParagraph, siblingBullet) => {
+        const startCol = cur.col;
+        const indent = leadingCols(cur);
+        if (indent >= TAB_WIDTH) return null;
+        let next = consumeCols(cur, indent);
+        const match = /^([-+*]|\d{1,9}[.)])(?=$|[ \t])/u.exec(next.text.slice(next.pos));
+        if (!match) return null;
+        next.pos += match[0].length;
+        next.col += match[0].length;
+        const markerEndCol = next.col;
+        const wsCols = leadingCols(next);
+        const blankAfter = isBlank(next);
+        let contentIndent;
+        if (blankAfter || wsCols >= 5) {
+            if (!blankAfter) next = consumeCols(next, 1);
+            contentIndent = markerEndCol + 1 - startCol;
+        } else {
+            next = consumeCols(next, wsCols);
+            contentIndent = markerEndCol + wsCols - startCol;
+        }
+        const isOrdered = /\d/u.test(match[0][0]);
+        const bullet = isOrdered ? match[0].at(-1) : match[0][0];
+        if (inParagraph && (blankAfter || (isOrdered && !/^1[.)]$/u.test(match[0]) && bullet !== siblingBullet))) return null;
+        return { cur: next, contentIndent, bullet };
+    };
+    const matchFence = cur => {
+        if (leadingCols(cur) >= TAB_WIDTH) return null;
+        return /^(`{3,}|~{3,})(.*)$/u.exec(rest(consumeCols(cur, 3)));
+    };
+
+    const containers = [];
+    let fence = null;
+    let indented = false;
+    let lines = [];
+    function* flush() {
+        if (!lines.length) return;
+        const block = lines.join('\n');
+        lines = [];
+        const ticks = Array.from(block.matchAll(/`+/g));
+        const next = new Map();
+        const ends = [];
+        for (let i = ticks.length - 1; i >= 0; i--) {
+            const len = ticks[i][0].length;
+            ends[i] = next.get(len);
+            next.set(len, i);
+        }
+        let from = 0;
+        for (let i = 0; i < ticks.length; i++) {
+            if (ends[i] === undefined) continue;
+            yield block.slice(from, ticks[i].index);
+            i = ends[i];
+            from = ticks[i].index + ticks[i][0].length;
+        }
+        yield block.slice(from);
+    }
+
+    for (const line of text.split(/\r?\n/)) {
+        let cur = { text: line, pos: 0, col: 0, pad: 0 };
+        let matched = 0;
+        for (const container of containers) {
+            if (container.type === 'blockquote') {
+                const next = tryBlockquote(cur);
+                if (!next) break;
+                cur = next;
+                matched++;
+            } else if (isBlank(cur)) {
+                matched++;
+            } else if (leadingCols(cur) >= container.indent) {
+                cur = consumeCols(cur, container.indent);
+                matched++;
+            } else {
+                break;
+            }
+        }
+
+        if (fence) {
+            if (matched === containers.length) {
+                const marker = matchFence(cur);
+                if (marker && marker[1][0] === fence.char && marker[1].length >= fence.len && !marker[2].trim()) {
+                    fence = null;
+                }
+                continue;
+            }
+            fence = null;
+            containers.length = matched;
+        }
+
+        let lazyParagraph = false;
+        let siblingBullet = null;
+        if (matched < containers.length) {
+            if (indented) {
+                if (isBlank(cur)) continue;
+                indented = false;
+                yield* flush();
+                containers.length = matched;
+            } else {
+                const popped = containers[matched];
+                if (popped?.type === 'list') siblingBullet = popped.bullet;
+                lazyParagraph = lines.length > 0 && !isBlank(cur);
+                yield* flush();
+                containers.length = matched;
+            }
+        }
+
+        if (indented) {
+            if (isBlank(cur) || leadingCols(cur) >= TAB_WIDTH) continue;
+            indented = false;
+        }
+
+        while (cur) {
+            if (isBlank(cur)) {
+                yield* flush();
+                cur = null;
+                break;
+            }
+            const bq = tryBlockquote(cur);
+            if (bq) {
+                yield* flush();
+                containers.push({ type: 'blockquote' });
+                cur = bq;
+                lazyParagraph = false;
+                siblingBullet = null;
+                continue;
+            }
+            const marker = matchFence(cur);
+            if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+                yield* flush();
+                fence = { char: marker[1][0], len: marker[1].length };
+                cur = null;
+                break;
+            }
+            if (!lazyParagraph && !lines.length && leadingCols(cur) >= TAB_WIDTH) {
+                indented = true;
+                cur = null;
+                break;
+            }
+            const list = tryListMarker(cur, lazyParagraph || lines.length > 0, siblingBullet);
+            if (list) {
+                yield* flush();
+                containers.push({ type: 'list', indent: list.contentIndent, bullet: list.bullet });
+                cur = list.cur;
+                lazyParagraph = false;
+                siblingBullet = null;
+                continue;
+            }
+            break;
+        }
+        if (cur) lines.push(rest(cur));
+    }
+    yield* flush();
+}
 import {
     ensureAttachmentClientEditUid,
     getAttachmentIdentityKey,
@@ -15,6 +238,68 @@ import {
     toMessageAttachment,
     toComposerAttachment,
 } from './renderer/attachmentSortable.js';
+
+export function findAgentTopic(item, topicId) {
+    const topics = item?.config?.topics ?? item?.topics;
+    return item?.type === 'agent' && Array.isArray(topics) ? topics.find(topic => topic?.id === topicId) : undefined;
+}
+
+export function describeGuestAgent(agent) {
+    const config = agent?.config || {};
+    return {
+        name: config.name || agent?.name || agent?.id,
+        avatarUrl: config.avatarUrl || agent?.avatarUrl,
+        avatarColor: config.avatarCalculatedColor || config.avatarColor || agent?.avatarColor,
+    };
+}
+
+function collectGuestMentionSpeakers(text, host, eligibleIds, agents) {
+    if (!eligibleIds.size || !text?.includes('@')) return undefined;
+    const names = new Map();
+    const add = agent => {
+        const name = describeGuestAgent(agent).name;
+        if (!name || /[`\r\n]/u.test(name)) return;
+        if (names.has(name) && names.get(name) !== agent.id) names.set(name, null);
+        else names.set(name, agent.id);
+    };
+    add(host);
+    for (const agent of agents) if (agent?.type === 'agent' && agent.id && agent.id !== host.id) add(agent);
+    const candidates = [...names.keys()].sort((a, b) => b.length - a.length);
+    const speakers = new Set();
+    for (const segment of mentionTextSegments(text)) {
+        for (let at = segment.indexOf('@'); at >= 0; at = segment.indexOf('@', at + 1)) {
+            if (/[A-Za-z0-9_.+%-]/u.test(segment[at - 1] || '')) continue;
+            let escape = at;
+            while (segment[escape - 1] === '\\') escape--;
+            if ((at - escape) % 2) continue;
+            const name = candidates.find(label => segment.startsWith(label, at + 1)
+                && !/^[\p{L}\p{M}\p{N}_-]/u.test(segment.slice(at + label.length + 1)));
+            if (!name) continue;
+            const id = names.get(name);
+            if (id === host.id || eligibleIds.has(id)) speakers.add(id);
+            at += name.length;
+        }
+    }
+    return [...speakers].some(id => eligibleIds.has(id)) ? [...speakers] : undefined;
+}
+
+// Only an explicit allowed guest changes Rust's default single-host reply.
+export function resolveGuestMentionSpeakers(text, host, allowedGuests, agents) {
+    if (!allowedGuests?.length || !text?.includes('@')) return undefined;
+    const allowed = new Set(allowedGuests);
+    allowed.delete(host.id);
+    return collectGuestMentionSpeakers(text, host, allowed, agents);
+}
+
+// Real user input can invite any uniquely named loaded agent directly.
+export function resolveDirectGuestMentionSpeakers(text, host, agents) {
+    if (!host?.id || !text?.includes('@') || !Array.isArray(agents) || !agents.length) return undefined;
+    const eligible = new Set();
+    for (const agent of agents) {
+        if (agent?.type === 'agent' && agent.id && agent.id !== host.id) eligible.add(agent.id);
+    }
+    return collectGuestMentionSpeakers(text, host, eligible, agents);
+}
 
 export const chatManager = (() => {
     // --- Private Variables ---
@@ -1078,6 +1363,37 @@ export const chatManager = (() => {
         uiHelper.releaseChatScrollFollow();
         port.scrollTop += row.getBoundingClientRect().top - port.getBoundingClientRect().top - anchor.offset;
         return true;
+    }
+
+    function replaceSelectedAgentTopicGuests(agentId, targetTopicId, allowedGuests, fallbackHost = null) {
+        const snapshot = currentSelectedItemRef?.get?.();
+        const isCurrentSelected = Boolean(snapshot && snapshot.type === 'agent' && snapshot.id === agentId);
+        const loadedItem = !isCurrentSelected
+            ? itemListManager?.getLoadedItems?.()?.find?.(item => item?.type === 'agent' && item.id === agentId) || null
+            : null;
+        const sourceItem = isCurrentSelected ? snapshot : (loadedItem || fallbackHost);
+        if (!sourceItem || sourceItem.type !== 'agent' || sourceItem.id !== agentId) return null;
+        const baseConfig = sourceItem.config && typeof sourceItem.config === 'object' ? sourceItem.config : null;
+        const existingTopics = Array.isArray(baseConfig?.topics)
+            ? baseConfig.topics
+            : (Array.isArray(sourceItem.topics) ? sourceItem.topics : null);
+        if (!Array.isArray(existingTopics)) return null;
+        let changed = false;
+        const nextTopics = existingTopics.map(entry => {
+            if (String(entry?.id) !== String(targetTopicId)) return entry;
+            changed = true;
+            return { ...entry, allowedGuests };
+        });
+        if (!changed) return null;
+        if (isCurrentSelected) {
+            const nextSelected = baseConfig
+                ? { ...snapshot, config: { ...baseConfig, topics: nextTopics } }
+                : { ...snapshot, topics: nextTopics };
+            currentSelectedItemRef.set(nextSelected);
+            chatContext?.setSelectedItem(nextSelected);
+        }
+        itemListManager?.updateLoadedItemConfig?.(agentId, 'agent', { topics: nextTopics });
+        return nextTopics;
     }
 
     async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, historyReady = null) {
@@ -2356,10 +2672,36 @@ export const chatManager = (() => {
 
         try {
             // 交给聊天核心：入场、排队、请求与保存都由它负责，这里只等它确认收下。
+            const host = isSendContextCurrent() ? currentSelectedItemRef.get() : currentSelectedItem;
+            const rawAllowed = findAgentTopic(host, sendContext.topicId)?.allowedGuests;
+            const existingAllowed = Array.isArray(rawAllowed) ? rawAllowed : [];
+            const loadedAgents = content.includes('@') ? (itemListManager?.getLoadedItems?.() ?? []) : [];
+            const speakers = content.includes('@')
+                ? (!request
+                    ? resolveDirectGuestMentionSpeakers(content, host, loadedAgents)
+                    : (existingAllowed.length ? resolveGuestMentionSpeakers(content, host, existingAllowed, loadedAgents) : undefined))
+                : undefined;
+            // 仅真实用户输入（!request）允许直通扩展当前话题 allowedGuests，阻断气泡快捷回复等注入路径。
+            if (!request && speakers?.length && host?.id) {
+                const existingSet = new Set(existingAllowed);
+                const newGuestIds = speakers.filter(id => id !== host.id && !existingSet.has(id));
+                if (newGuestIds.length > 0) {
+                    if (typeof electronAPI?.updateAgentTopicGuests !== 'function') {
+                        throw new Error('未能更新访客准入名单：接口不可用');
+                    }
+                    const mergedGuests = [...new Set([...existingAllowed, ...newGuestIds])].filter(id => id !== host.id);
+                    const updated = await electronAPI.updateAgentTopicGuests(host.id, sendContext.topicId, mergedGuests);
+                    if (!updated?.success || !Array.isArray(updated.allowedGuests)) {
+                        throw new Error(updated?.error || '未能更新访客准入名单');
+                    }
+                    replaceSelectedAgentTopicGuests(host.id, sendContext.topicId, updated.allowedGuests, host);
+                }
+            }
             const accepted = await electronAPI.chatCoreCommand('submit', {
                 topic: coreTopic,
                 message: userMessage,
                 trigger: 'reply',
+                ...(speakers ? { speakers } : {}),
                 ...(earlier ? { receipt: earlier.receipt } : {}),
             });
             unconfirmedSubmits().note(coreTopic, userMessage, accepted);

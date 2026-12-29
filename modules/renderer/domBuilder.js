@@ -105,12 +105,13 @@ export function createMessageSkeleton(message, globalSettings, currentSelectedIt
     const ownAvatar = defaultAvatar?.isDefaultAgent(message.avatarUrl) ? null : message.avatarUrl;
     const agentDefault = () => defaultAvatar?.forAgent(message.agentId || currentSelectedItem?.id) || 'assets/default_avatar.png';
     const isHost = !message.agentId || message.agentId === currentSelectedItem?.id;
+    const isGuest = message.role === 'assistant' && message.isGuestMessage === true && !message.isGroupMessage;
 
     if (message.role === 'user') {
         avatarUrlToUse = globalSettings.userAvatarUrl || 'assets/default_user_avatar.png';
         senderNameToUse = message.name || globalSettings.userName || '你';
     } else if (message.role === 'assistant') {
-        if (message.isGroupMessage) {
+        if (message.isGroupMessage || isGuest) {
             let resolvedGroupAvatar = ownAvatar || null;
             let resolvedGroupName = message.name || null;
             if ((!resolvedGroupAvatar || !resolvedGroupName) && (message.agentId || resolvedGroupName)) {
@@ -130,7 +131,7 @@ export function createMessageSkeleton(message, globalSettings, currentSelectedIt
                 }
             }
             avatarUrlToUse = resolvedGroupAvatar || agentDefault();
-            senderNameToUse = resolvedGroupName || message.agentId || '群成员';
+            senderNameToUse = resolvedGroupName || message.agentId || (isGuest ? '访客' : '群成员');
         } else if (message.avatarUrl || currentSelectedItem?.avatarUrl) {
             avatarUrlToUse = ownAvatar || (message.avatarUrl && !isHost ? agentDefault() : currentSelectedItem?.avatarUrl || agentDefault());
             senderNameToUse = message.name || currentSelectedItem?.name || 'AI';
@@ -158,6 +159,12 @@ export function createMessageSkeleton(message, globalSettings, currentSelectedIt
         senderNameDiv.textContent = senderNameToUse;
 
         nameTimeDiv.appendChild(senderNameDiv);
+        if (isGuest) {
+            const badge = ownerDocument.createElement('span');
+            badge.className = 'guest-speaker-badge';
+            badge.textContent = '访客';
+            nameTimeDiv.appendChild(badge);
+        }
 
         if (message.timestamp && !message.isThinking) {
             const timestampDiv = ownerDocument.createElement('div');

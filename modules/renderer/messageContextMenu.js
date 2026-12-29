@@ -1222,11 +1222,23 @@ async function handleRegenerateResponse(originalAssistantMessage) {
         try {
             // 语音、划词窗口的组装参数（语音提示词等）：重新回复与发送用同一份。
             const options = contextMenuDependencies.coreSubmitOptions?.();
+            let speakers;
+            if (target.isGuestMessage === true) {
+                const topics = mainRefs.currentSelectedItemRef.get()?.config?.topics;
+                const allowed = Array.isArray(topics) ? topics.find(topic => topic?.id === topicId)?.allowedGuests : null;
+                if (!target.agentId || target.agentId === selected.id || !Array.isArray(allowed) || !allowed.includes(target.agentId)) {
+                    preview?.restore();
+                    uiHelper.showToastNotification('这位访客已不在本话题的准入名单中。', 'warning');
+                    return;
+                }
+                speakers = [target.agentId];
+            }
             // immediate：话题正在回复或有排队时核心直接拒绝，不把重新回复排进队里。
             accepted = await electronAPI.chatCoreCommand('submit', {
                 topic: { ownerType: 'agent', ownerId: selected.id, topicId },
                 removeFrom: target.id,
                 trigger: 'reply',
+                ...(speakers ? { speakers } : {}),
                 immediate: true,
                 ...(options ? { options } : {}),
             });

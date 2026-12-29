@@ -35,6 +35,7 @@ use clap::Parser;
 
 mod attachments;
 mod crash;
+mod host_guest;
 mod review;
 mod wire;
 

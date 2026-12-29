@@ -49,7 +49,7 @@ export function createPressureReports(win) {
         return cache.get(key);
     }
     function accept({ context, messageId, type, chunk }, offset) {
-        if (type !== 'data' || !messageId || !context?.agentId || !context.topicId || context.groupId || context.isGroupMessage) return;
+        if (type !== 'data' || !messageId || !context?.agentId || !context.topicId || context.groupId || context.isGroupMessage || context.isGuestMessage) return;
         const { agentId, topicId } = context;
         const previous = get(agentId, topicId);
         const usage = chunk?.usage;

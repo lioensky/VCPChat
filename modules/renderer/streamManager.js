@@ -1673,7 +1673,7 @@ function renderChunkDirectlyToDOM(messageId, textToAppend) {
 function conversationIdentityMatches(context, identity = {}) {
     if (!context || !identity) return false;
     const itemType = context.isGroupMessage ? 'group' : 'agent';
-    const itemId = context.isGroupMessage ? context.groupId : context.agentId;
+    const itemId = context.groupId || context.hostAgentId || context.agentId;
     return itemType === identity.itemType
         && itemId === identity.itemId
         && context.topicId === identity.topicId;
@@ -1706,9 +1706,13 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         return cached?.messageItem || null;
     }
 
-    // Store the context for this message - ensure proper context structure
+    // A guest's bubble identifies its speaker; the stream remains in the host conversation.
+    const hostAgentId = message.hostAgentId || message.context?.hostAgentId;
+    const guest = message.isGuestMessage === true || message.context?.isGuestMessage === true;
     const context = {
-        agentId: message.agentId || message.context?.agentId || (message.isGroupMessage ? undefined : refs.currentSelectedItemRef.get()?.id),
+        agentId: hostAgentId || message.agentId || message.context?.agentId || (message.isGroupMessage ? undefined : refs.currentSelectedItemRef.get()?.id),
+        ...(guest ? { hostAgentId, speakerAgentId: message.speakerAgentId || message.context?.speakerAgentId || message.agentId,
+            isGuestMessage: true } : null),
         groupId: message.groupId || message.context?.groupId || (message.isGroupMessage ? refs.currentSelectedItemRef.get()?.id : undefined),
         topicId: message.topicId || message.context?.topicId || refs.currentTopicIdRef.get(),
         isGroupMessage: message.isGroupMessage || message.context?.isGroupMessage || false,
@@ -1725,15 +1729,17 @@ async function startStreamingMessage(message, passedMessageItem = null) {
     }
 
     messageContextMap.set(messageId, context);
-    streamMessageModels.set(messageId, {
+    const projectedMessage = {
         ...message,
         id: messageId,
-        agentId: context.agentId,
+        agentId: guest ? context.speakerAgentId || message.agentId : context.agentId,
+        ...(guest ? { hostAgentId, speakerAgentId: context.speakerAgentId, isGuestMessage: true } : null),
         groupId: context.groupId,
         topicId: context.topicId,
         isGroupMessage: context.isGroupMessage,
         streamOperationId,
-    });
+    };
+    streamMessageModels.set(messageId, projectedMessage);
 
     // 🟢 关键修复：如果消息已经初始化过，不要重新设为 pending，避免阻塞后续 chunk
     if (!currentStatus || currentStatus === 'finalized') {
@@ -1769,7 +1775,7 @@ async function startStreamingMessage(message, passedMessageItem = null) {
         messageItem = passedMessageItem || chatMessagesDiv.querySelector(`.message-item[data-message-id="${message.id}"]`);
         if (!messageItem) {
             const placeholderMessage = {
-                ...message,
+                ...(guest ? projectedMessage : message),
                 content: message.content || '思考中', // Show thinking text initially
                 isThinking: true, // Mark as thinking
                 timestamp: message.timestamp || Date.now(),
@@ -2167,7 +2173,7 @@ function appendStreamChunk(messageId, chunkData, context, streamOperationId = nu
         const storedContext = messageContextMap.get(messageId);
         if (storedContext) {
             if (context.agentName) storedContext.agentName = context.agentName;
-            if (context.agentId) storedContext.agentId = context.agentId;
+            if (context.agentId && !storedContext.isGuestMessage) storedContext.agentId = context.agentId;
             messageContextMap.set(messageId, storedContext);
         }
     }
@@ -2578,7 +2584,7 @@ function snapshotConversation(identity) {
         snapshots.push(Object.freeze({
             conversation: Object.freeze({
                 itemType: context.isGroupMessage ? 'group' : 'agent',
-                itemId: context.isGroupMessage ? context.groupId : context.agentId,
+                itemId: context.groupId || context.hostAgentId || context.agentId,
                 topicId: context.topicId,
             }),
             message: Object.freeze({ ...(streamMessageModels.get(messageId) || { id: messageId }) }),

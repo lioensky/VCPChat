@@ -286,14 +286,24 @@ pub fn finish(
         sanitize_messages(&mut messages, Some(&depth), keep, materials, needs);
     }
 
-    let name = system::agent_name(&inputs.config, &request.owner_id);
+    let (active_id, host_id) = match &inputs.guest {
+        Some(guest) => (guest.agent_id.as_str(), Some(request.owner_id.as_str())),
+        None => (request.owner_id.as_str(), None),
+    };
+    let name = system::agent_name(&inputs.config, active_id);
     let trimmed = |value: &[u16]| Some(trim(value)).filter(|v| !v.is_empty()).map(|v| Value::Str(v.to_vec()));
-    let (agent_id, topic_id) = (trimmed(&u(&request.owner_id)), trimmed(&u(&request.topic_id)));
+    let (agent_id, topic_id) = (trimmed(&u(active_id)), trimmed(&u(&request.topic_id)));
     let mut context = vec![("requestId", text(&request.id))];
     context.extend(agent_id.map(|id| ("agentId", id)));
+    if let Some(host_id) = host_id.and_then(|id| trimmed(&u(id))) {
+        context.push(("hostAgentId", host_id));
+    }
     context.extend(str_of(Some(&name)).and_then(trimmed).map(|name| ("agentName", name)));
     context.extend(topic_id.clone().map(|id| ("topicId", id)));
     context.extend([("ownerType", text("agent")), ("isGroupMessage", Value::Bool(false))]);
+    if host_id.is_some() {
+        context.push(("isGuestMessage", Value::Bool(true)));
+    }
 
     let bindings = bindings(&messages)?;
     let mut extensions = vec![("schemaVersion", Value::Num(1.0)), ("messageMetadataMode", text("hash_only"))];

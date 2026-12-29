@@ -21,3 +21,14 @@
 @import url('./styles/side-chat-bubbles.css'); /* 辅助对话（侧栏）始终用对话模式的气泡 */
 
 @import url('./styles/ui-system/tool-presentation.css') layer(vcp-ui.appearance);
+
+@layer vcp-ui.components {
+    #chatMessages .guest-speaker-badge {
+        display: inline-block; flex: none; padding-inline: var(--vcp-ui-space-1);
+        border: 1px solid var(--vcp-ui-border); border-radius: var(--vcp-ui-radius-xs);
+        color: var(--vcp-ui-text-0); background: var(--vcp-ui-bg-3);
+        font-size: var(--vcp-ui-font-micro); line-height: var(--vcp-ui-line-compact);
+    }
+    #chatMessages .name-time-block:has(.guest-speaker-badge) { flex-wrap: wrap; min-inline-size: 0; }
+    #chatMessages .name-time-block:has(.guest-speaker-badge) .sender-name { min-inline-size: 0; overflow-wrap: anywhere; }
+}

@@ -41,13 +41,22 @@ export function createStreamTransientHistory({ repository, currentHistory } = {}
         const current = cloneHistory(currentHistory.get() || []);
         const ownsPending = visible && messageId && current.some(message => message?.id === messageId);
         if (visible || ownsPending) return current;
-        const itemId = context?.groupId || context?.agentId;
+        const itemId = context?.groupId || context?.hostAgentId || context?.agentId;
         const itemType = context?.isGroupMessage ? 'group' : 'agent';
         if (!itemId || !context?.topicId) throw new Error('Transient stream history requires item and topic identity');
         const history = await repository.getHistory(itemId, itemType, context.topicId);
         if (!Array.isArray(history)) throw new Error('Transient stream history reader returned an invalid history');
         return cloneHistory(history);
     };
+
+    const guestFields = (message, context) => ({
+        isGuestMessage: true, hostAgentId: context.hostAgentId,
+        agentId: context.speakerAgentId || message.agentId,
+        speakerAgentId: context.speakerAgentId || message.speakerAgentId || message.agentId,
+        name: context.agentName || message.name,
+        avatarUrl: context.avatarUrl ?? message.avatarUrl,
+        avatarColor: context.avatarColor ?? message.avatarColor,
+    });
 
     return Object.freeze({
         async prepare(message, context, { visible = false } = {}) {
@@ -68,6 +77,7 @@ export function createStreamTransientHistory({ repository, currentHistory } = {}
                 isGroupMessage: context?.isGroupMessage === true,
                 name: context?.agentName,
                 agentId: context?.agentId,
+                ...(context?.isGuestMessage ? guestFields(message, context) : null),
             };
             pending.set(messageId, { ...placeholder });
             const index = history.findIndex(entry => entry?.id === messageId);
@@ -116,7 +126,9 @@ export function createStreamTransientHistory({ repository, currentHistory } = {}
             // 上游报告的用量是压缩触发的计数基准；没有时显式清空，重生成不会沿用旧回复的用量。
             // 同时记下它覆盖的消息的本地估算，之后编辑或删除前文时据此修正。
             if (!terminalMessage) message.contextUsage = normalizeContextUsage(usage, estimateHistoryPrefixTokens(history, index));
-            if (message.isGroupMessage) {
+            if (context?.isGuestMessage) {
+                Object.assign(message, guestFields(message, context));
+            } else if (message.isGroupMessage) {
                 message.name = context?.agentName || message.name;
                 message.agentId = context?.agentId || message.agentId;
             }

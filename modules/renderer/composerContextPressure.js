@@ -262,8 +262,10 @@ export function computeContextPressureSnapshot({
     const rawHistory = Array.isArray(history) ? history : [];
 
     let checkpointCount = 0;
+    let hasGuestUsage = false;
     for (const msg of rawHistory) {
         if (isContextCheckpoint(msg)) checkpointCount++;
+        if (msg?.isGuestMessage === true && msg.contextUsage) hasGuestUsage = true;
     }
 
     const liveMatchesScope = matchesLiveConversation(liveStream, selectedItem, topicId);
@@ -298,9 +300,13 @@ export function computeContextPressureSnapshot({
     const effectiveCount = retained.length - Number(retained.includes(pendingSlot));
     // A windowed request never uses a whole-topic provider usage anchor,
     // including when the current history happens to fit in the window.
-    const measured = measureContextTokens(windowSize > 0
-        ? retained.map(({ contextUsage, ...entry }) => entry)
-        : retained, systemPrompt);
+    // The host sees guest text in history, but the guest's own provider usage is not a host anchor.
+    const measured = measureContextTokens(windowSize > 0 || (itemType === 'agent' && hasGuestUsage)
+        ? retained.map(entry => {
+            if (windowSize === 0 && entry?.isGuestMessage !== true) return entry;
+            const { contextUsage, ...withoutUsage } = entry;
+            return withoutUsage;
+        }) : retained, systemPrompt);
 
     const liveStreamTokens = liveMatchesScope
         ? estimateTextTokens(typeof liveStream.text === 'string' ? liveStream.text : '')
@@ -839,6 +845,7 @@ export function mountComposerContextPressure({
             return;
         }
         const context = payload.context;
+        if (payload.isGuestMessage || context?.isGuestMessage) return;
         const stream = {
             messageId: payload.messageId,
             itemId: payload.itemId ?? context?.groupId ?? context?.agentId ?? null,
@@ -937,7 +944,7 @@ export function mountComposerContextPressure({
     return {
         refresh: render,
         acceptPressureEvent(event) {
-            if (disposed || !event?.messageId) return;
+            if (disposed || !event?.messageId || event.context?.isGuestMessage) return;
             if (event.type === 'end' || event.type === 'error') {
                 observedChunks.delete(event.messageId);
                 if (liveStreams.get(event.messageId)?.reportOnly) clearLiveStream(event.messageId);

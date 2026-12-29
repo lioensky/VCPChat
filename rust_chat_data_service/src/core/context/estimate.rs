@@ -322,6 +322,8 @@ mod tests {
                 rules_user: None,
                 rules_official: None,
                 songlist: None,
+                guest: None,
+                speaker_names: Vec::new(),
             };
             let (actual, expected) = (estimate(&inputs), expected(case.get("expected").unwrap()));
             if actual != expected {

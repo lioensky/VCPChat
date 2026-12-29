@@ -5,6 +5,7 @@ import { createChatCoreClient } from './chatCoreClient.js';
 import { createChatCoreStatus, describeCoreNotice, showCorePause } from './chatCoreStatus.js';
 import { createChatCoreFinishEffects } from './chatCoreFinishEffects.js';
 import { isSideChatChildTopicId } from '../chat/sideChatSessionService.js';
+import { describeGuestAgent } from '../chatManager.js';
 
 export function mountMainChatCore({
     chatInputCard, chatAPI, currentChatScope, currentSelectedItemRef,
@@ -38,6 +39,7 @@ export function mountMainChatCore({
     });
     chatManager.setSendGate(chatCoreStatus.sendRefusal);
     ownedRendererSubscriptions.add(chatCoreStatus);
+    const getSessionAgents = () => window.itemListManager?.getLoadedItems?.() ?? [];
     // 聊天核心：单聊与群聊的排队、请求、收流与保存都在 Rust；这里订阅视图，核心要先压缩单聊上下文时由这里压缩。
     const preview = createMainChatPreview({
         root: chatMessagesDiv, input: messageInput, manager: chatManager,
@@ -58,6 +60,10 @@ export function mountMainChatCore({
         describe: (scope, speaker) => {
             // 群聊的发言成员：名字与头像取成员自己的配置
             if (speaker && scope?.itemType === 'group') return window.GroupRenderer?.describeMember?.(speaker) || null;
+            if (speaker && scope?.itemType === 'agent' && speaker !== scope.itemId) {
+                const guest = getSessionAgents().find(item => item?.type === 'agent' && item.id === speaker);
+                return guest ? describeGuestAgent(guest) : null;
+            }
             const selected = currentSelectedItemRef.get();
             const config = selected?.config || selected || {};
             return {

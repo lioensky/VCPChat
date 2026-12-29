@@ -27,7 +27,7 @@ const NAME_PLACEHOLDER: &str = "{{VCPChatAgentName}}";
 const DEFAULT_INVITE: &str = "[系统邀请指令:] 现在轮到你 {{VCPChatAgentName}} 发言了。";
 /// 核心给失败且没有正文的回复写的终稿（`reply/mod.rs` 的 `write_content`）。
 const FAILED_PREFIX: &str = "[系统错误] ";
-const AVATAR_EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+pub(super) const AVATAR_EXTENSIONS: [&str; 5] = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
 /// 上下文窗口的缺省与上下限（`groupContextWindow.js`）。
 const WINDOW: (f64, f64, f64) = (100.0, 1.0, 10000.0);
 
@@ -107,7 +107,7 @@ fn cat(pieces: &[&[u16]]) -> JsStr {
     pieces.concat()
 }
 
-fn mtime_ms(path: &Path) -> Option<f64> {
+pub(super) fn mtime_ms(path: &Path) -> Option<f64> {
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some(since.as_secs() as f64 * 1000.0 + f64::from(since.subsec_nanos()) / 1e6)
@@ -170,7 +170,7 @@ pub fn load(app_data: &Path, turn: Turn) -> Result<Loaded, Failure> {
 // ---- 路径与时间 ----
 
 /// 主进程 `path.join(root, …parts)` 的结果；根目录已经是本机的写法。
-fn join(root: &[u16], parts: &[&str]) -> JsStr {
+pub(super) fn join(root: &[u16], parts: &[&str]) -> JsStr {
     let sep = if root.contains(&92) { 92 } else { 47 };
     let mut out = root[..root.iter().rposition(|&c| c != 92 && c != 47).map_or(0, |i| i + 1)].to_vec();
     for part in parts {
