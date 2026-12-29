@@ -1,7 +1,7 @@
 'use strict';
 
 // 剪贴板、图片/文本查看器、外部链接、本地文件读取、拖拽文件真实路径、Python 执行。
-// 主进程：modules/ipc/fileDialogHandlers.js、modules/ipc/windowHandlers.js（image-viewer:*）、main.js（execute-python-code）
+// 主进程：modules/ipc/fileDialogHandlers.js、modules/ipc/windowHandlers.js（image-viewer:*）、modules/ipc/textViewerPython.js（execute-python-code）
 const { invoke, send, on, custom } = require('../core/define');
 
 module.exports = {

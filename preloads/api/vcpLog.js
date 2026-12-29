@@ -1,7 +1,7 @@
 'use strict';
 
 // VCPLog：与 VCP 服务器日志 WebSocket 的连接、消息收发，以及日志窗口。
-// 主进程：main.js（connect-vcplog / disconnect-vcplog / send-vcplog-message）、modules/ipc/windowHandlers.js（open-log-window）
+// 主进程：main.js → modules/services/vcpLogConnection.js（connect-vcplog / disconnect-vcplog / send-vcplog-message）、modules/ipc/windowHandlers.js（open-log-window）
 const { send, on } = require('../core/define');
 
 module.exports = {

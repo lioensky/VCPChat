@@ -1867,6 +1867,7 @@ const settingsManager = (() => {
 
         try {
             const result = await electronAPI.refreshModels();
+            if (result?.superseded) return;
             const models = Array.isArray(result?.models) ? result.models : await electronAPI.getCachedModels();
 
             let hotModelIds = [];
@@ -1884,7 +1885,9 @@ const settingsManager = (() => {
 
             populateModelList(models, currentModelSelectCallback, hotModelIds, favoriteModelIds);
 
-            if (Array.isArray(models) && models.length > 0) {
+            if (result?.success === false) {
+                uiHelper.showToastNotification(result.error || '刷新模型列表失败', 'error');
+            } else if (Array.isArray(models) && models.length > 0) {
                 uiHelper.showToastNotification(`模型列表已刷新，共 ${models.length} 个模型`, 'success');
             } else {
                 uiHelper.showToastNotification('模型列表刷新完成，但服务器未返回可用模型', 'warning');

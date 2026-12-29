@@ -57,7 +57,7 @@ export async function listSideChatModels(api, { timeoutMs = MODEL_REFRESH_TIMEOU
         const refreshed = await Promise.race([refreshModelsOnce(api), timedOut]);
         clearTimeout(timer);
         // 刷新失败或超时：再看一眼缓存（可能已被别的窗口刷新过）
-        models = Array.isArray(refreshed?.models) ? refreshed.models : await api.getCachedModels?.();
+        models = !refreshed?.superseded && Array.isArray(refreshed?.models) ? refreshed.models : await api.getCachedModels?.();
     }
     return { ids: normalizeModelIds(models), favorites: new Set(Array.isArray(favorites) ? favorites : []) };
 }

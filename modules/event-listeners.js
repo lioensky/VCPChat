@@ -23,7 +23,6 @@ export function setupEventListeners(deps) {
     const {
         // DOM Elements from a future dom-elements.js or passed directly
         chatMessagesDiv, sendMessageBtn, messageInput, attachFileBtn, globalSettingsBtn,
-        globalSettingsForm, userAvatarInput,
         currentItemActionBtn, toggleNotificationsBtn,
         notificationsSidebar, agentSearchInput, addNetworkPathBtn,
         openTranslatorBtn, openNotesBtn, openMusicBtn, openCanvasBtn, toggleAssistantBtn, toggleSidebarModeBtn,
@@ -384,11 +383,7 @@ export function setupEventListeners(deps) {
             avatarInput.dataset.globalSettingsBound = 'true';
         }
 
-        const resetBtn = modal.querySelector('#resetUserAvatarColorsBtn');
-        if (resetBtn && !resetBtn.dataset.globalSettingsBound) {
-            setupResetUserColorsListener(resetBtn);
-            resetBtn.dataset.globalSettingsBound = 'true';
-        }
+        setupResetUserColorsListener(modal.querySelector('#resetUserAvatarColorsBtn'));
 
         if (!modal.dataset.globalSettingsControlsBound) {
             // Generated ColorPair owns the production mirror listeners. Keep
@@ -449,33 +444,7 @@ export function setupEventListeners(deps) {
                         userAvatarPreview.src = previewUrl;
                         userAvatarPreview.style.display = 'block';
 
-                        if (window.getDominantAvatarColor) {
-                            window.getDominantAvatarColor(previewUrl).then((avgColor) => {
-                                const userAvatarBorderColorInput = document.getElementById('userAvatarBorderColor');
-                                const userAvatarBorderColorTextInput = document.getElementById('userAvatarBorderColorText');
-                                const userNameTextColorInput = document.getElementById('userNameTextColor');
-                                const userNameTextColorTextInput = document.getElementById('userNameTextColorText');
-
-                                if (avgColor && userAvatarBorderColorInput && userNameTextColorInput) {
-                                    const rgbMatch = avgColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-                                    if (rgbMatch) {
-                                        const r = parseInt(rgbMatch[1]);
-                                        const g = parseInt(rgbMatch[2]);
-                                        const b = parseInt(rgbMatch[3]);
-                                        const hexColor = '#' + [r, g, b].map(x => {
-                                            const hex = x.toString(16);
-                                            return hex.length === 1 ? '0' + hex : hex;
-                                        }).join('');
-
-                                        userAvatarBorderColorInput.value = hexColor;
-                                        userAvatarBorderColorTextInput.value = hexColor;
-                                        userNameTextColorInput.value = hexColor;
-                                        userNameTextColorTextInput.value = hexColor;
-                                        userAvatarPreview.style.borderColor = hexColor;
-                                    }
-                                }
-                            }).catch(err => console.error('[EventListeners] Error extracting user avatar color:', err));
-                        }
+                        void applyAvatarColors(userAvatarPreview, false);
                     }
                 }, 'user');
             } else {
@@ -486,32 +455,40 @@ export function setupEventListeners(deps) {
         });
     }
 
+    async function applyAvatarColors(preview, notify) {
+        const src = preview.src;
+        const report = (message, type) => {
+            if (notify) uiHelperFunctions.showToastNotification(message, type);
+        };
+        if (!window.getDominantAvatarColor) return report('颜色提取功能不可用', 'error');
+        try {
+            const color = await window.getDominantAvatarColor(src);
+            if (!preview.isConnected || preview.src !== src) return;
+            const rgb = color?.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+            if (!rgb) return report('无法从头像提取颜色', 'error');
+            const hex = '#' + rgb.slice(1).map(x => Number(x).toString(16).padStart(2, '0')).join('');
+            for (const id of ['userAvatarBorderColor', 'userAvatarBorderColorText', 'userNameTextColor', 'userNameTextColorText']) {
+                const input = document.getElementById(id);
+                if (input) input.value = hex;
+            }
+            preview.style.borderColor = hex;
+            report('已重置为头像默认颜色', 'success');
+        } catch (error) {
+            console.error('[EventListeners] Error extracting avatar color:', error);
+            report('提取颜色时出错', 'error');
+        }
+    }
+
     function setupResetUserColorsListener(btn) {
+        if (!btn || btn.dataset.globalSettingsBound) return;
+        btn.dataset.globalSettingsBound = 'true';
         btn.addEventListener('click', () => {
-            const userAvatarPreview = document.getElementById('userAvatarPreview');
-            if (!userAvatarPreview || !userAvatarPreview.src || userAvatarPreview.src.includes('default_user_avatar.png')) {
+            const preview = document.getElementById('userAvatarPreview');
+            if (!preview?.src || preview.getAttribute('src') === '#' || preview.src.includes('default_user_avatar.png')) {
                 uiHelperFunctions.showToastNotification('请先上传头像后再重置颜色', 'warning');
                 return;
             }
-            if (window.getDominantAvatarColor) {
-                window.getDominantAvatarColor(userAvatarPreview.src).then((avgColor) => {
-                    const borderColorInput = document.getElementById('userAvatarBorderColor');
-                    const nameColorInput = document.getElementById('userNameTextColor');
-                    if (avgColor && borderColorInput && nameColorInput) {
-                        const rgbMatch = avgColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-                        if (rgbMatch) {
-                            const r = parseInt(rgbMatch[1]), g = parseInt(rgbMatch[2]), b = parseInt(rgbMatch[3]);
-                            const hexColor = '#' + [r, g, b].map(x => x.toString(16).padStart(2, '0')).join('');
-                            borderColorInput.value = hexColor;
-                            document.getElementById('userAvatarBorderColorText').value = hexColor;
-                            nameColorInput.value = hexColor;
-                            document.getElementById('userNameTextColorText').value = hexColor;
-                            userAvatarPreview.style.borderColor = hexColor;
-                            uiHelperFunctions.showToastNotification('已重置为头像默认颜色', 'success');
-                        }
-                    }
-                });
-            }
+            void applyAvatarColors(preview, true);
         });
     }
 
@@ -666,51 +643,7 @@ export function setupEventListeners(deps) {
         }
     }
 
-    // 用户重置颜色按钮
-    const resetUserAvatarColorsBtn = document.getElementById('resetUserAvatarColorsBtn');
-    if (resetUserAvatarColorsBtn) {
-        resetUserAvatarColorsBtn.addEventListener('click', () => {
-            const userAvatarPreview = document.getElementById('userAvatarPreview');
-
-            if (!userAvatarPreview || !userAvatarPreview.src || userAvatarPreview.src === '#' || userAvatarPreview.src.includes('default_user_avatar.png')) {
-                uiHelperFunctions.showToastNotification('请先上传头像后再重置颜色', 'warning');
-                return;
-            }
-
-            if (window.getDominantAvatarColor) {
-                window.getDominantAvatarColor(userAvatarPreview.src).then((avgColor) => {
-                    if (avgColor && userAvatarBorderColorInput && userNameTextColorInput) {
-                        const rgbMatch = avgColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
-                        if (rgbMatch) {
-                            const r = parseInt(rgbMatch[1]);
-                            const g = parseInt(rgbMatch[2]);
-                            const b = parseInt(rgbMatch[3]);
-                            const hexColor = '#' + [r, g, b].map(x => {
-                                const hex = x.toString(16);
-                                return hex.length === 1 ? '0' + hex : hex;
-                            }).join('');
-
-                            userAvatarBorderColorInput.value = hexColor;
-                            userAvatarBorderColorTextInput.value = hexColor;
-                            userNameTextColorInput.value = hexColor;
-                            userNameTextColorTextInput.value = hexColor;
-                            userAvatarPreview.style.borderColor = hexColor;
-
-                            uiHelperFunctions.showToastNotification('已重置为头像默认颜色', 'success');
-                            console.log('[EventListeners] User colors reset to avatar default:', hexColor);
-                        }
-                    } else {
-                        uiHelperFunctions.showToastNotification('无法从头像提取颜色', 'error');
-                    }
-                }).catch(err => {
-                    console.error('[EventListeners] Error extracting user avatar color:', err);
-                    uiHelperFunctions.showToastNotification('提取颜色时出错', 'error');
-                });
-            } else {
-                uiHelperFunctions.showToastNotification('颜色提取功能不可用', 'error');
-            }
-        });
-    }
+    setupResetUserColorsListener(document.getElementById('resetUserAvatarColorsBtn'));
 
     currentItemActionBtn.addEventListener('click', async () => {
         const currentSelectedItem = refs.currentSelectedItem.get();

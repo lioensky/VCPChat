@@ -155,7 +155,9 @@ test('audio runtime is built and selected per platform instead of executing a fo
     const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
     assert.match(cargo, /\[target\.'cfg\(windows\)'\.dependencies\][\s\S]*wasapi/);
     assert.match(build, /runtimeDirectoryName: `\$\{platform\}-\$\{architecture\}`/);
-    assert.match(main, /audio_engine[\s\S]*platformDirectory[\s\S]*platformBinaryPath/);
+    assert.match(main, /createAudioEngineSupervisor\(/);
+    const supervisor = fs.readFileSync(path.join(root, 'modules/services/audioEngineSupervisor.js'), 'utf8');
+    assert.match(supervisor, /audio_engine[\s\S]*platformDirectory[\s\S]*platformBinaryPath/);
 });
 
 test('installer has a documented root-level development entry', () => {

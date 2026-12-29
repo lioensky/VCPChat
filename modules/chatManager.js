@@ -1,3 +1,4 @@
+import { resolveTargetAttachmentSlot, transferMessageAttachment } from './renderer/messageAttachmentTransfer.js';
 // modules/chatManager.js
 import { equalHistoryJson } from './chat/historyJsonEquality.js';
 import { createOutgoingUserMessage } from './chat/outgoingUserMessage.js';
@@ -13,7 +14,6 @@ import {
     seedAndReconcileMessageAttachments,
     toMessageAttachment,
     toComposerAttachment,
-    cloneAttachmentForCopy,
 } from './renderer/attachmentSortable.js';
 
 export const chatManager = (() => {
@@ -1433,22 +1433,6 @@ export const chatManager = (() => {
         return { locked: false, reason: '' };
     }
 
-    function resolveTargetAttachmentSlot(list, targetAtt, attachmentIndex, explicitUid = null) {
-        if (!Array.isArray(list) || list.length === 0 || !targetAtt) return -1;
-        const uid = explicitUid || getAttachmentIdentityKey(targetAtt);
-        if (uid) {
-            const byUid = list.findIndex(att => getAttachmentIdentityKey(att) === uid);
-            if (byUid >= 0) return byUid;
-        }
-        const fallbackKeyOf = att => att?.src || att?.internalPath || att?.path || att?.id || att?.name || '';
-        const targetKey = fallbackKeyOf(targetAtt);
-        if (Number.isInteger(attachmentIndex) && attachmentIndex >= 0 && attachmentIndex < list.length) {
-            if (!targetKey || fallbackKeyOf(list[attachmentIndex]) === targetKey) {
-                return attachmentIndex;
-            }
-        }
-        return targetKey ? list.findIndex(att => fallbackKeyOf(att) === targetKey) : -1;
-    }
 
     function buildNormalizedMessageAttachment(existingAttachment, updatedFileData) {
         const prev = existingAttachment && typeof existingAttachment === 'object' ? existingAttachment : {};
@@ -1924,17 +1908,10 @@ export const chatManager = (() => {
             }
         }
 
-        const preparedIncoming = mode === 'copy'
-            ? cloneAttachmentForCopy(attachment, { targetShape: 'message', preserveHidden: false })
-            : toMessageAttachment(attachment, { preserveUid: true, preserveHidden: true });
-        if (!preparedIncoming) {
-            return { success: false, error: '无法解析待转移的附件数据' };
-        }
 
         inFlightAttachmentMutationsByMessage.set(sourceMessageId, (inFlightAttachmentMutationsByMessage.get(sourceMessageId) || 0) + 1);
         inFlightAttachmentMutationsByMessage.set(targetMessageId, (inFlightAttachmentMutationsByMessage.get(targetMessageId) || 0) + 1);
         try {
-            let sourceChanged = false;
             let targetChanged = false;
             const commit = await runHistoryMutationWithConflictRetry({
                 itemId: currentSelectedItem.id,
@@ -1942,42 +1919,12 @@ export const chatManager = (() => {
                 topicId: currentTopicId,
                 category: 'message-attachments-transfer',
             }, (latest) => {
-                sourceChanged = false;
-                targetChanged = false;
-                const hasSource = latest.some(m => m?.id === sourceMessageId);
-                const targetEntry = latest.find(m => m?.id === targetMessageId);
-                if (!targetEntry || targetEntry.role !== 'user' || isContextCheckpoint(targetEntry)) return latest;
-                if (mode === 'move' && !hasSource) return latest;
-
-                let removedSourceAtt = null;
-                const afterRemove = mode === 'move'
-                    ? latest.map((msg) => {
-                        if (msg?.id !== sourceMessageId || !Array.isArray(msg.attachments)) return msg;
-                        const slot = resolveTargetAttachmentSlot(msg.attachments, attachment, sourceIndex, sourceUid);
-                        if (slot < 0) return msg;
-                        const nextAtts = [...msg.attachments];
-                        [removedSourceAtt] = nextAtts.splice(slot, 1);
-                        sourceChanged = true;
-                        return { ...msg, attachments: nextAtts };
-                    })
-                    : latest;
-
-                if (mode === 'move' && !sourceChanged) return latest;
-
-                const finalIncoming = (mode === 'move' && removedSourceAtt)
-                    ? toMessageAttachment(removedSourceAtt, { preserveUid: true, preserveHidden: true })
-                    : preparedIncoming;
-
-                return afterRemove.map((msg) => {
-                    if (msg?.id !== targetMessageId) return msg;
-                    const existing = Array.isArray(msg.attachments) ? [...msg.attachments] : [];
-                    const clamped = Number.isInteger(insertIndex)
-                        ? Math.max(0, Math.min(existing.length, insertIndex))
-                        : existing.length;
-                    existing.splice(clamped, 0, finalIncoming);
-                    targetChanged = true;
-                    return { ...msg, attachments: existing };
+                const next = transferMessageAttachment(latest, {
+                    sourceMessageId, targetMessageId, sourceIndex, sourceUid, attachment, insertIndex,
+                    mode,
                 });
+                targetChanged = next !== latest;
+                return next;
             });
 
             if (disposed || currentSelectedItemRef.get()?.id !== currentSelectedItem.id

@@ -2541,7 +2541,7 @@ async function dispose() {
         messageInitializationStatus.clear();
         for (const waiters of messageInitializationWaiters.values()) waiters.forEach(resolve => resolve(false));
         messageInitializationWaiters.clear();
-        refs.transientStreamHistory.dispose?.();
+        refs.transientStreamHistory?.dispose?.();
         messageContextMap.clear();
         viewContextCache.clear();
         streamMessageModels.clear();

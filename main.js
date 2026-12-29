@@ -24,10 +24,15 @@ if (process.env.VCPCHAT_BOOTSTRAP_OPERATION_ID && process.env.VCPCHAT_STATE_DIR)
     });
 }
 // --- 核心流式守卫：挂载 stdout 与 stderr 的 EPIPE 错误静默吸收守卫 ---
+const standardStreamErrors = {};
 ['stdout', 'stderr'].forEach((streamName) => {
     if (process[streamName] && typeof process[streamName].on === 'function') {
         process[streamName].on('error', (err) => {
             if (err.code === 'EPIPE') return;
+            standardStreamErrors[streamName] = {
+                count: (standardStreamErrors[streamName]?.count || 0) + 1,
+                code: err.code || 'UNKNOWN', at: Date.now(),
+            };
         });
     }
 });
@@ -48,7 +53,7 @@ reportLauncherProgress('process-started', 0.08, 'VChat 进程已启动');
 // 启动窗口诊断：全局 CommonJS / IPC 探针，默认 60 秒后撤销。
 const bootProfile = require('./modules/diagnostics/bootProfile');
 
-const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, screen, clipboard, shell, dialog, protocol, Tray, Menu, powerMonitor } = require('electron'); // Added screen, clipboard, and shell
+const { app, BrowserWindow, webContents, ipcMain, nativeTheme, globalShortcut, shell, dialog, protocol, powerMonitor } = require('electron');
 bootProfile.install(ipcMain);
 const { registerChartEmbedScheme, installChartEmbedProtocol } = require('./modules/services/chartEmbedProtocol');
 registerChartEmbedScheme(protocol);
@@ -61,11 +66,7 @@ protocol.registerSchemesAsPrivileged([scriptoriumPages.PRIVILEGE]);
 // 也全速运转，并且让卡死的渲染进程再也不会被发现。流式回复在隐藏页面里的推进由
 // modules/renderer/streamManager.js 自己处理（隐藏时走定时器并整段排空，重新可见时切回 rAF）。
 const path = require('path');
-const crypto = require('crypto');
 const fs = require('fs-extra'); // Using fs-extra for convenience
-const os = require('os');
-const { spawn } = require('child_process'); // For executing local python
-const { Worker } = require('worker_threads');
 const bootstrapLaunchProtocol = require('./modules/bootstrap/launch-protocol');
 const fileManager = require('./modules/fileManager'); // Import the new file manager
 const groupChat = require('./Groupmodules/groupchat'); // Import the group chat module
@@ -120,88 +121,9 @@ const { GlobalJevService } = require('./modules/services/globalJevService');
 const { createComposerDraftStore } = require('./modules/services/composerDraftStore');
 // docxHandlers 依赖链较重（mammoth/cheerio/marked/jszip 等），冷启动不加载。
 // 仅在首次真正使用文坊时（IPC 打开、V 桌面图标、Agent 调用）按需加载。
-const windowService = require('./modules/services/windowService');
-const WINDOW_APP_IDS = require('./modules/services/windowAppIds');
-let docxHandlersModule = null;
-let docxHandlersLoadPromise = null;
-let docxHandlersInitializeOptions = null;
-let docxOpenBootstrapRegistered = false;
-
-function loadDocxHandlers() {
-    if (docxHandlersModule) return Promise.resolve(docxHandlersModule);
-    if (docxHandlersLoadPromise) return docxHandlersLoadPromise;
-    if (!docxHandlersInitializeOptions) {
-        return Promise.reject(new Error('[Main] docxHandlers 尚未配置。'));
-    }
-
-    docxHandlersLoadPromise = new Promise((resolve, reject) => {
-        // 将同步 CommonJS 模块解析移出当前初始化调用栈，避免阻塞主窗口创建。
-        setImmediate(() => {
-            try {
-                // 初始化真实模块前移除临时打开桥接，避免重复注册同名 IPC。
-                if (docxOpenBootstrapRegistered) {
-                    ipcMain.removeHandler('open-docx-window');
-                    docxOpenBootstrapRegistered = false;
-                }
-                const handlers = require('./modules/ipc/docxHandlers');
-                handlers.initialize(docxHandlersInitializeOptions);
-                docxHandlersModule = handlers;
-                console.log('[Main] docxHandlers loaded asynchronously.');
-                resolve(handlers);
-            } catch (error) {
-                // 允许后续按需调用重试，同时恢复临时打开入口。
-                docxHandlersLoadPromise = null;
-                registerDocxOpenBootstrap();
-                console.error('[Main] Failed to load docxHandlers:', error);
-                reject(error);
-            }
-        });
-    });
-    return docxHandlersLoadPromise;
-}
-
-function registerDocxOpenBootstrap() {
-    if (docxOpenBootstrapRegistered || docxHandlersModule) return;
-    ipcMain.handle('open-docx-window', async (_event, options = {}) => {
-        const handlers = await loadDocxHandlers();
-        return handlers.openDocxWindow(options);
-    });
-    docxOpenBootstrapRegistered = true;
-}
-
-function configureDocxHandlers(options) {
-    docxHandlersInitializeOptions = options;
-    registerDocxOpenBootstrap();
-    // V 桌面等入口通过 windowService 打开文坊，不经过 open-docx-window IPC。
-    // 预先登记轻量占位；真实模块 initialize() 时会以同一 appId 覆盖 open/getWindow。
-    windowService.register(WINDOW_APP_IDS.DOCX, {
-        owner: 'main:docx-lazy',
-        getWindow: () => docxHandlersModule?.getDocxWindow() || null,
-        open: async (openOptions = {}) => {
-            const handlers = await loadDocxHandlers();
-            return handlers.openDocxWindow(openOptions);
-        },
-        readyTimeoutMs: 20000,
-    });
-}
-
-// 提供稳定对象给控制服务；异步方法在真实模块就绪前自动等待。
-const docxHandlers = {
-    openDocxWindow: (...args) =>
-        loadDocxHandlers().then((handlers) => handlers.openDocxWindow(...args)),
-    requestAgentOperation: (...args) =>
-        loadDocxHandlers().then((handlers) => handlers.requestAgentOperation(...args)),
-    writeProjectArtifact: (...args) =>
-        loadDocxHandlers().then((handlers) => handlers.writeProjectArtifact(...args)),
-    getSystemFonts: (...args) =>
-        loadDocxHandlers().then((handlers) => handlers.getSystemFonts(...args)),
-    getDocxWindow: () => docxHandlersModule?.getDocxWindow() || null,
-};
+const { configureDocxHandlers, docxHandlers } = require('./modules/ipc/lazyDocxHandlers').createLazyDocxHandlers(ipcMain);
 const loomManagerModule = require('./modules/loom/VCPLoomManager');
 const { PRELOAD_ROLES, resolveProjectPreload } = require('./modules/services/preloadPaths');
-const audioEngineEndpoint = require('./modules/services/audioEngineEndpoint');
-const { launchAudioEngine, describeExit: describeAudioEngineExit } = require('./modules/services/audioEngineLauncher');
-const audioEngineOrphan = require('./modules/services/audioEngineOrphan');
 const { createEmbeddedAppSessionManager } = require('./modules/services/embeddedAppSessionManager');
 const { SenderTaskRegistry } = require('./modules/services/senderTaskRegistry');
 const { ChatDataServiceFacade } = require('./modules/services/chatDataService');
@@ -246,9 +168,7 @@ try {
 const TERMINAL_EXECUTOR_PATHS = ['PowerShellExecutor', 'PTYShellExecutor'].map(name =>
     path.join(PROJECT_ROOT, 'VCPDistributedServer', 'Plugin', name, `${name}.js`));
 const USER_AVATAR_FILE = path.join(USER_DATA_DIR, 'user_avatar.png'); // Standardized user avatar file
-const MUSIC_PLAYLIST_FILE = path.join(APP_DATA_ROOT_IN_PROJECT, 'songlist.json');
 const MUSIC_COVER_CACHE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'MusicCoverCache');
-const NETWORK_NOTES_CACHE_FILE = path.join(APP_DATA_ROOT_IN_PROJECT, 'network-notes-cache.json'); // Cache for network notes
 const WALLPAPER_THUMBNAIL_CACHE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'WallpaperThumbnailCache');
 const RESAMPLE_CACHE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'ResampleCache');
 const CANVAS_CACHE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'canvas'); // Canvas cache directory
@@ -256,17 +176,24 @@ const CANVAS_CACHE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'canvas'); // Canva
 // Define a specific agent ID for notes attachments
 const NOTES_AGENT_ID = 'notes_attachments_agent';
 
-let audioEngineProcess = null; // To hold the python audio engine process
-let audioEngineOrphanChecked = false;
 let mainWindow;
 let tray = null;
-let vcpLogWebSocket;
-let vcpLogReconnectInterval;
+function getMainWindow() {
+    return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+}
+
+function sendToMain(channel, payload) {
+    const contents = getMainWindow()?.webContents;
+    if (contents && !contents.isDestroyed()) contents.send(channel, payload);
+}
+
 let openChildWindows = [];
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
 let chatDataService = null; // 聊天核心（VCP-CDS），必需
+const { waitForStableTask, runCleanupSteps } = require('./modules/services/mainLifecycle');
 let topicArchiveStartup = Promise.resolve();
+const waitForTopicArchive = () => waitForStableTask(() => topicArchiveStartup);
 let historyMutationQueue = null;
 let topicSubmission = null;
 let chatCoreHost = null;
@@ -280,15 +207,12 @@ let globalJevService = null;
 let loomManager = null;
 let scriptoriumAgentControl = null;
 let scholarAgent = null;
-let networkNotesTreeCache = null; // In-memory cache for the network notes
-let cachedModels = []; // Cache for models fetched from VCP server
-const NOTES_MODULE_DIR = path.join(APP_DATA_ROOT_IN_PROJECT, 'Notemodules');
 const isRagObserverOnlyMode = process.argv.includes('--rag-observer-only');
 const isAutoOpenDesktop = process.argv.includes('--desktop-only');
-let audioEngineStopPromise = null;
-let isAudioEngineStopping = false;
 let appQuitCleanupPromise = null;
 let isFinalizingQuit = false;
+let quitCleanupFinished = false;
+let rendererLoadGeneration = 0;
 let receivedShutdownSignal = false;
 const composerDraftStore = createComposerDraftStore({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 const MAIN_RENDERER_CRASH_WINDOW_MS = 60_000;
@@ -323,6 +247,9 @@ function publishManagedBootstrapReady(checks) {
 }
 
 async function publishManagedBootstrapReadyAfterRenderer() {
+    const generation = rendererLoadGeneration;
+    const windowAtStart = getMainWindow();
+    const stillCurrent = () => !app.isQuitting && generation === rendererLoadGeneration && windowAtStart === getMainWindow();
     const managedReadyPending =
         Boolean(managedBootstrapOperationId && managedBootstrapStateRoot) &&
         !managedBootstrapReadyPublished;
@@ -337,7 +264,7 @@ async function publishManagedBootstrapReadyAfterRenderer() {
     ) return;
 
     const deadline = Date.now() + 20_000;
-    while (Date.now() < deadline && mainWindow && !mainWindow.isDestroyed()) {
+    while (Date.now() < deadline && stillCurrent()) {
         if (!managedReadyPending && !nativeLauncherReadyPending && (distributedServerStartPromise || distributedServer)) {
             return;
         }
@@ -346,6 +273,7 @@ async function publishManagedBootstrapReadyAfterRenderer() {
                 "document.documentElement.dataset.vcpRendererReady === 'true'",
                 true
             );
+            if (!stillCurrent()) return;
             if (ready) {
                 // 只要渲染进程真实就绪，立即脱离窗口可见性与启动器 20s 超时限制异步拉起分布式服务器。
                 // MobileSync 的首次索引可能包含大量同步 SQLite/哈希工作，放在就绪之后避免争抢首屏主线程。
@@ -381,6 +309,7 @@ async function publishManagedBootstrapReadyAfterRenderer() {
         }
         await new Promise(resolve => setTimeout(resolve, 100));
     }
+    if (!stillCurrent()) return;
     if (managedReadyPending || nativeLauncherReadyPending) {
         console.warn('[Main] Renderer did not reach launcher readiness before the publication deadline.');
     }
@@ -464,7 +393,7 @@ function startDistributedServerAfterRenderer() {
                 console.log('[Main] Distributed server is disabled in settings.');
                 return null;
             }
-            await topicArchiveStartup;
+            await waitForTopicArchive();
             if (isFinalizingQuit || app.isQuitting || !mainWindow || mainWindow.isDestroyed()) {
                 return null;
             }
@@ -490,7 +419,7 @@ function startDistributedServerAfterRenderer() {
                 pluginAgentOperationService,
                 updateTurnBookmarks: (target, ops) => require('./VCPDistributedServer/Plugin/TopicBookmark/TopicBookmark')
                     .updateBookmarks(target, ops, topicConversationResolver, historyMutationQueue, scope => {
-                        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('turn-marks-changed', scope);
+                        sendToMain('turn-marks-changed', scope);
                     }),
                 chartService,
                 gameService,
@@ -529,181 +458,8 @@ function toggleDevToolsForWindow(focusedWindow) {
 
 // --- Audio Engine Management ---
 // Now uses the Rust native audio engine instead of Python
-let audioEngineStartPromise = null;
-
-// 引擎在用着的时候崩了（音乐窗口开着）：一秒后自动重启，音乐窗口收到「就绪」后会重新加载那首歌、
-// 回到原来的位置。五分钟内最多自动重启三次，再崩就停下，由窗口顶部的提示说明原因。
-const AUDIO_ENGINE_RESTART_WINDOW_MS = 5 * 60 * 1000;
-const AUDIO_ENGINE_RESTART_LIMIT = 3;
-let audioEngineRestarts = [];
-let audioEngineRestartTimer = null;
-function scheduleAudioEngineRestart() {
-    const musicWindow = musicHandlers.getMusicWindow?.();
-    if (!musicWindow || musicWindow.isDestroyed() || app.isQuitting) return false;
-    const now = Date.now();
-    audioEngineRestarts = audioEngineRestarts.filter(at => now - at < AUDIO_ENGINE_RESTART_WINDOW_MS);
-    if (audioEngineRestarts.length >= AUDIO_ENGINE_RESTART_LIMIT) return false;
-    audioEngineRestarts.push(now);
-    clearTimeout(audioEngineRestartTimer);
-    audioEngineRestartTimer = setTimeout(() => {
-        audioEngineRestartTimer = null;
-        if (app.isQuitting) return;
-        console.warn('[Main] Restarting the audio engine after an unexpected exit.');
-        startAudioEngine().catch(err => console.error('[Main] Audio engine restart failed:', err?.message || err));
-    }, 1000);
-    return true;
-}
-
-function startAudioEngine() {
-    // --- Uniqueness Check ---
-    if (audioEngineProcess && !audioEngineProcess.killed && audioEngineEndpoint.getStatus().state === 'ready') {
-        console.log('[Main] Audio Engine process is already running.');
-        return Promise.resolve();
-    }
-    // 预热和打开音乐窗口可能同时调用，共用同一次启动。
-    if (audioEngineStartPromise) return audioEngineStartPromise;
-
-    audioEngineStartPromise = (async () => {
-        if (audioEngineStopPromise) await audioEngineStopPromise.catch(() => {});
-
-        // Use the Rust audio server binary (moved to audio_engine directory)
-        const binaryName = process.platform === 'win32' ? 'audio_server.exe' : 'audio_server';
-        const platformDirectory = `${process.platform}-${process.arch}`;
-        const audioRoot = app.isPackaged
-            ? path.join(process.resourcesPath, 'app.asar.unpacked', 'audio_engine')
-            : path.join(__dirname, 'audio_engine');
-        const platformBinaryPath = path.join(audioRoot, 'bin', platformDirectory, binaryName);
-        const legacyBinaryPath = path.join(audioRoot, binaryName);
-        const legacyMatchesPlatform = process.platform === 'win32' || (process.platform === 'linux' && process.arch === 'x64');
-        const rustBinaryPath = fs.existsSync(platformBinaryPath)
-            ? platformBinaryPath
-            : legacyMatchesPlatform ? legacyBinaryPath : platformBinaryPath;
-        console.log(`[Main] Starting Rust Audio Engine from: ${rustBinaryPath}`);
-
-        // Check if the binary exists
-        if (!fs.existsSync(rustBinaryPath)) {
-            const errorMsg = `Rust audio engine binary not found at: ${rustBinaryPath}. Please run 'cargo build --release' in rust_audio_engine directory.`;
-            console.error(`[Main] ${errorMsg}`);
-            audioEngineEndpoint.markFailed(`找不到音频引擎程序：${rustBinaryPath}`);
-            throw new Error(errorMsg);
-        }
-
-        audioEngineStopPromise = null;
-        isAudioEngineStopping = false;
-
-        // 上次 VCPChat 被强行结束时留下的引擎：确认是它以后先结束掉，免得一直占内存、端口，还可能在出声。
-        const enginePidFile = path.join(APP_DATA_ROOT_IN_PROJECT, 'audio-engine.pid.json');
-        if (!audioEngineOrphanChecked) {
-            audioEngineOrphanChecked = true;
-            await audioEngineOrphan.reapOrphan(enginePidFile, { binaryPath: rustBinaryPath }).catch((error) => {
-                console.warn('[Main] Leftover audio engine check failed:', error?.message || error);
-            });
-        }
-
-        const { port } = await launchAudioEngine({
-            binaryPath: rustBinaryPath,
-            spawnProcess: spawn,
-            onStdout: (text) => console.log(`[AudioEngine STDOUT]: ${text.trim()}`),
-            onProcess: (child, attemptPort) => {
-                audioEngineProcess = child;
-                if (child.pid) audioEngineOrphan.writeRecord(enginePidFile, { pid: child.pid, ownerPid: process.pid, binary: rustBinaryPath, at: Date.now() });
-                child.stderr.on('data', (data) => {
-                    const logLine = data.toString().trim();
-                    if (logLine && !logLine.includes('GET /state HTTP/1.1')) {
-                        const logMethod = isAudioEngineStopping ? console.warn : console.error;
-                        logMethod(`[AudioEngine STDERR]: ${logLine}`);
-                    }
-                });
-                child.on('close', (code, signal) => {
-                    console.log(`[Main] Audio Engine process on port ${attemptPort} exited with code ${code}`);
-                    audioEngineOrphan.clearRecord(enginePidFile, child.pid);
-                    if (audioEngineProcess !== child) return;
-                    const wasReady = audioEngineEndpoint.getStatus().state === 'ready';
-                    const wasStopping = isAudioEngineStopping;
-                    audioEngineProcess = null;
-                    audioEngineStopPromise = null;
-                    isAudioEngineStopping = false;
-                    if (wasStopping) {
-                        audioEngineEndpoint.markStopped();
-                    } else if (wasReady) {
-                        const restarting = scheduleAudioEngineRestart();
-                        audioEngineEndpoint.markFailed(restarting
-                            ? `音频引擎意外退出（${describeAudioEngineExit(code, signal)}），正在重新启动…`
-                            : `音频引擎意外退出（${describeAudioEngineExit(code, signal)}），重新打开音乐窗口会再启动一次。`);
-                    }
-                });
-                child.on('error', (err) => {
-                    console.error('[Main] Failed to start Audio Engine process.', err);
-                });
-            },
-        });
-        console.log(`[Main] Rust Audio Engine is ready on port ${port}.`);
-    })().finally(() => {
-        audioEngineStartPromise = null;
-    });
-
-    return audioEngineStartPromise;
-}
-
-async function stopAudioEngine() {
-    if (audioEngineRestartTimer) {
-        clearTimeout(audioEngineRestartTimer);
-        audioEngineRestartTimer = null;
-    }
-    if (!audioEngineProcess || audioEngineProcess.killed) {
-        return;
-    }
-
-    if (audioEngineStopPromise) {
-        return audioEngineStopPromise;
-    }
-
-    console.log('[Main] Stopping Rust Audio Engine...');
-    isAudioEngineStopping = true;
-    const processRef = audioEngineProcess;
-    const exitPromise = new Promise((resolve) => {
-        processRef.once('close', () => resolve());
-    });
-
-    audioEngineStopPromise = (async () => {
-        try {
-            const controller = new AbortController();
-            const shutdownTimer = setTimeout(() => controller.abort(), 2000);
-            try {
-                await fetch(`${audioEngineEndpoint.getBaseUrl()}/shutdown`, {
-                    method: 'POST',
-                    signal: controller.signal
-                });
-            } catch (error) {
-                if (error.name !== 'AbortError') {
-                    console.warn(`[Main] Audio Engine shutdown request failed: ${error.message}`);
-                }
-            } finally {
-                clearTimeout(shutdownTimer);
-            }
-
-            await Promise.race([
-                exitPromise,
-                new Promise((resolve) => setTimeout(resolve, 2500))
-            ]);
-
-            if (audioEngineProcess === processRef && !processRef.killed) {
-                console.warn('[Main] Audio Engine did not exit after graceful shutdown request. Force killing process.');
-                processRef.kill();
-                await Promise.race([
-                    exitPromise,
-                    new Promise((resolve) => setTimeout(resolve, 2000))
-                ]);
-            }
-        } finally {
-            if (audioEngineProcess !== processRef || processRef.killed) {
-                audioEngineStopPromise = null;
-            }
-        }
-    })();
-
-    return audioEngineStopPromise;
-}
+const { startAudioEngine, stopAudioEngine } = require('./modules/services/audioEngineSupervisor')
+    .createAudioEngineSupervisor({ app, musicHandlers, projectRoot: PROJECT_ROOT, appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 
 async function performQuitCleanup() {
     if (appQuitCleanupPromise) {
@@ -711,83 +467,51 @@ async function performQuitCleanup() {
     }
 
     appQuitCleanupPromise = (async () => {
-        await Promise.all([
-            (async () => {
-                try {
-                    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                        const flushedDrafts = await Promise.race([
-                            mainWindow.webContents.executeJavaScript(
-                                'typeof window.__vcpFlushComposerDrafts === "function" ? window.__vcpFlushComposerDrafts() : null',
-                                true
-                            ),
-                            new Promise(resolve => setTimeout(() => resolve(null), 250)),
-                        ]);
-                        if (flushedDrafts && typeof flushedDrafts === 'object') {
-                            composerDraftStore.setSnapshot(flushedDrafts);
-                        }
+        const flushDrafts = async () => {
+            try {
+                if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
+                    const flushedDrafts = await Promise.race([
+                        mainWindow.webContents.executeJavaScript(
+                            'typeof window.__vcpFlushComposerDrafts === "function" ? window.__vcpFlushComposerDrafts() : null',
+                            true
+                        ),
+                        new Promise(resolve => setTimeout(() => resolve(null), 250)),
+                    ]);
+                    if (flushedDrafts && typeof flushedDrafts === 'object') {
+                        composerDraftStore.setSnapshot(flushedDrafts);
                     }
-                } catch (error) {
-                    console.warn('[Main] Failed to flush live composer drafts before quit:', error?.message || error);
                 }
-                composerDraftStore.persistOnExitSync();
-            })(),
-            fileDialogHandlers.flushAndPersistTextViewersBeforeQuit?.().catch((error) => {
-                console.warn('[Main] Failed to persist text viewer restore session before quit:', error?.message || error);
-            }),
+            } catch (error) {
+                console.warn('[Main] Failed to flush live composer drafts before quit:', error?.message || error);
+            }
+            composerDraftStore.persistOnExitSync();
+        };
+        await Promise.all([
+            runCleanupSteps([['drafts', flushDrafts]]),
+            runCleanupSteps([['text viewers', () => fileDialogHandlers.flushAndPersistTextViewersBeforeQuit?.()]]),
         ]);
-
-        await getAgentMoodStore()?.flush().catch(() => {});
-        await appFeatures.disposeAll();
-
-        try {
-            localSttHandlers.shutdown();
-            await voiceHandlers.shutdownVoiceInputEngine();
-        } catch (error) {
-            console.warn('[Main] Failed to shut down native voice input engine:', error.message || error);
-        }
-
-        if (distributedServer) {
-            console.log('[Main] Stopping distributed server...');
-            try {
-                await distributedServer.stop();
-            } finally {
-                distributedServer = null;
-            }
-        }
-
-        if (chatDataService) {
-            console.log('[Main] Stopping VCP-CDS...');
-            try {
-                await chatDataService.stop();
-            } finally {
-                chatDataService = null;
-            }
-        }
-
-        if (loomManager) {
-            console.log('[Main] Stopping VCP Loom...');
-            try {
-                await loomManager.shutdown();
-            } finally {
-                loomManager = null;
-            }
-        }
-
-        workspaceHandlers.dispose();
-        chatCoreHost?.stop();
+        await runCleanupSteps([
+            ['mood', () => getAgentMoodStore()?.flush()],
+            ['features', () => appFeatures.disposeAll()],
+            ['local STT', () => localSttHandlers.shutdown()],
+            ['voice input', async () => { await voiceHandlers.shutdownVoiceInputEngine(); }],
+            ['distributed server', () => distributedServer?.stop()],
+            ['chat data service', () => chatDataService?.stop()],
+            ['Loom', () => loomManager?.shutdown()],
+            ['workspaces', () => workspaceHandlers.dispose()],
+            ['chat host', () => chatCoreHost?.stop()],
+            ['history queue', () => historyMutationQueue?.dispose?.()],
+            ['charts', () => chartService ? chartHandlers.shutdown() : undefined],
+            ['audio engine', stopAudioEngine],
+        ]);
+        distributedServer = null;
+        chatDataService = null;
+        loomManager = null;
         topicConversationResolver = null;
         asyncResultDelivery = null;
-        await historyMutationQueue?.dispose?.();
         historyMutationQueue = null;
         pluginAgentOperationService = null;
-        if (chartService) {
-            try {
-                await chartHandlers.shutdown();
-            } finally {
-                chartService = null;
-            }
-        }
-        await stopAudioEngine();
+        chartService = null;
     })();
 
     return appQuitCleanupPromise;
@@ -931,6 +655,7 @@ function createWindow({ deferLoad = false } = {}) {
     });
 
     mainWindow.webContents.on('did-start-loading', () => {
+        rendererLoadGeneration++;
         embeddedAppSessions?.suspend?.();
     });
 
@@ -992,124 +717,8 @@ function loadMainWindow() {
     return mainWindow.loadFile('main.html');
 }
 
-function createTray() {
-    const iconPath = path.join(__dirname, 'assets', 'icon.png');
-
-    // 修复图标体积问题：在 macOS 上，使用 nativeImage 调整图标大小
-    const { nativeImage } = require('electron');
-    let icon = nativeImage.createFromPath(iconPath);
-
-    // 假设 macOS 菜单栏图标的理想尺寸是 16x16 或 20x20
-    if (process.platform === 'darwin') {
-        // 尝试使用模板图像，并调整大小以适应菜单栏
-        icon = icon.resize({ width: 16, height: 16 });
-        icon.setTemplateImage(true); // 告诉 macOS 这是一个模板图像，用于深色/浅色模式切换
-    }
-
-    tray = new Tray(icon);
-
-    const toggleMainWindowVisibility = () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-            if (mainWindow.isVisible()) {
-                mainWindow.hide();
-            } else {
-                if (mainWindow.isMinimized()) mainWindow.restore();
-                mainWindow.show();
-                mainWindow.focus();
-            }
-            return true;
-        }
-        return false;
-    };
-
-    const toggleRagObserverVisibility = async () => {
-        const ragObserverWindow = ragHandlers.getRagObserverWindow();
-        const ragOverlayWindow = ragHandlers.getRagOverlayWindow();
-        if (ragObserverWindow && !ragObserverWindow.isDestroyed()) {
-            if (ragObserverWindow.isVisible()) {
-                ragObserverWindow.hide();
-                if (ragOverlayWindow && !ragOverlayWindow.isDestroyed()) {
-                    ragOverlayWindow.hide();
-                }
-            } else {
-                if (ragObserverWindow.isMinimized()) ragObserverWindow.restore();
-                ragObserverWindow.show();
-                ragObserverWindow.focus();
-            }
-            return true;
-        }
-
-        await ragHandlers.openRagObserverWindow();
-        return true;
-    };
-
-    const handleTrayPrimaryAction = async () => {
-        if (toggleMainWindowVisibility()) return;
-        await toggleRagObserverVisibility();
-    };
-
-    // 挂钩的菜单项会随功能状态变化：收到 tray:refresh 时刷新（见下面）
-    const buildContextMenu = () => Menu.buildFromTemplate([
-        {
-            label: '显示/隐藏主窗口',
-            click: () => {
-                toggleMainWindowVisibility();
-            }
-        },
-        {
-            label: '显示/隐藏信息流监听器',
-            click: () => {
-                void toggleRagObserverVisibility();
-            }
-        },
-        {
-            label: '打开 VCP 桌面',
-            click: () => {
-                desktopHandlers.openDesktopWindow();
-            }
-        },
-        ...hostHooks.collect('tray:menu-items'),
-        { type: 'separator' },
-        {
-            label: '退出',
-            click: () => {
-                app.isQuitting = true;
-                app.quit();
-            }
-        }
-    ]);
-
-    tray.setToolTip('VCP AI 聊天客户端');
-    // 平台特定行为调整：macOS 左键点击只显示/隐藏，右键点击才显示菜单
-    if (process.platform === 'darwin') {
-        // macOS: 左键点击 (tray.on('click')) 负责显示/隐藏窗口
-        tray.on('click', () => {
-            void handleTrayPrimaryAction();
-        });
-
-        // macOS: 右键点击 (tray.on('right-click')) 负责显示菜单
-        tray.on('right-click', () => {
-            tray.popUpContextMenu(buildContextMenu());
-        });
-
-        // 注意：在 macOS 上，不调用 tray.setContextMenu()，以确保左键点击不弹出菜单。
-    } else {
-        // Windows/Linux: 默认行为。
-        let trayMenu = buildContextMenu();
-        tray.setContextMenu(trayMenu);
-        // 换下来的旧菜单 Electron 不释放：挂钩的菜单项只是勾选、显示变了就改现有菜单再设回去（Linux 要重设才刷新），
-        // 文字或快捷键变了才建新的
-        hostHooks.on('tray:refresh', (structureChanged) => {
-            if (!tray || tray.isDestroyed()) return;
-            if (structureChanged || !hostHooks.every('tray:update-menu', trayMenu)) trayMenu = buildContextMenu();
-            tray.setContextMenu(trayMenu);
-        });
-        tray.on('click', () => {
-            void handleTrayPrimaryAction();
-        });
-    }
-}
-
+const { createTray, installApplicationMenu } = require('./modules/services/applicationMenus');
+const trayOptions = { getMainWindow, ragHandlers, desktopHandlers, hostHooks, projectRoot: PROJECT_ROOT };
 
 // --- App Lifecycle ---
 const gotTheLock = process.argv.includes('--allow-multiple-instances') || app.requestSingleInstanceLock();
@@ -1201,10 +810,6 @@ if (!gotTheLock) {
             ragObserverWindow.focus();
         }
     });
-
-
-
-
 
     app.whenReady().then(async () => { // Make the function async
         reportLauncherProgress('electron-ready', 0.16, 'Electron 核心已就绪');
@@ -1302,7 +907,7 @@ if (!gotTheLock) {
         historyMutationQueue = new HistoryMutationQueue({
             userDataDir: USER_DATA_DIR,
             onActivity: activity => {
-                if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('topic-activity-changed', activity);
+                sendToMain('topic-activity-changed', activity);
             },
             onHistoryWritten: written => {
                 attachmentReferenceIndex.notifyTopicHistoryWritten({
@@ -1324,7 +929,7 @@ if (!gotTheLock) {
             userDataDir: USER_DATA_DIR,
         });
         chatCoreHost = require('./modules/services/chatCoreHost').createChatCoreHost({
-            ipcMain, getService: () => chatDataService, getWindow: () => mainWindow, hooks: hostHooks,
+            ipcMain, getService: () => chatDataService, getWindow: getMainWindow, hooks: hostHooks,
             // 核心组装请求体要用的运行态，变化时整份推给它
             runtimeSources: {
                 userDataRoot: USER_DATA_DIR,
@@ -1348,7 +953,7 @@ if (!gotTheLock) {
         });
         // 回复结束之后的事（通知、自动命名、心流锁）与心流锁的心跳都在主进程，窗口在不在都照做。
         const chatReplyFinish = require('./modules/services/chatReplyFinish').installChatReplyFinish({
-            ipcMain, core: chatCoreHost, getWindow: () => mainWindow, dataRoot: APP_DATA_ROOT_IN_PROJECT,
+            ipcMain, core: chatCoreHost, getWindow: getMainWindow, dataRoot: APP_DATA_ROOT_IN_PROJECT,
             USER_DATA_DIR, AGENT_DIR, projectRoot: PROJECT_ROOT, agentConfigManager, historyMutationQueue,
             settingsManager: appSettingsManager,
         });
@@ -1446,7 +1051,7 @@ if (!gotTheLock) {
         appSettingsManager.startAutoBackup(USER_DATA_DIR); // Start auto backup
         agentConfigManager.startCleanupTimer(); // Start agent config cleanup
 
-        settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow, getMainWindow: () => mainWindow }); // Initialize settings handlers
+        settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow, getMainWindow }); // Initialize settings handlers
         for (const channel of ['jev:get-status', 'jev:decide']) {
             ipcMain.removeHandler(channel);
         }
@@ -1491,7 +1096,7 @@ if (!gotTheLock) {
             ipcMain.handle('get-platform', () => process.platform);
 
             // 关键：独立模式也必须创建系统托盘，否则"最小化到托盘"后无法召回窗口。
-            createTray();
+            tray = createTray(trayOptions);
 
             await ragHandlers.openRagObserverWindow();
             publishManagedBootstrapReady({ mainWindow: 'ready', preload: 'ready', renderer: 'ready', surface: 'rag-observer' });
@@ -1501,227 +1106,16 @@ if (!gotTheLock) {
         // 注意：原 desktop-only 模式已移除。--desktop-only 参数现在仅作为
         // "启动后自动打开桌面窗口"的标志，所有 IPC 始终完整初始化。
 
-        // Function to fetch and cache models from the VCP server
-        async function fetchAndCacheModels() {
-            const { vcpServerEndpoint } = require('./modules/utils/vcpServerRoutes');
-            console.log('[Main] fetchAndCacheModels called');
-            try {
-                const settings = await appSettingsManager.readSettings();
-                const vcpServerUrl = settings.vcpServerUrl;
-                const vcpApiKey = settings.vcpApiKey; // Get the API key
-
-                if (!vcpServerUrl) {
-                    console.warn('[Main] VCP Server URL is not configured. Cannot fetch models.');
-                    cachedModels = []; // Clear cache if URL is not set
-                    return;
-                }
-                const modelsUrl = vcpServerEndpoint(vcpServerUrl, 'models');
-
-                console.log(`[Main] Fetching models from: ${modelsUrl}`);
-                const response = await fetch(modelsUrl, {
-                    headers: {
-                        'Authorization': `Bearer ${vcpApiKey}` // Add the Authorization header
-                    }
-                });
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
-                const data = await response.json();
-                cachedModels = data.data || []; // Assuming the response has a 'data' field containing the models array
-                console.log('[Main] Models fetched and cached successfully:', cachedModels.map(m => m.id));
-            } catch (error) {
-                console.error('[Main] Failed to fetch and cache models:', error);
-                cachedModels = []; // Clear cache on error
-            }
-        }
-
         // Create the native window first, but load the renderer only after IPC registration.
         createWindow({ deferLoad: true });
-        createTray();
+        tray = createTray(trayOptions);
         reportLauncherProgress('window-created', 0.38, '主窗口骨架已创建');
-        // --- Application Menu ---
-        const isMac = process.platform === 'darwin';
-        const menuTemplate = [
-            ...(isMac ? [{
-                label: app.name,
-                submenu: [
-                    { role: 'about' },
-                    { type: 'separator' },
-                    { role: 'services' },
-                    { type: 'separator' },
-                    { role: 'hide' },
-                    { role: 'hideothers' },
-                    { role: 'unhide' },
-                    { type: 'separator' },
-                    {
-                        label: '退出 VCPChat',
-                        accelerator: 'Command+Q',
-                        click: () => {
-                            app.isQuitting = true;
-                            app.quit();
-                        }
-                    }
-                ]
-            }] : []),
-            {
-                label: '编辑',
-                submenu: [
-                    { role: 'undo' },
-                    { role: 'redo' },
-                    { type: 'separator' },
-                    { role: 'cut' },
-                    { role: 'copy' },
-                    { role: 'paste' },
-                    ...(isMac ? [
-                        { role: 'pasteAndMatchStyle' },
-                        { role: 'delete' },
-                        { role: 'selectAll' },
-                        { type: 'separator' },
-                        {
-                            label: '语音',
-                            submenu: [
-                                { role: 'startSpeaking' },
-                                { role: 'stopSpeaking' }
-                            ]
-                        }
-                    ] : [
-                        { role: 'delete' },
-                        { type: 'separator' },
-                        { role: 'selectAll' }
-                    ])
-                ]
-            },
-            {
-                label: '视图',
-                submenu: [
-                    { role: 'reload' },
-                    { role: 'forceReload' },
-                    { type: 'separator' },
-                    { role: 'resetZoom' },
-                    { role: 'zoomIn' },
-                    { role: 'zoomOut' },
-                    { type: 'separator' },
-                    { role: 'togglefullscreen' }
-                ]
-            },
-            {
-                label: '窗口',
-                submenu: [
-                    { role: 'minimize' },
-                    { role: 'zoom' },
-                    ...(isMac ? [
-                        { role: 'close' },
-                        { type: 'separator' },
-                        { role: 'front' },
-                        { type: 'separator' },
-                        { role: 'window' }
-                    ] : [
-                        { role: 'close' }
-                    ])
-                ]
-            },
-            {
-                label: '开发者',
-                submenu: [
-                    {
-                        label: '切换开发者工具',
-                        accelerator: 'Ctrl+Shift+I',
-                        click: (_item, focusedWindow) => {
-                            toggleDevToolsForWindow(focusedWindow);
-                        }
-                    },
-                    {
-                        // 进程 CPU / 内存、窗口与 WebContents 状态、生命周期快照写成一份 JSON（不含聊天内容），用于反馈卡顿
-                        label: '导出诊断快照',
-                        click: async () => {
-                            const result = await exportDiagnosticsSnapshot();
-                            if (result.success) {
-                                shell.showItemInFolder(result.filePath);
-                                return;
-                            }
-                            dialog.showErrorBox('导出诊断快照失败', result.error || '未知错误');
-                        }
-                    }
-                ]
-            }
-        ];
-        const menu = Menu.buildFromTemplate(menuTemplate);
-        Menu.setApplicationMenu(menu);
+        installApplicationMenu({ toggleDevToolsForWindow, exportDiagnosticsSnapshot });
 
-        // Fetch models in the background and notify the renderer when done.
-        console.log('[Main] Fetching models in the background...');
-        fetchAndCacheModels().then(() => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-                console.log('[Main] Background model fetch complete. Notifying renderer.');
-                mainWindow.webContents.send('models-updated', cachedModels);
-            }
-        }).catch(error => {
-            console.error('[Main] Background model fetch failed:', error);
-            if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.webContents.send('models-update-failed', error.message);
-            }
+        const catalog = require('./modules/ipc/modelCatalogHandlers').registerModelCatalog({
+            ipcMain, settingsManager: appSettingsManager, getMainWindow,
         });
-
-        // IPC handler to provide cached models to the renderer process
-        ipcMain.handle('get-cached-models', () => {
-            return cachedModels;
-        });
-
-        // IPC handler to get hot models (top N most used models)
-        ipcMain.handle('get-hot-models', async () => {
-            try {
-                const modelUsageTracker = require('./modules/modelUsageTracker');
-                return await modelUsageTracker.getHotModels(10);
-            } catch (error) {
-                console.error('[Main] Failed to get hot models:', error);
-                return [];
-            }
-        });
-
-        // IPC handler to get favorite models
-        ipcMain.handle('get-favorite-models', async () => {
-            try {
-                const modelUsageTracker = require('./modules/modelUsageTracker');
-                return await modelUsageTracker.getFavoriteModels();
-            } catch (error) {
-                console.error('[Main] Failed to get favorite models:', error);
-                return [];
-            }
-        });
-
-        // IPC handler to toggle a model's favorite status
-        ipcMain.handle('toggle-favorite-model', async (event, modelId) => {
-            try {
-                const modelUsageTracker = require('./modules/modelUsageTracker');
-                return await modelUsageTracker.toggleFavoriteModel(modelId);
-            } catch (error) {
-                console.error('[Main] Failed to toggle favorite model:', error);
-                return { favorited: false };
-            }
-        });
-
-        // IPC handler to trigger a refresh of the model list
-        ipcMain.handle('refresh-models', async (event) => {
-            console.log('[Main] Received refresh-models request. Re-fetching models...');
-            await fetchAndCacheModels();
-
-            const result = {
-                success: Array.isArray(cachedModels) && cachedModels.length > 0,
-                models: cachedModels,
-                count: Array.isArray(cachedModels) ? cachedModels.length : 0
-            };
-
-            if (event?.sender && !event.sender.isDestroyed()) {
-                event.sender.send('models-updated', cachedModels);
-            }
-
-            if (mainWindow && !mainWindow.isDestroyed() && event?.sender !== mainWindow.webContents) {
-                mainWindow.webContents.send('models-updated', cachedModels);
-            }
-
-            return result;
-        });
-
+        void catalog.refresh().catch(() => console.warn('[Models] 启动刷新通知失败'));
 
         // Add IPC handler for path operations
         ipcMain.handle('path:dirname', (event, p) => {
@@ -1754,18 +1148,18 @@ if (!gotTheLock) {
             allowSender: sidePaneGuard('projectForge'),
             channels: gitHandlers.CHANNELS,
             load: () => gitHandlers,
-            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, workspaceService: workspaceHandlers.workspaceService, getMainWindow: () => mainWindow, subscriptions: stateSubscriptions }),
+            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, workspaceService: workspaceHandlers.workspaceService, getMainWindow, subscriptions: stateSubscriptions }),
             dispose: mod => mod.dispose(),
             eager: true,
         });
-        sourceHandlers.initialize({ workspaceService: workspaceHandlers.workspaceService, getMainWindow: () => mainWindow, ipcMain: guardIpcMain(ipcMain, sidePaneGuard('projectForge')) });
+        sourceHandlers.initialize({ workspaceService: workspaceHandlers.workspaceService, getMainWindow, ipcMain: guardIpcMain(ipcMain, sidePaneGuard('projectForge')) });
         const preloadApis = describeApis();
         // 侧栏几个领域启动时只登记通道，第一次调用才 require 并 initialize（状态见 lifecycle:get-main-snapshot 的 domains）
         domainActivator.register('terminal', {
             allowSender: sidePaneGuard('terminal'),
             channels: channelsForDomain(preloadApis, 'terminal'),
             load: () => require('./modules/ipc/terminalHandlers'), // 侧栏终端（镜像自带终端会话）
-            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, workspaceService: workspaceHandlers.workspaceService, getMainWindow: () => mainWindow }),
+            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, workspaceService: workspaceHandlers.workspaceService, getMainWindow }),
             dispose: mod => mod.disposeAll(),
         });
         // 助手的长期心情（Agents/<id>/mood.json）：聊天请求经 chatHandlers 喂进来，变化广播给所有窗口（侧栏立绘和其他显示助手形象的界面）
@@ -1779,7 +1173,7 @@ if (!gotTheLock) {
             allowSender: sidePaneGuard('modelTrajectory'),
             channels: channelsForDomain(preloadApis, 'modelTrajectory'),
             load: () => require('./modules/ipc/modelTrajectoryHandlers'), // 侧栏调用轨迹（模型请求 / 响应记录）
-            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, getMainWindow: () => mainWindow }),
+            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, getMainWindow }),
             dispose: mod => mod.disposeAll(),
         });
         // 浏览器访客会话的权限和协议限制要在任何 <webview> 出现之前就位，所以登记时就激活
@@ -1787,7 +1181,7 @@ if (!gotTheLock) {
             allowSender: sidePaneGuard('browser'),
             channels: channelsForDomain(preloadApis, 'browser'),
             load: () => browserHandlers,
-            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, getMainWindow: () => mainWindow }),
+            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, getMainWindow }),
             dispose: mod => mod.dispose(),
             eager: true,
         });
@@ -1803,7 +1197,7 @@ if (!gotTheLock) {
         // open-rag-observer-window handler is registered once above and reuses openRagObserverWindow()
 
         windowHandlers.initialize(mainWindow, openChildWindows, {
-            getMainWindow: () => mainWindow,
+            getMainWindow,
             settingsManager: appSettingsManager,
             projectRoot: PROJECT_ROOT,
             hasActiveMainChatWork: () => Boolean(
@@ -1844,7 +1238,7 @@ if (!gotTheLock) {
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
             openChildWindows,
-            getMainWindow: () => mainWindow,
+            getMainWindow,
             getHistoryMutationQueue: () => historyMutationQueue,
             isQuitting: () => Boolean(app.isQuitting || isFinalizingQuit),
             USER_AVATAR_FILE,
@@ -1885,18 +1279,16 @@ if (!gotTheLock) {
         scholarAgent = require('./modules/ipc/scholarHandlers').initializeScholar({
             listAgents: () => agentHandlers.getAgentsInternal({ AGENT_DIR }),
             readAgent: id => agentConfigManager.readAgentConfig(id),
-            appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow: () => mainWindow, openChildWindows,
+            appDataRoot: APP_DATA_ROOT_IN_PROJECT, getMainWindow, openChildWindows,
             readSettings: () => appSettingsManager.readSettings(),
             getMusicState: musicHandlers.getMusicState
         });
         require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
-            getMainWindow: () => mainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
+            getMainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             userAvatarFile: USER_AVATAR_FILE, openChildWindows,
             historyQueue: historyMutationQueue, agentConfigManager, jev: globalJevService,
             archiveHost: { move: async (...args) => {
-                const pending = topicArchiveStartup;
-                await pending;
-                if (pending !== topicArchiveStartup) await topicArchiveStartup;
+                await waitForTopicArchive();
                 return archiveHost.move(...args);
             } },
             statePath: path.join(APP_DATA_ROOT_IN_PROJECT, 'topic-library', 'outline-batch.json'),
@@ -1905,7 +1297,7 @@ if (!gotTheLock) {
             allowSender: sidePaneGuard('sideChat'),
             channels: channelsForDomain(preloadApis, 'sideChat'),
             load: () => require('./modules/ipc/sideChatHandlers'), // Workspace Side Chat handlers
-            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, USER_DATA_DIR, AGENT_DIR, historyMutationQueue, getMainWindow: () => mainWindow }),
+            init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, USER_DATA_DIR, AGENT_DIR, historyMutationQueue, getMainWindow }),
         });
 
         ipcMain.handle('chat-data-service-status', async () => {
@@ -1939,7 +1331,7 @@ if (!gotTheLock) {
             projectRoot: PROJECT_ROOT,
             appDataRoot: APP_DATA_ROOT_IN_PROJECT,
             mainWindow,
-            getMainWindow: () => mainWindow,
+            getMainWindow,
             openChildWindows,
             logger: console,
         });
@@ -1969,65 +1361,10 @@ if (!gotTheLock) {
             powerMonitor,
             launchStandalone: desktopHandlers.launchVchatApp,
         });
-        [
-            'embedded-vchat-app:create',
-            'embedded-vchat-app:list',
-            'embedded-vchat-app:activate',
-            'embedded-vchat-app:set-bounds',
-            'embedded-vchat-app:close',
-            'embedded-vchat-app:detach',
-            'embedded-vchat-app:close-all',
-            'embedded-vchat-app:cancel',
-            'lifecycle:get-main-snapshot',
-        ].forEach(channel => ipcMain.removeHandler(channel));
-        const normalizeEmbeddedRequest = (payload, fallbackPoint = undefined) => (
-            payload && typeof payload === 'object' && !Array.isArray(payload)
-                ? { requestId: String(payload.requestId || ''), action: payload.action, point: payload.point }
-                : { requestId: '', action: payload, point: fallbackPoint }
-        );
-        const runEmbeddedTask = async (event, request, operation, execute) => {
-            if (!request.requestId) return execute(null);
-            try {
-                return await embeddedAppTasks.run(event.sender, request.requestId, operation, execute);
-            } catch (error) {
-                return { success: false, error: error.message };
-            }
-        };
-        ipcMain.handle('embedded-vchat-app:create', (event, payload) => {
-            embeddedAppSessions.assertMainRenderer(event);
-            const request = normalizeEmbeddedRequest(payload);
-            return runEmbeddedTask(event, request, 'embedded:create', signal => (
-                embeddedAppSessions.create(request.action, { signal })
-            ));
+        require('./modules/ipc/embeddedAppHandlers').registerEmbeddedAppHandlers({
+            ipcMain, embeddedAppSessions, embeddedAppTasks,
         });
-        ipcMain.handle('embedded-vchat-app:list', event => {
-            embeddedAppSessions.assertMainRenderer(event);
-            return embeddedAppSessions.list();
-        });
-        ipcMain.handle('embedded-vchat-app:activate', (event, appAction) => {
-            embeddedAppSessions.assertMainRenderer(event);
-            return embeddedAppSessions.activate(appAction || null);
-        });
-        ipcMain.handle('embedded-vchat-app:set-bounds', (event, appAction, bounds) => {
-            embeddedAppSessions.assertMainRenderer(event);
-            return embeddedAppSessions.setBounds(appAction, bounds);
-        });
-        ipcMain.handle('embedded-vchat-app:close', (event, payload) => {
-            embeddedAppSessions.assertMainRenderer(event);
-            const request = normalizeEmbeddedRequest(payload);
-            return runEmbeddedTask(event, request, 'embedded:close', () => embeddedAppSessions.close(request.action));
-        });
-        ipcMain.handle('embedded-vchat-app:detach', (event, payload, legacyPoint) => {
-            embeddedAppSessions.assertMainRenderer(event);
-            const request = normalizeEmbeddedRequest(payload, legacyPoint);
-            return runEmbeddedTask(event, request, 'embedded:detach', signal => (
-                embeddedAppSessions.detach(request.action, request.point, { signal })
-            ));
-        });
-        ipcMain.handle('embedded-vchat-app:cancel', (event, requestId) => {
-            embeddedAppSessions.assertMainRenderer(event);
-            return { success: true, cancelled: embeddedAppTasks.cancel(event.sender, requestId, 'renderer-cancelled') };
-        });
+        ipcMain.removeHandler('lifecycle:get-main-snapshot');
         const buildMainLifecycleSnapshot = () => {
             const embedded = embeddedAppSessions.list();
             return {
@@ -2042,10 +1379,11 @@ if (!gotTheLock) {
                 mainWindowResponsiveness: { ...mainWindowResponsiveness },
                 // 稳定性日志摘要（计数 + 最近条目）与启动标记，见 modules/stabilityLog.js / modules/launchMarks.js
                 stability: stabilityLog.snapshot(),
+                standardStreamErrors: { ...standardStreamErrors },
                 launch: launchMarks.snapshot(),
                 // 终端执行器是否已在主进程加载：侧栏终端第一次用到才 require；分布式服务器开着时它的插件加载也会拉起它
                 terminalExecutor: {
-                    loaded: TERMINAL_EXECUTOR_PATHS.some(executorPath => Boolean(originalRequire.cache[executorPath])),
+                    loaded: TERMINAL_EXECUTOR_PATHS.some(executorPath => Boolean(require.cache[executorPath])),
                     distributedServer: Boolean(distributedServer),
                 },
             };
@@ -2073,7 +1411,7 @@ if (!gotTheLock) {
             webContents,
             getLifecycleSnapshot: buildMainLifecycleSnapshot,
             getTerminalSnapshot: () => {
-                const loaded = originalRequire.cache[TERMINAL_HANDLERS_PATH];
+                const loaded = require.cache[TERMINAL_HANDLERS_PATH];
                 if (!loaded) return { loaded: false };
                 const state = typeof loaded.exports?.snapshot === 'function' ? loaded.exports.snapshot() : {};
                 return { loaded: true, ...state };
@@ -2083,20 +1421,8 @@ if (!gotTheLock) {
             embeddedAppSessions.assertMainRenderer(event);
             return exportDiagnosticsSnapshot();
         });
-        ipcMain.handle('embedded-vchat-app:close-all', async event => {
-            embeddedAppSessions.assertMainRenderer(event);
-            await embeddedAppSessions.closeAll();
-            return { success: true };
-        });
-        ipcMain.removeAllListeners('embedded-vchat-app:request-close');
-        ipcMain.on('embedded-vchat-app:request-close', async event => {
-            const result = await embeddedAppSessions?.closeBySender(event.sender);
-            if (!result?.success) {
-                console.warn('[EmbeddedApps] Rejected child close request:', result?.error || 'unknown sender');
-            }
-        });
         loomManager = await loomManagerModule.initialize({
-            getMainWindow: () => mainWindow,
+            getMainWindow,
             projectRoot: PROJECT_ROOT,
             appDataRoot: APP_DATA_ROOT_IN_PROJECT,
             mainWindow,
@@ -2161,27 +1487,12 @@ if (!gotTheLock) {
             }
         });
 
-        globalShortcut.register('Control+Shift+I', () => {
-            toggleDevToolsForWindow(BrowserWindow.getFocusedWindow());
-        });
-
         const noteMiniShortcutRegistered = globalShortcut.register('Super+Alt+Z', () => {
             notesHandlers.createOrFocusNoteMiniWindow();
         });
         if (!noteMiniShortcutRegistered) {
             console.warn('[Main] Failed to register global shortcut: Super+Alt+Z');
         }
-
-        // 移除全局 Command+Q 快捷键，改用标准的应用程序菜单
-
-        // 全局快捷键 'CommandOrControl+Shift+N' 已通过菜单栏实现
-
-        // --- Music Player IPC Handlers are now in modules/ipc/musicHandlers.js ---
-
-
-        // --- Assistant IPC Handlers are now in modules/ipc/assistantHandlers.js ---
-
-        // --- Theme IPC Handlers are now in modules/ipc/themeHandlers.js ---
 
         // --- Platform Info IPC Handler ---
         ipcMain.handle('get-platform', () => {
@@ -2195,8 +1506,6 @@ if (!gotTheLock) {
         });
 
         // --- 自动打开桌面窗口 ---
-
-        // --- 自动打开桌面窗口 ---
         // 当使用 --desktop-only 参数启动时，在所有 IPC 初始化完成后自动打开桌面窗口
         if (isAutoOpenDesktop) {
             console.log('[Main] --desktop-only flag detected. Auto-opening desktop window after full initialization.');
@@ -2208,43 +1517,8 @@ if (!gotTheLock) {
         }
     });
 
-    // --- Python Execution IPC Handler ---
-    ipcMain.handle('execute-python-code', (event, code) => {
-        return new Promise((resolve) => {
-            // Use '-u' for unbuffered output and set PYTHONIOENCODING for proper UTF-8 handling
-            const pythonProcess = spawn('python', ['-u'], {
-                env: { ...process.env, PYTHONIOENCODING: 'UTF-8' },
-                maxBuffer: 10 * 1024 * 1024 // Increase buffer to 10MB
-            });
-
-            let stdout = '';
-            let stderr = '';
-
-            pythonProcess.stdout.on('data', (data) => {
-                stdout += data.toString();
-            });
-
-            pythonProcess.stderr.on('data', (data) => {
-                stderr += data.toString();
-            });
-
-            pythonProcess.on('close', (exitCode) => {
-                console.log(`Python process exited with code ${exitCode}`);
-                console.log('Python stdout:', stdout); // Log full stdout
-                console.log('Python stderr:', stderr); // Log full stderr
-                resolve({ stdout, stderr });
-            });
-
-            pythonProcess.on('error', (err) => {
-                console.error('Failed to start Python process:', err);
-                // Resolve with an error message in stderr, so the frontend can display it
-                resolve({ stdout: '', stderr: `Failed to start python process. Please ensure Python is installed and accessible in your system's PATH. Error: ${err.message}` });
-            });
-
-            // Write the code to the process's standard input and close it
-            pythonProcess.stdin.write(code);
-            pythonProcess.stdin.end();
-        });
+    const viewerPython = require('./modules/ipc/textViewerPython').registerViewerPython({
+        ipcMain, projectRoot: PROJECT_ROOT,
     });
 
     app.on('window-all-closed', () => {
@@ -2269,12 +1543,12 @@ if (!gotTheLock) {
     process.on('SIGINT', () => handleGracefulShutdownSignal('SIGINT'));
 
     app.on('before-quit', async (event) => {
-        if (isFinalizingQuit) {
-            return;
-        }
-
+        if (quitCleanupFinished) return;
         event.preventDefault();
+        if (isFinalizingQuit) return;
         isFinalizingQuit = true;
+        app.isQuitting = true;
+        clearMainRendererRecoveryTimers();
 
         // 优化：立即隐藏所有窗口提供即时反馈，因为主进程清理（如音频引擎、分布式服务器）可能耗时数秒
         BrowserWindow.getAllWindows().forEach(w => {
@@ -2282,10 +1556,15 @@ if (!gotTheLock) {
         });
 
         try {
+            await runCleanupSteps([
+                ['VCPLog', () => vcpLog.dispose()],
+                ['viewer Python', () => viewerPython.dispose()],
+            ]);
             await performQuitCleanup();
         } catch (error) {
             console.warn('[Main] Cleanup before quit encountered an issue:', error);
         } finally {
+            quitCleanupFinished = true;
             app.quit();
         }
     });
@@ -2308,19 +1587,13 @@ if (!gotTheLock) {
 
         // 2. 注销所有全局快捷键
         globalShortcut.unregisterAll();
+        if (tray && !tray.isDestroyed()) tray.destroy();
+        tray = null;
         console.log('[Main] All global shortcuts unregistered.');
 
         // 3. Stop the speech recognizer
         const speechRecognizer = require('./modules/speechRecognizer');
         speechRecognizer.shutdown(); // Use the new shutdown function to close the browser
-
-        // 4. 关闭WebSocket连接
-        if (vcpLogWebSocket) {
-            vcpLogWebSocket.close();
-        }
-        if (vcpLogReconnectInterval) {
-            clearTimeout(vcpLogReconnectInterval);
-        }
 
         // 5. Distributed server cleanup is handled in before-quit.
 
@@ -2339,166 +1612,21 @@ if (!gotTheLock) {
         });
     });
 
-    // --- Helper Functions ---
-
-    function formatTimestampForFilename(timestamp) {
-        const date = new Date(timestamp);
-        const year = date.getFullYear();
-        const month = (date.getMonth() + 1).toString().padStart(2, '0');
-        const day = date.getDate().toString().padStart(2, '0');
-        const hours = date.getHours().toString().padStart(2, '0');
-        const minutes = date.getMinutes().toString().padStart(2, '0');
-        const seconds = date.getSeconds().toString().padStart(2, '0');
-        return `${year}${month}${day}_${hours}${minutes}${seconds}`;
-    }
-
-    // --- IPC Handlers ---
-    // open-external-link handler is now in modules/ipc/fileDialogHandlers.js
-
-    // The getAgentConfigById helper function has been moved to agentHandlers.js
-
-    // VCP Server Communication is now handled in modules/ipc/chatHandlers.js
-
-    // VCPLog WebSocket Connection
-    function connectVcpLog(wsUrl, wsKey) {
-        const WebSocket = require('ws'); // Lazy load
-        if (!wsUrl || !wsKey) {
-            if (mainWindow) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'error', message: 'URL或KEY未配置。' });
-            return;
-        }
-
-        const vcpLogDeviceName = 'VCPChat-Desktop';
-        const fullWsUrl = `${wsUrl}/VCPlog/VCP_Key=${wsKey}?deviceName=${encodeURIComponent(vcpLogDeviceName)}`;
-
-        if (vcpLogWebSocket && (vcpLogWebSocket.readyState === WebSocket.OPEN || vcpLogWebSocket.readyState === WebSocket.CONNECTING)) {
-            console.log('VCPLog WebSocket 已连接或正在连接。');
-            return;
-        }
-
-        console.log(`尝试连接 VCPLog WebSocket: ${fullWsUrl}`);
-        if (mainWindow) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'connecting', message: '连接中...' });
-
-        vcpLogWebSocket = new WebSocket(fullWsUrl);
-
-        vcpLogWebSocket.onopen = () => {
-            console.log('[MAIN_VCP_LOG] WebSocket onopen event triggered.');
-            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                console.log('[MAIN_VCP_LOG] Attempting to send vcp-log-status "open" to renderer.');
-                mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'open', message: '已连接' });
-                console.log('[MAIN_VCP_LOG] vcp-log-status "open" sent.');
-                mainWindow.webContents.send('vcp-log-message', { type: 'connection_ack', message: 'VCPLog 连接成功！' });
-            } else {
-                console.error('[MAIN_VCP_LOG] mainWindow or webContents not available in onopen. Cannot send status.');
-            }
-            if (vcpLogReconnectInterval) {
-                clearTimeout(vcpLogReconnectInterval); // Corrected: Use clearTimeout for setTimeout
-                vcpLogReconnectInterval = null;
-            }
-        };
-
-        vcpLogWebSocket.onmessage = (event) => {
-            console.log('VCPLog 收到消息:', event.data);
-            try {
-                const data = JSON.parse(event.data.toString());
-                require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data); // 游戏请求在审批挂着时不熔断
-                asyncResultDelivery?.handlePush(data); // 后台结果送回派出它的话题；通知照常显示
-                if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-message', data);
-            } catch (e) {
-                console.error('VCPLog 解析消息失败:', e);
-                if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-message', { type: 'error', data: `收到无法解析的消息: ${event.data.toString().substring(0, 100)}...` });
-            }
-        };
-
-        vcpLogWebSocket.onclose = (event) => {
-            console.log('VCPLog WebSocket 连接已关闭:', event.code, event.reason);
-            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'closed', message: `连接已断开 (${event.code})` });
-            if (!vcpLogReconnectInterval && wsUrl && wsKey) {
-                console.log('将在5秒后尝试重连 VCPLog...');
-                vcpLogReconnectInterval = setTimeout(() => {
-                    vcpLogReconnectInterval = null;
-                    connectVcpLog(wsUrl, wsKey);
-                }, 5000);
-            }
-        };
-
-        vcpLogWebSocket.onerror = (error) => {
-            console.error('[MAIN_VCP_LOG] WebSocket onerror event:', error.message);
-            if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-                mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'error', message: '连接错误' });
-            } else {
-                console.error('[MAIN_VCP_LOG] mainWindow or webContents not available in onerror.');
-            }
-        };
-    }
-
-    ipcMain.on('connect-vcplog', (event, { url, key }) => {
-        if (vcpLogWebSocket) {
-            vcpLogWebSocket.close();
-        }
-        if (vcpLogReconnectInterval) {
-            clearTimeout(vcpLogReconnectInterval);
-            vcpLogReconnectInterval = null;
-        }
-        connectVcpLog(url, key);
+    require('./modules/ipc/topicMarkdownExport').registerTopicMarkdownExport({
+        ipcMain, dialog, shell, getMainWindow,
     });
 
-    ipcMain.on('disconnect-vcplog', () => {
-        if (vcpLogWebSocket) {
-            vcpLogWebSocket.close();
-        }
-        if (vcpLogReconnectInterval) {
-            clearTimeout(vcpLogReconnectInterval);
-            vcpLogReconnectInterval = null;
-        }
-        if (mainWindow) mainWindow.webContents.send('vcp-log-status', { source: 'VCPLog', status: 'closed', message: '已手动断开' });
-        console.log('VCPLog 已手动断开');
-    });
-
-    ipcMain.on('send-vcplog-message', (event, data) => {
-        if (vcpLogWebSocket && vcpLogWebSocket.readyState === 1) { // 1 is WebSocket.OPEN
-            console.log('VCPLog 发送消息:', data);
-            vcpLogWebSocket.send(JSON.stringify(data));
+    const vcpLog = require('./modules/services/vcpLogConnection').createVcpLogConnection({
+        notify: sendToMain,
+        onIncoming(data) {
             require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data);
-        } else {
-            console.warn('VCPLog WebSocket 未连接或未就绪，无法发送消息:', data);
-        }
+            return asyncResultDelivery?.handlePush(data);
+        },
+        onOutgoing(data) {
+            require('./Groupmodules/streamWatchdog').noteToolApprovalMessage(data);
+        },
     });
-
+    ipcMain.on('connect-vcplog', (_event, options) => vcpLog.connect(options));
+    ipcMain.on('disconnect-vcplog', () => vcpLog.disconnect());
+    ipcMain.on('send-vcplog-message', (_event, data) => vcpLog.send(data));
 }
-ipcMain.handle('export-topic-as-markdown', async (event, exportData) => {
-    const { topicName, markdownContent } = exportData;
-
-    if (!topicName || !markdownContent) {
-        return { success: false, error: '缺少导出所需的必要信息（话题名称或内容）。' };
-    }
-
-    // 1. Show Save Dialog
-    const safeTopicName = topicName.replace(/[/\\?%*:|"<>]/g, '-');
-    const defaultFileName = `${safeTopicName}-${formatTimestampForFilename(Date.now())}.md`;
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-        title: '导出话题为 Markdown',
-        defaultPath: defaultFileName,
-        filters: [
-            { name: 'Markdown 文件', extensions: ['md'] },
-            { name: '所有文件', extensions: ['*'] }
-        ]
-    });
-
-    if (canceled || !filePath) {
-        return { success: false, error: '用户取消了导出操作。' };
-    }
-
-    // 2. Write to File
-    try {
-        await fs.writeFile(filePath, markdownContent, 'utf8');
-        shell.showItemInFolder(filePath); // Open the folder containing the file
-        return { success: true, path: filePath };
-    } catch (e) {
-        console.error(`[Export] 写入Markdown文件失败:`, e);
-        return { success: false, error: `写入文件失败: ${e.message}` };
-    }
-});
-
-// --- Desktop Remote Control, Canvas Control, and Flowlock Control handlers ---
-// These have been modularized into modules/ipc/desktopRemoteHandlers.js
-// They are injected into the DistributedServer via desktopRemoteHandlers.handleDesktopRemoteControl, etc.

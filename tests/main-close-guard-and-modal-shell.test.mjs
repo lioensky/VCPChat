@@ -711,3 +711,37 @@ test('chatManager 上下文压缩全真链路：开启压缩并在话题 A 压�
     }
 });
 
+
+
+test('主窗口关闭保护：仅流式投影仍在工作时也必须上报 busy', async () => {
+    const { createStreamProjection } = await import('../modules/renderer/streamManager.js');
+    const projection = createStreamProjection();
+    try {
+        const source = fs.readFileSync(path.join(ROOT, 'renderer.js'), 'utf8');
+        const guard = source.match(/closeGuard:\s*(async\s*\(\)\s*=>\s*\{[\s\S]*?\n\s*\}),\s*\n\s*\},\s*\n\s*\}/);
+        assert.ok(guard, '找不到主窗口关闭保护');
+        const { runInNewContext } = await import('node:vm');
+        const calls = [];
+        const streamManager = { ...projection };
+        const close = runInNewContext(`(${guard[1]})`, {
+            chatManager: { hasActiveWork: () => false },
+            workspaceSidePaneController: null,
+            chatCoreClient: null,
+            streamManager,
+            chatAPI: {
+                async requestMainWindowClose(state) {
+                    calls.push(state);
+                    return 'hidden';
+                },
+            },
+        });
+        assert.equal(await close(), true);
+        const idle = projection.getDiagnostics();
+        assert.deepEqual(idle.activeMessageIds, []);
+        streamManager.getDiagnostics = () => ({ ...idle, activeMessageIds: ['stream-only'] });
+        assert.equal(await close(), true);
+        assert.deepEqual(calls, ['idle', 'busy']);
+    } finally {
+        await projection.dispose();
+    }
+});

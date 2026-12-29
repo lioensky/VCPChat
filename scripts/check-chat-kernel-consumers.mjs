@@ -376,13 +376,16 @@ const eventListenersSource = source('modules/event-listeners.js');
 const appearanceStudioSource = source('modules/ui-system/appearance-studio.js');
 assert.match(messageRendererSource, /export function createMessageRenderer\(options = \{\}\) \{[\s\S]*const surfaceId = String\(/,
     'MessageRenderer must create a stable per-instance Surface namespace');
-assert.match(messageRendererSource, /const ownedStyleElements = new Set\(\)/,
+assert.match(messageRendererSource, /createMessageScopedStyles\([\s\S]*disposeScopedStyles\(\)/);
+const scopedStyleSource = source('modules/renderer/messageScopedStyles.js');
+assert.match(scopedStyleSource, /disposeScopedStyles\(\)[\s\S]*style\.remove\(\)[\s\S]*ownedStyleElements\.clear\(\)/);
+assert.match(scopedStyleSource, /const ownedStyleElements = new Set\(\)/,
     'MessageRenderer must own injected style nodes per renderer instance');
-assert.match(messageRendererSource, /for \(const styleElement of ownedStyleElements\)/,
+assert.match(scopedStyleSource, /for \(const styleElement of ownedStyleElements\)/,
     'MessageRenderer style cleanup must use instance-owned nodes');
 assert.doesNotMatch(rendererSource, /onVCPStreamEvent|sendToVCP|acceptStreamEvent/, 'renderer must not regain the window-side send or stream path');
 assert.doesNotMatch(source('preloads/api/chat.js'), /send-to-vcp|vcp-stream-event/, 'preload must not expose the retired send and stream channels');
-assert.match(rendererSource, /createChatCoreClient\(/, 'main window must receive replies through the chat core client');
+assert.match(source('modules/renderer/mainChatCoreSubscription.js'), /createChatCoreClient\(/, 'main window must receive replies through the chat core client');
 assert.match(rendererSource, /createMainChatSettingsPresentationOwner/, 'renderer must construct the settings presentation owner');
 assert.match(rendererSource, /createMainChatAttachmentOwner/, 'renderer must construct the attachment state owner');
 assert.match(rendererSource, /createMainChatSendOwner/, 'renderer must construct the send and interrupt owner');
@@ -454,8 +457,8 @@ assert.doesNotMatch(contentProcessorSource, /getElementById\(['"]messageInput['"
 assert.doesNotMatch(chatManagerSource, /sendToVCP|request\.conversation/, 'ChatManager must hand every send to the chat core');
 assert.doesNotMatch(chatManagerSource, /window\.updateSendButtonState/, 'ChatManager must use the injected send-state capability');
 assert.doesNotMatch(source('modules/event-listeners.js'), /window\.handleSendButtonAction|window\.__vcpCancelActiveResponse/, 'event listeners must use the injected send-button capability');
-assert.match(messageRendererSource, /vcp-\$\{surfaceId\}-chat-\$\{message\.id\}/, 'message styles must be namespaced by Surface and message');
-assert.match(messageRendererSource, /audioRoot\?\.querySelectorAll\?\.\(['"]audio\.vcp-audio-native['"]\)/, 'audio playback isolation must be scoped to the owning Surface root');
+assert.match(scopedStyleSource, /\['vcp', surfaceId, 'chat', message\.id, item\.id\]\.join\('-'\)[\s\S]*style\.dataset\.chatScopeId = key/, 'message styles must be namespaced by Surface and message');
+assert.match(source('modules/renderer/audioPlayer.js'), /audioRoot\?\.querySelectorAll\?\.\(['"]audio\.vcp-audio-native['"]\)/, 'audio playback isolation must be scoped to the owning Surface root');
 assert.doesNotMatch(source('modules/renderer/streamManager.js'), /onStreamStateChanged/, 'stream projection must not retain the legacy generic state callback');
 assert.doesNotMatch(source('modules/renderer/streamManager.js'), /notifySurfaceOperationStateChanged|updateSendButtonState/,
     'stream projection must not reverse-control main-window send state');

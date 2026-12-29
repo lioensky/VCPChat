@@ -1,6 +1,6 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-27 17:46:30  
+> 自动生成于：2026-12-29 15:44:15  
 
 > 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
@@ -10,23 +10,23 @@
 
 ## 文件统计
 
-- **总目录数**：279
-- **总文件数**：2313
+- **总目录数**：282
+- **总文件数**：2357
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1424 |
+| JavaScript | `.js` | 1465 |
 | CSS | `.css` | 216 |
-| Rust | `.rs` | 203 |
-| JSON | `.json` | 166 |
+| Rust | `.rs` | 204 |
+| JSON | `.json` | 167 |
 | Markdown | `.md` | 77 |
 | HTML | `.html` | 61 |
 | Python | `.py` | 37 |
 | JavaScript (CommonJS) | `.cjs` | 34 |
 | JavaScript (ESM) | `.mjs` | 20 |
 | .example | `.example` | 20 |
-| TOML | `.toml` | 9 |
+| TOML | `.toml` | 10 |
 | Batch Script | `.bat` | 9 |
 | Plain Text | `.txt` | 8 |
 | YAML | `.yml` | 6 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2313** |
+| **合计** | - | **2357** |
 
 ## 目录结构树
 
@@ -277,6 +277,7 @@ VCPChat/
 │   ├── core/
 │   │   ├── dragSystem.js
 │   │   ├── performanceManager.js
+│   │   ├── residency.js
 │   │   ├── state.js
 │   │   ├── statusIndicator.js
 │   │   ├── styleAutomation.js
@@ -572,12 +573,14 @@ VCPChat/
 │   │   ├── contextCompactionState.js
 │   │   ├── contextCompactionStream.js
 │   │   ├── coreReplyRequest.js
+│   │   ├── dailyNoteBody.js
 │   │   ├── historyJsonEquality.js
 │   │   ├── hostedNativeFc.js
 │   │   ├── hostedToolFields.js
 │   │   ├── hostedToolHistory.js
 │   │   ├── mainChatStateAuthority.js
 │   │   ├── outgoingUserMessage.js
+│   │   ├── readingPositions.js
 │   │   ├── sideChatSessionService.js
 │   │   ├── singleChatRequestOrchestrator.js
 │   │   ├── sleepStreamIdle.js
@@ -672,6 +675,7 @@ VCPChat/
 │   │   ├── diceHandlers.js
 │   │   ├── docxHandlers.js
 │   │   ├── domainActivator.js
+│   │   ├── embeddedAppHandlers.js
 │   │   ├── emoticonHandlers.js
 │   │   ├── fileDialogHandlers.js
 │   │   ├── flowlockHandlers.js
@@ -681,11 +685,13 @@ VCPChat/
 │   │   ├── groupChatHandlers.js
 │   │   ├── humanToolboxHandlers.js
 │   │   ├── ipcContracts.js
+│   │   ├── lazyDocxHandlers.js
 │   │   ├── libreHardwareMonitorBridge.js
 │   │   ├── localSttHandlers.js
 │   │   ├── mainChatVoiceCoordinator.js
 │   │   ├── memoHandlers.js
 │   │   ├── mijiaHandlers.js
+│   │   ├── modelCatalogHandlers.js
 │   │   ├── modelTrajectoryHandlers.js
 │   │   ├── musicDesktopLyrics.js
 │   │   ├── musicEngineHandlers.js
@@ -708,8 +714,10 @@ VCPChat/
 │   │   ├── stateSubscriptions.js
 │   │   ├── tavernHandlers.js
 │   │   ├── terminalHandlers.js
+│   │   ├── textViewerPython.js
 │   │   ├── themeHandlers.js
 │   │   ├── topicLibraryHandlers.js
+│   │   ├── topicMarkdownExport.js
 │   │   ├── translatorHandlers.js
 │   │   ├── voiceHandlers.js
 │   │   ├── windowHandlers.js
@@ -788,6 +796,7 @@ VCPChat/
 │   │   ├── attachmentModelAdapter.js
 │   │   ├── attachmentSortable.js
 │   │   ├── attachmentTransferCoordinator.js
+│   │   ├── audioPlayer.js
 │   │   ├── auxChatSession.js
 │   │   ├── chartEmbedHost.js
 │   │   ├── chat-header-style.js
@@ -814,6 +823,7 @@ VCPChat/
 │   │   ├── floatingSelectionButton.js
 │   │   ├── floorProjection.js
 │   │   ├── forwardMessageOwner.js
+│   │   ├── historyRenderScheduler.js
 │   │   ├── hljsMarkdownLanguage.js
 │   │   ├── hostedToolCallRendering.js
 │   │   ├── hostedToolSummary.js
@@ -822,11 +832,15 @@ VCPChat/
 │   │   ├── inlineCodeTagGuard.js
 │   │   ├── inlineDollarMath.js
 │   │   ├── inputOptimization.js
+│   │   ├── internalChatRenderer.js
 │   │   ├── jevToolUse.js
+│   │   ├── lazyToolRegistry.js
 │   │   ├── liveFcCards.js
+│   │   ├── mainAttachmentInteractions.js
 │   │   ├── mainChatAttachmentOwner.js
 │   │   ├── mainChatAuxiliaryEventOwner.js
 │   │   ├── mainChatComposition.js
+│   │   ├── mainChatCoreSubscription.js
 │   │   ├── mainChatDomBindings.js
 │   │   ├── mainChatDraftOwner.js
 │   │   ├── mainChatFlowlockOwner.js
@@ -840,23 +854,38 @@ VCPChat/
 │   │   ├── mathRenderer.js
 │   │   ├── mediaLifecycle.js
 │   │   ├── mentionAutocomplete.js
+│   │   ├── messageAnimationIslands.js
+│   │   ├── messageAttachmentDropZone.js
+│   │   ├── messageAttachmentRenderer.js
+│   │   ├── messageAttachmentTransfer.js
+│   │   ├── messageAvatarPresenter.js
 │   │   ├── messageContextMenu.js
+│   │   ├── messageContextVisibility.js
 │   │   ├── messageEditAttachmentBar.js
+│   │   ├── messageInteraction.js
+│   │   ├── messageLayoutCache.js
 │   │   ├── messagePreviewText.js
+│   │   ├── messageScopedStyles.js
 │   │   ├── messageSummaryViewer.js
+│   │   ├── messageTextPolicy.js
+│   │   ├── messageVisibilityTransaction.js
 │   │   ├── messenger-presentation.js
 │   │   ├── middleClickHandler.js
 │   │   ├── model-picker-popup.js
 │   │   ├── offscreenDomWindow.js
 │   │   ├── ownedPreloadSubscription.js
+│   │   ├── peleDiagramRenderer.js
+│   │   ├── peleDiagramViewer.js
 │   │   ├── peleRepair.js
 │   │   ├── pretext-bridge.js
 │   │   ├── pretext.bundle.js
 │   │   ├── pretext.esm.js
+│   │   ├── pretextEstimateQueue.js
 │   │   ├── projectForgeTopicSurface.js
 │   │   ├── proseLinks.js
 │   │   ├── renderDependencies.js
 │   │   ├── renderSessionAuthority.js
+│   │   ├── renderTemplateCache.js
 │   │   ├── renderTemplateCompiler.js
 │   │   ├── renderWorker.js
 │   │   ├── renderWorkerClient.js
@@ -875,6 +904,7 @@ VCPChat/
 │   │   ├── streamSpeech.js
 │   │   ├── streamSpeechOwner.js
 │   │   ├── streamStableBoundary.js
+│   │   ├── streamTailRenderer.js
 │   │   ├── strictAnimationIsland.js
 │   │   ├── surfaceTaskOwner.js
 │   │   ├── toolBatchDomains.js
@@ -944,6 +974,8 @@ VCPChat/
 │   │   │   └── lifecycle.js
 │   │   ├── agentPortraitImages.js
 │   │   ├── agentTopicTitle.js
+│   │   ├── applicationMenus.js
+│   │   ├── asyncResultDelivery.js
 │   │   ├── attachmentDialogState.js
 │   │   ├── attachmentEditSessionManager.js
 │   │   ├── attachmentFrames.js
@@ -951,6 +983,7 @@ VCPChat/
 │   │   ├── audioEngineEndpoint.js
 │   │   ├── audioEngineLauncher.js
 │   │   ├── audioEngineOrphan.js
+│   │   ├── audioEngineSupervisor.js
 │   │   ├── chartDataSourceService.js
 │   │   ├── chartEmbedProtocol.js
 │   │   ├── chartService.js
@@ -966,6 +999,7 @@ VCPChat/
 │   │   ├── coreHistoryWriter.js
 │   │   ├── deepWikiService.js
 │   │   ├── desktopTaskNotification.js
+│   │   ├── desktopVisibility.js
 │   │   ├── dotGitPath.js
 │   │   ├── embeddedAppSessionManager.js
 │   │   ├── flowlockClaims.js
@@ -978,6 +1012,7 @@ VCPChat/
 │   │   ├── historyMutationQueue.js
 │   │   ├── jevClient.js
 │   │   ├── legacyQueueImport.js
+│   │   ├── mainLifecycle.js
 │   │   ├── musicGrooveBus.js
 │   │   ├── networkNotesCacheStore.js
 │   │   ├── newsFeed.js
@@ -994,6 +1029,8 @@ VCPChat/
 │   │   ├── scriptoriumPptxImportService.js
 │   │   ├── senderTaskRegistry.js
 │   │   ├── sourceService.js
+│   │   ├── textViewerRestoreStore.js
+│   │   ├── textViewerSession.js
 │   │   ├── themePreviewVariables.js
 │   │   ├── topicArchiveHost.js
 │   │   ├── topicArchiveLocation.js
@@ -1015,6 +1052,7 @@ VCPChat/
 │   │   ├── topicSubmission.js
 │   │   ├── turnBookmarks.js
 │   │   ├── vcpComplete.js
+│   │   ├── vcpLogConnection.js
 │   │   ├── virtualTopics.js
 │   │   ├── windowAppIds.js
 │   │   ├── windowPinService.js
@@ -1296,6 +1334,7 @@ VCPChat/
 │   │   ├── agentConfigManager.js
 │   │   ├── appSettingsManager.js
 │   │   ├── atomicReplace.js
+│   │   ├── speakerIdentity.js
 │   │   ├── translationContract.js
 │   │   ├── vcpServerRoutes.js
 │   │   └── vcpServerRoutes.mjs
@@ -1959,6 +1998,11 @@ VCPChat/
 │   ├── bench.js
 │   ├── build-runtime.js
 │   └── Cargo.toml
+├── rust_visibility/
+│   ├── src/
+│   │   └── main.rs
+│   ├── build-runtime.js
+│   └── Cargo.toml
 ├── rust_voice_input_engine/
 │   ├── src/
 │   │   └── main.rs
@@ -2441,6 +2485,9 @@ VCPChat/
 │   │   │   ├── plugin.css
 │   │   │   ├── plugin.js
 │   │   │   └── README.md
+│   │   ├── TopicBookmark/
+│   │   │   ├── plugin-manifest.json
+│   │   │   └── TopicBookmark.js
 │   │   ├── TopicMemo/
 │   │   │   ├── plugin-manifest.json
 │   │   │   └── TopicMemo.js
@@ -2648,5 +2695,5 @@ VCPChat/
   `.astro`, `.cache`, `.docusaurus`, `.git`, `.gradle`, `.hg`, `.hypothesis`, `.idea`, `.ipynb_checkpoints`, `.m2`, `.mypy_cache`, `.next`, `.nox`, `.nuxt`, `.output`, `.parcel-cache`, `.pnpm-store`, `.pyre`, `.pytest_cache`, `.ruff_cache`, `.svelte-kit`, `.svn`, `.temp`, `.tmp`, `.tox`, `.turbo`, `.venv`, `.virtualenv`, `.vite`, `.vs`, `.vscode`, `.webpack`, `.yarn`, `__pycache__`, `__tests__`, `appdata`, `arm64`, `artifacts`, `bin`, `bower_components`, `build`, `carthage`, `checkpoints`, `coverage`, `data_cache`, `debug`, `dist`, `doc`, `docs`, `documentation`, `env`, `example`, `examples`, `htmlcov`, `indexeddb`, `jspm_packages`, `local_storage`, `logs`, `models`, `node_modules`, `obj`, `out`, `output`, `packages`, `pip-wheel-metadata`, `pkg`, `pods`, `pretrained_models`, `project_structure.md`, `python_embedded`, `python_embeded`, `release`, `reports`, `screenshots`, `scripts`, `sessions`, `site-packages`, `storybook-static`, `target`, `temp`, `test`, `test-results`, `tests`, `tmp`, `user_data`, `userdata`, `vendor`, `venv`, `wheelhouse`, `x64`, `x86`, `开发文档`
 - **默认通配符排除**：
   `cmake-build-*`, `*.egg-info`, `*.dist-info`, `*.tmp`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.pyc`, `*.pyo`, `*.pyd`, `*.o`, `*.obj`, `*.class`, `*.tsbuildinfo`, `*.log`, `*.tmp`, `*.temp`, `*.swp`, `*.swo`, `*.bak`, `*~`, `*.suo`, `*.user`, `scripts`, `开发文档`, `doc`, `docs`, `documentation`, `test`, `tests`, `__tests__`, `example`, `examples`, `artifacts`, `screenshots`, `test-results`, `reports`, `models`, `checkpoints`, `pretrained_models`, `site-packages`, `python_embedded`, `python_embeded`, `PROJECT_STRUCTURE.md`
-- **.gitignore 生效规则**：共 73 条规则已并入跳过逻辑
+- **.gitignore 生效规则**：共 74 条规则已并入跳过逻辑
 </details>

@@ -1842,15 +1842,15 @@ test('7. 虚框选择器契约、毛玻璃完整浮卡脱离作用域保真、�
 test('8. 主输入框 DropZone 变量作用域、Sortable _nulling 异常隔离防锁死、右键取消续拖活性与长文件名外框宽度收敛', async () => {
     const repoRoot = path.resolve(import.meta.dirname, '..');
     const [rendererJs, chatCss, shellCss] = await Promise.all([
-        fs.readFile(path.join(repoRoot, 'renderer.js'), 'utf8'),
+        fs.readFile(path.join(repoRoot, 'modules/renderer/mainAttachmentInteractions.js'), 'utf8'),
         fs.readFile(path.join(repoRoot, 'styles/chat.css'), 'utf8'),
         fs.readFile(path.join(repoRoot, 'styles/ui-system/shell.css'), 'utf8'),
     ]);
 
-    // 8A. renderer.js 主输入框 DropZone 必须在读取 selected?.id 前显式获取 currentSelectedItemRef.get()
+    // 8A. 附件交互模块 主输入框 DropZone 必须在读取 selected?.id 前显式获取 currentSelectedItemRef.get()
     const dzStart = rendererJs.indexOf('const unregisterMainComposerDropZone');
     const dzSlice = rendererJs.slice(dzStart, dzStart + 1400);
-    assert.ok(dzStart > 0, 'renderer.js 应注册 main-composer DropZone');
+    assert.ok(dzStart > 0, '附件交互模块应注册 main-composer DropZone');
     const selectedDeclPos = dzSlice.indexOf('const selected = currentSelectedItemRef.get()');
     const selectedUsePos = dzSlice.indexOf('!selected?.id');
     assert.ok(selectedDeclPos > 0 && selectedDeclPos < selectedUsePos, 'main-composer DropZone 必须在引用 selected 前完成定义');

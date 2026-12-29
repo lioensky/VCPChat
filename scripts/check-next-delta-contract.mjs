@@ -208,7 +208,9 @@ assert.match(read('modules/renderer/streamManager.js'), /createRenderModel\([\s\
     'StreamManager must consume the DOM-free ContentRuntime render model');
 assert.match(read('modules/messageRenderer.js'), /cleanupAnimationsInContent\(contentDiv\)[\s\S]*unobserveMessage\(messageItem\)/,
     'message teardown must release animation and visibility resources per root');
-assert.match(read('modules/messageRenderer.js'), /vcpAudioCleanup[\s\S]*listenerDisposers[\s\S]*audio\.removeAttribute\('src'\)/,
+assert.match(read('modules/messageRenderer.js'), /cleanupChatMedia\(/);
+assert.match(read('modules/renderer/mediaLifecycle.js'), /player\._vcpAudioCleanup\?\.\(\)/);
+assert.match(read('modules/renderer/audioPlayer.js'), /vcpAudioCleanup[\s\S]*listenerDisposers[\s\S]*audio\.removeAttribute\('src'\)/,
     'audio controls must remove listeners and release media sources on root teardown');
 assert.match(read('modules/messageRenderer.js'), /disposeRootResources[\s\S]*cleanupMessageDomResources/,
     'independent ChatSurface roots must have an explicit resource disposer');
@@ -243,10 +245,12 @@ assert.match(read('modules/renderer/visibilityOptimizer.js'), /visibilityOwnerBy
     'the realm animation interceptor may route only through the exact message owner');
 assert.match(read('modules/renderer/visibilityOptimizer.js'), /scanTimers[\s\S]*unobserveMessage[\s\S]*scanTimer\.window\.clearTimeout\(scanTimer\.id\)/,
     'visibility teardown must cancel delayed per-message scans');
-assert.match(read('modules/renderer/animation.js'), /cleanupAnimationsInContent[\s\S]*renderer\.dispose\(\)/,
-    'animation cleanup must dispose Three.js renderers');
-assert.match(read('modules/renderer/animation.js'), /_vcpMutationObserver[\s\S]*disconnect/,
-    'Three.js DOM observers must disconnect with their owning renderer');
+assert.match(read('modules/renderer/animation.js'), /controller\.own\([\s\S]*renderer\.dispose\(\)[\s\S]*unregisterAnimationResource/,
+    'Three.js resources must be released by the animation owner');
+assert.match(read('modules/renderer/animation.js'), /function cleanupAnimationsInContent[\s\S]*mounts\.get\(contentDiv\)\?\.revoke\(\)/,
+    'removing a message must revoke its animation mount');
+assert.match(read('modules/renderer/animationMountController.js'), /MutationObserver[\s\S]*controller\.own\(\(\) => observer\.disconnect\(\)\)/,
+    'animation observers must disconnect with their owning mount');
 assert.match(read('modules/renderer/contentProcessor.js'), /scheduleOwnedTimeout[\s\S]*clearOwnedTimeouts[\s\S]*cleanupPreviewsInContent/,
     'content processor delayed work must be owned by the message root and cleared on teardown');
 assert.match(read('modules/chat/chatOperation.js'), /cancelRequested[\s\S]*if \(cancelRequested\) return true/,
@@ -267,9 +271,9 @@ assert.doesNotMatch(read('modules/renderer/streamManager.js'), /(?<![A-Za-z_$])(
     'StreamProjection must consume its owning DOM realm through injected capabilities');
 assert.doesNotMatch(read('modules/renderer/streamManager.js'), /(?<![A-Za-z_$.])requestAnimationFrame\s*\(/,
     'StreamProjection animation frames must be owned by its scheduler capability');
-assert.match(read('renderer.js'), /createSurfaceConversation[\s\S]*conversationCapability/,
+assert.match(read('modules/renderer/internalChatRenderer.js'), /createSurfaceConversation[\s\S]*conversationCapability/,
     'internal Surface renderers must receive an explicit conversation capability');
-assert.match(read('modules/ui-system/interactive-chat-app.js'), /createChatCoreClient[\s\S]*chatCoreCommand\('submit'/,
+assert.match(read('modules/ui-system/interactive-chat-app.js'), /createChatCoreClient[\s\S]*chatCoreCommand\(\s*'submit'/,
     'interactive chat must submit to and render from the chat core');
 assert.match(chatCoreClientSource, /dispose\(\)[\s\S]*disposed = true[\s\S]*\+\+generation[\s\S]*controller\?\.abort\(\)/,
     'disposing a chat core subscription must revoke frames already in flight');
@@ -283,9 +287,9 @@ assert.match(read('modules/renderer/mainChatSendOwner.js'), /chatCoreCommand\('s
     'the main send button must stop replies through the chat core');
 assert.doesNotMatch(read('renderer.js'), /mainChatAdapter\?\.cancelStream|function\s+interruptActiveResponseFromSendButton/,
     'renderer composition must not regain cancellation policy');
-assert.match(rendererSource, /createChatCoreClient\(/,
+assert.match(read('modules/renderer/mainChatCoreSubscription.js'), /createChatCoreClient\(/,
     'the main window view subscription must be owned by the chat core client');
-assert.match(rendererSource, /chatCoreClient\.dispose\(\)/,
+assert.match(read('modules/renderer/mainChatCoreSubscription.js'), /chatCoreClient\.dispose\(\)/,
     'the main window view subscription must be disposed with the window');
 assert.doesNotMatch(rendererSource, /messageRenderer\.renderFullMessage\(/,
     'renderer must not retain a non-streaming terminal fallback');
@@ -349,7 +353,7 @@ assert.match(nextShellSource, /getSnapshot: capabilities\.getSnapshot[\s\S]*crea
     'Next Shell must expose state reads and renderer creation as narrow capabilities');
 assert.doesNotMatch(nextShellSource, /renderer: capabilities\.renderer/,
     'Next Shell must not propagate the main-window renderer instance to child Surfaces');
-assert.match(read('renderer.js'), /function createOwnedInternalChatRenderer[\s\S]*const streamProjection = createStreamProjection\(\)[\s\S]*streamManager: streamProjection[\s\S]*initializeStreamProjection: mode === 'interactive'[\s\S]*exposeGlobalCommands: false[\s\S]*await streamProjection\.dispose\(\)/,
+assert.match(read('modules/renderer/internalChatRenderer.js'), /function createOwnedInternalChatRenderer[\s\S]*const streamProjection = createStreamProjection\(\)[\s\S]*streamManager: streamProjection[\s\S]*initializeStreamProjection: mode === 'interactive'[\s\S]*exposeGlobalCommands: false[\s\S]*await streamProjection\.dispose\(\)/,
     'internal applications must own and dispose their projection; readonly Surfaces must not initialize it while interactive Surfaces may consume it');
 assert.doesNotMatch(read('renderer.js'), /window\.__vcp(?:ChatContext|ChatRepository|PresentationState)\s*=/,
     'the renderer composition root must not publish chat services as ambient window providers');
@@ -357,7 +361,7 @@ assert.doesNotMatch(read('modules/renderer/messageContextMenu.js'), /electronAPI
     'message edit persistence must use ChatRepository rather than renderer IPC fallbacks');
 assert.match(read('Flowlockmodules/flowlock-integration.js'), /requires a ready ChatManager provider/,
     'Flowlock must fail fast when its production history consumer is absent or not ready');
-assert.match(read('modules/services/chatReplyFinish.js'), /core\.command\('submit', \{ topic, trigger: 'reply', prompt, immediate: true \}\)/,
+assert.match(read('modules/services/chatReplyFinish.js'), /core\.command\('submit', \{\s*topic, trigger: 'reply', prompt, immediate: true,\s*\.\.\.\(receipt \? \{ receipt \} : \{\}\),?\s*\}\)/,
     'Flowlock heartbeats must be submitted to the chat core from the main process');
 assert.doesNotMatch(read('Flowlockmodules/flowlock.js') + read('Flowlockmodules/flowlock-integration.js'), /chatCoreCommand|setTimeout\([^)]*triggerRound/,
     'the window must not decide or submit Flowlock heartbeats');

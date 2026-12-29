@@ -31,6 +31,7 @@ function setup() {
         ['../services/historyMutationQueue', { HistoryMutationQueue }], ['./workspaceHandlers', {}], ['./sideChatHandlers', sideChatHandlers],
         ['../chatRequestError', require('../modules/chatRequestError.js')],
         ['../utils/vcpServerRoutes', require('../modules/utils/vcpServerRoutes.js')],
+        ['../services/turnBookmarks', require('../modules/services/turnBookmarks.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],

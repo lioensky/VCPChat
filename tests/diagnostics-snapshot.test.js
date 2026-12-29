@@ -95,7 +95,9 @@ test('main.js, the preload and the lifecycle inspector expose the export end to 
     const mainSource = fs.readFileSync(path.join(projectRoot, 'main.js'), 'utf8');
     assert.match(mainSource, /ipcMain\.handle\('diagnostics:export-snapshot',\s*async event => \{\s*embeddedAppSessions\.assertMainRenderer\(event\);/, 'the IPC handler must be limited to the main renderer');
     assert.match(mainSource, /getLifecycleSnapshot:\s*buildMainLifecycleSnapshot/, 'the export must reuse the lifecycle snapshot builder');
-    assert.match(mainSource, /label:\s*'导出诊断快照'/, 'the developer menu must offer the export');
+    assert.match(mainSource, /installApplicationMenu\(\{ toggleDevToolsForWindow, exportDiagnosticsSnapshot \}\)/);
+    const menus = fs.readFileSync(path.join(projectRoot, 'modules/services/applicationMenus.js'), 'utf8');
+    assert.match(menus, /label:\s*'导出诊断快照'/, 'the developer menu must offer the export');
     const preloadSource = fs.readFileSync(path.join(projectRoot, 'preloads/api/embeddedApps.js'), 'utf8');
     assert.match(preloadSource, /exportDiagnosticsSnapshot:\s*invoke\('diagnostics:export-snapshot'\)/);
     const inspectorSource = fs.readFileSync(path.join(projectRoot, 'modules/ui-system/lifecycle-inspector.js'), 'utf8');
@@ -115,7 +117,7 @@ test('terminal lifecycle probe sees either executor without loading modules', ()
         const context = vm.createContext({
             path: platformPath,
             PROJECT_ROOT: root,
-            originalRequire: { cache },
+            require: { cache },
         });
         vm.runInContext(declaration, context);
         const loaded = () => vm.runInContext(expression, context);

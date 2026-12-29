@@ -165,6 +165,7 @@ test('超时没就绪的进程会被结束，再换端口', async () => {
 test('使用引擎的地方不再写死 63789', () => {
     const consumers = [
         'main.js',
+        'modules/services/audioEngineSupervisor.js',
         'modules/ipc/musicHandlers.js',
         'modules/webdavManager.js',
         'Musicmodules/music-visualizer.js',
@@ -176,12 +177,12 @@ test('使用引擎的地方不再写死 63789', () => {
     }
     const handlers = fs.readFileSync(path.join(ROOT, 'modules/ipc/musicHandlers.js'), 'utf8');
     const webdav = fs.readFileSync(path.join(ROOT, 'modules/webdavManager.js'), 'utf8');
-    const main = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
+    const supervisor = fs.readFileSync(path.join(ROOT, 'modules/services/audioEngineSupervisor.js'), 'utf8');
     const visualizer = fs.readFileSync(path.join(ROOT, 'Musicmodules/music-visualizer.js'), 'utf8');
     assert.match(handlers, /audioEngineEndpoint\.getBaseUrl\(\)/);
     assert.match(webdav, /audioEngineEndpoint\.getBaseUrl\(\)/);
-    assert.match(main, /audioEngineEndpoint\.getBaseUrl\(\)}\/shutdown/);
-    assert.match(main, /launchAudioEngine\(/);
+    assert.match(supervisor, /audioEngineEndpoint\.getBaseUrl\(\)}\/shutdown/);
+    assert.match(supervisor, /launchAudioEngine\(/);
     assert.match(visualizer, /new WebSocket\(app\.audioEngineWsUrl/);
 });
 
