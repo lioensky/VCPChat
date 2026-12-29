@@ -6,6 +6,11 @@ const { createTopicHistoryCache } = require('./topicHistoryCache');
 
 // 同 sideChatHandlers.js 的 CHILD_ID_PATTERN
 const SIDE_CHAT_CHILD_ID = /^sidechat_\d+_[0-9a-f]+$/;
+const CHILD_MARKER_FILE = 'sidechat-child.json';
+const SIDE_CHAT_METADATA_FILE = 'sidechat-metadata.json';
+const ACTIVITY_CACHE_MAX_ENTRIES = 4096;
+const ACTIVITY_READ_CONCURRENCY = 4;
+const SIDE_CHAT_SCAN_CONCURRENCY = 8;
 
 function validateSegment(value) {
     if (typeof value !== 'string' || !value ||
@@ -15,6 +20,60 @@ function validateSegment(value) {
         throw new TypeError('Invalid history path identifier');
     }
     return value;
+}
+
+function isValidSegment(value) {
+    if (typeof value !== 'string' || !value) return false;
+    try {
+        validateSegment(value);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function normalizeCacheKey(filePath) {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+async function isExistingDirectory(dirPath) {
+    try {
+        const stat = await fs.stat(dirPath);
+        return stat.isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+async function isRealDirectory(dirPath) {
+    try {
+        const stat = await fs.lstat(dirPath);
+        return stat.isDirectory() && !stat.isSymbolicLink();
+    } catch {
+        return false;
+    }
+}
+
+async function isRealFile(filePath) {
+    try {
+        const stat = await fs.lstat(filePath);
+        return stat.isFile() && !stat.isSymbolicLink();
+    } catch {
+        return false;
+    }
+}
+
+async function runWithConcurrency(items, limit, worker) {
+    if (items.length === 0) return;
+    let next = 0;
+    const workerCount = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (next < items.length) {
+            const index = next++;
+            await worker(items[index], index);
+        }
+    }));
 }
 
 function conversationKey({ itemId, itemType = 'agent', topicId }) {
@@ -27,6 +86,7 @@ function conversationKey({ itemId, itemType = 'agent', topicId }) {
 }
 
 function lastConversationTime(history) {
+    if (!Array.isArray(history)) return 0;
     let latest = 0;
     for (const message of history) {
         if (!message || message.isThinking || !['user', 'assistant'].includes(message.role)) continue;
@@ -64,6 +124,7 @@ class HistoryMutationQueue {
         this.onActivity = onActivity;
         this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
         this.activityCache = new Map();
+        this.activityPublishChains = new Map();
         this.topicHistoryCache = topicHistoryCache || createTopicHistoryCache({ maxEntries: 10 });
         this.logger = logger;
         this.queues = new Map();
@@ -75,34 +136,224 @@ class HistoryMutationQueue {
         return path.resolve(this.userDataDir, validateSegment(itemId), 'topics', validateSegment(topicId), 'history.json');
     }
 
+    deleteActivityCache(filePath) {
+        if (!filePath) return false;
+        return this.activityCache.delete(normalizeCacheKey(filePath));
+    }
+
+    invalidateActivityCachePrefix(dirPrefix) {
+        if (!dirPrefix) return 0;
+        const normalized = normalizeCacheKey(dirPrefix);
+        const prefix = normalized.endsWith(path.sep) ? normalized : normalized + path.sep;
+        let removed = 0;
+        for (const key of [...this.activityCache.keys()]) {
+            if (key === normalized || key.startsWith(prefix)) {
+                if (this.activityCache.delete(key)) removed += 1;
+            }
+        }
+        return removed;
+    }
+
+    async readHistoryActivityTime(filePath, { rejectSymlink = false } = {}) {
+        const cacheKey = normalizeCacheKey(filePath);
+        try {
+            const stat = rejectSymlink ? await fs.lstat(filePath) : await fs.stat(filePath);
+            if (rejectSymlink && (stat.isSymbolicLink() || !stat.isFile())) {
+                this.activityCache.delete(cacheKey);
+                return 0;
+            }
+            const cached = this.activityCache.get(cacheKey);
+            if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
+                return cached.time;
+            }
+            const parsed = await fs.readJson(filePath);
+            if (!Array.isArray(parsed)) {
+                this.activityCache.delete(cacheKey);
+                this.logger.warn('Cannot read topic activity: history is not an array');
+                return 0;
+            }
+            const time = lastConversationTime(parsed);
+            this.activityCache.set(cacheKey, { mtime: stat.mtimeMs, size: stat.size, time });
+            if (this.activityCache.size > ACTIVITY_CACHE_MAX_ENTRIES) {
+                this.activityCache.delete(this.activityCache.keys().next().value);
+            }
+            return time;
+        } catch (error) {
+            this.activityCache.delete(cacheKey);
+            if (error?.code !== 'ENOENT') {
+                this.logger.warn('Cannot read topic activity:', error?.message || String(error));
+            }
+            return 0;
+        }
+    }
+
+    async inspectSideChatDir(itemId, topicId, topicDir) {
+        const markerPath = path.join(topicDir, CHILD_MARKER_FILE);
+        if (!await isRealFile(markerPath)) return { isSideChat: false, parentTopicId: null };
+        if (!await isRealDirectory(topicDir)) return { isSideChat: false, parentTopicId: null };
+
+        let marker;
+        try {
+            marker = await fs.readJson(markerPath);
+        } catch {
+            return { isSideChat: false, parentTopicId: null };
+        }
+        if (!marker || typeof marker !== 'object' ||
+            marker.schemaVersion !== 1 || marker.ephemeral !== true ||
+            (marker.agentId && marker.agentId !== itemId) ||
+            (marker.topicId && marker.topicId !== topicId)) {
+            return { isSideChat: false, parentTopicId: null };
+        }
+
+        let candidate = marker.parentTopicId;
+        if (!candidate) {
+            const metadataPath = path.join(topicDir, SIDE_CHAT_METADATA_FILE);
+            if (await isRealFile(metadataPath)) {
+                try {
+                    const meta = await fs.readJson(metadataPath);
+                    if (meta && typeof meta === 'object' && meta.schemaVersion === 1 &&
+                        (!meta.parent?.itemId || meta.parent.itemId === itemId)) {
+                        candidate = meta.parent?.topicId;
+                    }
+                } catch {}
+            }
+        }
+        const parentTopicId = isValidSegment(candidate) && candidate !== topicId ? candidate : null;
+        return { isSideChat: true, parentTopicId };
+    }
+
+    async scanSideChatsByParent(itemId, targetParentIds = null) {
+        const byParent = new Map();
+        const topicsDir = path.resolve(this.userDataDir, itemId, 'topics');
+        let entries;
+        try {
+            entries = await fs.readdir(topicsDir, { withFileTypes: true });
+        } catch {
+            return byParent;
+        }
+
+        // 仅拦截 topicsDir 内部相对子路径软链接，不误杀 USER_DATA_DIR / 挂载目录本身的合法祖先软链接；
+        // 按 sidechat_ 前缀预过滤，避免对大量普通 topic_* 目录逐个做 lstat
+        const candidateDirs = entries.filter(
+            entry => entry.isDirectory() && !entry.isSymbolicLink() &&
+                entry.name.startsWith('sidechat_') && isValidSegment(entry.name)
+        );
+        await runWithConcurrency(candidateDirs, SIDE_CHAT_SCAN_CONCURRENCY, async entry => {
+            const topicDir = path.join(topicsDir, entry.name);
+            const info = await this.inspectSideChatDir(itemId, entry.name, topicDir);
+            if (!info.isSideChat || !info.parentTopicId) return;
+            if (targetParentIds && !targetParentIds.has(info.parentTopicId)) return;
+            let list = byParent.get(info.parentTopicId);
+            if (!list) {
+                list = [];
+                byParent.set(info.parentTopicId, list);
+            }
+            list.push(path.join(topicDir, 'history.json'));
+        });
+        return byParent;
+    }
+
+    async computeEffectiveTopicActivity(itemId, topicId, itemType) {
+        const historyPath = this.getHistoryPath(itemId, topicId);
+        if (itemType === 'group') {
+            return this.readHistoryActivityTime(historyPath);
+        }
+        if (!await isExistingDirectory(path.dirname(historyPath))) return null;
+
+        const sideChatsByParent = await this.scanSideChatsByParent(itemId, new Set([topicId]));
+        const readTasks = [
+            { file: historyPath, rejectSymlink: false },
+            ...(sideChatsByParent.get(topicId) || []).map(file => ({ file, rejectSymlink: true })),
+        ];
+        let effectiveTime = 0;
+        await runWithConcurrency(readTasks, ACTIVITY_READ_CONCURRENCY, async task => {
+            const time = await this.readHistoryActivityTime(task.file, { rejectSymlink: task.rejectSymlink });
+            if (time > effectiveTime) effectiveTime = time;
+        });
+        return effectiveTime;
+    }
+
+    enqueueActivityPublish({ itemId, itemType = 'agent', topicId }) {
+        if (this.disposed || typeof this.onActivity !== 'function') return Promise.resolve();
+        conversationKey({ itemId, itemType, topicId });
+        const chainKey = `${itemType}:${normalizeCacheKey(this.getHistoryPath(itemId, topicId))}`;
+        const previous = this.activityPublishChains.get(chainKey) || Promise.resolve();
+        // 单向串行发布链：仅只读盘+发射事件，绝不反调 run()/runOwner()，并在链回调内实时重算最新盘态
+        const current = previous.catch(() => {}).then(async () => {
+            if (this.disposed || typeof this.onActivity !== 'function') return;
+            const time = await this.computeEffectiveTopicActivity(itemId, topicId, itemType);
+            if (time === null || this.disposed || typeof this.onActivity !== 'function') return;
+            this.onActivity({ itemId, itemType, topicId, time });
+        }).catch(error => {
+            this.logger.warn('Cannot notify topic activity:', error?.message || String(error));
+        });
+        this.activityPublishChains.set(chainKey, current);
+        current.finally(() => {
+            if (this.activityPublishChains.get(chainKey) === current) {
+                this.activityPublishChains.delete(chainKey);
+            }
+        }).catch(() => {});
+        return current;
+    }
+
+    async publishActivityAfterWrite(descriptor) {
+        if (this.disposed || typeof this.onActivity !== 'function') return;
+        const itemType = descriptor.itemType || 'agent';
+        let targetTopicId = descriptor.topicId;
+        let targetItemType = itemType;
+        if (itemType === 'agent') {
+            const topicDir = path.dirname(this.getHistoryPath(descriptor.itemId, descriptor.topicId));
+            const info = await this.inspectSideChatDir(descriptor.itemId, descriptor.topicId, topicDir);
+            if (info.isSideChat || SIDE_CHAT_CHILD_ID.test(descriptor.topicId)) {
+                if (!info.parentTopicId) return;
+                targetTopicId = info.parentTopicId;
+                targetItemType = 'agent';
+            }
+        }
+        await this.enqueueActivityPublish({
+            itemId: descriptor.itemId,
+            itemType: targetItemType,
+            topicId: targetTopicId,
+        });
+    }
+
+    refreshTopicActivity(itemId, topicId, { itemType = 'agent' } = {}) {
+        conversationKey({ itemId, itemType, topicId });
+        return this.enqueueActivityPublish({ itemId, itemType, topicId });
+    }
+
     async getActivityTimes(itemId, topicIds) {
         if (!Array.isArray(topicIds)) throw new TypeError('Expected topic identifiers');
-        const files = topicIds.map(id => this.getHistoryPath(itemId, id));
-        const result = new Array(files.length);
-        let next = 0;
-        const readBatch = async () => {
-            while (next < files.length) {
-                const i = next++;
-                const file = files[i];
-                let time = 0;
-                try {
-                    const stat = await fs.stat(file);
-                    const cached = this.activityCache.get(file);
-                    if (cached && cached.mtime === stat.mtimeMs && cached.size === stat.size) {
-                        time = cached.time;
-                    } else {
-                        time = lastConversationTime(await fs.readJson(file));
-                        this.activityCache.set(file, { mtime: stat.mtimeMs, size: stat.size, time });
-                        if (this.activityCache.size > 4096) this.activityCache.delete(this.activityCache.keys().next().value);
-                    }
-                } catch (error) {
-                    if (error.code !== 'ENOENT') this.logger.warn('Cannot read topic activity:', error.message);
-                }
-                result[i] = [topicIds[i], time];
+        validateSegment(itemId);
+        const mainFiles = topicIds.map(id => this.getHistoryPath(itemId, id));
+        if (topicIds.length === 0) return [];
+
+        const requestedSet = new Set(topicIds);
+        const sideChatsByParent = await this.scanSideChatsByParent(itemId, requestedSet);
+
+        const readOptionsByFile = new Map();
+        for (const file of mainFiles) readOptionsByFile.set(file, false);
+        for (const childFiles of sideChatsByParent.values()) {
+            for (const file of childFiles) {
+                if (!readOptionsByFile.has(file)) readOptionsByFile.set(file, true);
             }
-        };
-        await Promise.all(Array.from({ length: Math.min(4, files.length) }, readBatch));
-        return result;
+        }
+
+        const timeByFile = new Map();
+        await runWithConcurrency([...readOptionsByFile.entries()], ACTIVITY_READ_CONCURRENCY, async ([file, rejectSymlink]) => {
+            timeByFile.set(file, await this.readHistoryActivityTime(file, { rejectSymlink }));
+        });
+
+        return topicIds.map((topicId, index) => {
+            let effectiveTime = timeByFile.get(mainFiles[index]) || 0;
+            const childFiles = sideChatsByParent.get(topicId);
+            if (childFiles) {
+                for (const childFile of childFiles) {
+                    effectiveTime = Math.max(effectiveTime, timeByFile.get(childFile) || 0);
+                }
+            }
+            return [topicId, effectiveTime];
+        });
     }
 
     run(descriptor, operation) {
@@ -110,7 +361,7 @@ class HistoryMutationQueue {
         conversationKey(descriptor);
         // Agent/Group 的存储路径没有类型层级，必须按真实文件串行。
         const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
-        const key = process.platform === 'win32' ? historyPath.toLowerCase() : historyPath;
+        const key = normalizeCacheKey(historyPath);
         const previous = this.queues.get(key) || Promise.resolve();
         const owner = this.ownerKey(descriptor.itemId);
         const barrier = this.ownerBarriers.get(owner) || Promise.resolve();
@@ -123,8 +374,7 @@ class HistoryMutationQueue {
     }
 
     ownerKey(itemId) {
-        const owner = path.resolve(this.userDataDir, validateSegment(itemId));
-        return process.platform === 'win32' ? owner.toLowerCase() : owner;
+        return normalizeCacheKey(path.resolve(this.userDataDir, validateSegment(itemId)));
     }
 
     runOwner(itemId, operation) {
@@ -133,15 +383,21 @@ class HistoryMutationQueue {
         const owner = this.ownerKey(itemId);
         const previous = this.ownerBarriers.get(owner) || Promise.resolve();
         const prefix = owner + path.sep;
-        const pending = [...this.queues].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task);
-        // Snapshot prior writes before publishing the barrier: later topic writes
-        // wait for us, never become dependencies of this owner operation.
+        const pending = [
+            ...[...this.queues].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task),
+            ...[...this.activityPublishChains]
+                .filter(([key]) => key.startsWith(`agent:${prefix}`) || key.startsWith(`group:${prefix}`))
+                .map(([, task]) => task),
+        ];
+        // Snapshot prior writes and in-flight publishes before publishing the barrier:
+        // later topic writes wait for us, never become dependencies of this owner operation.
         const current = Promise.all([previous, ...pending].map(task => task.catch(() => {}))).then(operation);
         this.ownerBarriers.set(owner, current);
         current.finally(() => {
             if (this.ownerBarriers.get(owner) === current) this.ownerBarriers.delete(owner);
         }).catch(() => {});
         return current.finally(() => {
+            this.invalidateActivityCachePrefix(owner);
             this.topicHistoryCache?.invalidatePrefix(owner);
         });
     }
@@ -157,9 +413,13 @@ class HistoryMutationQueue {
     invalidateCache(descriptor) {
         if (!descriptor?.itemId) return 0;
         if (!descriptor.topicId) {
-            return this.topicHistoryCache?.invalidatePrefix(path.resolve(this.userDataDir, validateSegment(descriptor.itemId))) || 0;
+            const ownerDir = path.resolve(this.userDataDir, validateSegment(descriptor.itemId));
+            this.invalidateActivityCachePrefix(ownerDir);
+            return this.topicHistoryCache?.invalidatePrefix(ownerDir) || 0;
         }
-        return this.topicHistoryCache?.invalidate(this.getHistoryPath(descriptor.itemId, descriptor.topicId)) ? 1 : 0;
+        const historyPath = this.getHistoryPath(descriptor.itemId, descriptor.topicId);
+        this.deleteActivityCache(historyPath);
+        return this.topicHistoryCache?.invalidate(historyPath) ? 1 : 0;
     }
 
     async read(descriptor) {
@@ -226,14 +486,22 @@ class HistoryMutationQueue {
             } else await topicOutline.readOutline(historyPath);
         }
         catch (error) { this.logger.warn('Topic outline deferred:', error.message); }
-        this.activityCache.delete(historyPath);
-        this.topicHistoryCache?.invalidate(historyPath);
+        const cacheKey = normalizeCacheKey(historyPath);
         try {
-            this.onActivity?.({ itemId: descriptor.itemId, itemType: descriptor.itemType || 'agent',
-                topicId: descriptor.topicId, time: lastConversationTime(history) });
-        } catch (error) {
-            this.logger.warn('Cannot notify topic activity:', error.message);
+            const stat = await fs.stat(historyPath);
+            this.activityCache.set(cacheKey, {
+                mtime: stat.mtimeMs,
+                size: stat.size,
+                time: lastConversationTime(history),
+            });
+            if (this.activityCache.size > ACTIVITY_CACHE_MAX_ENTRIES) {
+                this.activityCache.delete(this.activityCache.keys().next().value);
+            }
+        } catch {
+            this.activityCache.delete(cacheKey);
         }
+        this.topicHistoryCache?.invalidate(historyPath);
+        await this.publishActivityAfterWrite(descriptor);
         try {
             this.onHistoryWritten?.({
                 itemId: descriptor.itemId,
@@ -318,8 +586,11 @@ class HistoryMutationQueue {
         if (this.disposed) return;
         this.disposed = true;
         await Promise.allSettled([...this.queues.values(), ...this.ownerBarriers.values()]);
+        await Promise.allSettled([...this.activityPublishChains.values()]);
         this.queues.clear();
         this.ownerBarriers.clear();
+        this.activityPublishChains.clear();
+        this.activityCache.clear();
         this.topicHistoryCache?.clear();
     }
 }
