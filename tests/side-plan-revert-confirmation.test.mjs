@@ -58,13 +58,13 @@ for (const [change, absent] of [['edited', false], ['recreated', true], ['delete
     test(`side confirmation preserves an external file change after its preview (${change})`, async t => {
         const f = await fixture(t, { absent });
         await f.preview();
-        const batches = forge.gui.getProject(f.projectId).timeline.map(batch => batch.id);
+        const batches = (await forge.gui.getProject(f.projectId)).timeline.map(batch => batch.id);
         if (change === 'deleted') fs.unlinkSync(f.file);
         else fs.writeFileSync(f.file, 'new external content saved after preview\n');
         await f.confirm();
         if (change === 'deleted') assert.equal(fs.existsSync(f.file), false);
         else assert.equal(fs.readFileSync(f.file, 'utf8'), 'new external content saved after preview\n');
-        assert.deepEqual(forge.gui.getProject(f.projectId).timeline.map(batch => batch.id), batches);
+        assert.deepEqual((await forge.gui.getProject(f.projectId)).timeline.map(batch => batch.id), batches);
         assert.equal(f.toasts.at(-1).type, 'error');
         assert.match(f.toasts.at(-1).message, /确认期间发生变化/);
         assert.ok(f.view.querySelector('.side-plan-node'));
