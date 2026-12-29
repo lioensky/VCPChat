@@ -18,6 +18,7 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal } = {
         ['path', require('node:path')], ['crypto', require('node:crypto')],
         // 真实的调用轨迹模块：没有配置记录目录时只返回空操作，不写盘
         ['../modelTrajectory', require('../modules/modelTrajectory.js')],
+        ['../services/turnBookmarks', require('../modules/services/turnBookmarks.js')],
         ['../services/topicMarkerStore', require('../modules/services/topicMarkerStore.js')],
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
