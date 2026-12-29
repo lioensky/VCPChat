@@ -125,6 +125,8 @@ class HistoryMutationQueue {
         this.onHistoryWritten = typeof onHistoryWritten === 'function' ? onHistoryWritten : null;
         this.activityCache = new Map();
         this.activityPublishChains = new Map();
+        this.pendingCoreActivity = new Map();
+        this.stopWatchingChatCore = null;
         this.topicHistoryCache = topicHistoryCache || createTopicHistoryCache({ maxEntries: 10 });
         this.logger = logger;
         this.queues = new Map();
@@ -322,6 +324,66 @@ class HistoryMutationQueue {
         return this.enqueueActivityPublish({ itemId, itemType, topicId });
     }
 
+    watchChatCore(chatCore) {
+        if (this.stopWatchingChatCore) {
+            this.stopWatchingChatCore();
+            this.stopWatchingChatCore = null;
+        }
+        if (this.disposed || typeof chatCore?.onFrame !== 'function') return () => {};
+        const rawStop = chatCore.onFrame(frame => {
+            if (this.disposed || !frame || typeof frame !== 'object') return;
+            const seen = new Set();
+            const topics = [];
+            if (Array.isArray(frame.changes)) {
+                for (const change of frame.changes) {
+                    if (change?.topic) topics.push(change.topic);
+                }
+            }
+            if (Array.isArray(frame.reread)) {
+                for (const topic of frame.reread) {
+                    if (topic) topics.push(topic);
+                }
+            }
+            for (const topic of topics) {
+                if (!topic || typeof topic !== 'object') continue;
+                if (topic.ownerType !== 'agent') continue;
+                if (!isValidSegment(topic.ownerId)) continue;
+                if (typeof topic.topicId !== 'string' || !SIDE_CHAT_CHILD_ID.test(topic.topicId)) continue;
+                const dedupeKey = `${topic.ownerId}\0${topic.topicId}`;
+                if (seen.has(dedupeKey)) continue;
+                seen.add(dedupeKey);
+                const historyPath = this.getHistoryPath(topic.ownerId, topic.topicId);
+                this.deleteActivityCache(historyPath);
+                this.topicHistoryCache?.invalidate(historyPath);
+                const owner = this.ownerKey(topic.ownerId);
+                const task = Promise.resolve()
+                    .then(() => this.publishActivityAfterWrite({
+                        itemId: topic.ownerId,
+                        itemType: 'agent',
+                        topicId: topic.topicId,
+                    }))
+                    .catch(error => {
+                        this.logger.warn('Cannot publish chat core side-chat activity:', error?.message || String(error));
+                    });
+                this.pendingCoreActivity.set(task, owner);
+                task.finally(() => {
+                    this.pendingCoreActivity.delete(task);
+                });
+            }
+        });
+        let stopped = false;
+        const unsubscribe = () => {
+            if (stopped) return;
+            stopped = true;
+            if (this.stopWatchingChatCore === unsubscribe) {
+                this.stopWatchingChatCore = null;
+            }
+            if (typeof rawStop === 'function') rawStop();
+        };
+        this.stopWatchingChatCore = unsubscribe;
+        return unsubscribe;
+    }
+
     async getActivityTimes(itemId, topicIds) {
         if (!Array.isArray(topicIds)) throw new TypeError('Expected topic identifiers');
         validateSegment(itemId);
@@ -385,6 +447,7 @@ class HistoryMutationQueue {
         const prefix = owner + path.sep;
         const pending = [
             ...[...this.queues].filter(([key]) => key.startsWith(prefix)).map(([, task]) => task),
+            ...[...this.pendingCoreActivity].filter(([, taskOwner]) => taskOwner === owner).map(([task]) => task),
             ...[...this.activityPublishChains]
                 .filter(([key]) => key.startsWith(`agent:${prefix}`) || key.startsWith(`group:${prefix}`))
                 .map(([, task]) => task),
@@ -585,10 +648,15 @@ class HistoryMutationQueue {
     async dispose() {
         if (this.disposed) return;
         this.disposed = true;
-        await Promise.allSettled([...this.queues.values(), ...this.ownerBarriers.values()]);
+        if (this.stopWatchingChatCore) {
+            this.stopWatchingChatCore();
+            this.stopWatchingChatCore = null;
+        }
+        await Promise.allSettled([...this.queues.values(), ...this.ownerBarriers.values(), ...this.pendingCoreActivity.keys()]);
         await Promise.allSettled([...this.activityPublishChains.values()]);
         this.queues.clear();
         this.ownerBarriers.clear();
+        this.pendingCoreActivity.clear();
         this.activityPublishChains.clear();
         this.activityCache.clear();
         this.topicHistoryCache?.clear();
