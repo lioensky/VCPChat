@@ -1,46 +1,63 @@
-# 新版 UI 业务页面启用策略
+# 业务子应用表面策略与运行时隔离边界
 
-> 状态：当前产品边界；首个上游 PR 不启用业务子页面 Next presentation。实现减法与未来重新引入条件见 [`next-ui-development-roadmap.md`](./next-ui-development-roadmap.md)。
-> 更新日期：2026-08-14
+> 定位：主窗口 VCPUI / Web Awesome 运行时与独立/内嵌业务子应用之间的中央启用策略及架构边界。<br>
+> 代码真源：`modules/ui-system/ui-surface-policy.js` · `scripts/check-ui-applications.mjs` · `modules/services/windowService.js`
 
-新版主界面不再自动要求所有子应用使用新版 presentation。业务页面必须逐页达到可用门槛后才能进入启用清单。
+---
 
-## 当前启用
+## 1. 中央启用清单策略（`ACTIVE_NEXT_UI_SURFACES`）
 
-- 主界面新版 Shell、侧栏、顶部标签与助手页面。
-- 主 Renderer 中的全局设置增强。
-- 业务子页面启用清单当前为空。
+主窗口采用 VCPUI、UIUX 与 Web Awesome 离线内核并不意味着所有业务子应用被动共享同一套 DOM 运行时。`modules/ui-system/ui-surface-policy.js` 定义了子页面启用白名单：
 
-## 未迁移页面
+```js
+const ACTIVE_NEXT_UI_SURFACES = Object.freeze([]);
+```
 
-笔记、翻译、便签、日志、插件、任务、记忆、论坛、RAG 观察器、Human ToolBox 和 VchatManager 均不属于首个上游设计 PR。它们保留 `origin/main` 的经典页面，不在业务文件中保存禁用的 Next 重建、runtime bootstrap 或实验样式。
+- **主窗口专属启用面**：主窗口 Next Shell（13 控制器）、工作区右栏（Side Pane）、外观工作台（`AppearanceStudio`）以及主渲染器内的全局设置/侧栏设置（Schema M4/M5 + UIUX）使用新版设计系统表面。
+- **子应用运行时零传染**：`ACTIVE_NEXT_UI_SURFACES` 当前保持为空数组。主窗口外观与设置不会向内嵌 `WebContentsView` 或独立 `BrowserWindow` 广播布局换壳事件，也不在子页面中保留休眠的实验引导脚本。
+- **硬性隔离门禁**：`scripts/check-ui-applications.mjs` 扫描 `main.html` 及核心业务子应用目录，强制校验业务源码 **零直接 `<wa-*>` 标签、零裸 `--wa-*` 令牌、零公共 CDN 外链、零越界 `::part()` 选择器**（所有 Shadow Part 样式仅允许登记在 `styles/ui-system/webawesome-adapter.css`）。
 
-数据库、IPC、业务协议和上游页面均不改变。中央边界检查继续保证业务子页面不被意外重建，但空 allowlist 不是保存实验 runtime 的理由；页面只有在独立后续 PR 达到启用门槛时，才与其最小 runtime、消费者和测试一起引入。
+---
 
-协同 Canvas 不属于“归档重建”：其 next-UI 重建已撤销，业务文件保持 `upstream-review/main` 的上游经典实现，因此不加载新版 runtime。
+## 2. 独立与内嵌业务子应用全景台账
 
-## 重新启用门槛
+仓库内的业务子应用统一由 `modules/services/windowService.js`（`modules/services/windowAppIds.js`）或 `EmbeddedAppController`（原生 `WebContentsView` 标签宿主）拉起，按自身领域需求采用独立原生前端栈或主仓共享渲染能力，不直接耦合主窗口 Web Awesome 运行时：
 
-每个页面必须单独满足：
+### 2.1 `VCPHumanToolBox` V2（原生 `utility` 受管子应用）
 
-1. 核心业务流程、错误恢复、重开和独立/内嵌模式通过。
-2. 不依赖旧 DOM 的偶然加载顺序，不产生重复监听器或双状态。
-3. Electron 功能 smoke、窄窗口和视觉截图在当前 commit 通过。
-4. teardown 后经典页面仍可操作。
-5. 将页面加入中央 allowlist，并同步结构门禁和 Electron 测试。
+`VCPHumanToolBox/` 并非历史遗留静态页面，而是已完成第一性原理重构的 **V2 人类工具箱与无头工作流观测舱**（详阅 `VCPHumanToolBox/README.md`）：
 
-旧的 2026-08-02 截图仅是历史结构证据，不能作为当前产品启用依据。
+- **受管宿主与角色化预加载**：清退早期独立 Electron 进程孤岛，统一由 `windowService`（`WINDOW_APP_IDS.HUMAN_TOOLBOX`）配合 `preloads/utility.js`、`preloads/api/humanToolbox.js` 与 `modules/ipc/humanToolboxHandlers.js` 托管，天然共享窗口置顶钉、明暗主题同步与安全外链守卫。
+- **后端契约单真源表单编译**：通过 VCPToolBox 独立信任端口 `GET /v1/human/catalog`（支持 `ETag 304` 协商缓存）实时获取插件契约，由 `VCPHumanToolBox/renderer_modules/schema-form-builder.js` 动态编译三态布尔卡片、枚举分段胶囊、数值校验、JSON 编辑器、图像涂鸦暂存（SHA-256 去重落盘转 `file://`）及多图拖拽排序控件。
+- **共享 V6 文档渲染与工作流拓扑镜**：`VCPHumanToolBox/renderer_modules/result-surface.js` 直接复用主仓 `modules/renderer/documentContentSurface.js`（`createDocumentContentSurface`）与 `modules/renderer/toolPayloadViewerCore.js` 渲染富文本结果并穿透 `tcr-*` 调用账本；`VCPHumanToolBox/renderer_modules/workflow-panel.js` 与 `VCPHumanToolBox/renderer_modules/workflow-lens.js` 提供无头工作流 App View 与纯 SVG 自动分层 DAG 拓扑镜（支持 SSE 实时流与离线 `wfr-*.json` 快照恒等水合及 Pin-Data 断点重放）；用户偏好独立存储于 `AppData/humantoolbox-prefs.json`（`VCPHumanToolBox/renderer_modules/preferences-store.js`），零触碰全局 `settings.json`。
 
-## 合入门禁
+### 2.2 专项领域工作台与经典业务子应用目录
 
-在当前设计分支执行：
+| 子应用类别 | 仓库目录与模块位置 | 宿主形态与边界说明 |
+|---|---|---|
+| `check-ui-applications` 门禁受检业务目录 | `Notemodules/`（笔记 / 便签）、`Translatormodules/`（翻译）、`Logmodules/`（日志）、`PluginManagerModules/`（插件管理）、`Agenttaskmodules/`（任务）、`Memomodules/`（记忆）、`Forummodules/`（论坛）、`Canvasmodules/`（协同画布）、`Dicemodules/`（骰子）、`RAGmodules/`（RAG 观察器）、`VCPHumanToolBox/`、`VchatManager/` | 均严守零 `<wa-*>` / 零公共 CDN 门禁；支持按配置在独立窗口或主窗口内嵌 `WebContentsView` 标签页中稳定运行 |
+| 深度自演进专项领域子应用 | `ProjectForgemodules/`（代码锻造台）、`TopicLibrarymodules/`（话题图书馆）、`Scholarmodules/` + `modules/scholar/`（V-Scholar 学术工作台）、`ScriptoriumModules/` + `modules/scriptorium/`（文坊 / DOCX 与排版工作台）、`Mijiamodules/`（米家本地控制）、`Musicmodules/`（音乐舞台）、`Chartmodules/`（持久图表工作台）、`Themesmodules/`（主题商店）、`Gamemodules/`（游戏大厅）、`Newsmodules/`（资讯）、`Loommodules/` + `modules/loom/`（Loom 织机）、`DeskPetmodules/` + `modules/deskpet/`（Live2D 桌宠）、`Desktopmodules/`（VDesktop 桌面平台）、`Voicechatmodules/`（语音通话）、`modules/warpedFieldAtlas/`（曲率场图谱） | 各自拥有独立领域状态机、专用角色化 `preloads/` 桥与主进程 `modules/ipc/*Handlers.js`，通过 `windowService` 或启动台统一调度，不依赖主窗口 Next Shell DOM |
+
+---
+
+## 3. 子页面接入 `ACTIVE_NEXT_UI_SURFACES` 的准入门槛
+
+未来若需将某一业务子应用正式迁入 `VCPUI` Integrated App Shell，必须在独立变更中同时满足以下五项门禁，严禁合入半成品或休眠代码：
+
+1. 核心业务闭环、异常恢复、反复开关以及独立窗口 / 内嵌标签双模式全部验证通过。
+2. 状态与事件监听纳入确定性生命周期管理，不依赖旧 DOM 偶然加载顺序，无重复监听器或双份状态源。
+3. 真实 Electron 功能冒烟、窄窗口重排与明暗主题视觉审查在当前提交全部通过。
+4. 销毁与卸载对称释放全部作用域资源。
+5. 将页面路径显式登记至 `modules/ui-system/ui-surface-policy.js` 的 `ACTIVE_NEXT_UI_SURFACES`，并同步更新结构门禁与 Electron 自动化测试。
+
+---
+
+## 4. 验证命令
 
 ```powershell
+npm run check:ui-applications
 npm run check:ui-system
 npm run test:electron-ui-apps
 ```
 
-- UI 门禁必须报告 `0 active rebuilt`，所有业务子页面与上游 Classic 一致。
-- Electron UI apps 必须验证主界面、全局设置，以及笔记、翻译在内的通用 Classic 标签宿主。
-- 只有主界面和全局设置使用新版 presentation；业务子页面保持 Classic。
-- 便签、日志、插件、任务、记忆、论坛、RAG 观察器、VchatManager、Human ToolBox 和 Canvas 均直接使用上游经典实现，不加载设计系统 runtime。
+> 历史演进与早期规划归档见 [`./施工图/界面系统设置与渲染/next-ui-development-roadmap.md`](./施工图/界面系统设置与渲染/next-ui-development-roadmap.md)。
