@@ -31,6 +31,7 @@ mod field_slice;
 mod code_unit;
 mod watcher;
 mod sfc;
+mod lean;
 mod symbols;
 mod geo;
 mod component;
@@ -153,7 +154,7 @@ pub(crate) fn handle_index_rpc(state: &mut State, method: &str, params: &Value) 
                 .or_else(|| path_opt.and_then(|p| Lang::from_path(Path::new(p))))
             {
                 let mut o = symbols::outline(lang, text, &mut state.parser).map_err(|e| fail("PARSE_FAILED", e))?;
-                if o.has_error {
+                if o.has_error && lang != Lang::Lean {
                     // 二期②：语法破损时用几何拱修正符号边界（保守止血）
                     geo::heal_outline(&mut o, text, geo::ScanStyle::for_lang(lang));
                 }

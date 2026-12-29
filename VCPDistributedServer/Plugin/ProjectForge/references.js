@@ -4,9 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isPathInside, toPosixRelative } = require('../../shared/fileKit/paths');
 const { enclosingChain } = require('./symbolResolver');
-const SKIP = new Set(['node_modules','.git','.forge','bin','dist','build','out','coverage','.next','.nuxt','target']);
+const SKIP = new Set(['node_modules','.git','.forge','.lake','bin','dist','build','out','coverage','.next','.nuxt','target']);
 const TEST = /(?:^|\/)(?:tests?|specs?|__tests__|fixtures|e2e|bench(?:marks)?)(?:\/|$)|\.(?:test|spec)\.[^.]+$/i;
-const SOURCE = /\.(?:[cm]?jsx?|tsx?|py|rs|go|java|cs|lua)$/i;
+const SOURCE = /\.(?:[cm]?jsx?|tsx?|py|rs|go|java|cs|lua|lean)$/i;
 const WORD = /[\p{L}\p{N}_$]/u;
 const MAX = 1024 * 1024;
 

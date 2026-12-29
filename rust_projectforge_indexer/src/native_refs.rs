@@ -21,7 +21,7 @@ use crate::scan::{to_posix, Cache};
 use crate::symbols::Symbol;
 
 const DEFAULT_SKIP_DIRS: &[&str] = &[
-    "node_modules", ".git", ".forge", "bin", "dist", "build", "out", "coverage", ".next", ".nuxt",
+    "node_modules", ".git", ".forge", ".lake", "bin", "dist", "build", "out", "coverage", ".next", ".nuxt",
     "target",
 ];
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -165,7 +165,7 @@ fn is_source_file(rel: &str) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "js" | "jsx" | "mjs" | "mjsx" | "cjs" | "cjsx" | "ts" | "tsx" | "py" | "rs" | "go" | "java" | "cs" | "lua"
+        "js" | "jsx" | "mjs" | "mjsx" | "cjs" | "cjsx" | "ts" | "tsx" | "py" | "rs" | "go" | "java" | "cs" | "lua" | "lean"
     )
 }
 
@@ -711,6 +711,24 @@ fn looks_like_importer(
     if decl_abs.is_empty() {
         return false;
     }
+    if from_abs
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("lean"))
+    {
+        for spec in crate::lean::extract_import_specs(header_text) {
+            let rel = format!("{}.lean", spec.replace('.', "/"));
+            let rel_cmp = if cfg!(windows) { rel.to_ascii_lowercase() } else { rel };
+            let suffix = format!("/{rel_cmp}");
+            for d in decl_abs {
+                let d_k = path_key(d);
+                if d_k == rel_cmp || d_k.ends_with(&suffix) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     let from_dir = from_abs.parent().unwrap_or(from_abs);
     for spec in extract_import_specs(header_text) {
         let candidates = if spec.starts_with('.') {
@@ -884,7 +902,15 @@ pub fn find_references_native(
         if hits.is_empty() {
             continue;
         }
-        let mask = mask_non_code(&text);
+        let mask = if real
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lean"))
+        {
+            crate::lean::mask_non_code(&text)
+        } else {
+            mask_non_code(&text)
+        };
         let has_code_hit = hits.iter().any(|&h| mask.get(h).copied() == Some(1));
         let mut symbols: Vec<Symbol> = Vec::new();
         if has_code_hit {

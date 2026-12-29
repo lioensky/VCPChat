@@ -863,12 +863,28 @@ function createNativeService(options = {}) {
                     }
                 } catch { /* 非阻断 */ }
             }
-            if (!impact && !contractMismatches.length && !crossRepoImpacts.length && !contractCheckTruncated) return { text: renderedText, details };
+            let leanFeedback = null;
+            if (changedAbs.some(abs => /\.lean$/i.test(abs))) {
+                try {
+                    const leanBridge = require('./leanBridge');
+                    if (leanBridge.isAutoCheckEnabled()) {
+                        leanFeedback = await leanBridge.checkAfterWrite({
+                            projectRoot,
+                            changedAbs,
+                            timeoutMs: 0,
+                        });
+                    }
+                } catch { /* 非阻断增强 */ }
+            }
+            if (!impact && !contractMismatches.length && !crossRepoImpacts.length && !contractCheckTruncated && !leanFeedback) {
+                return { text: renderedText, details };
+            }
             const mergedImpact = {
                 ...(impact || { brokenExports: [], affectedTests: [] }),
                 ...(contractMismatches.length ? { contractMismatches } : {}),
                 ...(contractCheckTruncated ? { contractCheckTruncated } : {}),
                 ...(crossRepoImpacts.length ? { crossRepoImpacts } : {}),
+                ...(leanFeedback ? { leanFeedback } : {}),
             };
             const { formatWriteImpactHint } = require('./writeImpact');
             const hint = formatWriteImpactHint(mergedImpact, { sessionKey, changedPaths: changedAbs });
@@ -881,6 +897,7 @@ function createNativeService(options = {}) {
                         ...(contractMismatches.length ? { contractMismatches } : {}),
                         ...(contractCheckTruncated ? { contractCheckTruncated } : {}),
                         ...(crossRepoImpacts.length ? { crossRepoImpacts } : {}),
+                        ...(leanFeedback ? { leanFeedback } : {}),
                     },
                 };
             }
@@ -995,7 +1012,7 @@ function createNativeService(options = {}) {
             return textResult(renderSymbolMiss(file, resolved.res, 'EvalSymbol'), { command: 'EvalSymbol', status: resolved.res.status, candidates: resolved.res.candidates, suggestions: resolved.res.suggestions });
         }
         if (resolved.outline.hasError) return textResult('EvalSymbol: source contains syntax errors; execution rejected', { command: 'EvalSymbol', status: 'syntax_error' });
-        const result = await ES.evaluate({ root: ctx.rootInfo.root, file: realFile, symbol: resolved.res.symbol.qualified, sourceHash: resolved.disk.hash, args, signal });
+        const result = await ES.evaluate({ root: ctx.rootInfo.root, file: realFile, symbol: resolved.res.symbol.qualified, symbolInfo: resolved.res.symbol, sourceHash: resolved.disk.hash, args, signal });
         return textResult(ES.render(result, file.rel), { command: 'EvalSymbol', projectId: ctx.project.id, path: file.rel, valueEncoding: 'typed-v1', ...result });
     }
 

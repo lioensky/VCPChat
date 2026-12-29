@@ -123,6 +123,14 @@ fn intern_kind(kind: &str) -> Option<&'static str> {
         "block" => "block",
         "key" => "key",
         "table" => "table",
+        "theorem" => "theorem",
+        "lemma" => "lemma",
+        "abbrev" => "abbrev",
+        "opaque" => "opaque",
+        "axiom" => "axiom",
+        "inductive" => "inductive",
+        "instance" => "instance",
+        "example" => "example",
         _ => return None,
     })
 }

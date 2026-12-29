@@ -15,6 +15,9 @@ function parseTruthReceipt({ cmd = '', exitCode = null, stdout = '', stderr = ''
     let passed = 0, failed = 0, skipped = 0, ignored = 0, filteredOut = 0, total = 0;
     let explicitFail = false;
     const pytestCmd = /\bpytest\b/i.test(cmd);
+    const leanCmd = /\b(?:lake\s+(?:build|env\s+lean|test)|leanchecker|verify_gate\.py)\b/i.test(cmd);
+    let leanSorryCount = 0;
+    let leanErrorCount = 0;
     // Keep summaries separate: one run's pass count cannot complete another's missing footer.
     for (const stream of [stdout, stderr]) {
         let node = null;
@@ -91,7 +94,29 @@ function parseTruthReceipt({ cmd = '', exitCode = null, stdout = '', stderr = ''
                 }
             }
         }
+        if (leanCmd) {
+            for (const raw of lines) {
+                const l = raw.trim();
+                if (/declaration uses ['`]sorry['`]/i.test(l)) {
+                    leanSorryCount += 1;
+                } else if (/^error:|:\d+:\d+:\s*error:/i.test(l)) {
+                    leanErrorCount += 1;
+                }
+            }
+        }
         closeNode();
+    }
+    if (leanCmd && !runners.size) {
+        runners.add('lean');
+        if (leanErrorCount > 0 || (exitCode !== null && exitCode !== 0)) {
+            explicitFail = true;
+            failed += Math.max(1, leanErrorCount);
+        } else {
+            passed += 1;
+        }
+        if (leanSorryCount > 0) {
+            reasons.add(`CONTAINS_SORRY_${leanSorryCount}`);
+        }
     }
     if (!runners.size) return null;
     return finalizeReceipt({ runner: [...runners].join('+'), exitCode, total, passed, failed,

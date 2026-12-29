@@ -308,12 +308,18 @@ pub fn extract_js_contracts(src: &[u8], root: Node, line_offset: usize) -> Vec<C
             param_object_index,
             has_rest,
             return_keys,
+            signature_override: None,
         });
     });
     out
 }
 
 pub fn format_contract_signature(c: &ContractDigest) -> String {
+    if let Some(ref sig) = c.signature_override {
+        if !sig.is_empty() {
+            return sig.clone();
+        }
+    }
     let params = c.params.join(", ");
     if c.return_keys.is_empty() {
         format!("{}({})", c.name, params)
@@ -324,6 +330,30 @@ pub fn format_contract_signature(c: &ContractDigest) -> String {
 
 fn resolve_local_module(from_rel: &str, spec: &str, known_files: &HashSet<String>) -> Option<String> {
     if !spec.starts_with('.') {
+        if from_rel.ends_with(".lean") {
+            let rel = format!("{}.lean", spec.replace('.', "/"));
+            if known_files.contains(&rel) {
+                return Some(rel);
+            }
+            // 若 Lake 子工程位于仓库子目录下，沿 from_rel 祖先目录向上探测
+            let mut dir = posix_dirname(from_rel);
+            while !dir.is_empty() && dir != "." {
+                let cand = posix_join_preserving(dir, &rel);
+                if known_files.contains(&cand) {
+                    return Some(cand);
+                }
+                let parent = posix_dirname(dir);
+                if parent == dir {
+                    break;
+                }
+                dir = parent;
+            }
+            let suffix = format!("/{rel}");
+            let mut matched = known_files.iter().filter(|f| f.ends_with(&suffix));
+            if let (Some(first), None) = (matched.next(), matched.next()) {
+                return Some(first.clone());
+            }
+        }
         return None;
     }
     let base = posix_join_preserving(posix_dirname(from_rel), spec);
@@ -1448,6 +1478,7 @@ function dynamicReturn(x) {
                     param_object_index: Some(0),
                     has_rest: false,
                     return_keys: vec!["total".into(), "spans".into()],
+                    signature_override: None,
                 },
                 ContractDigest {
                     name: "readSpan".into(),
@@ -1457,6 +1488,7 @@ function dynamicReturn(x) {
                     param_object_index: Some(0),
                     has_rest: false,
                     return_keys: vec!["text".into()],
+                    signature_override: None,
                 },
                 ContractDigest {
                     name: "updateWithCtx".into(),
@@ -1466,6 +1498,7 @@ function dynamicReturn(x) {
                     param_object_index: Some(1),
                     has_rest: false,
                     return_keys: vec![],
+                    signature_override: None,
                 },
             ],
         );
@@ -1600,5 +1633,64 @@ export function run(ext) {
             mismatches.iter().all(|m| m.got != "r.items" && m.got != "{ ok }" && m.got != "d.maybeKey"),
             "不应误报存在键或动态展开未知键，实得: {mismatches:?}"
         );
+    }
+
+    #[test]
+    fn lean_direct_import_contracts_and_import_bound_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let core_dir = dir.path().join("MyPkg").join("Core");
+        let proof_dir = dir.path().join("MyPkg").join("Proofs");
+        std::fs::create_dir_all(&core_dir).unwrap();
+        std::fs::create_dir_all(&proof_dir).unwrap();
+        std::fs::write(
+            core_dir.join("Entropy.lean"),
+            concat!(
+                "module\n\n",
+                "namespace MyPkg.Core\n",
+                "/-- Bound on finite entropy. -/\n",
+                "theorem entropy_bound (n : Nat) : n ≤ n := le_rfl\n",
+                "private lemma hidden_aux : True := trivial\n",
+                "end MyPkg.Core\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            proof_dir.join("Main.lean"),
+            concat!(
+                "public import MyPkg.Core.Entropy\n",
+                "/- entropy_bound inside nested /- comment -/ -/\n",
+                "theorem use_it (k : Nat) : k ≤ k := MyPkg.Core.entropy_bound k\n",
+            ),
+        )
+        .unwrap();
+
+        let mut cache = Cache::default();
+        let projected = project_file_contracts(&mut cache, dir.path(), "MyPkg/Proofs/Main.lean", &[], 8).unwrap();
+        assert_eq!(projected.len(), 1, "should project public Lean theorem only: {projected:?}");
+        assert_eq!(projected[0].target_path, "MyPkg/Core/Entropy.lean");
+        assert_eq!(projected[0].name, "MyPkg.Core.entropy_bound");
+        assert!(projected[0].signature.contains("theorem entropy_bound (n : Nat) : n ≤ n"));
+
+        let mut parser = Parser::new();
+        let refs = crate::native_refs::find_references_native(
+            &mut cache,
+            &mut parser,
+            &crate::native_refs::ReferencesRequest {
+                root: dir.path().to_path_buf(),
+                name: "entropy_bound".into(),
+                path: None,
+                glob: vec![],
+                ignore_dirs: vec![],
+                include_tests: true,
+                limit: 50,
+                max_per_file: 10,
+                budget_ms: 4000,
+            },
+        )
+        .unwrap();
+        assert_eq!(refs.declarations.len(), 1);
+        assert_eq!(refs.declarations[0].qualified, "MyPkg.Core.entropy_bound");
+        assert_eq!(refs.usages.len(), 1, "nested comment occurrence must be masked out");
+        assert_eq!(refs.usages[0].confidence, "import-bound");
     }
 }
