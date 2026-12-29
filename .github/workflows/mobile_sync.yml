@@ -1,29 +1,8 @@
 name: VCPMobileSync
 
+# VCP 手机版重写期间暂停 push 和 pull_request 自动检查，仅保留手动运行。
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - "VCPDistributedServer/Plugin/VCPMobileSync/**"
-      - "VCPDistributedServer/VCPDistributedServer.js"
-      - "modules/services/chatDataService/**"
-      - "rust_chat_data_service/**"
-      - "tests/mobile-sync-*.test.js"
-      - "main.js"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/mobile_sync.yml"
-  pull_request:
-    paths:
-      - "VCPDistributedServer/Plugin/VCPMobileSync/**"
-      - "VCPDistributedServer/VCPDistributedServer.js"
-      - "modules/services/chatDataService/**"
-      - "rust_chat_data_service/**"
-      - "tests/mobile-sync-*.test.js"
-      - "main.js"
-      - "package.json"
-      - "package-lock.json"
-      - ".github/workflows/mobile_sync.yml"
 
 permissions:
   contents: read
