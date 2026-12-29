@@ -71,7 +71,7 @@ test('repository hygiene: git index tracks *.example templates instead of local 
 });
 
 test('consumer report baseline excludes private AppData directories while retaining official example-mobile', () => {
-    const reportPath = path.join(PROJECT_ROOT, 'docs', 'chat-kernel-consumer-report.json');
+    const reportPath = path.join(PROJECT_ROOT, 'docs', 'contracts', 'generated', 'chat-kernel-consumer-report.json');
     const report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
     assert.ok(report.ignoredProductionDirectoryPaths.includes('AppData'));
     assert.ok(report.ignoredProductionDirectoryPaths.includes('audio_engine/AppData'));

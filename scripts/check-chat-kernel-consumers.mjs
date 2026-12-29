@@ -474,7 +474,7 @@ assert.doesNotMatch(messageRendererSource, /createStreamTransientHistory/, 'Mess
 assert.match(source('modules/renderer/streamManager.js'), /requires an owning Surface root/, 'stream projection must fail fast without an owning root');
 assert.match(source('modules/renderer/streamManager.js'), /requires an explicit view authority/, 'stream projection must fail fast without a view authority');
 assert.doesNotMatch(source('modules/renderer/streamManager.js'), /if \(refs\.viewAuthority &&/, 'stream projection must not silently fall back to global selection state');
-const reportPath = path.join(root, 'docs/chat-kernel-consumer-report.json');
+const reportPath = path.join(root, 'docs/contracts/generated/chat-kernel-consumer-report.json');
 fs.writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
 console.log(`Chat Kernel consumer baseline passed (${productionFiles.length} production files, ${testFiles.length} test files, ${kernelFiles.length} kernel files).`);
 for (const [name, value] of references) {

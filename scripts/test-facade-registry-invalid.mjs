@@ -21,7 +21,7 @@ const result = spawnSync(process.execPath, ['scripts/check-chat-contracts.mjs'],
 });
 assert.notEqual(result.status, 0, 'invalid facade registry unexpectedly passed');
 assert.match(`${result.stderr}\n${result.stdout}`, /facade\.main-chat-commands requires registered consumers/);
-const report = JSON.parse(fs.readFileSync(path.join(root, 'docs/chat-kernel-consumer-report.json'), 'utf8'));
+const report = JSON.parse(fs.readFileSync(path.join(root, 'docs/contracts/generated/chat-kernel-consumer-report.json'), 'utf8'));
 report.ambientFacades.UnregisteredFacade = {
     classification: 'supported-public-facade',
     definitions: [{ file: 'renderer.js' }],

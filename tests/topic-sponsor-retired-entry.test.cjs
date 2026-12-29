@@ -23,5 +23,5 @@ test('retired stdio entry rejects execution and require without invoking histori
     const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(entry), 'plugin-manifest.json'), 'utf8'));
     assert.equal(manifest.entryPoint.script, 'topicsponsor-service.js');
     assert.equal(manifest.communication.protocol, 'direct');
-    assert.ok(fs.existsSync(path.join(root, 'docs/archive/topicsponsor-legacy.js.txt')));
+    assert.ok(fs.existsSync(path.join(root, 'docs/归档/topicsponsor-legacy.js.txt')));
 });

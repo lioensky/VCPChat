@@ -20,7 +20,7 @@ on:
       - 'styles/**'
       - 'tests/**'
       - 'scripts/**'
-      - 'docs/chat-kernel-*.md'
+      - 'docs/VChat-Core*.md'
       - 'docs/contracts/**'
       - 'docs/next-ui-current-state.md'
       - 'package.json'

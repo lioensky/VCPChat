@@ -35,7 +35,7 @@ for (const file of [
     'apps/bootstrap-installer/src-tauri/icons/icon.png',
     'apps/bootstrap-installer/src-tauri/icons/icon.ico',
     'docs/project-entrypoints.md',
-    'docs/technical-debt.md',
+    'docs/施工图/施工台子应用与启动器/technical-debt.md',
 ]) exists(file);
 
 for (const [name, command] of Object.entries({
