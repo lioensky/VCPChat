@@ -1,4 +1,4 @@
-//! 单聊主场与受邀访客会话：准入校验、顺序会诊出队与自动回落、双向视角翻转、主场压缩权保护与原地重做。
+//! 单聊主场与受邀访客会话：准入校验、顺序会诊出队与自动回落、共享历史、主场压缩权保护与原地重做。
 
 use super::*;
 
@@ -154,7 +154,7 @@ async fn pure_guest_invite_uses_default_prompt_host_path_and_guest_record_shape(
 
     let last = req["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["role"], "user");
-    assert_eq!(msg_text(last), "[系统提示:] 你作为受邀访客进入当前话题，请结合上下文直接发表你的见解。");
+    assert!(msg_text(last).contains("话题主「林」") && msg_text(last).contains("轮到「砚」发言"));
     assert_eq!(
         req["vcpchatExtensions"]["requestContext"],
         json!({
@@ -199,14 +199,14 @@ async fn pure_guest_invite_uses_default_prompt_host_path_and_guest_record_shape(
     assert_eq!(m["avatarColor"], "rgb(10,20,30)");
     assert!(m["avatarUrl"].as_str().unwrap().starts_with("file:///a/yan/avatar.png?v="));
     assert_eq!(m["isThinking"], false);
-    assert_eq!(m["content"], "砚的见解");
+    assert_eq!(m["content"], "[砚的发言]:\n砚的见解");
     assert_eq!(m["finishReason"], "completed");
     assert_eq!(m["contextUsage"], json!({ "inputTokens": 12, "outputTokens": 4 }));
     assert!(m["timestamp"].is_i64());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sequential_consultation_flips_perspectives_bidirectionally_and_falls_back_to_host() {
+async fn sequential_consultation_preserves_roles_and_falls_back_to_host() {
     let rig = rig().await;
     let topic = rig.setup_host_guest(json!(["yan", "cen"]));
     let seeded = json!([
@@ -246,33 +246,34 @@ async fn sequential_consultation_flips_perspectives_bidirectionally_and_falls_ba
     .await
     .unwrap();
 
-    // 1. 砚视角：话题主回复翻为 user 且清 tool_calls/tool_call_id，已有前缀不重复。
+    // 保留话题主原始消息与工具信息。
     let r1 = rig.wait_req(1).await;
     assert_eq!(r1["vcpchatExtensions"]["requestContext"]["agentId"], "yan");
     let m1 = r1["messages"].as_array().unwrap();
     let h0_in_r1 = &m1[2];
-    assert_eq!(h0_in_r1["role"], "user");
-    assert!(h0_in_r1.get("tool_calls").is_none());
-    assert!(h0_in_r1.get("tool_call_id").is_none());
-    assert!(h0_in_r1.get("name").is_none());
-    assert_eq!(msg_text(h0_in_r1), "[话题主·林的发言]: 我先看看");
+    assert_eq!(h0_in_r1["role"], "assistant");
+    assert_eq!(h0_in_r1["tool_calls"][0]["id"], "tc1");
+    assert_eq!(h0_in_r1["tool_call_id"], "tci");
+    assert_eq!(h0_in_r1["name"], "林");
+    assert_eq!(msg_text(h0_in_r1), "我先看看");
     assert_eq!(msg_text(&m1[3]), "[话题主·林的发言]: 已带前缀");
-    assert_eq!(msg_text(m1.last().unwrap()), "@砚 @岑 @砚 @林");
+    assert_eq!(msg_text(&m1[4]), "@砚 @岑 @砚 @林");
+    assert!(msg_text(m1.last().unwrap()).contains("轮到「砚」发言"));
     send_all(&f1, &["砚的意见"]).await;
     f1.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&Rig::req_id(&r1), Phase::Completed).await;
 
-    // 2. 岑视角：话题主与砚的回复都翻为 user。
+    // 所有发言者读取同一份历史，不翻转角色。
     let r2 = rig.wait_req(2).await;
     assert_eq!(r2["vcpchatExtensions"]["requestContext"]["agentId"], "cen");
     let m2 = r2["messages"].as_array().unwrap();
-    assert_eq!(m2[5]["role"], "user");
-    assert_eq!(msg_text(&m2[5]), "[访客·砚的发言]: 砚的意见");
+    assert_eq!(m2[5]["role"], "assistant");
+    assert_eq!(msg_text(&m2[5]), "[砚的发言]:\n砚的意见");
     send_all(&f2, &["岑的意见"]).await;
     f2.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&Rig::req_id(&r2), Phase::Completed).await;
 
-    // 3. 林视角（会诊收尾）：林自身历史保持 assistant 与 tool_calls，访客回复翻为 user。
+    // 所有发言者读取同一份历史，不翻转角色。
     let r3 = rig.wait_req(3).await;
     let ctx3 = &r3["vcpchatExtensions"]["requestContext"];
     assert_eq!(ctx3["agentId"], "lin");
@@ -281,10 +282,10 @@ async fn sequential_consultation_flips_perspectives_bidirectionally_and_falls_ba
     let m3 = r3["messages"].as_array().unwrap();
     assert_eq!(m3[2]["role"], "assistant");
     assert!(m3[2].get("tool_calls").is_some());
-    assert_eq!(m3[5]["role"], "user");
-    assert_eq!(msg_text(&m3[5]), "[访客·砚的发言]: 砚的意见");
-    assert_eq!(m3[6]["role"], "user");
-    assert_eq!(msg_text(&m3[6]), "[访客·岑的发言]: 岑的意见");
+    assert_eq!(m3[5]["role"], "assistant");
+    assert_eq!(msg_text(&m3[5]), "[砚的发言]:\n砚的意见");
+    assert_eq!(m3[6]["role"], "assistant");
+    assert_eq!(msg_text(&m3[6]), "[岑的发言]:\n岑的意见");
     send_all(&f3, &["林的总结"]).await;
     f3.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&Rig::req_id(&r3), Phase::Completed).await;
@@ -298,16 +299,16 @@ async fn sequential_consultation_flips_perspectives_bidirectionally_and_falls_ba
     f4.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&Rig::req_id(&r4), Phase::Completed).await;
 
-    // 5. 砚再次发言：自身前一条回复保持 assistant，岑与林的回复翻为 user。
+    // 所有发言者读取同一份历史，不翻转角色。
     rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] })).await.unwrap();
     let r5 = rig.wait_req(5).await;
     let m5 = r5["messages"].as_array().unwrap();
     assert_eq!(m5[5]["role"], "assistant");
-    assert_eq!(msg_text(&m5[5]), "砚的意见");
-    assert_eq!(m5[6]["role"], "user");
-    assert_eq!(msg_text(&m5[6]), "[访客·岑的发言]: 岑的意见");
-    assert_eq!(m5[7]["role"], "user");
-    assert_eq!(msg_text(&m5[7]), "[话题主·林的发言]: 林的总结");
+    assert_eq!(msg_text(&m5[5]), "[砚的发言]:\n砚的意见");
+    assert_eq!(m5[6]["role"], "assistant");
+    assert_eq!(msg_text(&m5[6]), "[岑的发言]:\n岑的意见");
+    assert_eq!(m5[7]["role"], "assistant");
+    assert_eq!(msg_text(&m5[7]), "林的总结");
     send_all(&f5, &["砚补充"]).await;
     f5.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&Rig::req_id(&r5), Phase::Completed).await;
@@ -410,7 +411,7 @@ async fn regenerate_guest_reply_with_remove_from_and_single_speaker() {
     assert_eq!(saved[1]["agentId"], "yan");
     assert_eq!(saved[1]["hostAgentId"], "lin");
     assert_eq!(saved[1]["isGuestMessage"], true);
-    assert_eq!(saved[1]["content"], "重做版");
+    assert_eq!(saved[1]["content"], "[砚的发言]:\n重做版");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -427,7 +428,7 @@ async fn failed_guest_preflight_requeues_instead_of_dropping_the_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn fresh_single_chat_host_turn_mints_invite_cap_isolated_to_host_view() {
+async fn fresh_host_turn_keeps_system_and_views_clean() {
     let rig = rig().await;
     let topic = rig.setup_host_guest(json!(["yan"]));
     let mut host = Cursor::new(Scope::Host);
@@ -442,17 +443,15 @@ async fn fresh_single_chat_host_turn_mints_invite_cap_isolated_to_host_view() {
 
     let host_frame = rig.frame(&mut host);
     let host_turn = host_frame["turns"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
-    let cap = host_turn["inviteCap"].as_str().expect("新鲜单聊话题主轮次应签发 inviteCap");
-    assert!(cap.starts_with("hg_") && cap.len() == 67 && cap[3..].bytes().all(|b| b.is_ascii_hexdigit()), "cap={cap}");
+    assert!(host_turn.get("inviteCap").is_none());
     assert_eq!(host_turn["questionId"], json!("u_cap"));
     assert!(host_turn.get("speaker").is_none());
 
     let win_frame = rig.frame(&mut window);
-    assert!(!win_frame.to_string().contains("inviteCap") && !win_frame.to_string().contains(cap), "窗口视图不得泄露 inviteCap: {win_frame}");
+    assert!(!win_frame.to_string().contains("inviteCap"));
 
     let sys = Rig::sys_text(&req);
-    assert!(sys.contains(&format!("turn_token=\"{cap}\"")), "sys={sys}");
-    assert!(sys.contains("TopicSponsor:InviteGuest"), "sys={sys}");
+    assert!(!sys.contains("[Host-Guest Turn Token]"));
 
     send_all(&feed, &["好的"]).await;
     feed.send(Ok(DONE.to_vec())).await.unwrap();

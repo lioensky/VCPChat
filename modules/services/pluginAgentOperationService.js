@@ -61,189 +61,6 @@ const TOPIC_COMMANDS = new Set([
     'InviteGuest',
 ]);
 
-const SETTLED_TURN_PHASES = new Set(['completed', 'cancelled', 'failed', 'retracted']);
-const MAX_INVITED_GUESTS = 8;
-const MAX_INVITE_PROMPT_LENGTH = 2000;
-
-function isSafePathSegment(value) {
-    return typeof value === 'string'
-        && value.length > 0
-        && value.trim() === value
-        && !/[<>:"/\\|?*\x00-\x1f\x7f]|\.$/u.test(value)
-        && !/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(value);
-}
-
-function createGuestInviteCoordinator({ core, agentConfigManager, submission, updateGuests, logger = console } = {}) {
-    if (!core || typeof core.findActiveTurnByInviteCap !== 'function' || typeof core.getActiveTurn !== 'function' || typeof core.onFinished !== 'function') {
-        throw new TypeError('createGuestInviteCoordinator 缺少聊天核心接口。');
-    }
-    if (!agentConfigManager || typeof agentConfigManager.readAgentConfig !== 'function') {
-        throw new TypeError('createGuestInviteCoordinator 缺少 agentConfigManager。');
-    }
-    if (!submission || typeof submission.submit !== 'function') {
-        throw new TypeError('createGuestInviteCoordinator 缺少 submission。');
-    }
-    if (typeof updateGuests !== 'function') {
-        throw new TypeError('createGuestInviteCoordinator 缺少 updateGuests。');
-    }
-
-    const stagedByReplyId = new Map();
-    const consumedReplyIds = new Set();
-    const normalizeKey = id => (typeof agentConfigManager.normalizeId === 'function'
-        ? agentConfigManager.normalizeId(id)
-        : String(id).toLowerCase());
-
-    async function handleFinished({ id, topic, phase } = {}) {
-        const staged = id ? stagedByReplyId.get(id) : null;
-        if (id) {
-            stagedByReplyId.delete(id);
-            consumedReplyIds.delete(id);
-        }
-        if (!staged || phase !== 'completed') return;
-        if (topic?.ownerType !== 'agent' || topic.ownerId !== staged.hostAgentId || topic.topicId !== staged.topicId) {
-            logger.warn?.(`[GuestInviteCoordinator] 忽略话题不匹配的访客邀请结算: ${id}`);
-            return;
-        }
-        try {
-            const updated = await updateGuests(
-                agentConfigManager,
-                staged.hostAgentId,
-                staged.topicId,
-                staged.guestIds,
-                { merge: true }
-            );
-            if (!updated?.success) {
-                logger.error?.(`[GuestInviteCoordinator] 更新 allowedGuests 失败 (${staged.hostAgentId}/${staged.topicId}): ${updated?.error || '未知错误'}`);
-                return;
-            }
-            const speakers = staged.returnToHost ? [...staged.guestIds, staged.hostAgentId] : staged.guestIds;
-            await submission.submit({
-                scope: { itemType: 'agent', itemId: staged.hostAgentId, topicId: staged.topicId },
-                triggerPolicy: 'reply',
-                speakers,
-                ...(staged.invitePrompt ? { invitePrompt: staged.invitePrompt } : {}),
-            });
-        } catch (error) {
-            logger.error?.(`[GuestInviteCoordinator] 结算后投递访客邀请失败 (${id}):`, error);
-        }
-    }
-
-    const stopListening = core.onFinished(payload => { void handleFinished(payload); });
-
-    async function stageInvite({ args = {} } = {}) {
-        // 严格忽略 args.caller_name / sender_id / sender_name / topic_id / owner_id / maid / valet / _vcpContext 与 executionContext。
-        const token = typeof args.turn_token === 'string' ? args.turn_token.trim() : '';
-        if (!token) {
-            throw new Error('缺少有效的 turn_token，无法核验当前话题主回合授权。');
-        }
-        const turn = core.findActiveTurnByInviteCap(token);
-        if (!turn || !turn.replyId || !turn.topic) {
-            throw new Error('turn_token 无效或对应回合已结束。');
-        }
-        const { ownerType, ownerId: hostAgentId, topicId } = turn.topic;
-        if (ownerType !== 'agent' || !isSafePathSegment(hostAgentId) || !isSafePathSegment(topicId)) {
-            throw new Error('仅支持单聊主场话题邀请访客。');
-        }
-        if (turn.speaker) {
-            throw new Error('访客回合不得继续邀请其他访客。');
-        }
-        if (!turn.questionId) {
-            throw new Error('仅允许在真实新鲜用户轮次中邀请访客。');
-        }
-        if (SETTLED_TURN_PHASES.has(turn.phase)) {
-            throw new Error('当前回合已结束，无法登记访客邀请。');
-        }
-        if (consumedReplyIds.has(turn.replyId)) {
-            throw new Error('本回合的访客邀请令牌已使用，请勿重复调用。');
-        }
-
-        if (!Array.isArray(args.guests) || args.guests.length < 1 || args.guests.length > MAX_INVITED_GUESTS) {
-            throw new TypeError(`guests 必须为包含 1 到 ${MAX_INVITED_GUESTS} 个助手 ID 的数组。`);
-        }
-        if (!args.guests.every(isSafePathSegment)) {
-            throw new TypeError('guests 中包含非法的助手 ID。');
-        }
-        const hostKey = normalizeKey(hostAgentId);
-        const seen = new Set([hostKey]);
-        const guestIds = [];
-        for (const id of args.guests) {
-            const key = normalizeKey(id);
-            if (seen.has(key)) continue;
-            seen.add(key);
-            guestIds.push(id);
-        }
-        if (guestIds.length === 0) {
-            throw new TypeError('剔除话题主自身后，guests 不能为空。');
-        }
-
-        if (args.return_to_host !== undefined && typeof args.return_to_host !== 'boolean') {
-            throw new TypeError('return_to_host 必须为布尔值。');
-        }
-        const returnToHost = args.return_to_host === true;
-
-        let invitePrompt;
-        if (args.prompt !== undefined && args.prompt !== null) {
-            if (typeof args.prompt !== 'string') {
-                throw new TypeError('prompt 必须为字符串。');
-            }
-            const trimmed = args.prompt.trim();
-            if (trimmed.length > MAX_INVITE_PROMPT_LENGTH) {
-                throw new TypeError(`prompt 长度不能超过 ${MAX_INVITE_PROMPT_LENGTH} 字符。`);
-            }
-            if (trimmed) invitePrompt = trimmed;
-        }
-
-        for (const guestId of guestIds) {
-            let config;
-            try {
-                config = await agentConfigManager.readAgentConfig(guestId, { allowDefault: false });
-            } catch {
-                throw new Error(`未找到受邀助手配置: ${guestId}`);
-            }
-            if (!config || typeof config !== 'object' || Array.isArray(config) || config.error) {
-                throw new Error(`受邀助手配置不可用: ${guestId}`);
-            }
-        }
-
-        // 异步读配置后二次核验回合仍在活跃态且尚未被并发消费。
-        const liveTurn = core.getActiveTurn(turn.replyId);
-        if (!liveTurn || SETTLED_TURN_PHASES.has(liveTurn.phase)) {
-            throw new Error('当前回合已结束，无法登记访客邀请。');
-        }
-        if (consumedReplyIds.has(turn.replyId)) {
-            throw new Error('本回合的访客邀请令牌已使用，请勿重复调用。');
-        }
-
-        consumedReplyIds.add(turn.replyId);
-        stagedByReplyId.set(turn.replyId, {
-            replyId: turn.replyId,
-            hostAgentId,
-            topicId,
-            guestIds,
-            invitePrompt,
-            returnToHost,
-        });
-        return {
-            success: true,
-            staged: true,
-            hostAgentId,
-            topicId,
-            guests: [...guestIds],
-            returnToHost,
-            willRunAfterTurn: true,
-        };
-    }
-
-    return {
-        stageInvite,
-        dispose() {
-            stopListening?.();
-            stagedByReplyId.clear();
-            consumedReplyIds.clear();
-        },
-    };
-}
-
 function validateId(value, label = 'identifier') {
     if (typeof value !== 'string' || !value.trim()) {
         throw new TypeError(`${label} 不能为空。`);
@@ -350,7 +167,6 @@ class PluginAgentOperationService {
         idempotencyTtlMs = 10 * 60 * 1000,
         topicDelivery = null,
         topicResolver = null,
-        guestInviteCoordinator = null,
     } = {}) {
         if (!agentDir || !userDataDir || !agentConfigManager || !historyMutationQueue) {
             throw new TypeError('PluginAgentOperationService 缺少必需依赖。');
@@ -365,7 +181,6 @@ class PluginAgentOperationService {
         this.idempotencyTtlMs = idempotencyTtlMs;
         this.topicDelivery = topicDelivery;
         this.topicResolver = topicResolver;
-        this.guestInviteCoordinator = guestInviteCoordinator;
         this.completedRequests = new Map();
         this.runningRequests = new Map();
     }
@@ -1144,17 +959,14 @@ class PluginAgentOperationService {
             return require('./virtualTopics').control({ ...args, command });
         }
         this.assertCommand('topic', command);
-        if (command === 'InviteGuest') {
-            if (!this.guestInviteCoordinator) throw new Error('当前宿主未接通访客邀请协调器');
-            return this.guestInviteCoordinator.stageInvite({ args, executionContext });
-        }
         if (command === 'ReplyToTopic' && args.mode === 'new_topic') {
             if (!this.topicDelivery) throw new Error('当前宿主未接通新话题派工');
             return this.topicDelivery(args, executionContext);
         }
         const requestId = executionContext.requestId || executionContext.vcpContext?.requestId;
-        const mutating = ['CreateTopic', 'CreateFlowlockTopic', 'ReplyToTopic'].includes(command);
-        const execute = () => command === 'ReplyToTopic' && this.topicDelivery
+        const mutating = ['CreateTopic', 'CreateFlowlockTopic', 'ReplyToTopic', 'InviteGuest'].includes(command);
+        if (command === 'InviteGuest' && !this.topicDelivery) throw new Error('未接通话题投递');
+        const execute = () => (command === 'ReplyToTopic' || command === 'InviteGuest') && this.topicDelivery
             ? this.topicDelivery(args, executionContext)
             : this.executeTopicCommand(command, args, requestId);
         return mutating
@@ -1357,5 +1169,4 @@ module.exports = {
     PROMPT_COMMANDS,
     TOPIC_COMMANDS,
     activePrompt,
-    createGuestInviteCoordinator,
 };

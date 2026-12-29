@@ -257,7 +257,7 @@ function collectGuestMentionSpeakers(text, host, eligibleIds, agents) {
     if (!eligibleIds.size || !text?.includes('@')) return undefined;
     const names = new Map();
     const add = agent => {
-        const name = describeGuestAgent(agent).name;
+        const name = describeGuestAgent(agent).name?.toLowerCase();
         if (!name || /[`\r\n]/u.test(name)) return;
         if (names.has(name) && names.get(name) !== agent.id) names.set(name, null);
         else names.set(name, agent.id);
@@ -272,12 +272,18 @@ function collectGuestMentionSpeakers(text, host, eligibleIds, agents) {
             let escape = at;
             while (segment[escape - 1] === '\\') escape--;
             if ((at - escape) % 2) continue;
-            const name = candidates.find(label => segment.startsWith(label, at + 1)
+            const name = candidates.find(label => segment.slice(at + 1, at + 1 + label.length).toLowerCase() === label
                 && !/^[\p{L}\p{M}\p{N}_-]/u.test(segment.slice(at + label.length + 1)));
-            if (!name) continue;
-            const id = names.get(name);
-            if (id === host.id || eligibleIds.has(id)) speakers.add(id);
-            at += name.length;
+            // 完整名优先；只接受唯一中文后缀，如「猫娘小克」的「小克」。
+            const label = name || /^\p{Script=Han}{2,}(?![\p{L}\p{M}\p{N}_-])/u.exec(segment.slice(at + 1))?.[0];
+            if (!label) continue;
+            let id = names.get(label);
+            if (!name) {
+                const matches = candidates.filter(candidate => candidate.endsWith(label));
+                if (matches.length === 1) id = names.get(matches[0]);
+            }
+            if (id && (id === host.id || eligibleIds.has(id))) speakers.add(id);
+            at += label.length;
         }
     }
     return [...speakers].some(id => eligibleIds.has(id)) ? [...speakers] : undefined;

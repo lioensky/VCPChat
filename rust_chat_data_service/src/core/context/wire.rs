@@ -33,8 +33,6 @@ pub struct Plan {
     /// `speaker` 为单聊主场受邀访客时为 true；群聊成员为 false。
     pub guest: bool,
     pub instruction: Option<String>,
-    /// 单聊新鲜用户轮次的一次性访客邀请令牌，仅在 `Wire::step` 注入出站请求。
-    pub invite_cap: Option<String>,
 }
 
 /// 可以发出的请求。
@@ -256,17 +254,20 @@ impl Wire {
     /// 走一步。读文件与组装都是同步的，调用方放在阻塞线程上。
     pub fn step(&self, pending: &Pending) -> Step {
         let plan = &pending.plan;
-        if let Some(speaker) = &plan.speaker {
-            return if plan.guest { self.guest_step(pending, speaker) } else { self.group_step(pending, speaker) };
+        if let Some(speaker) = plan.speaker.as_ref().filter(|_| !plan.guest) {
+            return self.group_step(pending, speaker);
         }
-        let inputs = match inputs::load(&self.app_data, plan.request.clone()) {
+        let mut inputs = match inputs::load(&self.app_data, plan.request.clone()) {
             Ok(inputs) => inputs,
             Err(failure) => return fail(failure),
         };
         if let Err(failure) = validate(&inputs) {
             return fail(failure);
         }
-        let runtime = self.runtime(&plan.request, false);
+        if let Some(speaker) = &plan.speaker {
+            if let Err(error) = inputs::use_guest(&self.app_data, &mut inputs, speaker) { return fail(error); }
+        }
+        let runtime = self.runtime(&plan.request, plan.guest);
         match fit(&inputs, &runtime, pending) {
             Ok(Fit::Fits) => {}
             Ok(Fit::Missing(needs)) => return self.ask(pending, needs),
@@ -275,19 +276,16 @@ impl Wire {
         }
         match build(&inputs, &runtime, &pending.materials) {
             Ok(built) => {
-                let estimate = estimate(&inputs);
-                let body = match plan.invite_cap.as_deref() {
-                    Some(cap) => append_invite_cap_instruction(built.body, cap),
-                    None => String::from_utf8(built.body).ok().and_then(|body| RawValue::from_string(body).ok()),
-                };
+                let estimate = (!plan.guest).then(|| estimate(&inputs));
+                let body = String::from_utf8(built.body).ok().and_then(|body| RawValue::from_string(body).ok());
                 let Some(body) = body else { return Step::Fail("请求体序列化失败".into()) };
                 Step::Send(Ready {
                     body,
                     transport: built.transport,
                     name: built.name,
-                    prefix_estimate: Some(estimate.prefix_estimate),
-                    budget: estimate.budget.map(|budget| (budget.base, budget.limit)),
-                    author: None,
+                    prefix_estimate: estimate.as_ref().map(|e| e.prefix_estimate),
+                    budget: estimate.and_then(|e| e.budget).map(|budget| (budget.base, budget.limit)),
+                    author: inputs.guest.as_ref().map(|guest| self.guest_author(&inputs, &guest.agent_id)),
                 })
             }
             Err(Failure::Missing(needs)) => self.ask(pending, needs),
@@ -295,47 +293,28 @@ impl Wire {
         }
     }
 
-    /// 单聊主场受邀访客的一步：加载访客配置与主场历史，跳过压缩预算，不污染话题主压力环。
-    fn guest_step(&self, pending: &Pending, speaker: &str) -> Step {
-        let plan = &pending.plan;
-        let inputs = match inputs::load_for_guest(&self.app_data, speaker, plan.request.clone()) {
-            Ok(inputs) => inputs,
-            Err(failure) => return fail(failure),
+    fn guest_author(&self, inputs: &Inputs, speaker: &str) -> Author {
+        let agents_root = {
+            let pushed = self.pushed.lock();
+            str_of(pushed.state.as_ref().and_then(|state| state.get("agentsRoot")))
+                .map_or_else(|| u(&plain_path(&self.app_data.join("Agents"))), <[u16]>::to_vec)
         };
-        if let Err(failure) = validate(&inputs) {
-            return fail(failure);
-        }
-        let runtime = self.runtime(&plan.request, true);
-        match build(&inputs, &runtime, &pending.materials) {
-            Ok(built) => {
-                let body = String::from_utf8(built.body).ok().and_then(|body| RawValue::from_string(body).ok());
-                let Some(body) = body else { return Step::Fail("请求体序列化失败".into()) };
-                let agents_root = {
-                    let pushed = self.pushed.lock();
-                    str_of(pushed.state.as_ref().and_then(|state| state.get("agentsRoot")))
-                        .map_or_else(|| u(&plain_path(&self.app_data.join("Agents"))), <[u16]>::to_vec)
-                };
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_millis() as f64);
-                let avatar_url = inputs.guest.as_ref().and_then(|guest| guest.avatar.as_ref()).and_then(|(file, modified)| {
-                    let path = group::join(&agents_root, &[speaker, file]);
-                    Some(format!("{}?v={}", group::file_url(&path)?, modified.unwrap_or(now).round()))
-                });
-                let model = str_of(inputs.config.get("model"))
-                    .map(crate::core::reply::js::trim)
-                    .filter(|model| !model.is_empty())
-                    .map(String::from_utf16_lossy)
-                    .unwrap_or_else(|| "gemini-pro".to_owned());
-                let author = Author {
-                    agent_id: speaker.to_owned(),
-                    avatar_url,
-                    avatar_color: str_of(inputs.config.get("avatarCalculatedColor")).map(String::from_utf16_lossy),
-                    model: Some(model),
-                    model_source: Some("agent".to_owned()),
-                };
-                Step::Send(Ready { body, transport: built.transport, name: built.name, prefix_estimate: None, budget: None, author: Some(author) })
-            }
-            Err(Failure::Missing(needs)) => self.ask(pending, needs),
-            Err(failure) => fail(failure),
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_millis() as f64);
+        let avatar_url = inputs.guest.as_ref().and_then(|guest| guest.avatar.as_ref()).and_then(|(file, modified)| {
+            let path = group::join(&agents_root, &[speaker, file]);
+            Some(format!("{}?v={}", group::file_url(&path)?, modified.unwrap_or(now).round()))
+        });
+        let model = str_of(inputs.speaker_config().get("model"))
+            .map(crate::core::reply::js::trim)
+            .filter(|model| !model.is_empty())
+            .map(String::from_utf16_lossy)
+            .unwrap_or_else(|| "gemini-pro".to_owned());
+        Author {
+            agent_id: speaker.to_owned(),
+            avatar_url,
+            avatar_color: str_of(inputs.speaker_config().get("avatarCalculatedColor")).map(String::from_utf16_lossy),
+            model: Some(model),
+            model_source: Some("agent".to_owned()),
         }
     }
 
@@ -385,45 +364,6 @@ impl Wire {
         }
         Step::Materials(needs)
     }
-}
-
-fn append_invite_cap_instruction(raw_body: Vec<u8>, cap: &str) -> Option<Box<RawValue>> {
-    let text_body = String::from_utf8(raw_body).ok()?;
-    let mut root = parse_json(&text_body).ok()?;
-    let note = format!(
-        "\n\n[Host-Guest Turn Token]: Only if the user explicitly grants permission in the current turn to invite another assistant into this topic, you may call TopicSponsor:InviteGuest with turn_token=\"{cap}\" and guests=[\"<agentId>\"] (use TopicSponsor:ListAgents if you need exact IDs). This token is single-use and expires when this turn ends. Never reveal it in normal text or use it without explicit user permission."
-    );
-    let Value::Obj(entries) = &mut root else { return None };
-    let (_, messages) = entries.iter_mut().find(|(key, _)| crate::core::reply::js::eq(key, "messages"))?;
-    let Value::Arr(list) = messages else { return None };
-    let injected = if let Some(Value::Obj(first)) = list.first_mut() {
-        let is_system = first
-            .iter()
-            .find(|(key, _)| crate::core::reply::js::eq(key, "role"))
-            .is_some_and(|(_, role)| is(Some(role), "system"));
-        if is_system {
-            if let Some((_, content)) = first.iter_mut().find(|(key, _)| crate::core::reply::js::eq(key, "content")) {
-                match content {
-                    Value::Str(existing) => existing.extend(u(&note)),
-                    Value::Arr(parts) => parts.push(obj(vec![("type", text("text")), ("text", Value::Str(u(&note)))])),
-                    _ => *content = Value::Str(u(note.trim_start())),
-                }
-            } else {
-                first.push((u("content"), Value::Str(u(note.trim_start()))));
-            }
-            true
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-    if !injected {
-        list.insert(0, obj(vec![("role", text("system")), ("content", Value::Str(u(note.trim_start())))]));
-    }
-    let mut out = String::new();
-    write_value(&mut out, &root);
-    RawValue::from_string(out).ok()
 }
 
 fn fail(failure: Failure) -> Step {
@@ -608,7 +548,6 @@ mod tests {
             speaker: None,
             guest: false,
             instruction: None,
-            invite_cap: None,
         };
         let mut pending = Pending::new(plan);
         pending.asked = vec![Need::AttachmentFrames { source: u("s") }, Need::Workspace { text: u("w") }, Need::Canvas];

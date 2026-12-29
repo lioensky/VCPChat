@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::jsx::{blank, is, is_true, set, str_of, truthy};
+use super::jsx::{is, is_true, set, str_of, truthy};
 use super::{group, system, Failure, Guest, Inputs, Request, SideChat};
 use crate::core::history::valid_segment;
 use crate::core::reply::js::{parse, trim, Value};
@@ -39,11 +39,6 @@ pub fn load(app_data: &Path, request: Request) -> Result<Inputs, Failure> {
         Some(side) => parent_snapshot(&topic_dir, &request, side).map_err(Failure::Invalid)?,
         None => Vec::new(),
     };
-    let speaker_names = if history.as_arr().is_some_and(|list| list.iter().any(|message| is_true(message.get("isGuestMessage")))) {
-        load_speaker_names(&app_data.join("Agents"), &history, &request.owner_id)
-    } else {
-        Vec::new()
-    };
     Ok(Inputs {
         request,
         settings: read_json(&app_data.join("settings.json")).unwrap_or(Value::Obj(Vec::new())),
@@ -54,32 +49,18 @@ pub fn load(app_data: &Path, request: Request) -> Result<Inputs, Failure> {
         rules_official: read_json(&app_data.join("VCPChatTarven.official.json")),
         songlist: read_json(&app_data.join("songlist.json")),
         guest: None,
-        speaker_names,
     })
 }
 
-/// 单聊主场里的受邀访客发言：读访客自身配置与规则，共享话题主历史（继承最新检查点）。
-pub fn load_for_guest(app_data: &Path, guest_id: &str, request: Request) -> Result<Inputs, Failure> {
-    if !valid_segment(guest_id) || !valid_segment(&request.owner_id) || !valid_segment(&request.topic_id) {
-        return Err(Failure::Invalid("无效的会话归属或访客标识".into()));
-    }
-    let agents_dir = app_data.join("Agents");
-    let guest_dir = agents_dir.join(guest_id);
+/// 只覆盖发言身份，历史、楼层、压缩状态始终来自 load()。
+pub fn use_guest(app_data: &Path, inputs: &mut Inputs, guest_id: &str) -> Result<(), Failure> {
+    if !valid_segment(guest_id) { return Err(Failure::Invalid("访客标识无效".into())); }
+    let guest_dir = app_data.join("Agents").join(guest_id);
     let Some(mut config) = read_json(&guest_dir.join("config.json")).filter(|config| matches!(config, Value::Obj(_)) && !truthy(config.get("error"))) else {
         return Err(Failure::Invalid(format!("未找到访客 {guest_id} 的配置。")));
     };
-    if let Some(rules) = read_json(&guest_dir.join("regex_rules.json")) {
-        set(&mut config, "stripRegexes", rules);
-    }
-    let Some(host_config) = read_json(&agents_dir.join(&request.owner_id).join("config.json"))
-        .filter(|config| matches!(config, Value::Obj(_)) && !truthy(config.get("error")))
-    else {
-        return Err(Failure::Invalid(format!("Agent config for {} not found.", request.owner_id)));
-    };
-    let topic_dir = app_data.join("UserData").join(&request.owner_id).join("topics").join(&request.topic_id);
-    let Some(history) = read_json(&topic_dir.join("history.json")) else {
-        return Err(Failure::Invalid("无法读取目标话题".into()));
-    };
+    let request = &mut inputs.request;
+    let host_config = &inputs.config;
     if let Some(model) = &request.options.model {
         set(&mut config, "model", Value::Str(model.clone()));
     }
@@ -91,47 +72,18 @@ pub fn load_for_guest(app_data: &Path, guest_id: &str, request: Request) -> Resu
         .map(trim)
         .filter(|name| !name.is_empty())
         .map_or_else(|| request.owner_id.encode_utf16().collect(), <[u16]>::to_vec);
-    let speaker_names = load_speaker_names(&agents_dir, &history, &request.owner_id);
     let avatar = group::AVATAR_EXTENSIONS.iter().map(|ext| format!("avatar{ext}")).find_map(|name| {
         let path = guest_dir.join(&name);
         path.exists().then(|| (name, group::mtime_ms(&path)))
     });
-    Ok(Inputs {
-        request,
-        settings: read_json(&app_data.join("settings.json")).unwrap_or(Value::Obj(Vec::new())),
-        config,
-        history,
-        extra: Vec::new(),
-        rules_user: read_json(&app_data.join("VCPChatTarven.json")),
-        rules_official: read_json(&app_data.join("VCPChatTarven.official.json")),
-        songlist: read_json(&app_data.join("songlist.json")),
-        guest: Some(Guest { agent_id: guest_id.to_owned(), host_name, host_config, avatar }),
-        speaker_names,
-    })
-}
-
-/// 历史里的其他助手消息若缺少 `name`，按 `Agents/<id>/config.json` 补查一次显示名。
-fn load_speaker_names(agents_dir: &Path, history: &Value, owner_id: &str) -> Vec<(String, Vec<u16>)> {
-    let mut out: Vec<(String, Vec<u16>)> = Vec::new();
-    for message in history.as_arr().unwrap_or_default() {
-        if !is(message.get("role"), "assistant") {
-            continue;
-        }
-        let has_name = str_of(message.get("name")).is_some_and(|name| !blank(name));
-        if has_name {
-            continue;
-        }
-        let Some(agent_id) = str_of(message.get("agentId")).map(String::from_utf16_lossy) else { continue };
-        if agent_id == owner_id || !valid_segment(&agent_id) || out.iter().any(|(known, _)| known == &agent_id) {
-            continue;
-        }
-        if let Some(name) = read_json(&agents_dir.join(&agent_id).join("config.json"))
-            .and_then(|config| str_of(config.get("name")).map(trim).filter(|name| !name.is_empty()).map(<[u16]>::to_vec))
-        {
-            out.push((agent_id, name));
-        }
-    }
-    out
+    let username = str_of(inputs.settings.get("userName")).map(String::from_utf16_lossy).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "用户".into());
+    let guest_name = system::agent_name(&config, guest_id);
+    let speaker = str_of(Some(&guest_name)).map(String::from_utf16_lossy).unwrap_or_else(|| guest_id.to_owned());
+    let mut invite = format!("[系统提示:] 以上是用户「{username}」与话题主「{}」及其他参与者的对话。你受邀参与本轮讨论，请以自己的身份回应。接下来轮到「{speaker}」发言。", String::from_utf16_lossy(&host_name));
+    if let Some(task) = request.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()) { invite.push('\n'); invite.push_str(task); }
+    request.prompt = Some(invite);
+    inputs.guest = Some(Guest { agent_id: guest_id.to_owned(), host_name, config, avatar });
+    Ok(())
 }
 
 /// 辅助对话的父话题快照：建子话题时固化在它的目录里（`sideChatHandlers.js` 的 `side-chat:list-metadata`）。

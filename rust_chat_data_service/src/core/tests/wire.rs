@@ -51,13 +51,6 @@ fn system_of(request: &Value) -> &str {
     request["messages"][0]["content"].as_str().unwrap()
 }
 
-fn strip_invite_cap(sys: &str) -> &str {
-    const MARKER: &str = "\n\n[Host-Guest Turn Token]: ";
-    let Some((base, suffix)) = sys.split_once(MARKER) else { return sys };
-    assert!(suffix.contains("TopicSponsor:InviteGuest") && suffix.contains("turn_token=\"hg_"), "unexpected token suffix: {suffix}");
-    base
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plain_request_is_built_and_sent_with_nobody_connected() {
     let rig = rig().await;
@@ -68,7 +61,7 @@ async fn a_plain_request_is_built_and_sent_with_nobody_connected() {
     rig.tell(&topic, json!({ "message": message("u1", "user") })).await;
     let request = rig.request(1).await;
     let id = request["requestId"].as_str().unwrap().to_owned();
-    assert_eq!(strip_invite_cap(system_of(&request)), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。");
+    assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。");
     let sent: Vec<_> = request["messages"].as_array().unwrap()[1..].iter().map(|m| (m["role"].clone(), m["content"].clone())).collect();
     assert_eq!(sent, [(json!("assistant"), json!("早")), (json!("user"), json!("你好"))]);
     assert_eq!((&request["model"], &request["stream"]), (&json!("gemini-pro"), &json!(true)));
@@ -105,7 +98,7 @@ async fn missing_materials_are_asked_for_on_the_host_stream_and_the_request_foll
 
     rig.materials(&ask, json!({ "materials": [{ "expanded": "你是砚。\n工作区：\n- 书" }] })).await.unwrap();
     let request = rig.request(1).await;
-    assert_eq!((strip_invite_cap(system_of(&request)), &request["requestId"]), ("你是砚。\n工作区：\n- 书", &json!(id)));
+    assert_eq!((system_of(&request), &request["requestId"]), ("你是砚。\n工作区：\n- 书", &json!(id)));
     assert_eq!(rig.host_asks(), (vec![], vec![]));
     // 请求发出的那一刻，主进程得知署名与请求体；窗口不带这一项。
     let frame = rig.frame(&mut host);
@@ -139,7 +132,7 @@ async fn materials_that_fail_or_cannot_be_used_pause_the_topic_with_the_reason()
     let ask = rig.asked("t").await;
     rig.materials(&ask, json!({ "materials": [{ "markdown": "张冠李戴" }] })).await.unwrap();
     let request = rig.request(1).await;
-    assert!(strip_invite_cap(system_of(&request)).ends_with(PROMPT), "展开失败时保留原文");
+    assert!(system_of(&request).ends_with(PROMPT), "展开失败时保留原文");
     drop(feed);
     assert_eq!((rig.ids("t").len(), rig.host_asks()), (1, (vec![], vec![])));
 }
@@ -282,7 +275,7 @@ async fn the_pushed_runtime_decides_what_is_appended_to_the_system_prompt() {
     rig.tell(&topic, json!({ "message": message("u1", "user") })).await;
     let request = rig.request(1).await;
     // 条件对此刻的系统提示词求值：匹配的不加，其余按顺序用换行连起来。
-    assert_eq!(strip_invite_cap(system_of(&request)), "当前聊天记录文件路径: H:\\数据\\UserData\\solo\\topics\\t\\history.json\n\n你是独。\n\n【乙】\n【丙】");
+    assert_eq!(system_of(&request), "当前聊天记录文件路径: H:\\数据\\UserData\\solo\\topics\\t\\history.json\n\n你是独。\n\n【乙】\n【丙】");
     assert_eq!(request["vcpchatExtensions"]["projectHome"], json!({ "projectId": "p1", "content": "首页" }));
     drop(feed);
 }
@@ -352,7 +345,7 @@ async fn options_given_with_the_submit_reach_the_request() {
     rig.tell(&topic, json!({ "message": message("u1", "user"), "options": options })).await;
     let request = rig.request(1).await;
     assert_eq!((&request["model"], &request["stream"], &request["temperature"]), (&json!("side-model"), &json!(true), &json!(0.3)));
-    assert_eq!(strip_invite_cap(system_of(&request)), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。\n\n当前处于语音模式中\n\n【情绪说明】");
+    assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。\n\n当前处于语音模式中\n\n【情绪说明】");
     assert_eq!(request["messages"].as_array().unwrap().len(), 2);
     feed.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(request["requestId"].as_str().unwrap(), Phase::Completed).await;
@@ -363,7 +356,7 @@ async fn options_given_with_the_submit_reach_the_request() {
     rig.tell(&topic, json!({ "message": message("u2", "user"), "options": options })).await;
     let request = rig.request(2).await;
     assert_eq!((&request["model"], &request["stream"]), (&json!("own-model"), &json!(false)));
-    assert!(strip_invite_cap(system_of(&request)).ends_with("你是独。\n\n【情绪说明】"));
+    assert!(system_of(&request).ends_with("你是独。\n\n【情绪说明】"));
     drop(feed);
 }
 

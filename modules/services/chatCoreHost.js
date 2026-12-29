@@ -8,7 +8,6 @@ const { createChatCoreRuntime } = require('./chatCoreRuntime');
 const { createChatCoreMaterials } = require('./chatCoreMaterials');
 
 const COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned', 'history', 'waiting']);
-const SETTLED = new Set(['completed', 'cancelled', 'failed', 'retracted']);
 // 语音、划词窗口只交意图：改历史与读排队全文仍只归主窗口。
 const AUX_COMMANDS = new Set(['submit', 'stop', 'withdraw', 'resume', 'confirm-returned']);
 const RECONNECT_MS = 1000;
@@ -27,8 +26,6 @@ function createChatCoreHost({
     const listeners = new Set();
     // 核心事件流里各话题的现状：进行中的回复、还有排队或待退回的话题。只供主进程判断“忙不忙”。
     const replying = new Map(); // 回复标识 → { topic, speaker, phase, since }
-    // 活跃回合元数据（仅主进程内部可见，绝不透出给窗口）：供访客邀请令牌核验与并发消歧。
-    const turnMeta = new Map(); // 回复标识 → { replyId, topic, speaker, questionId, entryId, phase, inviteCap }
     const pending = new Set(); // 话题键
     const starting = new Map(); // 话题键 → 话题：有排队且没停着，下一条回复马上开始
     const keyOf = topic => `${topic?.ownerId}/${topic?.topicId}`.toLowerCase();
@@ -72,7 +69,7 @@ function createChatCoreHost({
     // 事件流断了（核心退出、连接中断）：手里的现状不再可信，全部清掉，
     // 否则退出确认、isBusy、isAgentReplying 会一直以为还有回复在进行。重连后的第一帧（reset）会重建。
     function lost() {
-        waiting.clear(); replying.clear(); turnMeta.clear(); pending.clear(); starting.clear();
+        waiting.clear(); replying.clear(); pending.clear(); starting.clear();
     }
     function accept(frame) {
         if (frame.reset) lost();
@@ -97,20 +94,6 @@ function createChatCoreHost({
         for (const turn of frame.turns || []) {
             // gone：核心已不再保留这条回复，它等的答复也不必再给。
             if (turn.gone || (turn.phase && turn.phase !== 'waiting')) waiting.delete(turn.id);
-            if (turn.gone || SETTLED.has(turn.phase)) {
-                turnMeta.delete(turn.id);
-                continue;
-            }
-            const prev = turnMeta.get(turn.id);
-            turnMeta.set(turn.id, {
-                replyId: turn.id,
-                topic: turn.topic || prev?.topic || null,
-                speaker: turn.speaker !== undefined ? (turn.speaker || null) : (prev?.speaker || null),
-                questionId: turn.questionId !== undefined ? (turn.questionId || null) : (prev?.questionId || null),
-                entryId: turn.entryId !== undefined ? (turn.entryId || null) : (prev?.entryId || null),
-                phase: turn.phase || prev?.phase || 'waiting',
-                inviteCap: typeof turn.inviteCap === 'string' && turn.inviteCap ? turn.inviteCap : (prev?.inviteCap || null),
-            });
         }
         // 单聊话题（主聊天、辅助对话、语音、划词）的请求体由核心自己组装，到这里的只有“先压缩上下文”。
         // 主窗口刷新期间到的留在 waiting 里，页面起来后经 chat-core:waiting 取走。
@@ -246,39 +229,6 @@ function createChatCoreHost({
             for (const [id, item] of replying) if (id !== except && mine(item.topic)) return true;
             for (const topic of starting.values()) if (mine(topic)) return true;
             return false;
-        },
-        /** 仅主进程使用：返回活跃回合元数据快照（不含 inviteCap）。 */
-        getActiveTurn(replyId) {
-            const entry = typeof replyId === 'string' ? turnMeta.get(replyId) : null;
-            if (!entry) return null;
-            return {
-                replyId: entry.replyId,
-                topic: entry.topic ? { ...entry.topic } : null,
-                speaker: entry.speaker,
-                questionId: entry.questionId,
-                entryId: entry.entryId,
-                phase: entry.phase,
-            };
-        },
-        /** 仅主进程使用：对 SHA-256 摘要恒定时间比对，按一次性回合令牌定位活跃回合（快照不含 inviteCap）。 */
-        findActiveTurnByInviteCap(token) {
-            if (typeof token !== 'string' || !token) return null;
-            const candidate = crypto.createHash('sha256').update(token, 'utf8').digest();
-            let matched = null;
-            for (const entry of turnMeta.values()) {
-                if (!entry.inviteCap) continue;
-                const expected = crypto.createHash('sha256').update(entry.inviteCap, 'utf8').digest();
-                if (crypto.timingSafeEqual(candidate, expected)) matched = entry;
-            }
-            if (!matched) return null;
-            return {
-                replyId: matched.replyId,
-                topic: matched.topic ? { ...matched.topic } : null,
-                speaker: matched.speaker,
-                questionId: matched.questionId,
-                entryId: matched.entryId,
-                phase: matched.phase,
-            };
         },
         /** 全部进行中的回复，供诊断快照使用。 */
         activity: () => [...replying].map(([id, item]) => ({

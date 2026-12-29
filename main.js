@@ -128,7 +128,7 @@ const { createEmbeddedAppSessionManager } = require('./modules/services/embedded
 const { SenderTaskRegistry } = require('./modules/services/senderTaskRegistry');
 const { ChatDataServiceFacade } = require('./modules/services/chatDataService');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
-const { PluginAgentOperationService, createGuestInviteCoordinator } = require('./modules/services/pluginAgentOperationService');
+const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
 let embeddedAppSessions = null;
 let embeddedAppTasks = null;
 // --- Configuration Paths ---
@@ -979,22 +979,21 @@ if (!gotTheLock) {
         });
         const { createTopicSponsorDelivery } = require('./modules/services/topicSponsorDelivery');
         const topicDelivery = createTopicSponsorDelivery({
+            activity: () => chatCoreHost.activity(),
+            admitGuest: (scope, id) => chatHandlers.updateAgentTopicGuests(agentConfigManager, scope.itemId, scope.topicId, [id], { merge: true }),
+            confirmGuest: async (target, guest) => (await dialog.showMessageBox({
+                title: '确认首次邀请', message: '允许「' + guest.name + '」读取此话题上下文并参与发言？',
+                detail: [target.config.name, target.topic.name, target.scope.topicId].join(' · '),
+                buttons: ['允许', '取消'], defaultId: 1, cancelId: 1,
+            })).response === 0,
             submission: topicSubmission,
             resolver: topicConversationResolver,
             findAgent: (query, options) => pluginAgentOperationService.findAgent(query, options),
             prepareDispatchTopic: request => pluginAgentOperationService.prepareDispatchTopic(request),
         });
-        const guestInviteCoordinator = createGuestInviteCoordinator({
-            core: chatCoreHost,
-            agentConfigManager,
-            submission: topicSubmission,
-            updateGuests: chatHandlers.updateAgentTopicGuests,
-            logger: console,
-        });
         pluginAgentOperationService = new PluginAgentOperationService({
             topicDelivery,
             topicResolver: topicConversationResolver,
-            guestInviteCoordinator,
             agentDir: AGENT_DIR,
             userDataDir: USER_DATA_DIR,
             agentConfigManager,

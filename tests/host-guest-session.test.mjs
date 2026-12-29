@@ -79,6 +79,16 @@ test('findAgentTopic and describeGuestAgent live in chatManager and preserve met
     });
 });
 
+test('multiple mentions use first position including host and ignore case duplicates', () => {
+    const host = agent('h', 'Kerr'), guest = agent('g', '小克');
+    const list = [host, guest];
+    const full = agent('g', '猫娘小克');
+    assert.deepEqual(resolveDirectGuestMentionSpeakers('@小克 @kerr @猫娘小克', host, [host, full]), ['g', 'h']);
+    assert.equal(resolveDirectGuestMentionSpeakers('@小克', host, [host, full, agent('g2', '另一位小克')]), undefined);
+    assert.deepEqual(resolveDirectGuestMentionSpeakers('@小克 @kerr @小克 @Kerr', host, list), ['g', 'h']);
+    assert.deepEqual(resolveDirectGuestMentionSpeakers('@Kerr @小克 @kerr', host, list), ['h', 'g']);
+});
+
 test('only explicit mentions opt in, preserving first occurrence and de-duplicating', () => {
     assert.deepEqual(
         resolveGuestMentionSpeakers('@CriticAgent / @HostAgent / @GuestAgent / @CriticAgent', owner, allow, agents),
@@ -289,6 +299,7 @@ test('real vcp_chat_data_service.exe enforces allowedGuests and persists guest t
     });
     const backendPort = mockBackend.address().port;
     const lifecycle = new chatDataServiceApi.ChatDataServiceLifecycle({
+        binaryPath: process.env.VCP_TEST_CDS_BINARY,
         appDataPath: appData,
         notifyEnabled: false,
         tantivyEnabled: false,
@@ -348,5 +359,5 @@ test('real vcp_chat_data_service.exe enforces allowedGuests and persists guest t
     assert.equal(saved[0].isGroupMessage, false);
     assert.equal(saved[0].hostAgentId, owner.id);
     assert.equal(saved[0].agentId, guestA.id);
-    assert.equal(saved[0].content, 'guest smoke reply');
+    assert.equal(saved[0].content, '[GuestAgent的发言]:\nguest smoke reply');
 });

@@ -39,7 +39,6 @@ const { createTopicSubmission } = require('../modules/services/topicSubmission.j
 const {
     PluginAgentOperationService,
     TOPIC_COMMANDS,
-    createGuestInviteCoordinator,
 } = require('../modules/services/pluginAgentOperationService.js');
 const chatDataServiceApi = require('../modules/services/chatDataService/index.js');
 
@@ -237,7 +236,6 @@ async function createRealCoreEnv(t, { prefix, agents, topics, backendHandler }) 
     const sse = createFakeSseServer(backendHandler);
     let lifecycle = null;
     let host = null;
-    let coordinator = null;
     let stopFinish = null;
     const viewAbort = new AbortController();
     let viewTask = Promise.resolve();
@@ -245,7 +243,6 @@ async function createRealCoreEnv(t, { prefix, agents, topics, backendHandler }) 
         viewAbort.abort();
         await viewTask;
         stopFinish?.();
-        coordinator?.dispose();
         host?.stop();
         await lifecycle?.stop();
         await sse.close();
@@ -273,6 +270,7 @@ async function createRealCoreEnv(t, { prefix, agents, topics, backendHandler }) 
     }
 
     lifecycle = new chatDataServiceApi.ChatDataServiceLifecycle({
+        binaryPath: process.env.VCP_TEST_CDS_BINARY,
         appDataPath: appData,
         notifyEnabled: false,
         tantivyEnabled: false,
@@ -296,12 +294,13 @@ async function createRealCoreEnv(t, { prefix, agents, topics, backendHandler }) 
 
     const agentConfigManager = new AgentConfigManager(agentsRoot);
     const submission = createTopicSubmission({ getChatCore: () => host });
-    coordinator = createGuestInviteCoordinator({
-        core: host,
-        agentConfigManager,
-        submission,
-        updateGuests: updateAgentTopicGuests,
-        logger: { info() {}, warn() {}, error() {} },
+    const groupDir = path.join(appData,'Groups');
+    mkdirSync(groupDir, {recursive:true});
+    const topicDelivery = require('../modules/services/topicSponsorDelivery').createTopicSponsorDelivery({
+        resolver: require('../modules/services/topicConversationResolver').createTopicConversationResolver({agentDir:agentsRoot,groupDir,userDataDir:userDataRoot}),
+        submission, activity: () => host.activity(), confirmGuest: async () => true,
+        findAgent: (...args) => pluginService.findAgent(...args),
+        admitGuest: (scope,id) => updateAgentTopicGuests(agentConfigManager, scope.itemId, scope.topicId, [id], {merge:true}),
     });
     const pluginService = new PluginAgentOperationService({
         agentDir: agentsRoot,
@@ -314,7 +313,7 @@ async function createRealCoreEnv(t, { prefix, agents, topics, backendHandler }) 
         },
         appDataRoot: appData,
         logger: { info() {}, warn() {}, error() {} },
-        guestInviteCoordinator: coordinator,
+        topicDelivery,
     });
 
     // Subscribe to Scope::Topics window SSE stream to verify inviteCap never leaks to renderer view.
@@ -353,7 +352,6 @@ async function createRealCoreEnv(t, { prefix, agents, topics, backendHandler }) 
         finishedEvents,
         agentConfigManager,
         submission,
-        coordinator,
         pluginService,
         viewFramesRaw,
         hostConfigPath: () => path.join(agentsRoot, 'host', 'config.json'),
@@ -498,120 +496,22 @@ test('updateAgentTopicGuests enforces path safety, Windows reserved names, host 
 });
 
 // ---------------------------------------------------------------------------
-// 2. Unit-level negative authorization matrix for coordinator & topicSubmission
-// ---------------------------------------------------------------------------
-
-test('InviteGuest coordinator rejects forged identity, guest turns, heartbeats, invalid args and settled/replayed tokens', async () => {
-    assert.equal(TOPIC_COMMANDS.has('InviteGuest'), true);
-    const active = new Map();
-    const finishListeners = new Set();
-    const submitCalls = [];
-    const updateCalls = [];
-    const core = {
-        getActiveTurn: id => active.get(id) || null,
-        findActiveTurnByInviteCap: tok => {
-            for (const item of active.values()) {
-                if (item.inviteCap === tok) {
-                    const { inviteCap: _drop, ...safe } = item;
-                    return safe;
-                }
-            }
-            return null;
-        },
-        onFinished: fn => { finishListeners.add(fn); return () => finishListeners.delete(fn); },
-    };
-    const agentConfigManager = {
-        normalizeId: id => String(id).toLowerCase(),
-        readAgentConfig: async id => (['guest-a', 'guest-b'].includes(id) ? { id, name: id } : { error: 'not found' }),
-    };
-    const coordinator = createGuestInviteCoordinator({
-        core,
-        agentConfigManager,
-        submission: { submit: async payload => { submitCalls.push(payload); return { success: true }; } },
-        updateGuests: async (...args) => { updateCalls.push(args); return { success: true, allowedGuests: args[3] }; },
-        logger: { info() {}, warn() {}, error() {} },
+async function invite(env, topic_id, name, prompt) {
+    return env.pluginService.processTopicCommand({ command: 'InviteGuest', name, topic_id, prompt });
+}
+test('InviteGuest requires a current host and rejects self, wrong origin and missing approval', async () => {
+    assert.ok(TOPIC_COMMANDS.has('InviteGuest'));
+    const deliver = require('../modules/services/topicSponsorDelivery').createTopicSponsorDelivery({
+        activity: () => [{topicId:'t', ownerType:'agent', ownerId:'host', requestId:'r'}],
+        resolver: {resolve: async () => ({scope:{itemType:'agent',itemId:'host',topicId:'t'},topic:{}})},
+        findAgent: async id => ({id}), submission:{submit:assert.fail}, admitGuest:assert.fail,
     });
-
-    const hostTurn = {
-        replyId: 'r-host',
-        topic: { ownerType: 'agent', ownerId: 'host', topicId: 't1' },
-        speaker: null,
-        questionId: 'u1',
-        entryId: 'e1',
-        phase: 'streaming',
-        inviteCap: 'hg_host_token',
-    };
-    const guestTurn = { ...hostTurn, replyId: 'r-guest', speaker: 'guest-a', inviteCap: 'hg_guest_token' };
-    const heartbeatTurn = { ...hostTurn, replyId: 'r-hb', questionId: null, inviteCap: 'hg_hb_token' };
-    const groupTurn = { ...hostTurn, replyId: 'r-grp', topic: { ownerType: 'group', ownerId: 'g1', topicId: 'gt1' }, inviteCap: 'hg_grp_token' };
-    for (const item of [hostTurn, guestTurn, heartbeatTurn, groupTurn]) active.set(item.replyId, item);
-
-    // Wrong / missing / non-host / guest / heartbeat / group turns
-    await assert.rejects(() => coordinator.stageInvite({ args: { guests: ['guest-a'] } }), /turn_token/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_wrong', guests: ['guest-a'] } }), /无效/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_guest_token', guests: ['guest-b'] } }), /访客回合/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_hb_token', guests: ['guest-a'] } }), /新鲜用户轮次/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_grp_token', guests: ['guest-a'] } }), /单聊主场/);
-
-    // Invalid guest payloads MUST NOT consume the token
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: [] } }), /guests/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: ['host'] } }), /不能为空/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: ['../bad'] } }), /非法/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: ['missing-agent'] } }), /不可用/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: ['guest-a'], return_to_host: 'yes' } }), /布尔值/);
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: ['guest-a'], prompt: 'x'.repeat(2001) } }), /2000/);
-
-    // Forged context/caller/topic_id/owner_id fields are completely ignored; token binds to host/t1
-    const staged = await coordinator.stageInvite({
-        args: {
-            turn_token: 'hg_host_token',
-            guests: ['host', 'guest-a', 'guest-a', 'guest-b'],
-            prompt: '  review please  ',
-            return_to_host: true,
-            caller_name: 'FakeCaller',
-            sender_id: 'evil',
-            sender_name: 'Evil',
-            topic_id: 'victim-topic',
-            owner_id: 'victim-host',
-            maid: 'victim-maid',
-            valet: 'victim-valet',
-            _vcpContext: { ownerId: 'victim-host', topicId: 'victim-topic' },
-        },
-        executionContext: { vcpContext: { ownerId: 'victim-host', topicId: 'victim-topic' } },
-    });
-    assert.deepEqual(staged, {
-        success: true,
-        staged: true,
-        hostAgentId: 'host',
-        topicId: 't1',
-        guests: ['guest-a', 'guest-b'],
-        returnToHost: true,
-        willRunAfterTurn: true,
-    });
-    assert.equal(updateCalls.length, 0);
-    assert.equal(submitCalls.length, 0);
-
-    // Same-turn replay rejected
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: ['guest-a'] } }), /已使用/);
-
-    // Settle as completed -> merges & submits with returnToHost suffix; re-settlement is a no-op
-    active.delete('r-host');
-    for (const fn of finishListeners) fn({ id: 'r-host', topic: hostTurn.topic, phase: 'completed' });
-    await settle();
-    assert.equal(updateCalls.length, 1);
-    assert.deepEqual(updateCalls[0].slice(1), ['host', 't1', ['guest-a', 'guest-b'], { merge: true }]);
-    assert.equal(submitCalls.length, 1);
-    assert.deepEqual(submitCalls[0], {
-        scope: { itemType: 'agent', itemId: 'host', topicId: 't1' },
-        triggerPolicy: 'reply',
-        speakers: ['guest-a', 'guest-b', 'host'],
-        invitePrompt: 'review please',
-    });
-    // Settled token cannot be reused
-    await assert.rejects(() => coordinator.stageInvite({ args: { turn_token: 'hg_host_token', guests: ['guest-a'] } }), /无效|已结束/);
-    coordinator.dispose();
+    const args = {command:'InviteGuest',name:'guest',topic_id:'t'};
+    await assert.rejects(deliver({...args, name:'host'}), /其他/);
+    await assert.rejects(deliver({...args, topic_id:'other'}), /当前话题主/);
+    await assert.rejects(deliver(args, {vcpContext:{isGuestMessage:true}}), /来源/);
+    await assert.rejects(deliver(args), /确认/);
 });
-
 test('topicSubmission never forwards speakers on single-chat messages carrying message payload', async () => {
     const sent = [];
     const submission = createTopicSubmission({
@@ -630,7 +530,7 @@ test('topicSubmission never forwards speakers on single-chat messages carrying m
 // 3. Real Release vcp_chat_data_service.exe E2E & negative security suite
 // ---------------------------------------------------------------------------
 
-test('Real EXE E2E Channel 1: @Guest auto-admits, persists isGuestMessage, and flips perspectives bidirectionally', { timeout: 30000 }, async t => {
+test('Real EXE E2E Channel 1: @Guest auto-admits, persists isGuestMessage, and preserves roles and attributes guest replies', { timeout: 30000 }, async t => {
     const env = await createRealCoreEnv(t, {
         prefix: 'vcp-ra-ch1-',
         agents: [hostBase, guestA],
@@ -666,11 +566,11 @@ test('Real EXE E2E Channel 1: @Guest auto-admits, persists isGuestMessage, and f
     assert.equal(guestReq.body.vcpchatExtensions.requestContext.isGuestMessage, true);
     assert.equal(guestReq.body.vcpchatExtensions.requestContext.hostAgentId, 'host');
     assert.equal(guestReq.body.vcpchatExtensions.requestContext.agentId, 'guest-a');
-    // Host -> Guest perspective flip: host reply becomes role: 'user' with topic-host attribution prefix.
+    // Preserve host messages; append only a transient speaking invitation.
     const hostMsgInGuestReq = guestReq.body.messages.find(m => messageText(m).includes('Host initial assessment.'));
     assert.ok(hostMsgInGuestReq, 'guest request must contain host message');
-    assert.equal(hostMsgInGuestReq.role, 'user');
-    assert.match(messageText(hostMsgInGuestReq), /话题主.*HostAgent/);
+    assert.equal(hostMsgInGuestReq.role, 'assistant');
+    assert.match(messageText(guestReq.body.messages.at(-1)), /话题主「HostAgent」.*轮到「GuestAgent」/);
 
     // Guest persisted metadata
     const hist = env.readHistory('topic-1');
@@ -679,9 +579,9 @@ test('Real EXE E2E Channel 1: @Guest auto-admits, persists isGuestMessage, and f
     assert.equal(savedGuest.isGuestMessage, true);
     assert.equal(savedGuest.isGroupMessage, false);
     assert.equal(savedGuest.hostAgentId, 'host');
-    assert.equal(savedGuest.content, 'GuestA independent opinion.');
+    assert.equal(savedGuest.content, '[GuestAgent的发言]:\nGuestA independent opinion.');
 
-    // Next plain user turn goes back to host; verify Guest -> Host perspective flip.
+    // Next plain user turn goes back to host; verify persistent speaker attribution.
     h.messageInput.value = 'Host please synthesize now';
     await chatManager.handleSendMessage();
     await waitFor(() => env.sse.requests.length >= 3, 'third host follow-up request');
@@ -691,11 +591,11 @@ test('Real EXE E2E Channel 1: @Guest auto-admits, persists isGuestMessage, and f
     const ownInHostReq = hostReq2.body.messages.find(m => messageText(m).includes('Host initial assessment.'));
     const guestInHostReq = hostReq2.body.messages.find(m => messageText(m).includes('GuestA independent opinion.'));
     assert.equal(ownInHostReq?.role, 'assistant');
-    assert.equal(guestInHostReq?.role, 'user');
-    assert.match(messageText(guestInHostReq), /访客.*GuestAgent/);
+    assert.equal(guestInHostReq?.role, 'assistant');
+    assert.match(messageText(guestInHostReq), /^\[GuestAgent的发言\]/);
 });
 
-test('Real EXE E2E Channel 2: natural language -> inviteCap (Host-only) -> InviteGuest stages zero-write -> completes -> guest replies', { timeout: 30000 }, async t => {
+test('Real EXE E2E Channel 2: InviteGuest queues during stream and sees the host final', { timeout: 30000 }, async t => {
     const holdHost = Promise.withResolvers();
     let hostReqEntered = Promise.withResolvers();
     const env = await createRealCoreEnv(t, {
@@ -707,10 +607,11 @@ test('Real EXE E2E Channel 2: natural language -> inviteCap (Host-only) -> Invit
                 sendSseDelta(res, 'Let me invite a reviewer after finishing this turn.');
                 hostReqEntered.resolve(req);
                 await holdHost.promise;
+                sendSseDelta(res, ' Final detail after invitation.');
                 endSse(res);
                 return;
             }
-            sendSseDelta(res, 'GuestA review reply via Channel 2.');
+            sendSseDelta(res, req.index === 2 ? 'GuestA review reply via Channel 2.' : 'Host resumed.');
             endSse(res);
         },
     });
@@ -723,49 +624,11 @@ test('Real EXE E2E Channel 2: natural language -> inviteCap (Host-only) -> Invit
     assert.equal(submitted.success, true);
 
     const firstReq = await hostReqEntered.promise;
-    const cap = extractInviteCap(firstReq.body);
-    assert.ok(cap && /^hg_[0-9a-f]{64}$/.test(cap), `expected valid inviteCap in messages[0], got ${cap}`);
-    assert.match(messageText(firstReq.body.messages[0]), /\[Host-Guest Turn Token\]/);
-
-    await waitFor(() => env.host.findActiveTurnByInviteCap(cap), 'chatCoreHost receives inviteCap in Scope::Host');
-    // Confirm getActiveTurn / findActiveTurnByInviteCap never leak inviteCap itself.
-    const snap = env.host.findActiveTurnByInviteCap(cap);
-    assert.equal('inviteCap' in snap, false);
-    assert.equal('inviteCap' in env.host.getActiveTurn(snap.replyId), false);
-
-    // Stage InviteGuest through PluginAgentOperationService with forged identity fields.
-    const stageRes = await env.pluginService.processTopicCommand({
-        command: 'InviteGuest',
-        turn_token: cap,
-        guests: ['guest-a'],
-        prompt: 'Please review the plan concisely.',
-        return_to_host: false,
-        caller_name: 'Spoofed',
-        topic_id: 'other-topic',
-        owner_id: 'other-host',
-        _vcpContext: { ownerId: 'other-host', topicId: 'other-topic' },
-    }, { vcpContext: { ownerId: 'other-host', topicId: 'other-topic' } });
-    assert.deepEqual(stageRes, {
-        success: true,
-        staged: true,
-        hostAgentId: 'host',
-        topicId: 'topic-1',
-        guests: ['guest-a'],
-        returnToHost: false,
-        willRunAfterTurn: true,
-    });
-
-    // CRITICAL: before host turn completes, disk allowedGuests is STILL empty and guest has NOT been called.
-    assert.deepEqual(env.readTopicGuests('topic-1'), []);
+    assert.equal(extractInviteCap(firstReq.body), null);
+    await waitFor(() => env.host.activity().length === 1, 'active host');
+    const result = await invite(env,'topic-1','GuestAgent','Please review the plan concisely.');
+    assert.ok(result.entryId && result.queued);
     assert.equal(env.sse.requests.length, 1);
-
-    // Same-turn replay must fail.
-    await assert.rejects(
-        () => env.pluginService.processTopicCommand({ command: 'InviteGuest', turn_token: cap, guests: ['guest-a'] }),
-        /已使用/,
-    );
-
-    // Release host turn -> coordinator merges allowedGuests and submits speakers: ['guest-a'] with no message.
     holdHost.resolve();
     await waitFor(() => env.sse.requests.length >= 2 && env.readHistory('topic-1').length >= 3
         && env.readHistory('topic-1').every(m => m.role === 'user' || m.finishReason === 'completed'),
@@ -777,25 +640,32 @@ test('Real EXE E2E Channel 2: natural language -> inviteCap (Host-only) -> Invit
     assert.equal(guestReq.body.vcpchatExtensions.requestContext.agentId, 'guest-a');
     assert.equal(guestReq.body.vcpchatExtensions.requestContext.hostAgentId, 'host');
     assert.equal(extractInviteCap(guestReq.body), null, 'guest outbound turn must not receive inviteCap');
+    assert.match(JSON.stringify(guestReq.body.messages), /Final detail after invitation/);
     assert.match(JSON.stringify(guestReq.body.messages), /Please review the plan concisely\./);
+    assert.ok(guestReq.body.messages.some(m => m.role === 'assistant' && messageText(m).includes('Let me invite a reviewer')));
 
     const hist = env.readHistory('topic-1');
     assert.equal(hist.length, 3);
     assert.equal(hist[2].isGuestMessage, true);
     assert.equal(hist[2].hostAgentId, 'host');
     assert.equal(hist[2].agentId, 'guest-a');
-    assert.equal(hist[2].content, 'GuestA review reply via Channel 2.');
+    assert.equal(hist[2].content, '[GuestAgent的发言]:\nGuestA review reply via Channel 2.');
 
     // Scope::Topics window SSE frames must NEVER expose inviteCap or the token.
     const joinedViews = env.viewFramesRaw.join('\n');
     assert.equal(joinedViews.includes('inviteCap'), false);
-    assert.equal(joinedViews.includes(cap), false);
-
-    // Token is dead after turn completion.
-    await assert.rejects(
-        () => env.pluginService.processTopicCommand({ command: 'InviteGuest', turn_token: cap, guests: ['guest-a'] }),
-        /无效|已结束/,
-    );
+    await assert.rejects(() => invite(env,'topic-1','GuestAgent'), /当前话题主/);
+    await waitFor(() => env.finishedEvents.some(e => e.id === hist[2].id), 'guest settled');
+    assert.equal(env.sse.requests.length, 2);
+    const pulse = await env.host.command('submit', {
+        topic: { ownerType: 'agent', ownerId: 'host', topicId: 'topic-1' },
+        trigger: 'reply', immediate: true, prompt: '[系统提示:] 请继续',
+    });
+    assert.equal(pulse.success, true);
+    await waitFor(() => env.readHistory('topic-1')[3]?.finishReason === 'completed', 'manual host pulse');
+    const resumed = env.sse.requests[2].body;
+    assert.equal(resumed.vcpchatExtensions.requestContext.agentId, 'host');
+    assert.ok(resumed.messages.some(m => m.role === 'assistant' && messageText(m) === hist[2].content));
 });
 
 test('Real EXE E2E negative matrix: assistant @Guest, guest turn, Flowlock heartbeat, asyncResultDelivery, cancel & fail', { timeout: 30000 }, async t => {
@@ -892,7 +762,7 @@ test('Real EXE E2E negative matrix: assistant @Guest, guest turn, Flowlock heart
         error => error?.code === 'INVALID_REQUEST' && /指定的访客未获准进入当前话题/.test(error.message),
     );
 
-    // ⑤ Cancelled turn after stageInvite -> no dirty write, no ghost guest reply, token dead.
+    // stop(all) clears the guest entry.
     mode = 'cancel';
     await env.host.command('submit', {
         topic: { ownerType: 'agent', ownerId: 'host', topicId: 't-cancel' },
@@ -900,24 +770,20 @@ test('Real EXE E2E negative matrix: assistant @Guest, guest turn, Flowlock heart
         trigger: 'reply',
     });
     const cancelReq = await cancelEntered.promise;
-    const cancelCap = extractInviteCap(cancelReq.body);
-    assert.ok(cancelCap);
-    await waitFor(() => env.host.findActiveTurnByInviteCap(cancelCap), 'cancelCap active');
-    const cStage = await env.pluginService.processTopicCommand({ command: 'InviteGuest', turn_token: cancelCap, guests: ['guest-a'] });
-    assert.equal(cStage.staged, true);
+    await invite(env, 't-cancel', 'GuestAgent');
     await env.host.command('stop', { topic: { ownerType: 'agent', ownerId: 'host', topicId: 't-cancel' } });
     cancelHold.resolve();
     await waitFor(() => env.finishedEvents.some(e => e.topic?.topicId === 't-cancel' && e.phase === 'cancelled'), 'cancel settled');
     await new Promise(r => setTimeout(r, 200));
-    assert.deepEqual(env.readTopicGuests('t-cancel'), []);
+    assert.deepEqual(env.readTopicGuests('t-cancel'), ['guest-a']);
     assert.equal(env.readHistory('t-cancel').some(m => m.isGuestMessage), false);
     assert.equal(env.sse.interrupts.length, 1, 'stop should emit /v1/interrupt');
     assert.equal(env.sse.requests.length, 5, JSON.stringify(env.sse.requests.map(r => ({
         i: r.index, url: r.url, ctx: r.body?.vcpchatExtensions?.requestContext, model: r.body?.model, keys: Object.keys(r.body || {}),
     }))));
-    await assert.rejects(() => env.pluginService.processTopicCommand({ command: 'InviteGuest', turn_token: cancelCap, guests: ['guest-a'] }), /无效|已结束/);
+    await assert.rejects(() => invite(env,'t-cancel','GuestAgent'), /当前话题主/);
 
-    // ⑤ Failed turn after stageInvite -> no dirty write, no ghost guest reply, token dead.
+    // Failed host pauses pending work.
     mode = 'fail';
     await env.host.command('submit', {
         topic: { ownerType: 'agent', ownerId: 'host', topicId: 't-fail' },
@@ -925,29 +791,21 @@ test('Real EXE E2E negative matrix: assistant @Guest, guest turn, Flowlock heart
         trigger: 'reply',
     });
     const failReq = await failEntered.promise;
-    const failCap = extractInviteCap(failReq.body);
-    assert.ok(failCap);
-    await waitFor(() => env.host.findActiveTurnByInviteCap(failCap), 'failCap active');
-    const fStage = await env.pluginService.processTopicCommand({ command: 'InviteGuest', turn_token: failCap, guests: ['guest-b'] });
-    assert.equal(fStage.staged, true);
+    await invite(env, 't-fail', 'CriticAgent');
     failHold.resolve();
     await waitFor(() => env.finishedEvents.some(e => e.topic?.topicId === 't-fail' && e.phase === 'failed'), 'fail settled');
-    await new Promise(r => setTimeout(r, 200));
-    assert.deepEqual(env.readTopicGuests('t-fail'), []);
+    assert.deepEqual(env.readTopicGuests('t-fail'), ['guest-b']);
     assert.equal(env.readHistory('t-fail').some(m => m.isGuestMessage), false);
     assert.equal(env.sse.requests.length, 6, JSON.stringify(env.sse.requests.map(r => ({
         i: r.index, ctx: r.body?.vcpchatExtensions?.requestContext, msg0: messageText(r.body?.messages?.at(-1)).slice(0, 60),
     }))));
-    await assert.rejects(() => env.pluginService.processTopicCommand({ command: 'InviteGuest', turn_token: failCap, guests: ['guest-b'] }), /无效|已结束/);
 
     // Scope::Topics must never leak any inviteCap token across the entire negative matrix.
     const joinedViews = env.viewFramesRaw.join('\n');
     assert.equal(joinedViews.includes('inviteCap'), false);
-    assert.equal(joinedViews.includes(cancelCap), false);
-    assert.equal(joinedViews.includes(failCap), false);
 });
 
-test('Real EXE E2E concurrency: two simultaneous host topics isolate turn_token with zero cross-talk', { timeout: 30000 }, async t => {
+test('Real EXE E2E concurrency: two simultaneous host topics isolate invitations with zero cross-talk', { timeout: 30000 }, async t => {
     const holdAlpha = Promise.withResolvers();
     const holdBeta = Promise.withResolvers();
     const entered = {};
@@ -985,23 +843,9 @@ test('Real EXE E2E concurrency: two simultaneous host topics isolate turn_token 
     ]);
     await waitFor(() => entered.alpha && entered.beta, 'both concurrent host requests open');
 
-    const capAlpha = extractInviteCap(entered.alpha.body);
-    const capBeta = extractInviteCap(entered.beta.body);
-    assert.ok(capAlpha && capBeta && capAlpha !== capBeta);
-
-    await waitFor(() => env.host.findActiveTurnByInviteCap(capAlpha) && env.host.findActiveTurnByInviteCap(capBeta), 'both tokens visible in Host view');
-    assert.equal(env.host.findActiveTurnByInviteCap(capAlpha).topic.topicId, 't-alpha');
-    assert.equal(env.host.findActiveTurnByInviteCap(capBeta).topic.topicId, 't-beta');
-
-    // Stage capAlpha with forged topic_id: 't-beta' -> MUST bind to t-alpha only!
-    const resAlpha = await env.pluginService.processTopicCommand({
-        command: 'InviteGuest', turn_token: capAlpha, guests: ['guest-a'], topic_id: 't-beta', owner_id: 'spoof',
-    });
-    const resBeta = await env.pluginService.processTopicCommand({
-        command: 'InviteGuest', turn_token: capBeta, guests: ['guest-b'], topic_id: 't-alpha', owner_id: 'spoof',
-    });
-    assert.equal(resAlpha.topicId, 't-alpha');
-    assert.equal(resBeta.topicId, 't-beta');
+    await waitFor(() => env.host.activity().length === 2, 'both hosts active');
+    await assert.rejects(() => env.pluginService.processTopicCommand({command:'InviteGuest',name:'GuestAgent',topic_id:'t-beta'}, {vcpContext:{topicId:'t-alpha',agentId:'host'}}), /来源/);
+    await Promise.all([invite(env, 't-alpha', 'GuestAgent'), invite(env, 't-beta', 'CriticAgent')]);
 
     holdAlpha.resolve();
     holdBeta.resolve();

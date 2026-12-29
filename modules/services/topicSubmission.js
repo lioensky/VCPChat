@@ -8,7 +8,7 @@ const coreTopic = scope => ({
 
 function createTopicSubmission({ getChatCore }) {
     if (typeof getChatCore !== 'function') throw new TypeError('话题投递缺少聊天核心');
-    async function submitToCore({ scope, message, triggerPolicy = 'none', invitePrompt = '', pinnedSpeakerId, turnInstruction, dispatch = null, unlessSent = false, speakers }) {
+    async function submitToCore({ scope, message, triggerPolicy = 'none', invitePrompt = '', pinnedSpeakerId, turnInstruction, dispatch = null, unlessSent = false, speakers, expectedHostReply }) {
         if (!scope?.itemId || !scope.topicId) throw new TypeError('投递目标无效');
         const group = scope.itemType === 'group';
         const guestInviteOnly = !message && triggerPolicy === 'reply' && !group && Array.isArray(speakers) && speakers.length > 0;
@@ -25,10 +25,10 @@ function createTopicSubmission({ getChatCore }) {
             trigger: reply ? 'reply' : 'none',
             ...(reply && group && pinnedSpeakerId ? { options: { pinnedSpeakerId, turnInstruction, invitePrompt } } : {}),
             ...(reply && invitePrompt && !group ? { prompt: String(invitePrompt) } : {}),
-            // 群聊请这几位成员接着说；单聊仅在无 message 的纯访客邀请（InviteGuest 结算接力）时透传 speakers。
+            // 群聊请这几位成员接着说；单聊仅在无 message 的纯访客邀请（InviteGuest 暂挂）时透传 speakers。
             ...(reply && group && Array.isArray(speakers) && speakers.length
                 ? { speakers, ...(invitePrompt ? { prompt: String(invitePrompt) } : {}) } : {}),
-            ...(guestInviteOnly ? { speakers } : {}),
+            ...(guestInviteOnly ? { speakers, ...(expectedHostReply ? { expectedHostReply } : {}) } : {}),
             // 派工的幂等凭据：同一个键再来时，核心给出第一次的答复；内容不同则拒绝。
             ...(dispatch ? { receipt: { key: dispatch.key, fingerprint: dispatch.fingerprint } } : {}),
             // 排队期间这个话题已有请求发出（它已看到这封信报告的事）时，入场不再请求回复。

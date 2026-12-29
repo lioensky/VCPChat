@@ -17,7 +17,7 @@ const DEFAULT_INVITE = '[系统提示:] 话题中有新的伙伴留言，现在�
  * Source topic is only an optional textual return address, not an authenticated
  * provenance assertion. No OneRing/AA protocol is introduced here.
  */
-function createTopicSponsorDelivery({ submission, resolver, findAgent, prepareDispatchTopic, getPolicy = () => ({}) }) {
+function createTopicSponsorDelivery({ submission, resolver, findAgent, activity, admitGuest, confirmGuest, prepareDispatchTopic, getPolicy = () => ({}) }) {
     if (!submission?.submit || !resolver?.resolve || typeof findAgent !== 'function') {
         throw new TypeError('TopicSponsor delivery dependencies missing');
     }
@@ -36,6 +36,30 @@ function createTopicSponsorDelivery({ submission, resolver, findAgent, prepareDi
         return agent;
     };
     return async function deliver(args, executionContext = {}) {
+        if (args.command === 'InviteGuest') {
+            const topicId = args.topic_id;
+            if (typeof topicId !== 'string' || !topicId.trim() || typeof args.name !== 'string' || !args.name.trim()) throw new TypeError('需要 name 和 topic_id');
+            if (args.prompt != null && (typeof args.prompt !== 'string' || args.prompt.length > 2000)) throw new TypeError('prompt 须为 2000 字符以内的文本');
+            const live = activity().filter(t => t.topicId === topicId && t.ownerType === 'agent' && !t.speaker);
+            if (live.length !== 1) throw new Error('未找到唯一的当前话题主回复');
+            const turn = live[0];
+            const source = executionContext.vcpContext?.requestContext ?? executionContext.vcpContext;
+            if ((source?.topicId && source.topicId !== topicId) || (source?.agentId && source.agentId !== turn.ownerId) || source?.isGuestMessage || source?.isGroupMessage) throw new Error('邀请来源与当前话题主不一致');
+            const target = await resolver.resolve({ topicId });
+            const { scope } = target;
+            if (scope.itemType !== 'agent' || scope.itemId !== turn.ownerId || scope.topicId !== topicId) throw new Error('话题归属不匹配');
+            const guest = await findAgent(args.name.trim(), { dispatchTarget: true });
+            if (!guest?.id || guest.id === scope.itemId) throw new Error('请邀请其他已注册助手');
+            if (!Array.isArray(target.topic?.allowedGuests) || !target.topic.allowedGuests.includes(guest.id)) {
+                if (!(source?.topicId && source?.agentId) && !await confirmGuest?.(target, guest)) throw new Error('尚未确认首次邀请');
+                if (!activity().some(t => t.requestId === turn.requestId && !t.speaker)) throw new Error('原话题主回复已结束');
+                const result = await admitGuest(scope, guest.id);
+                if (!result?.success) throw new Error(result?.error || '访客准入失败');
+            }
+            const receipt = await submission.submit({ scope, triggerPolicy: 'reply', speakers: [guest.id],
+                invitePrompt: args.prompt?.trim(), expectedHostReply: turn.requestId });
+            return { ...receipt, topic_id: topicId, name: guest.name, agent_id: guest.id };
+        }
         if (typeof args.message !== 'string' || !args.message.trim()) throw new TypeError('message 不能为空');
         const senderQuery = args.sender_id || args.sender_name;
         if (typeof senderQuery !== 'string' || !senderQuery.trim()) throw new TypeError('sender_id 或 sender_name 必需');

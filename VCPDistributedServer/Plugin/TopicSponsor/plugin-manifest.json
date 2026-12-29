@@ -441,7 +441,7 @@
       {
         "command": "InviteGuest",
         "commandIdentifier": "InviteGuest",
-        "description": "在当前单聊主场话题的新鲜用户授权回合内，凭系统提示签发的一次性 turn_token 登记受邀访客助手，待本回合正常结束后自动加入 allowedGuests 并按顺序邀请发言（忽略调用参数中的身份与目标话题字段）。",
+        "description": "邀请一位助手来自己当前正在发言的单聊话题。传助手名 name 和自己当前的 topic_id；流式期间自动排队，轮到对方才读取该话题上下文。",
         "invocation": {
           "routeKey": "command",
           "command": "InviteGuest",
@@ -450,32 +450,25 @@
         "parameters": {
           "type": "object",
           "required": [
-            "turn_token",
-            "guests"
+            "name",
+            "topic_id"
           ],
           "properties": {
-            "turn_token": {
+            "name": {
               "type": "string",
-              "description": "本回合系统提示 [Host-Guest Turn Token] 提供的一次性回合令牌"
+              "description": "受邀助手名称、唯一简称或 ID"
             },
-            "guests": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "受邀助手 Agent ID 数组（1 至 8 项，可用 ListAgents 查询精确 ID）"
+            "topic_id": {
+              "type": "string",
+              "description": "自己当前发言所在的话题 ID"
             },
             "prompt": {
               "type": "string",
-              "description": "可选访客邀请提示（不超过 2000 字符）"
-            },
-            "return_to_host": {
-              "type": "boolean",
-              "description": "访客发言完成后是否自动轮回话题主总结（默认 false）"
+              "description": "可选发言要求，最多 2000 字符"
             }
           }
         },
-        "shortDescription": "凭一次性回合令牌在当前单聊话题结束后邀请指定助手入场会诊"
+        "shortDescription": "邀请助手来当前单聊话题发言"
       }
     ]
   },

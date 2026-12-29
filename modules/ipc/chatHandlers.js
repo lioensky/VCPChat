@@ -1370,7 +1370,7 @@ function initialize(mainWindow, context) {
     });
 
     ipcMain.handle('agent-topic:update-guests', (_event, hostAgentId, topicId, allowedGuests) => (
-        updateAgentTopicGuests(agentConfigManager, hostAgentId, topicId, allowedGuests)
+        updateAgentTopicGuests(agentConfigManager, hostAgentId, topicId, allowedGuests, { merge: true })
     ));
 
     ipcHandlersRegistered = true;

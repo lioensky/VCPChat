@@ -29,7 +29,7 @@ use body::{Message, Meta};
 use jsx::{blank, has, is, is_true, obj, replace_literal_all, str_of, string_of, text, text_of, truthy};
 
 const DEFAULT_INVITE: &str = "[系统提示:] 话题中有新的伙伴留言，现在请结合上下文回应。需要回信时可自行调用 TopicSponsor；无需回信时正常回复即可。";
-const GUEST_DEFAULT_PROMPT: &str = "[系统提示:] 你作为受邀访客进入当前话题，请结合上下文直接发表你的见解。";
+
 const CONTINUE_PROMPT: &str = "[系统提示:] 请结合最新上下文继续刚才的任务。";
 const CANVAS_PLACEHOLDER: &str = "{{VCPChatCanvas}}";
 const WORKSPACE_HINT: &str = "{{VCPChatWorkSpace";
@@ -87,12 +87,12 @@ impl Options {
 pub struct Guest {
     pub agent_id: String,
     pub host_name: JsStr,
-    pub host_config: Value,
+    pub config: Value,
     /// 访客头像文件名与修改时间（取不到时间时为 None）。
     pub avatar: Option<(String, Option<f64>)>,
 }
 
-/// 只依赖文件的输入，由 [`inputs::load`] 或 [`inputs::load_for_guest`] 读出。
+/// 只依赖文件的输入，由 [`inputs::load`] 读出。
 pub struct Inputs {
     pub request: Request,
     pub settings: Value,
@@ -106,8 +106,12 @@ pub struct Inputs {
     pub songlist: Option<Value>,
     /// 单聊主场里的受邀访客上下文；话题主轮次为 None。
     pub guest: Option<Guest>,
-    /// 历史里出现 `isGuestMessage: true` 且消息本身缺 `name` 时补查到的显示名。
-    pub speaker_names: Vec<(String, JsStr)>,
+}
+
+impl Inputs {
+    fn speaker_config(&self) -> &Value {
+        self.guest.as_ref().map_or(&self.config, |g| &g.config)
+    }
 }
 
 /// 主进程推送的运行态：小、变化少，核心放在内存里。
@@ -211,7 +215,7 @@ pub fn validate(inputs: &Inputs) -> Result<Transport, Failure> {
 }
 
 pub fn build(inputs: &Inputs, runtime: &Runtime, materials: &Materials) -> Result<Built, Failure> {
-    let Inputs { request, config, .. } = inputs;
+    let request = &inputs.request;
     let transport = validate(inputs)?;
     let history = inputs.history.as_arr().unwrap_or_default();
     let owner = &request.owner_id;
@@ -223,7 +227,7 @@ pub fn build(inputs: &Inputs, runtime: &Runtime, materials: &Materials) -> Resul
         return Err(Failure::Missing(unique(needs)));
     }
     let active_id = inputs.guest.as_ref().map_or(owner.as_str(), |guest| guest.agent_id.as_str());
-    let name = system::agent_name(config, active_id);
+    let name = system::agent_name(inputs.speaker_config(), active_id);
     Ok(Built { body: body.into_bytes(), transport, name: str_of(Some(&name)).map(String::from_utf16_lossy) })
 }
 
@@ -276,10 +280,7 @@ fn window_side(
     let request = &inputs.request;
     // 续写与自动回复时不认“当前用户消息”。
     let answers = request.answers.as_deref().filter(|id| !id.is_empty() && !request.automatic && !request.continuation);
-    let temporary = temporary_prompt(request).filter(|prompt| !blank(prompt)).or_else(|| {
-        (inputs.guest.is_some() && answers.is_none() && !request.automatic && !request.continuation)
-            .then(|| u(GUEST_DEFAULT_PROMPT))
-    });
+    let temporary = temporary_prompt(request);
     let assembly = Assembly { readable: readable(inputs), current: answers, temporary, frames: true };
     assemble(inputs, &assembly, runtime, materials, needs)
 }
@@ -310,7 +311,7 @@ pub fn assemble(
     let strip_rules = config.get("stripRegexes").and_then(Value::as_arr).unwrap_or_default();
     let depths = turns::depths(readable);
 
-    let flip_enabled = inputs.guest.is_some() || readable.iter().any(|message| is_true(message.get("isGuestMessage")));
+
     let retained = select::window(select::effective(readable), config);
     let mut outbound: Vec<Value> = retained.into_iter().flat_map(select::expand_hosted).collect();
     let prompt_at = temporary.map(|prompt| {
@@ -328,11 +329,7 @@ pub fn assemble(
             _ => false,
         };
         let checkpoint = select::is_checkpoint(message);
-        let flipped_label = if flip_enabled && !checkpoint && is(role, "assistant") {
-            perspective_label(message, inputs)
-        } else {
-            None
-        };
+
         let mut parts = if checkpoint {
             // 快照原文不经过任何处理。
             content::parts_of(Some(&Value::Str(text_of(message.get("content")))))
@@ -355,49 +352,33 @@ pub fn assemble(
                 let replacement = canvas_text(materials, needs);
                 content::update_first_text(&mut parts, |body| replace_literal_all(&body, &u(CANVAS_PLACEHOLDER), &replacement));
             }
-            if let Some(label) = &flipped_label {
-                content::update_first_text(&mut parts, |body| {
-                    if body.starts_with(label) {
-                        body
-                    } else {
-                        [&label[..], &u(": "), &body[..]].concat()
-                    }
-                });
-            }
+
         }
-        let flipped = flipped_label.is_some();
-        let tool_calls = if flipped { None } else { message.get("tool_calls").filter(|calls| calls.truthy()) };
+        let tool_calls = message.get("tool_calls").filter(|calls| calls.truthy());
         let empty = parts.iter().all(|part| {
             is(part.get("type"), "text") && matches!(part.get("text"), None | Some(Value::Null)) | str_of(part.get("text")).is_some_and(blank)
         });
-        let silent_call = !flipped && is(role, "assistant") && tool_calls.is_some_and(Value::length_truthy) && empty;
-        let mut meta = meta_of(message);
-        if flipped {
-            if let Some(meta) = &mut meta {
-                meta.role = Some(text("user"));
-                meta.plugin_intent = false;
-                meta.speaker = None;
-            }
-        }
+        let silent_call = is(role, "assistant") && tool_calls.is_some_and(Value::length_truthy) && empty;
+
         messages.push(Message {
-            role: if flipped { Some(text("user")) } else { role.cloned() },
+            role: role.cloned(),
             content: if silent_call { Value::Null } else { body::flatten(parts) },
-            name: if flipped { None } else { message.get("name").filter(|name| name.truthy()).cloned() },
+            name: message.get("name").filter(|name| name.truthy()).cloned(),
             tool_calls: tool_calls.cloned(),
-            tool_call_id: if flipped { None } else { message.get("tool_call_id").filter(|id| id.truthy()).cloned() },
+            tool_call_id: message.get("tool_call_id").filter(|id| id.truthy()).cloned(),
             checkpoint,
-            meta,
+            meta: meta_of(message),
         });
     }
 
     let mut prompt = match &inputs.guest {
         Some(guest) => system::base_prompt_for(
-            config,
+            &guest.config,
             &guest.agent_id,
             &request.owner_id,
             &request.topic_id,
             runtime,
-            Some((&guest.host_config, &guest.host_name)),
+            Some((config, &guest.host_name)),
         ),
         None => system::base_prompt(config, &request.owner_id, &request.topic_id, runtime),
     };
@@ -434,38 +415,6 @@ pub fn assemble(
     (messages, rules::hosted_fc(&rules))
 }
 
-/// 双向视角翻转：非当前发言主体的助手历史消息返回 `[话题主·<Name>的发言]` 或 `[访客·<Name>的发言]` 标签。
-fn perspective_label(message: &Value, inputs: &Inputs) -> Option<JsStr> {
-    let msg_agent = str_of(message.get("agentId")).filter(|id| !blank(id));
-    let msg_is_guest = is_true(message.get("isGuestMessage"));
-    let owner_id = inputs.request.owner_id.as_str();
-    let is_self = match &inputs.guest {
-        Some(guest) => msg_is_guest && msg_agent.is_some_and(|id| eq(id, &guest.agent_id)),
-        None => !msg_is_guest && msg_agent.is_none_or(|id| eq(id, owner_id)),
-    };
-    if is_self {
-        return None;
-    }
-    let from_guest = msg_is_guest || msg_agent.is_some_and(|id| !eq(id, owner_id));
-    let explicit_name = message.get("name").filter(|name| name.truthy()).map(|name| string_of(Some(name))).filter(|name| !blank(name));
-    let display_name = explicit_name.unwrap_or_else(|| {
-        if !from_guest {
-            if let Some(guest) = &inputs.guest {
-                return guest.host_name.clone();
-            }
-            return u(owner_id);
-        }
-        if let Some(id) = msg_agent {
-            if let Some((_, name)) = inputs.speaker_names.iter().find(|(known, _)| eq(id, known)) {
-                return name.clone();
-            }
-            return id.to_vec();
-        }
-        u("访客")
-    });
-    let role_tag = if from_guest { "访客" } else { "话题主" };
-    Some([&u("[")[..], &u(role_tag), &u("·"), &display_name, &u("的发言]")].concat())
-}
 
 /// 历史里带 id 和数字时间戳的消息才有时间绑定（`attachTimestampMetadata`）。
 fn meta_of(message: &Value) -> Option<Meta> {

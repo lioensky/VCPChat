@@ -290,7 +290,7 @@ pub fn finish(
         Some(guest) => (guest.agent_id.as_str(), Some(request.owner_id.as_str())),
         None => (request.owner_id.as_str(), None),
     };
-    let name = system::agent_name(&inputs.config, active_id);
+    let name = system::agent_name(inputs.speaker_config(), active_id);
     let trimmed = |value: &[u16]| Some(trim(value)).filter(|v| !v.is_empty()).map(|v| Value::Str(v.to_vec()));
     let (agent_id, topic_id) = (trimmed(&u(active_id)), trimmed(&u(&request.topic_id)));
     let mut context = vec![("requestId", text(&request.id))];
@@ -317,7 +317,7 @@ pub fn finish(
     }
 
     let mut body = vec![("messages", Value::Arr(messages.into_iter().map(message_value).collect()))];
-    body.extend(model_config(&inputs.config));
+    body.extend(model_config(inputs.speaker_config()));
     body.push(("requestId", text(&request.id)));
     if let Some(description) = hosted_fc {
         extensions.push(("hostedNativeFc", text("vcptools-v1")));

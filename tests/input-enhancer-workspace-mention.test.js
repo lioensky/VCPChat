@@ -59,6 +59,7 @@ function createFixture({ activeWorkspaceId = null } = {}) {
         attachedFiles: { append: value => attachments.push(value) },
         updateAttachmentPreview() {},
         getCurrentAgentId: () => 'agent-1',
+        getConversationOwner: () => ({ type: 'agent', id: 'agent-1' }),
         getCurrentTopicId: () => 'topic-1',
     });
 
@@ -73,6 +74,25 @@ function createFixture({ activeWorkspaceId = null } = {}) {
 
     return { dom, window, messageInput, attachments, handled, searchCalls, type };
 }
+
+test('mixed @ list inserts consecutive agents without attaching files', async t => {
+    const f = createFixture();
+    t.after(() => cleanup(f));
+    f.window.itemListManager = { getLoadedItems: () => [
+        { type: 'agent', id: 'agent-1', name: 'Kerr' },
+        { type: 'agent', id: 'agent-2', name: '小克' },
+        { type: 'group', id: 'grp', name: '群' },
+    ] };
+    const menu = await f.type('@');
+    assert.equal(menu.querySelectorAll('.suggestion-kind-agent').length, 2);
+    menu.querySelector('.suggestion-kind-agent').click();
+    assert.equal(f.messageInput.value, '@小克 ');
+    const second = await f.type(f.messageInput.value + '@ke');
+    assert.ok(second.querySelector('.suggestion-kind-workspace'));
+    second.querySelector('.suggestion-kind-agent').click();
+    assert.equal(f.messageInput.value, '@小克 @Kerr ');
+    assert.equal(f.handled.length, 0);
+});
 
 async function cleanup(fixture) {
     await fixture.window.inputEnhancer.dispose();

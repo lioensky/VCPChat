@@ -290,6 +290,10 @@ impl Reply {
     /// 中断与出错时已收到内容的取舍沿用旧 JS 终稿的规则。
     /// 可在生成途中调用（写恢复日志），不改变解析状态。
     pub fn write_content(&self, out: &mut String, outcome: Outcome) {
+        self.write_attributed(out, outcome, None);
+    }
+
+    pub fn write_attributed(&self, out: &mut String, outcome: Outcome, speaker: Option<&str>) {
         let draft = !self.drafts.is_empty();
         let segmented = self.session.segments.is_some() || draft;
         let blank = trim(&self.session.text).is_empty();
@@ -310,6 +314,10 @@ impl Reply {
             _ => {}
         }
         out.push_str("\"content\":");
+        let prefix = speaker.map(|name| u(&format!("[{name}的发言]")))
+            .filter(|p| !blank && !content.starts_with(p))
+            .map(|mut p| { p.extend(u(":\n")); p });
+        if let Some(p) = &prefix { content.splice(..0, p.iter().copied()); }
         write_str(out, &content);
         if !segmented {
             return;
@@ -327,6 +335,11 @@ impl Reply {
                 out.push(',');
             }
         };
+        if let Some(p) = prefix {
+            out.push_str("{\"content\":");
+            write_str(out, &p);
+            out.push('}');
+        }
         for segment in segments {
             separate(out);
             self.session.write_segment(out, segment);

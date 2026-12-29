@@ -398,6 +398,7 @@ function initializeInputEnhancer(refs) {
             const nextKey = value?.itemId ? `${value.itemType}:${value.itemId}` : '';
             if (selectionKey === nextKey) return;
             selectionKey = nextKey;
+            hideNoteSuggestions();
             workspaceCache = { at: 0, list: [], activeAlias: null };
             mentionSequence++;
             closeWorkspaceMenu();
@@ -504,6 +505,24 @@ function initializeInputEnhancer(refs) {
         };
     }
 
+    function agentSuggestions(query) {
+        const owner = getOwner();
+        if (owner?.type !== 'agent' || !owner.id || !currentTopicIdRef() || query.includes('/')) return [];
+        const names = new Map();
+        const needle = query.toLowerCase();
+        for (const item of window.itemListManager?.getLoadedItems?.() ?? []) {
+            if (item?.type !== 'agent' || !item.id) continue;
+            const name = item.config?.name || item.name || item.id;
+            if (typeof name !== 'string' || /[`\r\n]/u.test(name)) continue;
+            const key = name.toLowerCase();
+            if (!key.includes(needle)) continue;
+            if (names.has(key) && names.get(key)?.id !== item.id) names.set(key, null);
+            else names.set(key, { kind: 'agent', id: item.id, name, badge: 'Agent',
+                detail: item.id === owner.id ? '话题主' : '邀请发言' });
+        }
+        return [...names.values()].filter(Boolean).sort((a, b) => Number(a.id === owner.id) - Number(b.id === owner.id));
+    }
+
     async function buildSuggestions(query) {
         const workspaces = await loadWorkspaces();
         const slash = query.indexOf('/');
@@ -550,7 +569,9 @@ function initializeInputEnhancer(refs) {
             hideNoteSuggestions();
             return;
         }
-        const suggestions = await buildSuggestions(mention.query);
+        const agents = agentSuggestions(mention.query);
+        const docs = await buildSuggestions(mention.query);
+        const suggestions = [...agents.slice(0, MAX_SUGGESTIONS - Math.min(10, docs.length)), ...docs].slice(0, MAX_SUGGESTIONS);
         // 丢弃过期结果：用户在异步搜索期间已继续输入。
         if (!isActive() || sequence !== mentionSequence) return;
         if (suggestions.length > 0) {
@@ -767,7 +788,7 @@ function initializeInputEnhancer(refs) {
             noteSuggestionPopup = document.createElement('div');
             noteSuggestionPopup.id = 'note-suggestion-popup';
             noteSuggestionPopup.setAttribute('role', 'listbox');
-            noteSuggestionPopup.setAttribute('aria-label', '笔记与工作区文件');
+            noteSuggestionPopup.setAttribute('aria-label', 'Agent、笔记与工作区文件');
             document.body.appendChild(noteSuggestionPopup);
         }
 
@@ -835,6 +856,15 @@ function initializeInputEnhancer(refs) {
     }
 
     async function selectSuggestion(suggestion) {
+        if (suggestion.kind === 'agent') {
+            const match = getMentionMatch();
+            if (!match || !agentSuggestions(match.query).some(a => a.id === suggestion.id && a.name === suggestion.name)) return hideNoteSuggestions();
+            replaceMention('@' + suggestion.name + ' ');
+            hideNoteSuggestions();
+            messageInput.focus();
+            messageInput.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+        }
         if (suggestion.kind === 'alias') {
             // 补全工作区别名后继续在该工作区内搜索。
             replaceMention(`@${suggestion.alias}/`);

@@ -91,6 +91,8 @@ const UNREAD: &str = "话题记录读不了，未作改动";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Submit {
     pub topic: TopicKey,
+    /// 可选的投递前置条件：邀请到达时仍须是原话题主回复。
+    pub expected_host_reply: Option<String>,
     pub message: Option<Box<RawValue>>,
     pub remove_from: Option<String>,
     #[serde(default)]
@@ -1342,6 +1344,11 @@ impl Owner {
     }
 
     async fn accept(&mut self, submit: Submit, receipt: Option<(String, String)>) -> ServiceResult<Submitted> {
+        if let Some(expected) = &submit.expected_host_reply {
+            if self.group() || !self.record.reply.as_ref().is_some_and(|r| &r.id == expected && r.speaker.is_none() && self.unsaved.is_none()) {
+                return Err(ServiceError::Conflict("发起邀请的主回复已结束或发生变化".into()));
+            }
+        }
         self.check_group(&submit).await?;
         let busy = self.record.reply.is_some() || !self.record.queue.is_empty() || self.record.round.is_some();
         if submit.immediate && busy {
@@ -1942,7 +1949,12 @@ impl Owner {
                 }
                 self.record.reply = Some(ReplyRecord {
                     id: format!("reply_{}", Uuid::new_v4().simple()),
-                    entry: Entry { answers, speakers: entry_speakers, ..entry },
+                    entry: Entry {
+                        prompt: if speaker.is_none() && entry_speakers.is_some() && entry.message.is_none() && entry.answers.is_none() {
+                            Some("[系统提示:] 受邀发言已结束，请以话题主身份结合各方意见总结并回应用户。".into())
+                        } else { entry.prompt },
+                        answers, speakers: entry_speakers, ..entry
+                    },
                     after,
                     sent: false,
                     message: None,
@@ -2680,7 +2692,7 @@ impl Owner {
                     out.push_str(&format!(",\"avatarUrl\":{},\"avatarColor\":{}", maybe(author.avatar_url.as_ref()), maybe(author.avatar_color.as_ref())));
                 }
                 out.push_str(&format!(",\"timestamp\":{},\"isThinking\":false,", self.started_at));
-                reply.write_content(&mut out, outcome);
+                reply.write_attributed(&mut out, outcome, Some(name.unwrap_or(speaker)));
             }
         } else {
             out = format!(

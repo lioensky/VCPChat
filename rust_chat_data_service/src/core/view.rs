@@ -110,7 +110,6 @@ pub struct Origin {
     pub entry: String,
     pub question: Option<(String, Instant)>,
     pub replaces: Vec<String>,
-    pub invite_cap: Option<String>,
 }
 
 struct Turn {
@@ -133,8 +132,6 @@ struct Turn {
     sent_given: Option<Instant>,
     /// 群聊：发言的成员。
     speaker: Option<String>,
-    /// 单聊新鲜用户轮次的一次性访客邀请令牌，仅发给主进程，结束时清除。
-    invite_cap: Option<String>,
     settled_at: Option<Instant>,
 }
 
@@ -275,7 +272,6 @@ impl Views {
                     sent: None,
                     sent_given: None,
                     speaker: speaker.map(str::to_owned),
-                    invite_cap: origin.invite_cap,
                     settled_at: None,
                 },
             ));
@@ -621,7 +617,6 @@ impl Turn {
         self.settled_at = phase.settled().then(Instant::now);
         if phase.settled() {
             self.sent = None;
-            self.invite_cap = None;
         }
     }
 
@@ -641,12 +636,6 @@ impl Turn {
             if let Some(speaker) = &self.speaker {
                 out.push_str(",\"speaker\":");
                 out.push_str(&quote(speaker));
-            }
-            if host && !self.phase.settled() {
-                if let Some(cap) = &self.invite_cap {
-                    out.push_str(",\"inviteCap\":");
-                    out.push_str(&quote(cap));
-                }
             }
             // 只在还没发出时有意义：发出后它们已从历史里移除，另有 `changes` 说明。
             if let (Phase::Waiting, Some(replaces)) = (self.phase, &self.replaces) {
