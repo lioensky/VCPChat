@@ -89,8 +89,8 @@ tests/core-request/
 
 ```json
 {
-  "userDataRoot": "H:\\VCPChat\\AppData\\UserData",
-  "agentsRoot": "H:\\VCPChat\\AppData\\Agents",
+  "userDataRoot": "<AppData>\\UserData",
+  "agentsRoot": "<AppData>\\Agents",
   "music": { "song": { "title": "雨", "artist": "林", "album": "" } },
   "systemAppend": {
     "agent_lin": [
@@ -129,7 +129,7 @@ tests/core-request/
 
 ```json
 { "materials": [ { "topic": { "ownerId": "agent_lin", "topicId": "topic_a" }, "id": "reply_1", "ask": "ask_5f0c…", "needs": [
-  { "kind": "attachmentFrames", "source": "file:///H:/VCPChat/AppData/UserData/attachments/aaaa.png" },
+  { "kind": "attachmentFrames", "source": "file:///<AppData>/UserData/attachments/aaaa.png" },
   { "kind": "liveReference", "key": "D:\\Books\\书单.md", "attachment": { "name": "书单.md", "isLiveReference": true, "sourcePath": "D:\\Books\\书单.md" } },
   { "kind": "workspace", "text": "…{{VCPChatWorkSpace}}…" },
   { "kind": "canvas" },
