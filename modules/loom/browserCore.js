@@ -76,10 +76,40 @@ function wire(t){
   list.push({label:'后退',enabled:w.navigationHistory.canGoBack(),click:()=>w.navigationHistory.goBack()},{label:'刷新',click:()=>w.reload()},{label:'收藏此页',click:()=>emit(t,'hotkey',{keyName:'d'})});Menu.buildFromTemplate(list).popup({window:t.win});
  });
 }
+const editors=new WeakMap();
+async function editBookmark(parent,raw,title){
+ const url=safeURL(raw);if(!url)throw Error('不保存含凭据或登录回调的地址');
+ if(editors.has(parent)){editors.get(parent).focus();return false}
+ const modal=new BrowserWindow({parent,modal:true,show:false,frame:false,resizable:false,minimizable:false,maximizable:false,width:416,height:340,useContentSize:true,webPreferences:{preload:path.resolve(__dirname,'../../preloads/loomBookmark.js'),nodeIntegration:false,sandbox:true,contextIsolation:true}});
+ editors.set(parent,modal);
+ const wc=modal.webContents;
+ wc.setWindowOpenHandler(()=>({action:'deny'}));wc.on('will-navigate',e=>e.preventDefault());
+ const close=()=>{if(!modal.isDestroyed())modal.destroy()};
+ parent.once('closed',close);wc.once('render-process-gone',close);
+ let result;
+ const closed=new Promise(resolve=>modal.once('closed',()=>{editors.delete(parent);parent.off('closed',close);resolve()}));
+ try{
+  const [saved]=await Promise.all([store().run({op:'lookup',url}),modal.loadFile(path.resolve(__dirname,'../../Loommodules/bookmark.html'))]);
+  if(modal.isDestroyed())return false;
+  wc.ipc.once('loom:bookmark-result',(event,data)=>{
+   if(event.senderFrame===wc.mainFrame&&(data?.action==='mark'||(saved&&data?.action==='remove')))result={op:data.action,url,title:data.title,folder:data.folder};
+   close();
+  });
+  wc.send('loom:bookmark-init',{host:new URL(url).host,title:saved?.title||String(title||new URL(url).hostname).slice(0,256),folder:saved?.folder||'',saved:!!saved});
+  modal.show();await closed;
+  if(!result||parent.isDestroyed())return false;
+  await store().run(result,parent);return true;
+ }finally{close()}
+}
 async function dispatch(sender,p,env){
  const win=BrowserWindow.fromWebContents(sender),desk=win===desktop;
  if(!win||win.isDestroyed())throw Error('宿主已关闭');
  if(p.op==='ready'&&desk){signalReady?.();return true}
+ if(p.op==='editBookmark')return editBookmark(win,p.url,p.title);
+ if(p.op==='homeTheme'&&desk){
+  const source=env.main()?.webContents;if(!source||source.isDestroyed()||source.isLoadingMainFrame())return null;
+  return source.executeJavaScript("(()=>{const mode=document.body.dataset.vcpTheme==='light'?'light':'dark';return {mode,image:getComputedStyle(document.body).getPropertyValue('--chat-wallpaper-'+mode).trim()}})()");
+ }
  if(p.op==='more'){
   const {items,x,y}=p;
   if(!Array.isArray(items)||!items.length||items.length>32||![x,y].every(Number.isFinite))throw Error('菜单参数无效');
@@ -96,7 +126,8 @@ async function dispatch(sender,p,env){
    const done=()=>setTimeout(()=>resolve(null),30);
    // Native menu sizes are in DIP, independent of the renderer zoom.
    // Windows Menu.popup adds the content origin itself. Never add screen coordinates here.
-   const menuWidth=200;
+   // Win32, current Chinese labels: 246 px outer width minus two 30 px shadows at 125%.
+   const menuWidth=process.platform==='win32'?149:200;
    const left=Math.max(0,at(x,point.width)-menuWidth);
    Menu.buildFromTemplate(template).popup({window:win,x:left,y:at(y,point.height),callback:done});
   });

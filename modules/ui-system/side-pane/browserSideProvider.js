@@ -386,6 +386,8 @@ export function createBrowserSideProvider({
                 engineBtn.title = `当前搜索引擎：${spec.label}（点击切换 Bing / Google / Baidu / DuckDuckGo，右键打开 ${spec.label} 主页）`;
                 engineBtn.setAttribute('aria-label', `切换搜索引擎（当前：${spec.label}）`);
                 address.placeholder = `使用 ${spec.label} 搜索或输入网址`;
+                const homeSearch=container.querySelector(".loom-search input");
+                if(homeSearch)homeSearch.placeholder=address.placeholder;
             };
             syncEngineUi();
             const moreBtn = iconButton('more_horiz', '更多浏览器操作');
@@ -913,7 +915,7 @@ export function createBrowserSideProvider({
             });
 
             if(native){
-                library=installLibrary({doc,api,own,tab,controller:sidePaneController,container,toolbar,field,address,empty,menu,menuItem,closeMenu,open:openBrowserTab,navigate,current:()=>currentUrl,guest:()=>webview,toast,move:all=>transfer(tab.id,all)});
+                library=installLibrary({doc,api,own,tab,controller:sidePaneController,container,toolbar,field,address,empty,menu,menuItem,closeMenu,open:openBrowserTab,navigate,submitAddress,current:()=>currentUrl,guest:()=>webview,toast,move:all=>transfer(tab.id,all)});
                 const detach=iconButton('open_in_new',api.desktop?'全部移回侧栏':'分离全部浏览器标签');
                 detach.classList.add('loom-detach');toolbar.insertBefore(detach,moreBtn);
                 own.listen(detach,'click',()=>transfer(tab.id,true).catch(e=>toast(e.message,'warning')));

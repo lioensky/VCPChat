@@ -34,8 +34,13 @@ if(!require('./helpers/electron-test-entry.cjs').runFromNode(__filename)){
   }
   await run(`document.querySelector('[aria-modal]').style.display='block'`);await wait(()=>!v.getVisible(),'modal');
   await run(`document.querySelector('[aria-modal]').style.display='none'`);await wait(()=>v.getVisible(),'modal dismissal');
-  await click(a,'.loom-star');await wait(()=>!v.getVisible(),'bookmark panel obscures native view');
-  await run(`document.querySelector('.loom-panel>button').click()`);await wait(()=>v.getVisible(),'focus return');
+  const editor=()=>a.getChildWindows().find(x=>x.isModal()&&x.isVisible());
+  await click(a,'.loom-star');await wait(()=>editor(),'bookmark modal');
+  assert.ok(v.getVisible());assert.equal(await w.executeJavaScript(`document.querySelector('input').value`),'draft');
+  assert.ok(await exec(editor(),`document.querySelector('footer').getBoundingClientRect().bottom<=innerHeight`));
+  await click(editor(),'button[type=submit]');await wait(()=>!editor()&&run(`document.querySelector('.loom-star').textContent==='★'`),'bookmark saved');
+  await click(a,'.loom-star');await wait(()=>editor(),'edit modal');await click(editor(),'footer [data-close]');
+  await wait(()=>!editor()&&v.getVisible(),'dismiss editor');
   const {Menu}=require('electron');const popup=Menu.prototype.popup;let shownMenu,anchor;
   Menu.prototype.popup=function(options){shownMenu=this;anchor=options;return popup.call(this,options)};
   const measure=process.platform==='win32'&&process.env.LOOM_RECT==='1';
@@ -46,7 +51,7 @@ if(!require('./helpers/electron-test-entry.cjs').runFromNode(__filename)){
    const button=await run(`(()=>{const b=document.querySelector('.side-browser-more'),r=b.getBoundingClientRect();b.dispatchEvent(new MouseEvent('click',{detail:1,bubbles:true}));return [r.right,r.bottom]})()`);await wait(()=>shownMenu,'native popup');
    await new Promise(r=>setTimeout(r,150));assert.ok(v.getVisible());
    const z=a.webContents.getZoomFactor();
-   assert.equal(anchor.x,Math.max(0,Math.round(button[0]*z)-200));
+   assert.equal(anchor.x,Math.max(0,Math.round(button[0]*z)-(process.platform==='win32'?149:200)));
    assert.equal(anchor.y,Math.round((button[1]+3)*z));
    if(measure){
     const o=a.getContentBounds();
@@ -55,7 +60,9 @@ if(!require('./helpers/electron-test-entry.cjs').runFromNode(__filename)){
     const scale=screen.getDisplayMatching(o).scaleFactor;
     const aligned=rects.trim().split(/\r?\n/).some(line=>{
      const [left,top,w]=line.split(' ').slice(1).map(Number);
-     return left<target.x-100*scale && left+w>=target.x-32*scale && left+w<=target.x+4*scale && Math.abs(top-target.y)<=12*scale;
+     // GetWindowRect includes Chromium's 24 DIP side shadow and 12 DIP top shadow.
+     const faceRight=left+w-24*scale;
+     return left<target.x-100*scale && Math.abs(faceRight-target.x)<=3*scale && Math.abs(top+12*scale-target.y)<=3*scale;
     });
     console.log('MENU',JSON.stringify({target,rects}));
     assert.ok(aligned,JSON.stringify({target,rects}));
@@ -68,10 +75,17 @@ if(!require('./helpers/electron-test-entry.cjs').runFromNode(__filename)){
    Menu.prototype.popup=function(options){const entry=this.items.find(i=>i.label===label);if(!entry?.enabled)return;selected=true;entry.click(entry,win,{});options.callback()};
    try{await click(win,'main>section:not([hidden]) .side-browser-more');await wait(()=>selected,label)}finally{Menu.prototype.popup=popup}
   };
+  await run(`document.body.dataset.vcpTheme='light';document.body.style.setProperty('--chat-wallpaper-light','url("assets/wallpaper/vcp_industrial_core_dark.jpg")')`);
   await choose(a,'以独立窗口打开');
   const desktop=()=>BrowserWindow.getAllWindows().find(x=>x!==a);await wait(()=>desktop()&&child(desktop())===v&&v.getVisible(),'detach');const b=desktop();
   assert.equal(await w.executeJavaScript(`document.querySelector('input').value`),'draft');
   assert.equal(await exec(b,`window.loom.browserView({op:'profile',data:{op:'list'}}).then(r=>r.length)`),1);
+  await click(b,'.loom-star');const childModal=()=>b.getChildWindows().find(x=>x.isModal()&&x.isVisible());
+  await wait(()=>childModal(),'desktop bookmark');assert.ok(v.getVisible());await click(childModal(),'footer [data-close]');await wait(()=>!childModal(),'desktop dismiss');
+  await click(b,'header>button');
+  await wait(()=>exec(b,`document.body.dataset.vcpTheme==='light'&&!!document.querySelector('.loom-home')`),'desktop light theme');
+  assert.ok(await exec(b,`(async()=>{const home=document.querySelector('main>section:not([hidden]) .loom-home'),bg=getComputedStyle(home.parentElement).backgroundImage;const image=new Image();image.src=bg.split('url("')[1].split('"')[0];await image.decode().catch(()=>{throw Error('Wallpaper decode failed: '+image.src)});return image.src.includes('industrial_core_dark')&&home.clientWidth>0})()`));
+  await click(b,'nav .current button:last-child');await wait(()=>v.getVisible(),'close home');
   const {dialog,shell}=require('electron');
   const html=path.join(app.getPath('userData'),'bookmarks.html');
   dialog.showSaveDialog=async()=>({filePath:html});dialog.showOpenDialog=async()=>({filePaths:[html]});
@@ -105,8 +119,10 @@ if(!require('./helpers/electron-test-entry.cjs').runFromNode(__filename)){
   await choose(d,'最近关闭');await act('.loom-panel>button');await wait(()=>d.contentView.children.length===2,'reopen');
   await wait(()=>exec(d,`document.querySelectorAll('nav>div').length===2`),'desktop tabs');
   await new Promise(r=>setTimeout(r,400));d.close();await wait(()=>!desktop(),'desktop closed');
-  await run(`provider.openBrowserTab({forceNew:true}).then(()=>true)`);await click(a,'.loom-start button:nth-child(3)');
+  await run(`provider.openBrowserTab({forceNew:true}).then(()=>true)`);assert.ok(await run(`!!document.querySelector('.loom-search input') && getComputedStyle(document.querySelector('.loom-home').parentElement).backgroundImage.includes('wallpaper')`));await click(a,'.loom-start button:nth-child(3)');
   await wait(()=>desktop()&&desktop().contentView.children.length===1,'restore');assert.equal(await exec(desktop(),`document.querySelectorAll('nav>div').length`),2);
+  await run(`(()=>{const f=document.querySelector('main>section:not([hidden]) .loom-search');f.querySelector('input').value=${JSON.stringify(url)};f.requestSubmit()})()`);
+  await wait(()=>a.contentView.children.some(item=>item.getVisible()&&item.webContents.getURL()===url),'home navigation');
   desktop().destroy();a.destroy();server.close();app.exit(0);
  }).catch(e=>{console.error(e);app.exit(1)});
 }

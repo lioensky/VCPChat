@@ -406,8 +406,35 @@ html .loom-panel small {display:block;opacity:.65;overflow:hidden;text-overflow:
 html .loom-panel>button,html .loom-start button {display:block;max-width:100%}
 html .loom-favorites {overflow:auto;scrollbar-width:thin;flex:none;font-size:12px}
 html .loom-favorites button {max-width:155px;flex:none}
-html .loom-start {max-width:90%;overflow:auto;display:flex;flex-wrap:wrap;justify-content:center}
-html .side-browser-empty:has(.loom-start) {min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:15px}
-html .side-browser-empty strong {font-size:28px;letter-spacing:3px}
+html .side-browser-empty:has(.loom-home) {
+    --loom-wall:var(--chat-wallpaper-dark,url('../../assets/wallpaper/vcp_industrial_core_dark.jpg'));
+    --loom-glass:rgba(15,24,34,.65);
+    min-width:0;min-height:0;overflow:auto;justify-content:flex-start;
+    padding:clamp(14px,5cqi,54px);color:#f7fbff;
+    background:linear-gradient(165deg,#0b172744,#08112099),var(--loom-wall) center/cover no-repeat,radial-gradient(ellipse at 30% 10%,#527c80,#10192d);
+}
+html body[data-vcp-theme="light"] .side-browser-empty:has(.loom-home) {
+    --loom-wall:var(--chat-wallpaper-light,url('../../assets/wallpaper/vcp_editorial_ink_light.jpg'));
+}
+html .loom-home {margin:auto;width:min(100%,650px);display:grid;gap:18px;grid-template-columns:minmax(0,1fr);font:14px system-ui}
+html .loom-home strong {font-size:clamp(32px,7cqi,54px);letter-spacing:.08em;text-shadow:0 2px 18px #0008;line-height:1.25}
+html .loom-home strong::before {content:'◈';color:#98f3db;margin-right:.3em;font-weight:400}
+html .loom-search,html .loom-sites button,html .loom-home .loom-start button {box-sizing:border-box;background:var(--loom-glass);border:1px solid #ffffff38;color:inherit;backdrop-filter:blur(16px);box-shadow:0 6px 20px #0001}
+html .loom-search {display:flex;align-items:center;border-radius:28px;padding:6px 7px 6px 20px;gap:4px}
+html .loom-search:focus-within {border-color:#9ff5dc;box-shadow:0 0 0 3px #98f3db30}
+html .loom-search input {flex:1;min-width:0;font:inherit;background:none;border:none;outline:none;color:inherit}
+html .loom-search input::placeholder {color:#e7f0f5cf}
+html .loom-search button {border:0;border-radius:50%;width:36px;height:36px;background:#98f3db;color:#143633;font-size:21px;cursor:pointer}
+html .loom-start {display:flex;gap:7px;flex-wrap:wrap;justify-content:center}
+html .loom-home .loom-start button {border-radius:20px;padding:7px 13px;font-size:13px}
+html .loom-sites {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:10px}
+html .loom-sites:empty {display:none}
+html .loom-sites button {display:grid;grid-template-columns:34px minmax(0,1fr);gap:3px 10px;text-align:left;align-items:center;border-radius:16px;padding:14px;cursor:pointer;font:inherit}
+html .loom-sites i {grid-row:span 2;background:#98f3db26;color:#a6f6df;line-height:34px;border-radius:11px;text-align:center;font-style:normal;font-weight:600}
+html .loom-sites :is(span,small) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+html .loom-sites small {opacity:.75}
+html .loom-home :is(.loom-sites,.loom-start) button:hover {border-color:#98f3db;background:#253e48e6}
+@container loom-pane (width < 590px) {html .loom-sites {grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container loom-pane (width < 390px) {html .loom-sites {grid-template-columns:minmax(0,1fr)} html .loom-home {gap:12px}}
 @container loom-pane (width < 760px) {html .side-browser-container :is(.loom-favorites,.loom-detach) {display:none}}
 @container loom-pane (width < 480px) {html .loom-panel {max-height:calc(100% - 100px)}}

@@ -1,4 +1,4 @@
-export function installLibrary({doc,api,own,tab,controller,container,toolbar,field,address,empty,menu,menuItem,closeMenu,open,navigate,current,guest,toast,move}){
+export function installLibrary({doc,api,own,tab,controller,container,toolbar,field,address,empty,menu,menuItem,closeMenu,open,navigate,submitAddress,current,guest,toast,move}){
  const call=(op,data)=>api.browserView({op,data}),run=(op,p={})=>call('profile',{op,...p});
  const make=(tag,text='',cls='')=>{const el=doc.createElement(tag);el.textContent=text;el.className=cls;return el};
  const attempt=fn=>(...args)=>Promise.resolve().then(()=>fn(...args)).catch(e=>toast(e.message,'warning'));
@@ -8,8 +8,25 @@ export function installLibrary({doc,api,own,tab,controller,container,toolbar,fie
  panel.hidden=find.hidden=true;container.append(panel);toolbar.after(bar,find);
  const hide=()=>{revision++;clearTimeout(delay);clearTimeout(poll);panel.hidden=true;panel.replaceChildren()};
  const show=(name,title)=>{closeMenu();hide();panel.dataset.mode=name;panel.hidden=false;const head=make('div','','loom-line');head.append(make('b',title),btn('×',hide,'关闭'));panel.append(head)};
- const star=btn('☆',async()=>{const url=current();const saved=await run('lookup',{url});if(current()===url)edit(saved||{url,title:address.getAttribute('aria-description')||url})},'收藏当前网页');star.className='loom-star';field.append(star);
- const start=make('div','','loom-start');empty.replaceChildren(make('strong','Loom'),start);
+ const star=btn('☆',()=>edit({url:current(),title:address.getAttribute('aria-description')}),'收藏当前网页');star.className='loom-star';star.disabled=true;field.append(star);
+ const home=make('div','','loom-home'),start=make('div','','loom-start'),sites=make('div','','loom-sites');
+ const form=make('form','','loom-search'),query=make('input'),go=make('button','→');
+ query.placeholder=address.placeholder;query.setAttribute('aria-label','搜索或输入网址');query.autocomplete='off';go.type='submit';go.setAttribute('aria-label','前往');
+ form.append(query,go);form.addEventListener('submit',e=>{e.preventDefault();if(query.value.trim()){address.value=query.value;submitAddress()}});
+ start.append(btn('收藏夹',()=>library('bookmark')),btn('历史记录',()=>library('history')),btn('恢复上次工作区',restore));
+ home.append(make('strong','Loom'),form,start,sites);empty.replaceChildren(home);
+ // Custom property URLs resolve against the consuming stylesheet, not themes.css.
+ const syncWall=()=>{
+  const mode=doc.body.dataset.vcpTheme==='light'?'light':'dark';
+  const raw=doc.defaultView.getComputedStyle(doc.body).getPropertyValue('--chat-wallpaper-'+mode).trim();
+  const wall=raw.replace(/url\(\s*(['"]?)((?:(?:\.\.?\/)*assets\/)[^'")]+)\1\s*\)/gi,(_,quote,src)=>{
+   const path=src.replace(/^(?:\.\.?\/)+/,'');
+   return 'url("'+new URL('../../../'+path,import.meta.url).href+'")';
+  });
+  if(wall)empty.style.setProperty('--loom-wall',wall);else empty.style.removeProperty('--loom-wall');
+ };
+ syncWall();own.listen(doc.defaultView,'vcp-wallpaper-scope-changed',syncWall);
+ own.listen(doc.defaultView,'loom-wallpaper',syncWall);
  const drag=(node,row,after)=>{
   const type='application/x-loom-bookmark';
   if(row.url){node.draggable=true;node.addEventListener('dragstart',e=>e.dataTransfer.setData(type,row.url))}
@@ -31,11 +48,25 @@ export function installLibrary({doc,api,own,tab,controller,container,toolbar,fie
     folders.add(r.folder);bar.append(drag(btn('▸ '+r.folder,()=>library('bookmark',r.folder)),{folder:r.folder}));
    }
   }
-  if(!url){const recent=await run('list',{kind:'history'});if(!own.active)return;start.replaceChildren(btn('收藏夹',()=>library('bookmark')),btn('历史记录',()=>library('history')),btn('恢复上次工作区',restore));for(const r of recent.slice(0,6))start.append(btn(r.title,()=>navigate(r.url),r.url))}
+  if(!url){
+   const recent=await run('list',{kind:'history'});if(!own.active||current())return;
+   const seen=new Set();sites.replaceChildren();
+   for(const r of recent){
+    const u=new URL(r.url),host=u.hostname.replace(/^www\./,'');
+    if(seen.has(host)||(/(^|\.)baidu\.com$/.test(host)&&u.pathname==='/link'))continue;
+    const label=!r.title||r.title.includes(host+'/')||/^https?:/i.test(r.title)?host:r.title;
+    const tile=btn('',()=>navigate(r.url),label+' · '+host);
+    tile.append(make('i',host[0].toUpperCase()),make('span',label),make('small',host));
+    seen.add(host);sites.append(tile);if(seen.size===6)break;
+   }
+  }
  };
- function edit(r){
-  if(!/^https?:/.test(r.url))return;show('edit','保存收藏');const title=make('input'),dir=make('input');title.value=r.title;dir.value=r.folder||'';dir.placeholder='文件夹名称（留空放在收藏栏）';
-  panel.append(title,dir,make('small',r.url),btn('保存',async()=>{await run('mark',{url:r.url,title:title.value,folder:dir.value});hide();await refresh()}),btn('取消收藏',async()=>{await run('remove',{url:r.url});hide();await refresh()}));title.focus();title.select();
+ async function edit(r){
+  if(!/^https?:/.test(r.url))return;
+  if(await api.browserView({op:'editBookmark',url:r.url,title:r.title})&&own.active){
+   if(!panel.hidden&&panel.dataset.mode==='bookmark')library('bookmark',folder);
+   await refresh();
+  }
  }
  async function restore(){const rows=await run('restore');if(!rows.length)return toast('暂无上次独窗记录','info');if(controller.restore)return controller.restore(rows);await api.browserView({op:'move',rows:rows.map(r=>({...r,id:'browser:'+doc.defaultView.crypto.randomUUID()})),lazy:true})}
  function library(kind,dir=''){

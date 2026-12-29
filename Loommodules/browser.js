@@ -54,3 +54,14 @@ api.onBrowserAgentRequest(async request=>{try{const data=await provider.handleAg
 document.querySelector('header>button').addEventListener('click',()=>provider.openBrowserTab({forceNew:true}));
 window.addEventListener('error',e=>notify(e.message));window.addEventListener('unhandledrejection',e=>notify(e.reason?.message||'操作失败'));
 window.addEventListener('beforeunload',()=>{if(tabs.length)void api.browserView({op:'workspace',rows:tabs.map(t=>({url:t.payload?.url,title:t.title,active:t.id===active}))})});
+
+async function syncHomeTheme(){
+ const theme=await api.browserView({op:'homeTheme'}).catch(()=>null);
+ if(!theme)return;
+ document.body.dataset.vcpTheme=theme.mode;
+ const key='--chat-wallpaper-'+theme.mode;
+ if(theme.image&&CSS.supports('background-image',theme.image))document.body.style.setProperty(key,theme.image);
+ else document.body.style.removeProperty(key);
+ window.dispatchEvent(new Event('loom-wallpaper'));
+}
+window.addEventListener('focus',syncHomeTheme);void syncHomeTheme();
