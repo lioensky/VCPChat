@@ -223,4 +223,4 @@ tests/core-request/
 - **发言者覆盖**：主输入框 @ 同时显示 Agent 和文档候选。多名按首次出现顺序、按 ID 去重，话题主也可显式排入；英文忽略大小写，中文可用至少两字的唯一后缀，完整名优先。单聊仍由话题主加载历史、楼层窗口、压缩检查点及预算预检；访客仅覆盖人格、模型和作者资料，不另存压力环。
 - **临时邀请**：以原有临时提示管线追加主场和轮到谁发言，不落历史。保留历史角色与工具字段。访客非空正文按 TopicSponsor 格式添加一次 `[姓名的发言]:` 和换行，分段同步。访客结束后不自动召回话题主；空闲时可手动触发一轮心流续写。
 - **终稿落盘**：单聊访客回复写入 `role: "assistant", id, name, agentId: guestId, hostAgentId: ownerId, topicId, isGuestMessage: true, isGroupMessage: false, model, modelSource, avatarUrl, avatarColor, timestamp, isThinking: false, content, finishReason, contextUsage`（不含 `prefixEstimate`）。
-- **TopicSponsor:InviteGuest**：`name, topic_id, prompt?`。传当前发言所在的单聊话题 ID，按现役主回复条件直接提交无消息邀请，排队到出队时才读历史。停止全部清队，失败沿用单聊暂停。缺少宿主来源信息时首次准入需用户确认。
+- **TopicSponsor:InviteGuest**：`name, topic_id, prompt?`。传当前发言所在的单聊话题 ID，按现役主回复条件直接提交无消息邀请，排队到出队时才读历史。停止全部清队，失败沿用单聊暂停。首次邀请自动合并访客名单，客户端不另弹确认框；如有来源信息则核对其与话题主的一致性。

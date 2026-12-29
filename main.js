@@ -981,11 +981,6 @@ if (!gotTheLock) {
         const topicDelivery = createTopicSponsorDelivery({
             activity: () => chatCoreHost.activity(),
             admitGuest: (scope, id) => chatHandlers.updateAgentTopicGuests(agentConfigManager, scope.itemId, scope.topicId, [id], { merge: true }),
-            confirmGuest: async (target, guest) => (await dialog.showMessageBox({
-                title: '确认首次邀请', message: '允许「' + guest.name + '」读取此话题上下文并参与发言？',
-                detail: [target.config.name, target.topic.name, target.scope.topicId].join(' · '),
-                buttons: ['允许', '取消'], defaultId: 1, cancelId: 1,
-            })).response === 0,
             submission: topicSubmission,
             resolver: topicConversationResolver,
             findAgent: (query, options) => pluginAgentOperationService.findAgent(query, options),

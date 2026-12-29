@@ -298,7 +298,7 @@ async function createRealCoreEnv(t, { prefix, agents, topics, backendHandler }) 
     mkdirSync(groupDir, {recursive:true});
     const topicDelivery = require('../modules/services/topicSponsorDelivery').createTopicSponsorDelivery({
         resolver: require('../modules/services/topicConversationResolver').createTopicConversationResolver({agentDir:agentsRoot,groupDir,userDataDir:userDataRoot}),
-        submission, activity: () => host.activity(), confirmGuest: async () => true,
+        submission, activity: () => host.activity(),
         findAgent: (...args) => pluginService.findAgent(...args),
         admitGuest: (scope,id) => updateAgentTopicGuests(agentConfigManager, scope.itemId, scope.topicId, [id], {merge:true}),
     });
@@ -499,18 +499,24 @@ test('updateAgentTopicGuests enforces path safety, Windows reserved names, host 
 async function invite(env, topic_id, name, prompt) {
     return env.pluginService.processTopicCommand({ command: 'InviteGuest', name, topic_id, prompt });
 }
-test('InviteGuest requires a current host and rejects self, wrong origin and missing approval', async () => {
+test('InviteGuest rejects self and wrong origin but admits a first guest without a local dialog', async () => {
     assert.ok(TOPIC_COMMANDS.has('InviteGuest'));
     const deliver = require('../modules/services/topicSponsorDelivery').createTopicSponsorDelivery({
         activity: () => [{topicId:'t', ownerType:'agent', ownerId:'host', requestId:'r'}],
         resolver: {resolve: async () => ({scope:{itemType:'agent',itemId:'host',topicId:'t'},topic:{}})},
-        findAgent: async id => ({id}), submission:{submit:assert.fail}, admitGuest:assert.fail,
+        findAgent: async id => ({id}),
+        admitGuest: async (scope, id) => { assert.equal(scope.topicId, 't'); assert.equal(id, 'guest'); return {success:true}; },
+        submission: {submit: async body => {
+            assert.equal(body.expectedHostReply, 'r');
+            assert.deepEqual(body.speakers, ['guest']);
+            return {success:true, queued:true};
+        }},
     });
     const args = {command:'InviteGuest',name:'guest',topic_id:'t'};
     await assert.rejects(deliver({...args, name:'host'}), /其他/);
     await assert.rejects(deliver({...args, topic_id:'other'}), /当前话题主/);
     await assert.rejects(deliver(args, {vcpContext:{isGuestMessage:true}}), /来源/);
-    await assert.rejects(deliver(args), /确认/);
+    assert.equal((await deliver(args)).queued, true);
 });
 test('topicSubmission never forwards speakers on single-chat messages carrying message payload', async () => {
     const sent = [];

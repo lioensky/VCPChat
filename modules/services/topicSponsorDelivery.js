@@ -17,7 +17,7 @@ const DEFAULT_INVITE = '[系统提示:] 话题中有新的伙伴留言，现在�
  * Source topic is only an optional textual return address, not an authenticated
  * provenance assertion. No OneRing/AA protocol is introduced here.
  */
-function createTopicSponsorDelivery({ submission, resolver, findAgent, activity, admitGuest, confirmGuest, prepareDispatchTopic, getPolicy = () => ({}) }) {
+function createTopicSponsorDelivery({ submission, resolver, findAgent, activity, admitGuest, prepareDispatchTopic, getPolicy = () => ({}) }) {
     if (!submission?.submit || !resolver?.resolve || typeof findAgent !== 'function') {
         throw new TypeError('TopicSponsor delivery dependencies missing');
     }
@@ -51,7 +51,6 @@ function createTopicSponsorDelivery({ submission, resolver, findAgent, activity,
             const guest = await findAgent(args.name.trim(), { dispatchTarget: true });
             if (!guest?.id || guest.id === scope.itemId) throw new Error('请邀请其他已注册助手');
             if (!Array.isArray(target.topic?.allowedGuests) || !target.topic.allowedGuests.includes(guest.id)) {
-                if (!(source?.topicId && source?.agentId) && !await confirmGuest?.(target, guest)) throw new Error('尚未确认首次邀请');
                 if (!activity().some(t => t.requestId === turn.requestId && !t.speaker)) throw new Error('原话题主回复已结束');
                 const result = await admitGuest(scope, guest.id);
                 if (!result?.success) throw new Error(result?.error || '访客准入失败');
