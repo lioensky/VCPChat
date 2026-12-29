@@ -15,23 +15,23 @@ VCPChat 运行在 **Electron `^44.0.0`** 之上，主窗口采用 **零前端打
 ```mermaid
 flowchart TB
     subgraph MainProc["Electron 主进程 (main.js · ~1633L)"]
-        Lifecycle["mainLifecycle.js + launchMarks.js<br/>启动阶段打点与逆序故障隔离回收"]
-        WinSvc["windowService.js + preloadPaths.js<br/>窗口注册表 / 置顶钉 / 角色化 Preload"]
-        CoreHost["chatCoreHost.js + chatCoreRuntime.js<br/>chatCoreMaterials.js + chatCoreGroup.js<br/>coreHistoryWriter.js"]
-        DomainIPC["modules/ipc/* (60+ 处理器)<br/>domainActivator.js 按需领域激活"]
-        EmbeddedMgr["embeddedAppSessionManager.js<br/>senderTaskRegistry.js 原生子视图会话"]
+        Lifecycle["mainLifecycle.js + launchMarks.js\n启动阶段打点与逆序故障隔离回收"]
+        WinSvc["windowService.js + preloadPaths.js\n窗口注册表 / 置顶钉 / 角色化 Preload"]
+        CoreHost["chatCoreHost.js + chatCoreRuntime.js\nchatCoreMaterials.js + chatCoreGroup.js\ncoreHistoryWriter.js"]
+        DomainIPC["modules/ipc/* (60+ 处理器)\ndomainActivator.js 按需领域激活"]
+        EmbeddedMgr["embeddedAppSessionManager.js\nsenderTaskRegistry.js 原生子视图会话"]
     end
 
     subgraph RustCore["Rust VChat-Core 本地进程 (rust_chat_data_service)"]
-        CoreEngine["/v1/chat/submit · /v1/chat/events · /v1/chat/view<br/>上下文拼装 / 上游 SSE / 排队调度 / history.json 唯一写者"]
+        CoreEngine["/v1/chat/submit · /v1/chat/events · /v1/chat/view\n上下文拼装 / 上游 SSE / 排队调度 / history.json 唯一写者"]
     end
 
     subgraph RendererProc["主窗口渲染进程 (main.html + renderer.js · ~1476L)"]
-        NextShell["Next Shell 13 控制器 (modules/ui-system/next-shell/*)<br/>顶栏标签 / Overlay 租约 / 启动台 / 搜索 / 账户 / 通知 / 天气"]
-        ChatOwners["显式聊天领域 Owners (modules/renderer/mainChat*Owner.js)<br/>mainChatCoreSubscription.js + chatCoreClient.js (16ms 视图帧订阅)"]
-        MsgPipeline["消息与流式尾帧管线 (modules/messageRenderer.js · ~1998L)<br/>historyRenderScheduler / contentPipeline / renderWorker / streamTailRenderer / Pretext"]
-        SettingsUI["Schema M4/M5 设置与外观系统<br/>modules/settings/* + VCPUI / Web Awesome 3.11.0 离线闭包 + modules/uiux/*"]
-        SidePane["工作区右栏宿主 (modules/ui-system/side-pane/*)<br/>文件树 / 代码与 Diff / 终端 / Git / 侧聊 / 浏览器 / 外观 / 立绘"]
+        NextShell["Next Shell 13 控制器 (modules/ui-system/next-shell/*)\n顶栏标签 / Overlay 租约 / 启动台 / 搜索 / 账户 / 通知 / 天气"]
+        ChatOwners["显式聊天领域 Owners (modules/renderer/mainChat*Owner.js)\nmainChatCoreSubscription.js + chatCoreClient.js (16ms 视图帧订阅)"]
+        MsgPipeline["消息与流式尾帧管线 (modules/messageRenderer.js · ~1998L)\nhistoryRenderScheduler / contentPipeline / renderWorker / streamTailRenderer / Pretext"]
+        SettingsUI["Schema M4/M5 设置与外观系统\nmodules/settings/* + VCPUI / Web Awesome 3.11.0 离线闭包 + modules/uiux/*"]
+        SidePane["工作区右栏宿主 (modules/ui-system/side-pane/*)\n文件树 / 代码与 Diff / 终端 / Git / 侧聊 / 浏览器 / 外观 / 立绘"]
     end
 
     Lifecycle --> WinSvc
