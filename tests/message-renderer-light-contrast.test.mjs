@@ -6,11 +6,12 @@ import path from 'node:path';
 test('styles/messageRenderer.css provides light-theme contrast for links and inline code', () => {
     const css = fs.readFileSync(path.resolve('styles/messageRenderer.css'), 'utf8');
 
-    assert.doesNotMatch(css, /\.md-content\s+a\s*\{[^}]*#87CEEB\s*!important/i);
-    assert.match(css, /\.md-content\s+a\s*\{[^}]*var\(--link-color,\s*#87CEEB\)/i);
+    // 正文链接的颜色不得覆盖附件卡片；同时禁止旧版强制浅蓝色规则回归。
+    assert.doesNotMatch(css, /\.md-content\s+a(?:\:not\(\.message-attachment-file\))?\s*\{[^}]*#87CEEB\s*!important/i);
+    assert.match(css, /\.md-content\s+a:not\(\.message-attachment-file\)\s*\{[^}]*var\(--link-color,\s*#87CEEB\)/i);
     assert.match(
         css,
-        /body\[data-vcp-theme="light"\]\s+\.md-content\s+a,\s*body\.light-theme\s+\.md-content\s+a\s*\{[^}]*var\(--link-color,\s*#1B5E91\)/i
+        /body\[data-vcp-theme="light"\]\s+\.md-content\s+a:not\(\.message-attachment-file\),\s*body\.light-theme\s+\.md-content\s+a:not\(\.message-attachment-file\)\s*\{[^}]*var\(--link-color,\s*#1B5E91\)/i
     );
     assert.match(
         css,

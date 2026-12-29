@@ -663,13 +663,6 @@ export const chatManager = (() => {
             item.classList.remove('active-topic-glowing');
         });
 
-        if (messageRenderer) {
-            messageRenderer.setCurrentSelectedItem(currentSelectedItem);
-            messageRenderer.setCurrentTopicId(null);
-            messageRenderer.setCurrentItemAvatar(itemAvatarUrl);
-            messageRenderer.setCurrentItemAvatarColor(itemFullConfig?.avatarCalculatedColor || null);
-        }
-
         if (itemType === 'group' && groupRenderer && typeof groupRenderer.handleSelectGroup === 'function') {
             await groupRenderer.handleSelectGroup(itemId, itemName, itemAvatarUrl, itemFullConfig, {
                 managedByChatManager: true
@@ -742,7 +735,6 @@ export const chatManager = (() => {
                 }
                 if (!isSelectionCurrent()) return;
                 currentTopicIdRef.set(topicToLoadId);
-                if (messageRenderer) messageRenderer.setCurrentTopicId(topicToLoadId);
                 notifySelectionIntent();
                 await loadOwnedHistory(topicToLoadId);
                 if (itemType === 'group' && isSelectionCurrent()) {
@@ -769,7 +761,6 @@ export const chatManager = (() => {
                         if (!isSelectionCurrent()) return;
                         if (defaultTopicResult.success) {
                             currentTopicIdRef.set(defaultTopicResult.topicId);
-                            if (messageRenderer) messageRenderer.setCurrentTopicId(defaultTopicResult.topicId);
                             notifySelectionIntent();
                             await loadOwnedHistory(defaultTopicResult.topicId);
                         } else {
@@ -784,7 +775,6 @@ export const chatManager = (() => {
                     if (!isSelectionCurrent()) return;
                     if (defaultTopicResult.success) {
                         currentTopicIdRef.set(defaultTopicResult.topicId);
-                        if (messageRenderer) messageRenderer.setCurrentTopicId(defaultTopicResult.topicId);
                         notifySelectionIntent();
                         await loadOwnedHistory(defaultTopicResult.topicId);
                     } else {
@@ -888,7 +878,6 @@ export const chatManager = (() => {
         try {
             currentTopicIdRef.set(topicId);
             if (messageRenderer) {
-                messageRenderer.setCurrentTopicId(topicId);
                 rememberReadingPosition();
                 // Navigation intent ends the old media lease before any IPC await.
                 // 「切话题直接显示」：旧话题留在画面上（媒体已停），新历史首批挂上的那一帧再整体换掉。
@@ -1004,7 +993,6 @@ export const chatManager = (() => {
             }
             notifySelectionCommitted();
             if (messageRenderer) {
-                messageRenderer.setCurrentTopicId(null);
                 messageRenderer.clearChat();
                 messageRenderer.renderMessage({ role: 'system', content: deletionContext?.archived
                     ? '没有活跃话题。可新建话题，或从话题库恢复。'
@@ -1123,7 +1111,6 @@ export const chatManager = (() => {
             item.classList.toggle('active-topic-glowing', isCurrent);
         });
 
-        if (messageRenderer) messageRenderer.setCurrentTopicId(topicId);
         if (abortIfStale()) return;
 
         if (!itemId) {
@@ -2516,7 +2503,6 @@ export const chatManager = (() => {
         notifySelectionIntent();
         notifySendStateChanged();
         if (messageRenderer) {
-            messageRenderer.setCurrentTopicId(null);
             rememberReadingPosition();
             messageRenderer.clearChat();
         }
@@ -2542,7 +2528,6 @@ export const chatManager = (() => {
                 ++activeHistoryLoadToken;
                 currentTopicIdRef.set(result.topicId);
                 currentChatHistoryRef.set([]);
-                messageRenderer?.setCurrentTopicId(result.topicId);
                 keepTypedText(notifySelectionIntent);
                 finishCreation(true);
                 await _saveLastOpenState();

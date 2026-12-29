@@ -92,6 +92,23 @@ export function createHostedToolCallCard(document, calls) {
     return batch;
 }
 
+/**
+ * 在生成 HTML 前统一准备结构化消息。工具调用和草稿必须原样保留，
+ * 正文按原顺序处理，所有正文的样式由消息级所有者一次性提交。
+ */
+export function prepareHostedAssistantSegments(segments, prepareText, commitStyles) {
+    const cssChunks = [];
+    const prepared = segments.map(segment => {
+        if (segment?.tool_call_draft || Array.isArray(segment?.tool_calls)) return segment;
+        const content = typeof segment?.content === 'string' && segment.content
+            ? prepareText(segment.content, cssChunks)
+            : '';
+        return { ...segment, content };
+    });
+    commitStyles?.(cssChunks);
+    return prepared;
+}
+
 export function renderHostedAssistantSegments(segments, renderText, document) {
     return composeToolBatchHtml(segments, segment => {
         if (Array.isArray(segment?.tool_call_draft)) {

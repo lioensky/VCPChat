@@ -1,14 +1,7 @@
+import { enhanceMermaidDiagram as enhance, cleanupMermaidViewers as cleanup } from '../modules/renderer/peleDiagramViewer.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-
-const source = readFileSync(new URL('../modules/messageRenderer.js', import.meta.url), 'utf8');
-const start = source.indexOf('function enhanceMermaidDiagram(');
-const end = source.indexOf('\nfunction getCompiledRegex(', start);
-const { enhanceMermaidDiagram: enhance, cleanupMermaidViewers: cleanup } = new Function(
-    `${source.slice(start, end)}; return { enhanceMermaidDiagram, cleanupMermaidViewers };`
-)();
 
 test('the wheel scrolls the chat until a diagram is clicked; outside click, Esc and focus moves release it', () => {
     const dom = new JSDOM('<main><div class="mermaid"><svg></svg></div>'

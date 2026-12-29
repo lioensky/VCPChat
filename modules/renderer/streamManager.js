@@ -1,6 +1,6 @@
 import { createLiveCalls } from './liveFcCards.js';
 import { frameBudget, createPreviewQueue } from './streamBudget.js';
-import { createHostedToolCallCard, renderHostedAssistantSegments } from './hostedToolCallRendering.js';
+import { createHostedToolCallCard, prepareHostedAssistantSegments, renderHostedAssistantSegments } from './hostedToolCallRendering.js';
 import { appendAssistantSegmentText, mayBecomeReceipt } from '../chat/hostedToolHistory.js';
 import { collectToolBatchRanges } from './toolBatchRegions.js';
 import { createStreamIslandGate } from './streamIslandGate.js';
@@ -2353,20 +2353,32 @@ async function projectStreamTerminalInternal(messageId, finishReason, context, f
             if (contentDiv) {
                 // Replacement owns cleanup, including island-instance preservation.
 
-                const renderText = source => {
+                const hosted = Array.isArray(assistantSegments);
+                const collectStyles = hosted && typeof refs.updateStreamScopedCss === 'function';
+                const renderText = (source, cssChunks) => {
                     const prepared = refs.prepareFinalTextForRender?.(messageId, source, message.role || 'assistant', historyForThisMessage)
                         ?? { text: source, role: message.role || 'assistant', depth: 0 };
                     let text = prepared.text;
                     if (prepared.role === 'assistant') {
                         text = refs.prepareAnimationIslands?.(text, messageItem, { terminal: true }) ?? text;
-                        text = refs.processAssistantScopedHtmlContent?.(text, messageItem.id || null, messageItem, { observeProjectForge: !Array.isArray(assistantSegments) }) ?? text;
+                        const styleOptions = collectStyles
+                            ? { injectStyles: false, cssChunks, observeProjectForge: false }
+                            : { observeProjectForge: !hosted };
+                        text = refs.processAssistantScopedHtmlContent?.(
+                            text, messageItem.id || null, messageItem, styleOptions
+                        ) ?? text;
                     }
                     return parseFullStreamContent(text, { messageRole: prepared.role, depth: prepared.depth });
                 };
-                if (Array.isArray(assistantSegments)) refs.observeStreamSource?.(finalFullText, messageItem, assistantSegments);
-                const rawHtml = Array.isArray(assistantSegments)
-                    ? renderHostedAssistantSegments(assistantSegments, renderText, contentDiv.ownerDocument)
-                    : renderText(finalFullText);
+                let rawHtml;
+                if (hosted) {
+                    refs.observeStreamSource?.(finalFullText, messageItem, assistantSegments);
+                    const rendered = prepareHostedAssistantSegments(assistantSegments, renderText,
+                        collectStyles ? chunks => refs.updateStreamScopedCss(chunks, messageItem.id, messageItem) : null);
+                    rawHtml = renderHostedAssistantSegments(rendered, html => html, contentDiv.ownerDocument);
+                } else {
+                    rawHtml = renderText(finalFullText);
+                }
 
                 if (typeof refs.renderPostProcessedHtml === 'function') {
                     await refs.renderPostProcessedHtml(contentDiv, rawHtml, {

@@ -1,12 +1,7 @@
+import { enhanceMermaidDiagram as enhance } from '../modules/renderer/peleDiagramViewer.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
-
-const source = readFileSync(new URL('../modules/messageRenderer.js', import.meta.url), 'utf8');
-const start = source.indexOf('function enhanceMermaidDiagram(');
-const end = source.indexOf('\nfunction cleanupMermaidViewers(', start);
-const enhance = new Function(`${source.slice(start, end)}; return enhanceMermaidDiagram;`)();
 
 function fixture(width, height, renderedScale = 1) {
     const dom = new JSDOM('<div class="mermaid"><svg></svg></div>');

@@ -1735,3 +1735,41 @@ test('Nova canvas island can find its own outer card and draw while the stream i
         assert.equal(fixture.dom.window.novaStarts, 1);
     } finally { await disposeFixture(fixture); }
 });
+
+
+test('hosted assistant segments commit all scoped styles once, including a plain final segment', async () => {
+    const fixture = await createRendererFixture('initial');
+    try {
+        const { renderer, historyRef, root, dom } = fixture;
+        const first = '<style>.first-segment { color: red; }</style>\n\nfirst';
+        const second = '<style>.second-segment { color: blue; }</style>\n\nsecond';
+        const message = {
+            id: 'segmented-css',
+            role: 'assistant',
+            timestamp: Date.now(),
+            content: first + second + 'end',
+            assistantSegments: [
+                { content: first },
+                { tool_calls: [{ id: 'tool-a', function: { name: 'test', arguments: '{}' } }] },
+                { content: second },
+                { content: 'end' },
+            ],
+        };
+        renderer.clearChat();
+        historyRef.set([message]);
+        await renderer.renderHistory([message]);
+        const item = root.querySelector('[data-message-id="segmented-css"]');
+        assert.ok(item);
+        const styles = dom.window.document.head.querySelectorAll(`style[data-vcp-scope-id="${item.id}"]`);
+        assert.equal(styles.length, 1);
+        assert.match(styles[0].textContent, /\.first-segment/);
+        assert.match(styles[0].textContent, /\.second-segment/);
+        assert.ok(styles[0].textContent.indexOf('.first-segment') < styles[0].textContent.indexOf('.second-segment'));
+        assert.match(item.querySelector('.md-content').textContent, /end/);
+        assert.equal(item.querySelectorAll('.vcp-hosted-tool-call').length, 1);
+        renderer.clearChat();
+        assert.equal(styles[0].isConnected, false);
+    } finally {
+        await disposeFixture(fixture);
+    }
+});

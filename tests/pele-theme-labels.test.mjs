@@ -1,3 +1,4 @@
+import { enhanceMermaidDiagram as enhance } from '../modules/renderer/peleDiagramViewer.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -88,11 +89,6 @@ test('real flowchart edge labels and kanban cards rely on the background token',
 });
 
 test('chat viewport enhancement preserves real timeline labels and inline palette', () => {
-    const source = readFileSync(new URL('modules/messageRenderer.js', root), 'utf8');
-    const start = source.indexOf('function enhanceMermaidDiagram(');
-    const end = source.indexOf('\nfunction cleanupMermaidViewers(', start);
-    assert.ok(start >= 0 && end > start);
-    const enhance = new Function(`${source.slice(start, end)}; return enhanceMermaidDiagram;`)();
     const dom = new JSDOM(`<div class="mermaid">${svg}</div>`);
     try {
         const element = dom.window.document.querySelector('.mermaid');

@@ -241,3 +241,53 @@ test('without the new options the first batch still scrolls to the bottom', asyn
         await env.restore(renderer);
     }
 });
+
+
+test('replaceExisting replaces shared branch IDs without borrowing stale DOM or styles', async () => {
+    const env = setupRenderer({ trackIdle: true });
+    let renderer;
+    try {
+        const fixture = await initRenderer(env.dom);
+        renderer = fixture.renderer;
+        const { root, historyRef } = fixture;
+        const first = makeTopic('shared', 2);
+        first[1].content = '<style>.old-branch { color: red; }</style>\n\nold branch';
+        historyRef.set(first);
+        await renderer.renderHistory(first);
+        const old = root.querySelector('[data-message-id="shared1"]');
+        const oldScope = old.id;
+        assert.ok(root.ownerDocument.querySelector(`style[data-vcp-scope-id="${oldScope}"]`));
+        assert.equal(renderer.markHistoryStale(), true);
+
+        const next = first.map(message => ({ ...message, content: `new branch ${message.id}` }));
+        historyRef.set(next);
+        await renderer.renderHistory(next, { replaceExisting: true });
+        const current = root.querySelector('[data-message-id="shared1"]');
+        assert.notEqual(current, old);
+        assert.equal(old.isConnected, false);
+        assert.match(current.querySelector('.md-content').textContent, /new branch shared1/);
+        assert.equal(root.ownerDocument.querySelector(`style[data-vcp-scope-id="${oldScope}"]`), null);
+        assert.deepEqual(mountedIds(root), ['shared0', 'shared1']);
+    } finally {
+        await env.restore(renderer);
+    }
+});
+
+test('replaceExisting settles an empty history without keeping stale messages', async () => {
+    const env = setupRenderer({ trackIdle: true });
+    let renderer;
+    try {
+        const fixture = await initRenderer(env.dom);
+        renderer = fixture.renderer;
+        const { root, historyRef } = fixture;
+        await renderer.renderHistory(makeTopic('old', 2));
+        assert.equal(renderer.markHistoryStale(), true);
+        historyRef.set([]);
+        await renderer.renderHistory([], { replaceExisting: true });
+        assert.deepEqual(mountedIds(root), []);
+        assert.equal(renderer.isHistoryStale(), false);
+        assert.notEqual(root.dataset.vcpHistoryPresentation, 'preparing');
+    } finally {
+        await env.restore(renderer);
+    }
+});
