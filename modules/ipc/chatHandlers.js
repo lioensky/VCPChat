@@ -715,7 +715,12 @@ function initialize(mainWindow, context) {
                     }
                 }
                 await clearTrajectoryOf({ agentId, topicId: topicIdToDelete });
-                await removeSideChatChildrenOfParent({ USER_DATA_DIR, agentId, parentTopicId: topicIdToDelete })
+                await removeSideChatChildrenOfParent({
+                    USER_DATA_DIR,
+                    agentId,
+                    parentTopicId: topicIdToDelete,
+                    historyMutationQueue
+                })
                     .catch(err => console.warn('[delete-topic] Failed to remove side chats:', err));
 
                 return { success: true, remainingTopics };
