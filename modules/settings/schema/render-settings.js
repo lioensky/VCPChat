@@ -115,4 +115,21 @@ export const renderSettingsSection = section('render-settings', '消息渲染', 
             custom('streamAnimationPreview', buildStreamAnimationPreview),
         ],
     }),
+    card('topicSwitchSettingsCard', {
+        cardKey: 'topic-switch',
+        title: '切换话题',
+        description: '切换到另一个话题时的显示方式。',
+        fields: [
+            switchField('topicSwitchInstant', {
+                label: '切话题直接显示',
+                hint: '旧话题留在画面上，新话题的记录准备好后一次换上，不清空、不显示“加载中”。',
+                hintInsideWrapper: true,
+            }),
+            switchField('topicResumeReading', {
+                label: '回到上次离开的位置',
+                hint: '按话题记住阅读位置；回来时直接停在原处。离开后有新消息或回复仍在生成时，照常显示最新内容。',
+                hintInsideWrapper: true,
+            }),
+        ],
+    }),
 ]);

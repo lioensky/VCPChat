@@ -132,6 +132,8 @@ export function createChatCoreClient({
             } else if (item.calls) stream.appendStreamChunk(id, { vcpHostedToolCalls: item.calls }, context, id);
             else if ('preview' in item) stream.appendStreamChunk(id, { vcpFcPreview: item.preview }, context, id);
         }
+        // 刚接上的回复（切回话题、重连）：已生成的正文随气泡同一帧画出，不先露出“思考中”再长高。
+        if (!resuming && state.started && turn.append?.length) stream.catchUpStreamFrame?.(id);
         // 上下文读数用的三样，不是正文：原样交给订阅者。存档通知在前，它之后的用量才作数。
         if (state.started && turn.checkpoint) emitTurn({ type: 'checkpoint', messageId: id, context, checkpoint: turn.checkpoint });
         if (state.started && turn.usage) emitTurn({ type: 'usage', messageId: id, context, usage: turn.usage, inputAudit: turn.inputAudit ?? null });

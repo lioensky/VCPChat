@@ -5,6 +5,7 @@ import { publishConversationSelection } from './ui-system/sources/conversation-c
 import { effectiveContextHistory, isContextCheckpoint } from './chat/contextCompactionState.js';
 import { createContextCompactionService } from './chat/contextCompactionService.js';
 import { unconfirmedSubmits } from './renderer/unconfirmedSubmits.js';
+import { createReadingPositionStore } from './chat/readingPositions.js';
 import {
     ensureAttachmentClientEditUid,
     getAttachmentIdentityKey,
@@ -579,6 +580,7 @@ export const chatManager = (() => {
         const voiceChatBtn = document.getElementById('voiceChatBtn');
         if (window.vcpChatHeader) window.vcpChatHeader.clear('选择一个 Agent 或群组开始聊天');
         else currentChatNameH3.textContent = '选择一个 Agent 或群组开始聊天';
+        rememberReadingPosition();
         messageRenderer?.clearChat();
         const chatAgentAvatar = document.getElementById('chatAgentAvatar');
         if (chatAgentAvatar) {
@@ -631,6 +633,7 @@ export const chatManager = (() => {
             return;
         }
 
+        rememberReadingPosition();
         // Stop old media immediately, before asynchronous topic loading.
         messageRenderer?.clearChat();
 
@@ -886,8 +889,14 @@ export const chatManager = (() => {
             currentTopicIdRef.set(topicId);
             if (messageRenderer) {
                 messageRenderer.setCurrentTopicId(topicId);
+                rememberReadingPosition();
                 // Navigation intent ends the old media lease before any IPC await.
-                messageRenderer.clearChat();
+                // 「切话题直接显示」：旧话题留在画面上（媒体已停），新历史首批挂上的那一帧再整体换掉。
+                if (topicSwitchSetting('topicSwitchInstant') && messageRenderer.markHistoryStale?.()) {
+                    currentChatHistoryRef.set([]);
+                } else {
+                    messageRenderer.clearChat();
+                }
             }
             notifySelectionIntent();
             attach = historyAttach;
@@ -1036,6 +1045,53 @@ export const chatManager = (() => {
         return nextTopics;
     }
 
+    const topicSwitchSetting = key => globalSettingsRef?.get?.()?.[key] === true;
+
+    // 「回到上次离开的位置」。mountedReadingOwner 是当前画面上的话题；历史还没挂上就切走时，保留它原来记的位置。
+    let readingPositions = null;
+    let mountedReadingOwner = null;
+    function rememberReadingPosition() {
+        captureReadingPosition();
+        mountedReadingOwner = null;
+    }
+
+    function captureReadingPosition() {
+        const owner = mountedReadingOwner;
+        if (!owner || owner.resuming || !readingPositions) return;
+        const root = elements.chatMessagesDiv;
+        const port = root?.closest?.('.chat-messages-container');
+        if (!port?.clientHeight) return;
+        // 停在底部：下次照常落底。
+        if (port.scrollHeight - port.clientHeight - port.scrollTop <= 120) {
+            readingPositions.save(owner.key, null);
+            return;
+        }
+        const top = port.getBoundingClientRect().top;
+        const rows = [...root.querySelectorAll(':scope > .message-item[data-message-id]')];
+        const first = rows.find(row => row.getBoundingClientRect().bottom > top);
+        if (!first) return;
+        // 多记半屏：回来时首批画到这一条就能铺满视口，更新的消息随后接在下面。
+        const reach = top + port.clientHeight * 1.5;
+        const last = rows.find(row => row.getBoundingClientRect().bottom > reach) || rows.at(-1);
+        readingPositions.save(owner.key, {
+            id: first.dataset.messageId,
+            lastId: last.dataset.messageId,
+            offset: first.getBoundingClientRect().top - top,
+        });
+    }
+
+    function resumeReadingPosition(anchor) {
+        const root = elements.chatMessagesDiv;
+        const port = root?.closest?.('.chat-messages-container');
+        if (!port?.clientHeight || !uiHelper?.releaseChatScrollFollow) return false;
+        const row = [...root.querySelectorAll(':scope > .message-item[data-message-id]')]
+            .find(node => node.dataset.messageId === anchor.id);
+        if (!row) return false;
+        uiHelper.releaseChatScrollFollow();
+        port.scrollTop += row.getBoundingClientRect().top - port.getBoundingClientRect().top - anchor.offset;
+        return true;
+    }
+
     async function loadChatHistory(itemId, itemType, topicId, ownershipGuard = null, historyReady = null) {
         const loadToken = ++activeHistoryLoadToken;
         const attach = historyAttach;
@@ -1055,7 +1111,8 @@ export const chatManager = (() => {
 
         suspendAssistantListenerForTopicLoad(topicId);
 
-        if (messageRenderer) messageRenderer.clearChat();
+        // 旧话题留着等替换时（见 selectTopic）不在这里清。
+        if (messageRenderer && !messageRenderer.isHistoryStale?.()) messageRenderer.clearChat();
         currentChatHistoryRef.set([]);
         notifySendStateChanged();
 
@@ -1084,7 +1141,7 @@ export const chatManager = (() => {
         }
 
         let loadingBubbleTimer = null;
-        if (messageRenderer) {
+        if (messageRenderer && !messageRenderer.isHistoryStale?.()) {
             loadingBubbleTimer = setTimeout(() => {
                 loadingBubbleTimer = null;
                 if (!isLoadStillActive()) return;
@@ -1189,12 +1246,21 @@ export const chatManager = (() => {
             }
         }
 
+        const hasHistory = Array.isArray(historyForProjection) && historyForProjection.length > 0;
+        if (!hasHistory && messageRenderer?.isHistoryStale?.()) messageRenderer.clearChat();
         if (historyResult && historyResult.error) {
             if (messageRenderer) messageRenderer.renderMessage({ role: 'system', notice: 'error', content: `加载话题 "${topicId}" 的聊天记录失败: ${historyResult.error}`, timestamp: Date.now() });
-        } else if (Array.isArray(historyForProjection) && historyForProjection.length > 0) {
+        } else if (hasHistory) {
             currentChatHistoryRef.set(historyForProjection);
             notifySendStateChanged();
             if (messageRenderer) {
+                // 「回到上次离开的位置」：记下的消息仍在、且没有进行中的回复时，首批只画上次那一屏并直接定位；离开后的新消息接在下方。
+                const readingKey = JSON.stringify([itemType, itemId, topicId]);
+                const resumeEnabled = topicSwitchSetting('topicResumeReading');
+                if (resumeEnabled) readingPositions ??= createReadingPositionStore(elements.chatMessagesDiv, captureReadingPosition);
+                const saved = resumeEnabled ? readingPositions.get(readingKey) : null;
+                const anchor = saved && !activeStreamSnapshots.length
+                    && historyForProjection.some(message => message.id === saved.id) ? saved : null;
                 // 使用优化的分批渲染策略
                 const renderOptions = {
                     initialBatch: 5,    // 首先显示最新的5条消息
@@ -1202,11 +1268,18 @@ export const chatManager = (() => {
                     batchDelay: 80,     // 批次间延迟 80ms，平衡性能和用户体验
                     // 最新一批已在画面上：进行中的回复可以接在它后面，不必等更早的历史全部渲染完。
                     onFirstBatchMounted: () => { if (isLoadStillActive()) attach.open(); },
+                    replaceExisting: messageRenderer.isHistoryStale?.() === true,
+                    anchorRange: anchor ? [anchor.id, anchor.lastId] : null,
+                    onFirstMount: resumeEnabled ? () => {
+                        if (isLoadStillActive()) mountedReadingOwner = { key: readingKey, resuming: Boolean(anchor) };
+                    } : null,
+                    resumeReading: anchor ? () => isLoadStillActive() && resumeReadingPosition(anchor) : null,
                 };
 
                 console.log(`[ChatManager] 开始加载话题历史，共 ${historyForProjection.length} 条消息`);
                 await (chatDomRenderer || messageRenderer).renderHistory(historyForProjection, renderOptions);
                 if (abortIfStale()) return;
+                if (mountedReadingOwner?.key === readingKey) mountedReadingOwner.resuming = false;
                 console.log(`[ChatManager] 话题历史加载完成`);
             }
 
@@ -2444,6 +2517,7 @@ export const chatManager = (() => {
         notifySendStateChanged();
         if (messageRenderer) {
             messageRenderer.setCurrentTopicId(null);
+            rememberReadingPosition();
             messageRenderer.clearChat();
         }
         setNextUiEmptyStateActive(true, 'empty-topic');

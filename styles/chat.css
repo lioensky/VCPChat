@@ -113,6 +113,18 @@ body.light-theme #moon-icon {
     animation: vcp-history-reveal 160ms ease-out;
 }
 
+/* 「切话题直接显示」：旧话题留在原处，新历史首批挂上的那一帧整体换掉。
+ * 正常切换不到 0.3 秒，画面不变；读得慢时才压暗，表示正在切换。 */
+[data-vcp-history-presentation="stale"] {
+    opacity: 0.4;
+    transition: opacity 120ms linear 300ms;
+}
+
+/* 换上来的两帧按真实高度排版，滚动定位一次到位（messageRenderer.js layoutAtRealHeight）。 */
+[data-vcp-history-swap] > .message-item {
+    content-visibility: visible;
+}
+
 @keyframes vcp-history-reveal {
     from { opacity: 0; }
     to { opacity: 1; }

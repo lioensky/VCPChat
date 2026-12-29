@@ -102,6 +102,8 @@ function legacyCollect({ doc, currentSettings, settingsManager, getAppearance, n
         streamAnimationPreset,
         streamAnimationDurationMs,
         streamAnimationCustomCss,
+        topicSwitchInstant: getElementById('topicSwitchInstant').checked,
+        topicResumeReading: getElementById('topicResumeReading').checked,
         showHomeVisualBrand: getElementById('showHomeVisualBrand')?.checked !== false,
         showHomeVisualTagline: getElementById('showHomeVisualTagline')?.checked !== false,
         homeVisualTagline: getElementById('homeVisualTagline')?.value.trim().slice(0, 120)
