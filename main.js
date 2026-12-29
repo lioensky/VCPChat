@@ -960,6 +960,8 @@ if (!gotTheLock) {
         desktopRemoteHandlers.useFlowlock(chatReplyFinish.flowlock, chatReplyFinish.finish.viewing);
         // 删辅助对话的子话题（单独删、随父话题删、随归档清除）之前，先让核心丢掉它的事务。
         require('./modules/ipc/sideChatHandlers').useChatCore(() => chatCoreHost);
+        // 聊天核心直接写盘辅助对话（发消息、AI 回复、撤回等）时，实时归并父话题活跃时间。
+        historyMutationQueue.watchChatCore(chatCoreHost);
         // 单聊与群聊的投递（窗口、来信、派工、桌宠）一律交给聊天核心。
         const { createTopicSubmission, createTopicIdleGate } = require('./modules/services/topicSubmission');
         topicSubmission = createTopicSubmission({ getChatCore: () => chatCoreHost });

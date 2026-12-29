@@ -621,3 +621,211 @@ test('core-owned side chat writes publish aggregated parent topic activity via p
 
     await queue.dispose();
 });
+
+async function setupWatchChatCoreFixture(t) {
+    const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-hmq-watch-core-'));
+    t.after(() => fs.remove(userDataDir));
+    const events = [];
+    const listeners = new Set();
+    let unsubscribeCalls = 0;
+    const chatCore = {
+        onFrame(listener) {
+            listeners.add(listener);
+            return () => {
+                unsubscribeCalls += 1;
+                listeners.delete(listener);
+            };
+        },
+        emit(frame) {
+            for (const listener of [...listeners]) listener(frame);
+        },
+        get listenerCount() { return listeners.size; },
+        get unsubscribeCalls() { return unsubscribeCalls; },
+    };
+    const queue = new HistoryMutationQueue({
+        userDataDir,
+        onActivity: event => events.push(event),
+        logger: { warn() {} },
+    });
+    const agentId = 'AgentWatch';
+    const parentId = 'topic_parent_watch';
+    const sideId = 'sidechat_1700000100001_a1b2c3';
+    const parentDir = path.join(userDataDir, agentId, 'topics', parentId);
+    const sideDir = path.join(userDataDir, agentId, 'topics', sideId);
+    await fs.ensureDir(parentDir);
+    await fs.ensureDir(sideDir);
+    await fs.writeJson(path.join(parentDir, 'history.json'), [{ role: 'user', timestamp: 1000 }], { spaces: 2 });
+    await fs.writeJson(path.join(sideDir, 'history.json'), [], { spaces: 2 });
+    await fs.writeJson(path.join(sideDir, 'sidechat-child.json'), {
+        schemaVersion: 1,
+        ephemeral: true,
+        agentId,
+        topicId: sideId,
+        parentTopicId: parentId,
+        createdAt: 1000,
+    }, { spaces: 2 });
+    const drain = async () => {
+        await Promise.allSettled([...queue.pendingCoreActivity.keys()]);
+        await Promise.allSettled([...queue.activityPublishChains.values()]);
+    };
+    return { userDataDir, events, chatCore, queue, agentId, parentId, sideId, parentDir, sideDir, drain };
+}
+
+test('watchChatCore publishes aggregated parent activity for side-chat changes, retraction, reread, and cache invalidation', async t => {
+    const { events, chatCore, queue, agentId, parentId, sideId, sideDir, drain } = await setupWatchChatCoreFixture(t);
+    queue.watchChatCore(chatCore);
+
+    const sideHistoryPath = path.join(sideDir, 'history.json');
+    // 1) 模拟 Rust 核心直接写盘用户消息并推送 frame.changes
+    await fs.writeJson(sideHistoryPath, [{ role: 'user', timestamp: 5000 }], { spaces: 2 });
+    chatCore.emit({ changes: [{ topic: { ownerType: 'agent', ownerId: agentId, topicId: sideId }, upsert: { id: 'm1' } }] });
+    await drain();
+    assert.deepEqual(events.at(-1), { itemId: agentId, itemType: 'agent', topicId: parentId, time: 5000 });
+
+    // 2) 同 mtime+size 覆写（模拟粗时钟等长写盘）仍因 watchChatCore 清缓存而读出新时间 6000
+    const beforeStat = await fs.stat(sideHistoryPath);
+    await fs.writeJson(sideHistoryPath, [{ role: 'user', timestamp: 6000 }], { spaces: 2 });
+    await fs.utimes(sideHistoryPath, beforeStat.atime, beforeStat.mtime);
+    chatCore.emit({ reread: [{ ownerType: 'agent', ownerId: agentId, topicId: sideId }] });
+    await drain();
+    assert.deepEqual(events.at(-1), { itemId: agentId, itemType: 'agent', topicId: parentId, time: 6000 });
+
+    // 3) 模拟撤回/删除侧聊消息后通过 frame.changes 准确回退至主话题时间 1000
+    await fs.writeJson(sideHistoryPath, [], { spaces: 2 });
+    chatCore.emit({ changes: [{ topic: { ownerType: 'agent', ownerId: agentId, topicId: sideId }, remove: ['m1'] }] });
+    await drain();
+    assert.deepEqual(events.at(-1), { itemId: agentId, itemType: 'agent', topicId: parentId, time: 1000 });
+
+    await queue.dispose();
+});
+
+test('watchChatCore deduplicates per-frame side-chat entries and isolates malformed topics', async t => {
+    const { events, chatCore, queue, agentId, parentId, sideId, sideDir, userDataDir, drain } = await setupWatchChatCoreFixture(t);
+    // 准备一个非标准命名且无侧聊标记的 sidechat_foo，确认不会被误当普通话题发射
+    const bogusDir = path.join(userDataDir, agentId, 'topics', 'sidechat_foo');
+    await fs.ensureDir(bogusDir);
+    await fs.writeJson(path.join(bogusDir, 'history.json'), [{ role: 'user', timestamp: 9999 }], { spaces: 2 });
+    await fs.writeJson(path.join(sideDir, 'history.json'), [{ role: 'assistant', timestamp: 7200 }], { spaces: 2 });
+
+    queue.watchChatCore(chatCore);
+    chatCore.emit({
+        changes: [
+            null,
+            { topic: { ownerType: 'agent', ownerId: '../evil', topicId: sideId } },
+            { topic: { ownerType: 'agent', ownerId: agentId, topicId: 'sidechat_foo' } },
+            { topic: { ownerType: 'agent', ownerId: agentId, topicId: sideId } },
+            { topic: { ownerType: 'agent', ownerId: agentId, topicId: sideId } },
+        ],
+        reread: [
+            null,
+            { ownerType: 'agent', ownerId: agentId, topicId: sideId },
+        ],
+    });
+    await drain();
+
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0], { itemId: agentId, itemType: 'agent', topicId: parentId, time: 7200 });
+
+    await queue.dispose();
+});
+
+test('watchChatCore ignores ordinary agent topics and group topics', async t => {
+    const { events, chatCore, queue, agentId, parentId, drain } = await setupWatchChatCoreFixture(t);
+    queue.watchChatCore(chatCore);
+
+    chatCore.emit({
+        changes: [
+            { topic: { ownerType: 'agent', ownerId: agentId, topicId: parentId } },
+            { topic: { ownerType: 'group', ownerId: 'Group1', topicId: 'sidechat_1700000100009_abcdef' } },
+        ],
+        reread: [
+            { ownerType: 'agent', ownerId: agentId, topicId: parentId },
+            { ownerType: 'group', ownerId: 'Group1', topicId: 'topic_group_1' },
+        ],
+    });
+    await drain();
+
+    assert.equal(events.length, 0);
+    await queue.dispose();
+});
+
+test('watchChatCore handles rebinding, safe unsubscribe, and dispose draining without dangling I/O', async t => {
+    const { events, chatCore, queue, agentId, sideId, sideDir } = await setupWatchChatCoreFixture(t);
+    await fs.writeJson(path.join(sideDir, 'history.json'), [{ role: 'user', timestamp: 4300 }], { spaces: 2 });
+
+    const secondListeners = new Set();
+    const secondCore = {
+        onFrame(listener) {
+            secondListeners.add(listener);
+            return () => secondListeners.delete(listener);
+        },
+        emit(frame) {
+            for (const listener of [...secondListeners]) listener(frame);
+        },
+    };
+
+    const stopFirst = queue.watchChatCore(chatCore);
+    assert.equal(chatCore.listenerCount, 1);
+
+    // 重复绑定自动退订旧 core；之后再调旧 stopFirst 幂等且不得误清现绑定
+    queue.watchChatCore(secondCore);
+    assert.equal(chatCore.listenerCount, 0);
+    assert.equal(chatCore.unsubscribeCalls, 1);
+    assert.equal(secondListeners.size, 1);
+    stopFirst();
+    assert.equal(chatCore.unsubscribeCalls, 1);
+    assert.equal(secondListeners.size, 1);
+
+    // 拦截 inspectSideChatDir 制造在途读盘窗口，验证 dispose() 必须等待其排空且阻止发射
+    let enteredInspect;
+    const inspectEntered = new Promise(resolve => { enteredInspect = resolve; });
+    let releaseInspect;
+    const inspectGate = new Promise(resolve => { releaseInspect = resolve; });
+    const origInspect = queue.inspectSideChatDir.bind(queue);
+    queue.inspectSideChatDir = async (...args) => {
+        enteredInspect();
+        await inspectGate;
+        return origInspect(...args);
+    };
+
+    // 1) 验证 runOwner() 会等待在途 pendingCoreActivity（inspectSideChatDir 阶段）完成
+    secondCore.emit({ changes: [{ topic: { ownerType: 'agent', ownerId: agentId, topicId: sideId } }] });
+    await inspectEntered;
+    let ownerRan = false;
+    const ownerPromise = queue.runOwner(agentId, async () => { ownerRan = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ownerRan, false, 'runOwner must wait for in-flight pendingCoreActivity');
+    releaseInspect();
+    await ownerPromise;
+    assert.equal(ownerRan, true);
+
+    // 2) 再次拦截 inspectSideChatDir，验证 dispose() 立即退订、等待在途任务排空且阻止释放后发射
+    let enteredInspect2;
+    const inspectEntered2 = new Promise(resolve => { enteredInspect2 = resolve; });
+    let releaseInspect2;
+    const inspectGate2 = new Promise(resolve => { releaseInspect2 = resolve; });
+    queue.inspectSideChatDir = async (...args) => {
+        enteredInspect2();
+        await inspectGate2;
+        return origInspect(...args);
+    };
+    const countBeforeDispose = events.length;
+    secondCore.emit({ changes: [{ topic: { ownerType: 'agent', ownerId: agentId, topicId: sideId } }] });
+    await inspectEntered2;
+
+    let disposedDone = false;
+    const disposePromise = queue.dispose().then(() => { disposedDone = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(secondListeners.size, 0, 'dispose must unsubscribe immediately');
+    assert.equal(disposedDone, false, 'dispose must wait for in-flight inspectSideChatDir');
+
+    releaseInspect2();
+    await disposePromise;
+    assert.equal(disposedDone, true);
+    assert.equal(events.length, countBeforeDispose, 'disposed queue must not emit activity');
+
+    // 已 dispose 后再绑定直接忽略
+    const lateListeners = new Set();
+    queue.watchChatCore({ onFrame(fn) { lateListeners.add(fn); return () => lateListeners.delete(fn); } });
+    assert.equal(lateListeners.size, 0);
+});
