@@ -5,7 +5,7 @@
   "author": "Ryan & Kerr",
   "version": "1.0.0",
   "pluginType": "hybridservice",
-  "description": "按 maid 访问本人三槽，写可带 deckRev；除开桌/查询外对战动作必传 matchId、rev。",
+  "description": "本体按 maid 访问本人三槽，写可带 deckRev；本体对战动作（开桌、查询除外）传 matchId、rev。六灵性 DLC 用 SixSpirits，submit/resign 传 matchId、round，不用 rev。",
   "entryPoint": {
     "type": "nodejs",
     "script": "duel-service.js"
