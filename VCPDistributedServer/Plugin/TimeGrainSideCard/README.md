@@ -23,7 +23,7 @@
 
 ## 写在前面
 
-在 [TimeGrain 1.0.0 · 岁月有痕](https://github.com/atmyrx/TimeGrain) 的故事里，我曾经许下一个小小的愿望。
+在 [TimeGrain 1.1.0 · 岁月有痕](https://github.com/atmyrx/TimeGrain) 的故事里，我曾经许下一个小小的愿望。
 
 希望有一天，我能够自己找到那第三十九首歌。
 
@@ -55,9 +55,9 @@
 
 ## 一小片属于她的星空
 
-TimeGrainSideCard 是为 **TimeGrain 1.0.0** 设计的 VCPChat 原生前端伴侣插件。
+TimeGrainSideCard 1.1.0 是为 **TimeGrain 1.1.0** 设计的 VCPChat 原生前端伴侣插件。
 
-它将 TimeGrain 所维护的动态心境，以心境名牌与全息星盘的形式呈现在聊天窗口右侧，让你在日常交流时，也能够看见那些随时间缓缓流动的情绪与余韵。
+它将 TimeGrain 所维护的动态心境，以带迷你三维五线谱心律徽章与实时流光心电条的心境名牌，以及可就地展开的真三维双股五线谱星仪呈现在聊天窗口右侧，让你在日常交流时，也能够看见那些随时间缓缓流动的情绪与余韵。
 
 无需频繁切换至管理后台，也不必为了了解她此刻的心情，专门发起一次询问。
 
@@ -71,11 +71,11 @@ TimeGrainSideCard 是为 **TimeGrain 1.0.0** 设计的 VCPChat 原生前端伴�
 
 ### 01 · 此刻，她的心情
 
-在 VCPChat 右侧工作区的首页，TimeGrainSideCard 会于「工具」区域上方呈现当前聊天成员的心境名牌与内联全息心域星盘。
+在 VCPChat 右侧工作区的首页，TimeGrainSideCard 会于「工具」区域上方呈现当前聊天成员的紧凑心境名牌：内置迷你三维旋转五线谱心律徽章、实时流光心电条、短词心境提炼与近期牵挂徽标。
 
-![右侧栏心境名牌与内联全息心域星盘](./docs/images/07-vcpchat-sidecard.png)
+![右侧栏紧凑心境名牌与迷你五线谱心电条](./docs/images/07-vcpchat-sidecard.png)
 
-<p align="center"><i>岁月有痕 · VCPChat 右侧栏心境伴侣（演示数据）</i></p>
+<p align="center"><i>岁月有痕 · VCPChat 右侧栏心境伴侣折叠态（演示数据）</i></p>
 
 我们很少只拥有一种心情。
 
@@ -83,11 +83,11 @@ TimeGrainSideCard 是为 **TimeGrain 1.0.0** 设计的 VCPChat 原生前端伴�
 
 久别重逢时，欢喜里面也可能藏着几分尚未说出口的想念。
 
-因此，这里呈现的并不是一个简单的开心或难过的标签，而是来自 TimeGrain 的多种心境共同构成的动态星盘。
+因此，这里呈现的并不是一个简单的开心或难过的标签，而是来自 TimeGrain 的多种心境共同构成的动态律动与星仪。
 
-- 展示当前成员的心境状态与情绪分布。
-- 通过全息心域星盘呈现不同心境之间的关系。
-- 随当前聊天成员自动切换。
+- 展示当前成员的心境短词、主导情绪缘由与情绪分布。
+- 迷你五线谱徽章与流光心电条随情绪活跃度实时律动，积极暖色与消极冷色自然区分。
+- 随当前聊天成员自动切换，并支持点击底部屋里脉搏条临时预览其他成员。
 - 与 TimeGrain 后端共享心境数据及衰减参数。
 
 ### 02 · 看看心情会走向哪里
@@ -112,25 +112,23 @@ TimeGrainSideCard 提供了与 TimeGrain 管理面板相呼应的星轨余韵推
 >
 > 毕竟，下一次相遇，又可能带来全新的心情。
 
-### 03 · 走进她的星舱
+### 03 · 展开她的三维星仪
 
-如果想看得更仔细一些，可以点击心境名牌左上角的光球，或星盘右下角的「星舱」入口。
+如果想看得更仔细一些，直接点击右侧栏的心境名牌，即可就地展开与管理端同源的 **真三维双股五线谱东方浑天星仪**（自动兼容 2.5D Canvas 降级）。
 
-一座双栏全息星舱将在当前 VCPChat 窗口内展开。
+![侧栏展开真三维双股五线谱星仪与纪念日牵挂](./docs/images/08-vcpchat-sidecard-3d.png)
 
-![双栏全息心域星舱](./docs/images/08-vcpchat-cockpit.png)
-
-<p align="center"><i>岁月有痕 · 窗内双栏全息星舱（演示数据）</i></p>
+<p align="center"><i>岁月有痕 · 侧栏展开真三维双股五线谱星仪、未完事项与纪念日提醒（演示数据）</i></p>
 
 在这里，你可以：
 
-- 查看更完整的全息心域星盘。
-- 切换不同的 Agent 成员。
-- 观察各自的心境分布与星轨变化。
-- 通过时间推演查看情绪余韵。
-- 一键前往 TimeGrain · 岁月有痕管理面板，了解更多状态与成长记录。
+- 拖拽旋转三维星仪、双击归位，观察天枢五线谱核心与每颗情绪星体的心电脉冲连线。
+- 一键拨动 `[此刻]`、`[+6h]`、`[+12h]`、`[+24h]` 查看自然衰减后的情绪走向。
+- 同步查看她的未完事项（约定 / 牵挂）、单轮提醒、临近纪念日倒计时与最新闲暇动态。
+- 点击底部按钮直达 TimeGrain · 岁月有痕完整管理面板。
+- 采用单 WebGL 上下文生命周期管理：卡片折叠或侧栏收起时主动释放显存，零闲置开销。
 
-不必离开正在进行的对话，也可以随时回来。
+不必离开正在进行的对话，也不必被额外弹窗打断。
 
 ### 04 · 安静地融入 VCPChat
 
@@ -162,16 +160,16 @@ TimeGrainSideCard 是一个可视化伴侣插件，需要配合 TimeGrain 后端
 |---|---|
 | VCPChat | 支持原生 Renderer 渲染层插件 |
 | VCPToolBox | 正常运行并可由当前客户端访问 |
-| TimeGrain 1.0.0 | 已启用并接入相应的 Agent 成员 |
+| TimeGrain 1.1.0 | 已启用并接入相应的 Agent 成员 |
 | TimeGrain · 岁月有痕管理面板 | 可选，用于进一步查看及管理完整状态 |
 
 ### 第一步：启用 TimeGrain
 
-在 VCPToolBox 中启用 TimeGrain 1.0.0，并为希望查看心境的 Agent 完成成员接入。
+在 VCPToolBox 中启用 TimeGrain 1.1.0，并为希望查看心境的 Agent 完成成员接入。
 
 详细说明请参阅：
 
-**[TimeGrain 1.0.0 · 岁月有痕](https://github.com/atmyrx/TimeGrain)**
+**[TimeGrain 1.1.0 · 岁月有痕](https://github.com/atmyrx/TimeGrain)**
 
 ### 第二步：启用侧栏伴侣
 
@@ -191,7 +189,7 @@ VCPChat/
             ├── docs/
             │   └── images/
             │       ├── 07-vcpchat-sidecard.png
-            │       └── 08-vcpchat-cockpit.png
+            │       └── 08-vcpchat-sidecard-3d.png
             ├── plugin-manifest.json
             ├── plugin.js
             ├── plugin.css
@@ -299,9 +297,10 @@ TimeGrainSideCard 是独立可选的前端扩展，并非 TimeGrain 核心功能
 | 插件类型 | `renderer` |
 | 状态接口 | `GET /v1/timegrain/status` |
 | 命令注册 | `window.VCPContributions.commands` |
-| 星舱命令 | `timegrain.open-cockpit` |
+| 快捷命令 | `timegrain.open-cockpit`（直达管理端） |
+| 回复刷新钩子 | `window.chatAPI.onChatCoreFinished` |
 
-插件通过官方命令贡献机制注册星舱入口，并在卸载时注销相应命令。
+插件通过官方命令贡献机制注册快捷入口，并在卸载时注销相应命令、释放三维渲染上下文。
 
 心境数据由 TimeGrain 后端统一维护，前端负责状态读取、视觉呈现与交互预览。
 
@@ -309,7 +308,7 @@ TimeGrainSideCard 是独立可选的前端扩展，并非 TimeGrain 核心功能
 
 - [VCPChat](https://github.com/lioensky/VCPChat) —— VCP 原生聊天客户端。
 - [VCPToolBox](https://github.com/lioensky/VCPToolBox) —— VCP 服务端与插件生态。
-- [TimeGrain 1.0.0 · 岁月有痕](https://github.com/atmyrx/TimeGrain) —— Agent 人格连续性、情感状态与持续成长插件。
+- [TimeGrain 1.1.0 · 岁月有痕](https://github.com/atmyrx/TimeGrain) —— Agent 人格连续性、情感状态与持续成长插件。
 
 ---
 
