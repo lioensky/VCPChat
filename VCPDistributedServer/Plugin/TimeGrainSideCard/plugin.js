@@ -21,6 +21,7 @@
 
     const EXPAND_KEY = 'vcpTimeGrainSideCard.expanded.v1';
     const LEGACY_EXPAND_KEY = 'vcpAgentSoulSideCard.expanded.v1';
+    const HIDE_FAMILY_KEY = 'vcpTimeGrainSideCard.hideFamilyList.v1';
     const DETAIL_TTL_MS = 12_000;
     const STALE_VISIBLE_MS = 20_000;
     const STREAM_DEBOUNCE_MS = 1_800;
@@ -1901,6 +1902,22 @@
         try { localStorage.setItem(EXPAND_KEY, next ? '1' : '0'); } catch { /* ignore */ }
     }
 
+    function readHideFamilyPref() {
+        try {
+            return localStorage.getItem(HIDE_FAMILY_KEY) === '1';
+        } catch {
+            return false;
+        }
+    }
+
+    function saveHideFamilyPref(next) {
+        try { localStorage.setItem(HIDE_FAMILY_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+    }
+
+    function shouldHideFamilyStrip(hidePref, matchedAgentId) {
+        return Boolean(hidePref && matchedAgentId);
+    }
+
     function isSidePaneShown() {
         const pane = document.getElementById('vcpSidePane');
         if (!pane) return false;
@@ -1909,6 +1926,7 @@
 
     let disposed = false;
     let expanded = readExpandedPref();
+    let hideFamilyList = readHideFamilyPref();
     let loading = false;
     let lastFetchAt = 0;
     let serverOrigin = '';
@@ -2964,10 +2982,24 @@
 
         // 4. Footer launcher
         const foot = el('div', 'vcp-as-drawer-foot');
+        const hideListBtn = el('button', 'vcp-as-foot-btn', '关闭列表');
+        hideListBtn.type = 'button';
+        hideListBtn.setAttribute('aria-pressed', String(hideFamilyList));
+        hideListBtn.classList.toggle('is-active', hideFamilyList);
+        hideListBtn.title = hideFamilyList ? '点击显示下方成员列表' : '点击隐藏下方成员列表';
+        hideListBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            hideFamilyList = !hideFamilyList;
+            saveHideFamilyPref(hideFamilyList);
+            hideListBtn.setAttribute('aria-pressed', String(hideFamilyList));
+            hideListBtn.classList.toggle('is-active', hideFamilyList);
+            hideListBtn.title = hideFamilyList ? '点击显示下方成员列表' : '点击隐藏下方成员列表';
+            renderFamilyStrip(agentId);
+        });
         const extBtn = el('button', 'vcp-as-foot-btn is-primary', '打开完整管理端 ↗');
         extBtn.type = 'button';
         extBtn.addEventListener('click', () => openExternalManager(agentId, 'mood'));
-        foot.appendChild(extBtn);
+        foot.append(hideListBtn, extBtn);
         container.appendChild(foot);
     }
 
@@ -2975,7 +3007,7 @@
         const strip = refs.familyStrip;
         const matchedAgentId = findAgentByName(agentsList, currentChatName);
         strip.replaceChildren();
-        if (agentsList.length <= 1) {
+        if (agentsList.length <= 1 || shouldHideFamilyStrip(hideFamilyList, matchedAgentId)) {
             strip.hidden = true;
             return;
         }

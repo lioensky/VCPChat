@@ -11,7 +11,7 @@ function loadResolver() {
   const source = fs.readFileSync(file, 'utf8');
   const instrumented = source.replace(
     /tryMount\(0\);\s*\}\)\(\);\s*$/,
-    'globalThis.__test = { findAgentByName, normalizeAgentKey };\n})();\n'
+    'globalThis.__test = { findAgentByName, normalizeAgentKey, shouldHideFamilyStrip };\n})();\n'
   );
   assert.notEqual(instrumented, source, 'test instrumentation must replace tryMount(0)');
   const sandbox = {
@@ -82,4 +82,12 @@ test('TimeGrainSideCard returns empty for unknown or ambiguous names instead of 
   assert.equal(findAgentByName(list, '小助手'), '');
   assert.equal(findAgentByName(list, '群组测试 (群组)'), '');
   assert.equal(findAgentByName(list, '同名'), '');
+});
+
+test('TimeGrainSideCard hides the family strip only when the close-list toggle is on and the current agent is matched', () => {
+  const { shouldHideFamilyStrip } = loadResolver();
+  assert.equal(shouldHideFamilyStrip(false, ''), false);
+  assert.equal(shouldHideFamilyStrip(false, 'Weiming'), false);
+  assert.equal(shouldHideFamilyStrip(true, 'Weiming'), true);
+  assert.equal(shouldHideFamilyStrip(true, ''), false);
 });
