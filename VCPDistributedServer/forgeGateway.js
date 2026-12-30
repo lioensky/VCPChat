@@ -52,10 +52,30 @@ module.exports = function mount(app, manager, workspaces, key) {
             validateArguments(tool, params);
             if (tool === searchTool) {
                 const search = createSearcher({ workspaces: workspaces.list(), activeWorkspaceId: workspaces.getActiveWorkspaceId() });
-                try { return res.json(await search.search(params)); } finally { await search.close(); }
+                const onClose = () => { if (!res.writableEnded) void search.close(); };
+                res.on('close', onClose);
+                try {
+                    const out = await search.search(params);
+                    if (!res.headersSent) return res.json(out);
+                    return;
+                } finally {
+                    res.off('close', onClose);
+                    await search.close();
+                }
             }
-            const result = await manager.processToolCall('ProjectForge', { ...params, maid: names[0], command: tool.command }, { mcp: true, requestId: randomUUID() });
-            res.json(result);
+            const controller = new AbortController();
+            const onResClose = () => {
+                if (!res.writableEnded && !controller.signal.aborted) {
+                    controller.abort(new Error('MCP HTTP client disconnected'));
+                }
+            };
+            res.on('close', onResClose);
+            try {
+                const result = await manager.processToolCall('ProjectForge', { ...params, maid: names[0], command: tool.command }, { mcp: true, requestId: randomUUID(), signal: controller.signal });
+                if (!res.headersSent) res.json(result);
+            } finally {
+                res.off('close', onResClose);
+            }
         } catch (err) {
             if (!res.headersSent) {
                 const message = String(err?.message ?? err);

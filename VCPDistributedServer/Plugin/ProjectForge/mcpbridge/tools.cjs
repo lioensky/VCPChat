@@ -149,7 +149,7 @@ const tools = [
     }, ['projectId', 'code'], true),
     tool('Bash', '在可信可写工程中运行非交互 Bash，用于构建、测试和诊断（测试运行自动附带 PASS/FAIL/FAKE_GREEN 真值收据）。workdir 是起点，不是沙箱；脚本可写盘或联网，不生成 Forge 回滚快照。', {
         ...project, script: nonempty, workdir: nonempty,
-        timeoutMs: { ...positive, maximum: 175000 }, maxBytes: { ...positive, maximum: 1024 * 1024 },
+        timeoutMs: positive, maxBytes: { ...positive, maximum: 1024 * 1024 },
     }, ['projectId', 'script']),
     tool('Trace', 'JS/Electron 增量链路地图；target 为 ipc:/api:/global:/page:/file:；traceMode 支持 registry-assisted(默认) 或 static(纯静态AST)。', {
         ...project, target: nonempty, scope, glob: nonempty,
@@ -201,7 +201,7 @@ const tools = [
         ...project, path: nonempty, symbol: nonempty, pick: positive, line: positive,
         args: { anyOf: [nonempty, { type: 'array', items: evalScalar }] },
         kwargs: nonempty,
-        setup: text, timeoutMs: { ...positive, maximum: 110000 },
+        setup: text, timeoutMs: positive,
         package: nonempty, features: list, target: nonempty, testPick: positive,
     }, ['projectId', 'path']),
     tool('MountRepo', '为当前工程挂载联邦子仓别名（如 tb），供 ReadCode/Outline 用 @alias/path 跨仓只读及 FederatedImpact 扫跨仓协议。可传 workspace（配可选子目录 dir）或白名单内绝对路径 root。', {

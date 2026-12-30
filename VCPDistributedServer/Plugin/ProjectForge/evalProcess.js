@@ -11,6 +11,7 @@ const active = new Set();
 const OUTPUT_LIMIT = 64 * 1024;
 const RESULT_LIMIT = 1024 * 1024;
 const ABORT_SETTLE_MS = 5000;
+const MAX_PROCESS_TIMEOUT_MS = 1_800_000;
 
 // Historical EvalSymbol capture: keep the first `limit` bytes.
 function capture(limit) {
@@ -280,13 +281,14 @@ function waitFor(promise, ms) {
  * behaviour used by EvalSymbol.
  */
 function runProcess(executable, argv, {
-    cwd, env = process.env, input, timeoutMs = 5000, resultChannel = false,
+    cwd, env = process.env, input, timeoutMs = MAX_PROCESS_TIMEOUT_MS, resultChannel = false,
     maxBytes = OUTPUT_LIMIT, tail = false, spill = false, spillName = 'output',
-    stdin = 'pipe', signal, treeKillShell, maxTimeoutMs = 110000,
+    stdin = 'pipe', signal, treeKillShell, maxTimeoutMs = MAX_PROCESS_TIMEOUT_MS,
 } = {}) {
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
-        throw new Error(`timeoutMs must be an integer in 1..${maxTimeoutMs}`);
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
+        throw new Error('timeoutMs must be a positive integer');
     }
+    const effectiveTimeoutMs = Math.min(timeoutMs, maxTimeoutMs);
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
         throw new Error('maxBytes must be a positive integer');
     }
@@ -379,7 +381,7 @@ function runProcess(executable, argv, {
                 stdio: [stdin === 'ignore' ? 'ignore' : 'pipe', 'pipe', 'pipe', ...(resultChannel ? ['pipe'] : [])],
             });
             active.add(record);
-            timer = setTimeout(() => { void stop('timeout'); }, timeoutMs);
+            timer = setTimeout(() => { void stop('timeout'); }, effectiveTimeoutMs);
             child.stdout.on('data', chunk => out.push(chunk));
             child.stderr.on('data', chunk => err.push(chunk));
             if (resultChannel && child.stdio[3]) {
@@ -416,4 +418,4 @@ async function cleanup() {
     await Promise.all([...active].map(record => record.stop()));
 }
 
-module.exports = { runProcess, cleanup, OUTPUT_LIMIT };
+module.exports = { runProcess, cleanup, OUTPUT_LIMIT, MAX_PROCESS_TIMEOUT_MS };

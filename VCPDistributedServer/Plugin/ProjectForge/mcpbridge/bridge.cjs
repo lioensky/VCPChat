@@ -1,11 +1,73 @@
 'use strict';
 
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const { tools, validateArguments } = require('./tools.cjs');
 const { communication: { timeout: pluginTimeoutMs } } = require('../plugin-manifest.json');
 const { searchTool } = require('./search.cjs');
 const { DEFAULT_VCP_URL, topicTools, normalizeVcpUrl, createTopicClient } = require('./topic.cjs');
+
+const INITIAL_FETCH = global.fetch;
+const MAX_EXEC_TIMEOUT_MS = 1_800_000;
+
+function postLoopbackMcp({ port, token, body, timeoutMs }) {
+    if (typeof global.fetch === 'function' && global.fetch !== INITIAL_FETCH) {
+        return global.fetch(`http://127.0.0.1:${port}/projectforge/mcp`, {
+            method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(timeoutMs),
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body,
+        });
+    }
+    return new Promise((resolve, reject) => {
+        const payload = Buffer.from(body, 'utf8');
+        let settled = false;
+        const finish = (fn, val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            fn(val);
+        };
+        const req = http.request({
+            hostname: '127.0.0.1',
+            port,
+            path: '/projectforge/mcp',
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': payload.length,
+                Authorization: `Bearer ${token}`,
+            },
+        }, res => {
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('end', () => {
+                const textStr = Buffer.concat(chunks).toString('utf8');
+                const status = res.statusCode || 500;
+                finish(resolve, {
+                    ok: status >= 200 && status < 300,
+                    status,
+                    text: async () => textStr,
+                    json: async () => JSON.parse(textStr),
+                });
+            });
+            res.on('error', err => finish(reject, err));
+        });
+        const timer = setTimeout(() => {
+            const timeoutErr = Object.assign(new Error(`ProjectForge MCP request timed out after ${timeoutMs}ms`), {
+                name: 'TimeoutError',
+                code: 'TIMEOUT_ERR',
+            });
+            req.destroy(timeoutErr);
+            finish(reject, timeoutErr);
+        }, timeoutMs);
+        timer.unref?.();
+        req.on('error', err => finish(reject, err));
+        req.end(payload);
+    });
+}
 
 const INSTRUCTIONS = 'VChat must be online. Every pf_* call requires maid, valet or agent. Reuse central workspaces and projectId. Use relative paths, supply reason, never retry uncertain writes blindly. Read projectforge_development.';
 const PROMPT_URI = 'projectforge://instructions';
@@ -77,8 +139,14 @@ function createBridge(config) {
         if (tool.plugin) return topics.call(tool,args);
         const names = [args.maid,args.valet,args.agent].filter(v => v?.trim()).map(v => v.trim());
         if (new Set(names).size !== 1) throw deterministicError('Provide one signature: maid / valet / agent');
-        const requestTimeoutMs = name === 'pf_bash' ? pluginTimeoutMs + 5000 : 125000;
-        const response = await fetch(`http://127.0.0.1:${config.port}/projectforge/mcp`, { method:'POST', redirect:'error', signal:AbortSignal.timeout(requestTimeoutMs), headers:{'Content-Type':'application/json',Authorization:`Bearer ${config.token}`}, body:JSON.stringify({name,args}) });
+        const isLongExec = name === 'pf_bash' || name === 'pf_eval_symbol';
+        const effectiveExecMs = Number.isSafeInteger(args.timeoutMs) && args.timeoutMs > 0
+            ? Math.min(args.timeoutMs, MAX_EXEC_TIMEOUT_MS)
+            : MAX_EXEC_TIMEOUT_MS;
+        const requestTimeoutMs = isLongExec
+            ? Math.min(pluginTimeoutMs + 5000, effectiveExecMs + 15000)
+            : 125000;
+        const response = await postLoopbackMcp({ port: config.port, token: config.token, body: JSON.stringify({ name, args }), timeoutMs: requestTimeoutMs });
         if (!response.ok) {
             const rawText = await response.text();
             let parsed = null;

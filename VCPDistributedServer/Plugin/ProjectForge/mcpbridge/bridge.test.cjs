@@ -134,8 +134,10 @@ test('schemas reject VCP fields, unknown edits and incorrect types', () => {
     validateArguments('pf_update_todos', { projectId: 'p1', done: [1, 2] });
     validateArguments('pf_eval_symbol', { projectId: 'p1', path: 'a.rs#test', target: 'lib' });
     validateArguments('pf_query', { projectId: 'p1', code: 'return 42;', timeoutMs: 30000 });
-    validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', workdir: '.', timeoutMs: 175000, maxBytes: 1024 });
-    assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', timeoutMs: 175001 }), /timeoutMs/);
+    validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', workdir: '.', timeoutMs: 300000, maxBytes: 1024 });
+    validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', timeoutMs: 3600000 });
+    validateArguments('pf_eval_symbol', { projectId: 'p1', path: 'a.rs#test', timeoutMs: 600000 });
+    assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', timeoutMs: 0 }), /timeoutMs/);
     assert.throws(() => validateArguments('pf_query', { projectId: 'p1', code: ' ', timeoutMs: 30001 }));
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', allowBash: true }));
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', maxBytes: 1024 * 1024 + 1 }));

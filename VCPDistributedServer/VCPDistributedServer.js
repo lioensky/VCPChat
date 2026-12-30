@@ -2,6 +2,7 @@
 const WebSocket = require('ws');
 const express = require('express');
 const http = require('http');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs').promises;
 const fsSync = require('fs');
@@ -70,7 +71,10 @@ class DistributedServer {
         this.ws = null;
         this.app = express(); // 创建 Express 应用
         this.server = http.createServer(this.app); // 创建 HTTP 服务器
-        this.reconnectInterval = 5000;
+        this.baseReconnectInterval = Number.isFinite(config.reconnectInterval) && config.reconnectInterval > 0
+            ? config.reconnectInterval
+            : 5000;
+        this.reconnectInterval = this.baseReconnectInterval;
         const defaultJsonParser = express.json({ limit: '2mb' });
         const defaultUrlencodedParser = express.urlencoded({ extended: false, limit: '2mb' });
         const isMobileSyncPath = req => req.path === '/api/mobile-sync'
@@ -86,6 +90,19 @@ class DistributedServer {
             ? next()
             : defaultUrlencodedParser(req, res, next));
         this.maxReconnectInterval = 60000;
+        this.reconnectJitterRatio = Number.isFinite(config.reconnectJitterRatio) && config.reconnectJitterRatio >= 0
+            ? config.reconnectJitterRatio
+            : 0.3;
+        this.reconnectGraceMs = Number.isFinite(config.reconnectGraceMs) && config.reconnectGraceMs >= 0
+            ? config.reconnectGraceMs
+            : 30000;
+        this.maxBufferedResults = 64;
+        this.nodeInstanceId = (typeof config.nodeInstanceId === 'string' && config.nodeInstanceId.trim())
+            ? config.nodeInstanceId.trim()
+            : crypto.randomUUID();
+        this.inFlightRequests = new Map(); // requestId -> { controller, toolName, startedAt, cancelled }
+        this.pendingOutboundResults = new Map(); // requestId -> { payload, createdAt }
+        this.reconnectGraceTimer = null;
         this.heartbeatIntervalMs = 30000;
         this.maxMissedHeartbeats = 2;
         this.reconnectTimeoutId = null; // To keep track of the reconnect timeout
@@ -315,10 +332,13 @@ class DistributedServer {
         this.ws = socket;
         this.watchConnection(socket);
 
-        this.ws.on('open', async () => {
+        socket.on('open', async () => {
+            if (this.ws !== socket) return;
             console.log(`[${this.serverName}] Successfully connected to main server.`);
-            this.reconnectInterval = 5000;
+            this.reconnectInterval = this.baseReconnectInterval;
+            this.clearReconnectGraceTimer();
             this.registerTools();
+            this.flushPendingOutboundResults();
             await this.reportIPAddress();
             await this.pushMusicPlaylistUpdate('websocket_open');
             
@@ -326,18 +346,21 @@ class DistributedServer {
             this.setupStaticPlaceholderUpdates();
         });
 
-        this.ws.on('message', (message) => {
+        socket.on('message', (message) => {
+            if (this.ws !== socket) return;
             this.handleMainServerMessage(message);
         });
         
-        this.ws.on('close', () => {
+        socket.on('close', () => {
+            if (this.ws && this.ws !== socket) return;
             console.log(`[${this.serverName}] Disconnected from main server.`);
             // 新增：清理静态占位符更新定时器
             this.clearStaticPlaceholderUpdates();
+            this.armReconnectGraceTimer();
             this.scheduleReconnect();
         });
 
-        this.ws.on('error', (error) => {
+        socket.on('error', (error) => {
             console.error(`[${this.serverName}] WebSocket client error:`, error.message);
             // 'close' 事件会自动被触发，所以这里不需要额外的处理
         });
@@ -377,19 +400,87 @@ class DistributedServer {
         });
     }
 
+    clearReconnectGraceTimer() {
+        if (this.reconnectGraceTimer) {
+            clearTimeout(this.reconnectGraceTimer);
+            this.reconnectGraceTimer = null;
+        }
+    }
+
+    armReconnectGraceTimer() {
+        if (this.stopped) return;
+        if (this.inFlightRequests.size === 0 && this.pendingOutboundResults.size === 0) return;
+        if (this.reconnectGraceMs <= 0) {
+            this.pendingOutboundResults.clear();
+            this.abortAllInFlightRequests('Distributed WebSocket disconnected');
+            return;
+        }
+        if (this.reconnectGraceTimer) return;
+        this.reconnectGraceTimer = setTimeout(() => {
+            this.reconnectGraceTimer = null;
+            if (this.ws && this.ws.readyState === WebSocket.OPEN) return;
+            this.pendingOutboundResults.clear();
+            this.abortAllInFlightRequests('Distributed WebSocket reconnect grace expired');
+        }, this.reconnectGraceMs);
+        this.reconnectGraceTimer.unref?.();
+    }
+
+    abortAllInFlightRequests(reason = 'Distributed tool call aborted') {
+        for (const [requestId, entry] of this.inFlightRequests.entries()) {
+            entry.cancelled = true;
+            if (!entry.controller.signal.aborted) {
+                const abortErr = new Error(`${reason} (${requestId})`);
+                abortErr.name = 'AbortError';
+                abortErr.code = 'ABORT_ERR';
+                try { entry.controller.abort(abortErr); } catch { entry.controller.abort(); }
+            }
+        }
+    }
+
+    flushPendingOutboundResults() {
+        if (!this.pendingOutboundResults.size || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        const now = Date.now();
+        const maxAge = Math.max(this.reconnectGraceMs, 1000);
+        const entries = [...this.pendingOutboundResults.entries()];
+        this.pendingOutboundResults.clear();
+        for (const [, item] of entries) {
+            if (now - item.createdAt > maxAge * 2) continue;
+            this.sendMessage(item.payload);
+        }
+    }
+
+    deliverOrBufferToolResult(requestId, responsePayload, entry) {
+        if (this.stopped || entry?.cancelled) return;
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+            this.sendMessage(responsePayload);
+            return;
+        }
+        if (this.reconnectGraceMs > 0) {
+            if (this.pendingOutboundResults.size >= this.maxBufferedResults && !this.pendingOutboundResults.has(requestId)) {
+                const oldestKey = this.pendingOutboundResults.keys().next().value;
+                if (oldestKey !== undefined) this.pendingOutboundResults.delete(oldestKey);
+            }
+            this.pendingOutboundResults.set(requestId, { payload: responsePayload, createdAt: Date.now() });
+            this.armReconnectGraceTimer();
+        }
+    }
+
     scheduleReconnect() {
         if (this.stopped) {
             console.log(`[${this.serverName}] Stop called, cancelling reconnection.`);
             return;
         }
-        console.log(`[${this.serverName}] Attempting to reconnect in ${this.reconnectInterval / 1000}s...`);
+        const ratio = this.reconnectJitterRatio;
+        const jitterFactor = ratio > 0 ? (1 - ratio + Math.random() * 2 * ratio) : 1;
+        const delayMs = Math.max(10, Math.round(this.reconnectInterval * jitterFactor));
+        console.log(`[${this.serverName}] Attempting to reconnect in ${(delayMs / 1000).toFixed(1)}s...`);
         // 新增：清理静态占位符更新定时器
         this.clearStaticPlaceholderUpdates();
         // Clear any existing timeout to avoid multiple reconnect loops
         if (this.reconnectTimeoutId) {
             clearTimeout(this.reconnectTimeoutId);
         }
-        this.reconnectTimeoutId = setTimeout(() => this.connect(), this.reconnectInterval);
+        this.reconnectTimeoutId = setTimeout(() => this.connect(), delayMs);
         // Exponential backoff
         this.reconnectInterval = Math.min(this.reconnectInterval * 2, this.maxReconnectInterval);
     }
@@ -418,11 +509,15 @@ class DistributedServer {
             this.initialConnection = false; // Ensure this only runs once
         }
 
-        if (manifests.length > 0) {
+        const hasPendingRebind = this.inFlightRequests.size > 0 || this.pendingOutboundResults.size > 0;
+        if (manifests.length > 0 || hasPendingRebind) {
             const payload = {
                 type: 'register_tools',
                 data: {
                     serverName: this.serverName,
+                    nodeInstanceId: this.nodeInstanceId,
+                    capabilities: { cancelTool: true },
+                    inFlightRequestIds: [...this.inFlightRequests.keys()],
                     tools: manifests
                 }
             };
@@ -675,10 +770,28 @@ class DistributedServer {
 
             if (parsedMessage.type === 'execute_tool') {
                 await this.handleToolExecutionRequest(parsedMessage.data);
+            } else if (parsedMessage.type === 'cancel_tool') {
+                this.handleToolCancelRequest(parsedMessage.data);
             }
         } catch (e) {
             console.error(`[${this.serverName}] Error parsing message from main server:`, e);
         }
+    }
+
+    handleToolCancelRequest(data) {
+        const requestId = data?.requestId;
+        if (typeof requestId !== 'string' || !requestId) return;
+        this.pendingOutboundResults.delete(requestId);
+        const entry = this.inFlightRequests.get(requestId);
+        if (!entry) return;
+        entry.cancelled = true;
+        if (!entry.controller.signal.aborted) {
+            const abortErr = new Error(`Tool request ${requestId} cancelled by main server`);
+            abortErr.name = 'AbortError';
+            abortErr.code = 'ABORT_ERR';
+            try { entry.controller.abort(abortErr); } catch { entry.controller.abort(); }
+        }
+        if (this.debugMode) console.log(`[${this.serverName}] Cancelled in-flight tool '${entry.toolName}' (requestId=${requestId}).`);
     }
 
     async handleToolExecutionRequest(data) {
@@ -690,10 +803,15 @@ class DistributedServer {
 
         if (this.debugMode) console.log(`[${this.serverName}] Executing tool '${toolName}' for request ID: ${requestId}`);
 
+        const controller = new AbortController();
+        const inFlightEntry = { controller, toolName, startedAt: Date.now(), cancelled: false };
+        this.inFlightRequests.set(requestId, inFlightEntry);
+
         let responsePayload;
         try {
             // --- 新增：处理内部文件请求 ---
             if (toolName === 'internal_request_file') {
+                if (controller.signal.aborted) throw controller.signal.reason || new Error('Request cancelled');
                 // 关键改进：对接 FileFetcherServer 的新协议
                 const { fileUrl } = toolArgs;
                 if (!fileUrl || !fileUrl.startsWith('file://')) {
@@ -729,7 +847,7 @@ class DistributedServer {
                         throw new Error(`Error reading file on distributed server (${fileUrl}): ${e.message}`);
                     }
                 }
-                this.sendMessage(responsePayload);
+                this.deliverOrBufferToolResult(requestId, responsePayload, inFlightEntry);
                 if (this.debugMode) console.log(`[${this.serverName}] Sent file content for request ID: ${requestId}`);
                 return; // 处理完毕，直接返回
             }
@@ -738,6 +856,7 @@ class DistributedServer {
             // _vcpContext 来自受信任的 execute_tool 传输层，与模型生成的 toolArgs 隔离。
             const result = await pluginManager.processToolCall(toolName, toolArgs, {
                 requestId,
+                signal: controller.signal,
                 vcpContext: _vcpContext && typeof _vcpContext === 'object'
                     ? { ..._vcpContext, requestId }
                     : { requestId }
@@ -946,10 +1065,12 @@ class DistributedServer {
                     error: error.message || 'An unknown error occurred.'
                 }
             };
+        } finally {
+            this.inFlightRequests.delete(requestId);
         }
 
-        this.sendMessage(responsePayload);
-        if (this.debugMode) console.log(`[${this.serverName}] Sent result for request ID: ${requestId}`);
+        this.deliverOrBufferToolResult(requestId, responsePayload, inFlightEntry);
+        if (this.debugMode && !inFlightEntry.cancelled) console.log(`[${this.serverName}] Sent result for request ID: ${requestId}`);
     }
 
     sendMessage(payload) {
@@ -975,7 +1096,10 @@ class DistributedServer {
             });
         }
         
-        // 新增：清理静态占位符更新定时器
+        // 新增：清理静态占位符更新定时器与在途工具宽限状态
+        this.clearReconnectGraceTimer();
+        this.pendingOutboundResults.clear();
+        this.abortAllInFlightRequests('Distributed server stopping');
         this.clearStaticPlaceholderUpdates();
         await this.closeMusicPlaylistWatcher();
         
