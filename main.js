@@ -165,6 +165,7 @@ try {
     console.warn('[Main] GPU preference not applied:', error.message);
 }
 // 诊断只观察缓存，不加载执行器；Windows 与非 Windows 的后端都必须计入。
+const TERMINAL_HANDLERS_PATH = path.join(__dirname, 'modules', 'ipc', 'terminalHandlers.js');
 const TERMINAL_EXECUTOR_PATHS = ['PowerShellExecutor', 'PTYShellExecutor'].map(name =>
     path.join(PROJECT_ROOT, 'VCPDistributedServer', 'Plugin', name, `${name}.js`));
 const USER_AVATAR_FILE = path.join(USER_DATA_DIR, 'user_avatar.png'); // Standardized user avatar file
@@ -495,6 +496,8 @@ async function performQuitCleanup() {
             ['features', () => appFeatures.disposeAll()],
             ['local STT', () => localSttHandlers.shutdown()],
             ['voice input', async () => { await voiceHandlers.shutdownVoiceInputEngine(); }],
+            // 先断开镜像和池订阅，避免终端回收通知触发侧栏自动补建。未加载时不激活。
+            ['terminal bridge', () => require.cache[TERMINAL_HANDLERS_PATH]?.exports.disposeAll()],
             ['distributed server', () => distributedServer?.stop()],
             ['chat data service', () => chatDataService?.stop()],
             ['Loom', () => loomManager?.shutdown()],
@@ -1160,8 +1163,9 @@ if (!gotTheLock) {
         sourceHandlers.initialize({ workspaceService: workspaceHandlers.workspaceService, getMainWindow, ipcMain: guardIpcMain(ipcMain, sidePaneGuard('projectForge')) });
         const preloadApis = describeApis();
         // 侧栏几个领域启动时只登记通道，第一次调用才 require 并 initialize（状态见 lifecycle:get-main-snapshot 的 domains）
+        const allowTerminal = sidePaneGuard('terminal');
         domainActivator.register('terminal', {
-            allowSender: sidePaneGuard('terminal'),
+            allowSender: (event, channel) => !app.isQuitting && allowTerminal(event, channel),
             channels: channelsForDomain(preloadApis, 'terminal'),
             load: () => require('./modules/ipc/terminalHandlers'), // 侧栏终端（镜像自带终端会话）
             init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, workspaceService: workspaceHandlers.workspaceService, getMainWindow }),
@@ -1409,7 +1413,7 @@ if (!gotTheLock) {
             });
         });
         // 诊断导出复用同一份生命周期快照；侧栏终端处理器是懒加载的，没加载就只记 loaded:false
-        const TERMINAL_HANDLERS_PATH = path.join(__dirname, 'modules', 'ipc', 'terminalHandlers.js');
+
         diagnosticsExporter = createDiagnosticsExporter({
             app,
             BrowserWindow,

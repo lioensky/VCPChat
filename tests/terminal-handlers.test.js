@@ -10,6 +10,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
 
+const app = { isQuitting: false };
 const handlers = new Map();
 // 显式注入，避免同进程下复用其他测试加载时的 Electron 对象。
 const ipcMain = {
@@ -21,7 +22,7 @@ const originalLoad = Module._load;
 Module._load = function loadWithElectronMock(request, parent, isMain) {
     if (request === 'electron') {
         return {
-            ipcMain,
+            ipcMain, app,
             BrowserWindow: class {},
             clipboard: { writeText() {}, readText: () => '' },
             shell: {},
@@ -282,4 +283,24 @@ test('a named command follows a manual cd without restart or closing the view', 
     assert.match((await next).content[0].text, /observed=shared/);
     assert.equal(state(), 'idle');
     await call('terminal:kill', sender, reopened.data.id);
+});
+
+test('quit detaches pending pool pushes and prevents lazy pool recreation', { skip: process.platform !== 'win32' }, async () => {
+    const sender = new FakeSender();
+    assert.equal(call('terminal:list', sender).success, true);
+    executor.getSessionState('user');
+    app.isQuitting = true;
+    try {
+        executor.cleanup(); // 即便回收通知先到，桥关闭也必须取消已挂起的推送
+        terminalHandlers.disposeAll();
+        app.isQuitting = false; // 单独验证取消订阅，不让执行器门禁掩盖泄漏
+        await new Promise(resolve => setTimeout(resolve, 200));
+        assert.deepEqual(sender.sent, []);
+        app.isQuitting = true;
+        assert.throws(() => executor.listTerminalStates(), /正在退出/);
+        assert.throws(() => executor.ensureMirrorSession('user'), /正在退出/);
+    } finally {
+        app.isQuitting = false;
+        sender.emit('destroyed');
+    }
 });

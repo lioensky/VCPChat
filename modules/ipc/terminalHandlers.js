@@ -544,6 +544,7 @@ function disposeAll() {
     for (const request of [...viewRequests.values()]) request.finish(false, '终端桥已关闭。');
     for (const view of [...views.values()]) detachView(view);
     for (const sender of [...runWatchers.keys()]) stopRunWatcher(sender);
+    for (const sender of [...poolWatchers.keys()]) stopPoolWatcher(sender);
 }
 
 module.exports = { CHANNELS, initialize, disposeAll, snapshot, buildChangeDirectoryCommand, requestTerminalView };
