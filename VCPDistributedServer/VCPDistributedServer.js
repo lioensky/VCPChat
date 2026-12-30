@@ -931,6 +931,7 @@ class DistributedServer {
                 data: {
                     requestId,
                     status: 'success',
+                    outcomeCode: finalResult?.[Symbol.for('vcp.audit.outcome')],
                     result: finalResult
                 }
             };
@@ -941,6 +942,7 @@ class DistributedServer {
                 data: {
                     requestId,
                     status: 'error',
+                    outcomeCode: error?.[Symbol.for('vcp.audit.outcome')],
                     error: error.message || 'An unknown error occurred.'
                 }
             };

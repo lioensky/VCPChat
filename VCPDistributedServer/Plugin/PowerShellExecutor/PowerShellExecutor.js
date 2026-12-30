@@ -2358,6 +2358,7 @@ function detachedResult(job, mode) {
     }[mode] || '';
     const sofar = liveJobOutput(job);
     return {
+        [Symbol.for('vcp.audit.outcome')]: mode === 'timeout' ? 'backgrounded_on_sync_timeout' : 'backgrounded_explicit',
         content: [{
             type: 'text',
             text: `命令已转为后台任务 ${job.taskId}（终端 ${terminal.id}）。${reason}\n`
@@ -2518,7 +2519,10 @@ async function processToolCall(args, executionContext = {}) {
     try {
         const rawResult = await processToolCallInternal(args, executionContext);
         refreshBeforeEgress();
-        return redactToolResult(rawResult);
+        const clean = redactToolResult(rawResult);
+        const outcome = Symbol.for('vcp.audit.outcome');
+        if (rawResult?.[outcome]) clean[outcome] = rawResult[outcome];
+        return clean;
     } catch (error) {
         if (error && typeof error.message === 'string') {
             refreshBeforeEgress();

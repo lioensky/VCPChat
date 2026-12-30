@@ -96,6 +96,8 @@ test('a sync timeout moves to the background without blocking another terminal; 
         assert.ok(Date.now() - quickStart < 4000, 't2 did not wait for the slow command on t1');
 
         const detached = await slow;
+        assert.equal(detached[Symbol.for('vcp.audit.outcome')], 'backgrounded_on_sync_timeout');
+        assert.ok(!JSON.stringify(detached).includes('backgrounded_on_sync_timeout'));
         assert.ok(Date.now() - started >= SYNC_WAIT_MS - 200, 'the slow call waited the sync period first');
         const taskId = taskIdOf(detached);
         assert.ok(taskId, text(detached));
@@ -120,6 +122,7 @@ test('isLongRunning returns a task id at once and the result can be read later',
     const started = Date.now();
     const immediate = await run("Start-Sleep -Milliseconds 1500; 'bg-finished'", { isLongRunning: true });
     assert.ok(Date.now() - started < 1500, 'returned before the command finished');
+    assert.equal(immediate[Symbol.for('vcp.audit.outcome')], 'backgrounded_explicit');
     const taskId = taskIdOf(immediate);
     assert.ok(taskId);
     const done = await waitFor(async () => {

@@ -28,6 +28,9 @@ class TerminalPoolError extends Error {
     constructor(code, message) {
         super(message);
         this.code = code;
+        if (['QUEUE_TIMEOUT', 'QUEUE_FULL', 'BLOCKED'].includes(code)) {
+            this[Symbol.for('vcp.audit.outcome')] = `terminal_${code.toLowerCase()}`;
+        }
     }
 }
 
