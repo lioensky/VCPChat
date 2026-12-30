@@ -53,11 +53,19 @@ function report(s,full,offset=0){
  }return lines.join('\n');
 }
 function publish(next){save(next);const v=view(next);if(win&&!win.isDestroyed()&&!win.webContents.isLoading())win.webContents.send('mdd:update',v);return v}
+let expansion;
+function six(agent,args){
+ if(!expansion) expansion=require('./six/session.cjs')(path.join(app.getPath('userData'),'magic-dice-six.json'),()=>{
+  if(win&&!win.isDestroyed()&&!win.webContents.isLoading())win.webContents.send('mdd:six-update');
+ });
+ return expansion(agent,args);
+}
 function initialize(){
  if(initialized)return;initialized=true;
  const bind=(key,fn)=>ipcMain.handle('mdd:'+key,(e,a)=>{
   if(!win||win.isDestroyed()||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame)throw Error('非本桌窗口');return fn(a);
  });
+ bind('six',a=>six(null,a));
  bind('profile',a=>{
   const db=profiles(),s=load();
   if(a.command==='Workshop')return {...db.workshop(),weather:require('./ladder.cjs').weather};
@@ -102,6 +110,12 @@ async function processToolCall(args={}){
  try{
   const name=typeof args.maid==='string'?args.maid.trim():'',cmd=String(args.command||'').toLowerCase();
   const key=agentKey(name);
+  if(cmd==='sixspirits'){
+   const result=six(key,args);
+   if(args.action==='start')await openWindow();
+   if(!result||typeof result==='string')return text(result||'未开局');
+   return text(JSON.stringify({...result,matchId:result.id,history:result.history.slice(-2)}));
+  }
   if(commands.has(cmd))return text(profiles().execute(key,args));
   const db=profiles(),s=load();let result;
   if(cmd==='leaderboard'||cmd==='record'){
@@ -118,5 +132,5 @@ async function processToolCall(args={}){
   return text(report(result,cmd==='startnewgame'||cmd==='accept'||String(args.full)==='true',['roll','reroll','settle'].includes(cmd)?s.log.length:0));
  }catch(e){return text('魔骰决斗：'+e.message)}
 }
-function cleanup(){if(win&&!win.isDestroyed())win.destroy();if(initialized)for(const c of ['state','act','motion','profile','solo'])ipcMain.removeHandler('mdd:'+c);initialized=false}
+function cleanup(){if(win&&!win.isDestroyed())win.destroy();if(initialized)for(const c of ['state','act','motion','profile','solo','six'])ipcMain.removeHandler('mdd:'+c);initialized=false}
 module.exports={initialize,openWindow,processToolCall,cleanup};

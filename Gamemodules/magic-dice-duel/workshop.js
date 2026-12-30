@@ -1,3 +1,4 @@
+import {mountSix} from './six/panel.js';
 const $=q=>document.querySelector(q),api=window.duel;
 const call=(command,a={})=>api.profile({...a,command});
 const dlg=$('#studio'),body=$('#studioBody'),note=$('#studio-note');
@@ -8,6 +9,7 @@ function guard(fn){return async()=>{try{note.textContent='';await fn()}catch(e){
 function button(parent,label,fn,cls=''){const b=add(parent,'button',label,cls);b.addEventListener('click',guard(fn));return b}
 function open(title){body.replaceChildren();$('#studio-title').textContent=title;if(!dlg.open)dlg.showModal()}
 $('#close-studio').addEventListener('click',()=>dlg.close());
+mountSix({api,dlg,body,note,open,add,button});
 $('#solo').onclick=guard(async()=>{
  const s=await api.state(),p=await call('Workshop');open('单人陪练 · 不计天梯分');
  if(s&&s.phase!=='over'&&!s.solo){add(body,'p','请先结束当前对局，不会覆盖其他玩家的桌。');return}

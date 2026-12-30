@@ -17,6 +17,49 @@
   "capabilities": {
     "invocationCommands": [
       {
+        "commandIdentifier": "SixSpirits",
+        "description": "六灵性 DLC：以 maid 与人类对战，自己为座位 1。start 开桌，status 查询，preview 预览，submit 暗排锁定，resign 认输。submit/resign 用 matchId+round 替代 rev。order 为灯影杯石寂启各一次，前三多数决定攻防（灯杯启攻），点数定主辅；第3/4位启寂选一号，寂启选二号。",
+        "invocation": {
+          "routeKey": "command",
+          "command": "SixSpirits",
+          "injectCommand": true
+        },
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "start",
+                "status",
+                "preview",
+                "submit",
+                "resign"
+              ]
+            },
+            "order": {
+              "type": "string"
+            },
+            "matchId": {
+              "type": "string"
+            },
+            "round": {
+              "type": "integer"
+            },
+            "hp": {
+              "type": "integer",
+              "enum": [
+                8000,
+                10000
+              ]
+            }
+          },
+          "required": [
+            "action"
+          ]
+        }
+      },
+      {
         "commandIdentifier": "QueryDice",
         "description": "天梯骰库，默认列ID与中文名；可选 tier=橙/紫/蓝，query=ID或关键词，检索或 full=true 显示效果。",
         "invocation": {
