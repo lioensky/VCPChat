@@ -232,3 +232,85 @@ fn a_stream_cannot_grow_without_bound() {
     }
     assert_eq!(failed.as_deref(), Some("响应超过 64 MiB"));
 }
+
+#[test]
+fn multi_round_emits_ordered_round_usage_while_first_round_stays_pinned() {
+    let (reply, out) = run(&[
+        r#"{"choices":[{"index":0,"delta":{"content":"先查"}}],"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105,"prompt_tokens_details":{"cached_tokens":40}}}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":12,"total_tokens":112,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":7}}}"#,
+        r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"FileOperator","arguments":"{}"}}]},"vcp_tool_calls_complete":true}]}"#,
+        r#"{"choices":[{"index":0,"delta":{"content":"\n<<<[VCP_TOOL_BATCH_START:1]>>>\nok\n<<<[VCP_TOOL_BATCH_END:1]>>>\n"}}]}"#,
+        r#"{"choices":[{"index":0,"delta":{"content":"答复"}}],"usage":{"prompt_tokens":260,"completion_tokens":18,"total_tokens":278,"prompt_tokens_details":{"cached_tokens":120}}}"#,
+        r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+    ]);
+    let rounds: Vec<_> = out
+        .iter()
+        .filter_map(|event| match event {
+            Event::RoundUsage { round, usage } => Some((*round, usage.input, usage.output, usage.cached, usage.reasoning)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rounds,
+        vec![
+            (0, Some(100.0), Some(5.0), Some(40.0), None),
+            (0, Some(100.0), Some(12.0), Some(40.0), Some(7.0)),
+            (1, Some(260.0), Some(18.0), Some(120.0), None),
+        ]
+    );
+    // FirstRound 语义保持不变：usage() 仍只保留首轮，facts 中 lastUsage 为末轮
+    assert_eq!(reply.usage().unwrap().input, Some(100.0));
+    assert_eq!(reply.usage().unwrap().output, Some(12.0));
+    let f = facts(&reply);
+    assert_eq!(f["usage"]["inputTokens"], 100.0);
+    assert_eq!(f["lastUsage"]["inputTokens"], 260.0);
+}
+
+#[test]
+fn round_usage_preserves_positive_details_and_scans_split_non_fenced_batches() {
+    let (_, out) = run(&[
+        // 字面行内反引号与围栏代码块内的批次标记不得切轮，且后续 0 值详情不得覆盖前帧正数
+        r#"{"choices":[{"index":0,"delta":{"content":"示例 `<<<[VCP_TOOL_BATCH_START:fake]>>>` 与\n```\n<<<[VCP_TOOL_BATCH_START:fake2]>>>\n```\n"}}],"usage":{"prompt_tokens":1000,"completion_tokens":10,"total_tokens":1010,"prompt_tokens_details":{"cached_tokens":600},"completion_tokens_details":{"reasoning_tokens":8}}}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":25,"total_tokens":25,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}"#,
+        // 真实行首批次标记被跨两个分片切分时仍应准确切轮（即便下一轮输入与上轮巧合相等）
+        r#"{"choices":[{"index":0,"delta":{"content":"<<<[VCP_TOOL_"}}]}"#,
+        r#"{"choices":[{"index":0,"delta":{"content":"BATCH_START:real]>>>\nok\n<<<[VCP_TOOL_BATCH_END:real]>>>\n答复"}}],"usage":{"prompt_tokens":1000,"completion_tokens":30,"total_tokens":1030}}"#,
+    ]);
+    let rounds: Vec<_> = out
+        .iter()
+        .filter_map(|event| match event {
+            Event::RoundUsage { round, usage } => Some((*round, usage.input, usage.output, usage.cached, usage.reasoning)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rounds,
+        vec![
+            (0, Some(1000.0), Some(10.0), Some(600.0), Some(8.0)),
+            (0, Some(1000.0), Some(25.0), Some(600.0), Some(8.0)),
+            (1, Some(1000.0), Some(30.0), None, None),
+        ]
+    );
+}
+
+#[test]
+fn round_usage_ignores_unclosed_fence_inside_hosted_batch_and_inline_triple_backticks() {
+    let (_, out) = run(&[
+        // 行首单行 ```code``` 不得锁死代码围栏；已换行的畸形批次头也不得屏蔽后续真实批次
+        r#"{"choices":[{"index":0,"delta":{"content":"```inline```\n<<<[VCP_TOOL_BATCH_START:broken\n查一下\n"}}],"usage":{"prompt_tokens":1000,"completion_tokens":20,"total_tokens":1020}}"#,
+        // 工具回执正文中包含被截断的未闭合 ```js 围栏，闭合回执后不得影响后续真实批次切轮
+        r#"{"choices":[{"index":0,"delta":{"content":"<<<[VCP_TOOL_BATCH_START:b1]>>>\n```js\nconst x = 1;\n...(已截断)\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n再查一下\n"}}],"usage":{"prompt_tokens":1000,"completion_tokens":30,"total_tokens":1030}}"#,
+        r#"{"choices":[{"index":0,"delta":{"content":"<<<[VCP_TOOL_BATCH_START:b2]>>>\nok\n<<<[VCP_TOOL_BATCH_END:b2]>>>\n完成"}}],"usage":{"prompt_tokens":1000,"completion_tokens":40,"total_tokens":1040}}"#,
+    ]);
+    let rounds: Vec<_> = out
+        .iter()
+        .filter_map(|event| match event {
+            Event::RoundUsage { round, usage } => Some((*round, usage.input, usage.output)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rounds,
+        vec![(0, Some(1000.0), Some(20.0)), (1, Some(1000.0), Some(30.0)), (2, Some(1000.0), Some(40.0))]
+    );
+}

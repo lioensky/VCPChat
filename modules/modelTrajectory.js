@@ -73,13 +73,42 @@ function normalizeSparseTimestamps(arr, length) {
 
 const SECRET_KEY = /(api[-_]?key|secret|authorization|password|bearer)/i;
 
+function opensFence(line) {
+    const trimmed = line.endsWith('\r') ? line.slice(0, -1) : line;
+    let indent = 0;
+    while (indent < trimmed.length && (trimmed[indent] === ' ' || trimmed[indent] === '\t')) indent += 1;
+    if (indent > 3 || indent >= trimmed.length) return null;
+    const marker = trimmed[indent];
+    if (marker !== '`' && marker !== '~') return null;
+    let len = 0;
+    while (indent + len < trimmed.length && trimmed[indent + len] === marker) len += 1;
+    if (len < 3) return null;
+    // 同行后续再含反引号属于单行行内代码（如 ```foo```），不开启多行代码围栏。
+    if (marker === '`' && trimmed.indexOf('`', indent + len) !== -1) return null;
+    return { marker, len };
+}
+
+function closesFence(line, fence) {
+    const trimmed = line.endsWith('\r') ? line.slice(0, -1) : line;
+    let indent = 0;
+    while (indent < trimmed.length && (trimmed[indent] === ' ' || trimmed[indent] === '\t')) indent += 1;
+    if (indent > 3 || indent >= trimmed.length) return false;
+    let len = 0;
+    while (indent + len < trimmed.length && trimmed[indent + len] === fence.marker) len += 1;
+    if (len < fence.len) return false;
+    for (let i = indent + len; i < trimmed.length; i += 1) {
+        if (trimmed[i] !== ' ' && trimmed[i] !== '\t') return false;
+    }
+    return true;
+}
+
 function scanLineStartHostedBatches(text) {
     if (!text || !text.includes(HOSTED_BATCH_START_MARKER)) {
         return { count: 0, hasOpen: false, roundIntervals: [[0, text ? text.length : 0]], lastBatchEnd: 0 };
     }
     let count = 0;
     let hasOpen = false;
-    let inFence = false;
+    let fence = null;
     let cursor = 0;
     let roundStart = 0;
     const roundIntervals = [];
@@ -87,27 +116,34 @@ function scanLineStartHostedBatches(text) {
         const nl = text.indexOf('\n', cursor);
         const lineEnd = nl === -1 ? text.length : nl;
         const line = text.slice(cursor, lineEnd);
-        if (/^\s*```/.test(line)) {
-            inFence = !inFence;
-        } else if (!inFence && line.startsWith(HOSTED_BATCH_START_MARKER)) {
-            const match = /^<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>/.exec(line);
-            if (match) {
-                roundIntervals.push([roundStart, cursor]);
-                count += 1;
-                const endToken = `<<<[VCP_TOOL_BATCH_END:${match[1]}]>>>`;
-                const endIdx = text.indexOf(endToken, cursor + match[0].length);
-                if (endIdx === -1) {
+        if (fence) {
+            if (closesFence(line, fence)) fence = null;
+        } else {
+            const opened = opensFence(line);
+            if (opened) {
+                fence = opened;
+            } else if (line.startsWith(HOSTED_BATCH_START_MARKER)) {
+                const match = /^<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>/.exec(line);
+                if (match) {
+                    roundIntervals.push([roundStart, cursor]);
+                    count += 1;
+                    const endToken = `<<<[VCP_TOOL_BATCH_END:${match[1]}]>>>`;
+                    const endIdx = text.indexOf(endToken, cursor + match[0].length);
+                    if (endIdx === -1) {
+                        hasOpen = true;
+                        break;
+                    }
+                    cursor = endIdx + endToken.length;
+                    roundStart = cursor;
+                    continue;
+                }
+                if (nl === -1) {
+                    // 跨 chunk 劈开长批次头时（尚未收到 ]>>>），视作开放批次待后续重扫；已换行的畸形头则跳过。
+                    roundIntervals.push([roundStart, cursor]);
                     hasOpen = true;
                     break;
                 }
-                cursor = endIdx + endToken.length;
-                roundStart = cursor;
-                continue;
             }
-            // 跨 chunk 劈开长批次头时（尚未收到 ]>>>），也视作已进入开放批次以屏蔽后续工具正文
-            roundIntervals.push([roundStart, cursor]);
-            hasOpen = true;
-            break;
         }
         if (nl === -1) break;
         cursor = nl + 1;
@@ -175,7 +211,7 @@ function normalizeMessage(message, maxChars) {
 function sanitizeParams(params) {
     const result = {};
     for (const [key, value] of Object.entries(params && typeof params === 'object' ? params : {})) {
-        if (SECRET_KEY.test(key) || key === 'messages' || key === 'requestId') continue;
+        if (SECRET_KEY.test(key) || key === 'messages' || key === 'requestId' || key === 'vcpchatExtensions') continue;
         if (value === undefined || typeof value === 'function') continue;
         result[key] = typeof value === 'string' ? truncateText(value, 500) : value;
     }
@@ -580,6 +616,7 @@ function createModelTrajectoryRecorder({
                 committedRounds: 0,
                 lastCommittedUsage: null,
                 roundUsage: null,
+                roundUsageKey: null,
                 usageEpoch: 0,
                 lastBoundUsageEpoch: 0,
                 hostedBatchCount: 0,
@@ -606,6 +643,7 @@ function createModelTrajectoryRecorder({
                 call.committedRounds += 1;
                 call.lastCommittedUsage = { ...call.roundUsage };
                 call.roundUsage = null;
+                call.roundUsageKey = null;
             };
             const syncBatchUsages = (nextBatchCount) => {
                 while (call.batchUsages.length < nextBatchCount) {
@@ -796,6 +834,11 @@ function createModelTrajectoryRecorder({
                                 call.inHostedBatch = batchScan.hasOpen;
                                 call.roundProseStartOffset = batchScan.hasOpen ? -1 : batchScan.lastBatchEnd;
                                 syncBatchUsages(call.hostedBatchCount);
+                                if (call.hostedBatchCount > prevBatchCount) {
+                                    sealActiveToolCalls();
+                                    commitRoundUsage();
+                                    call.roundClosed = false;
+                                }
                                 syncReasoningBreaks(call.hostedBatchCount);
                                 if (call.batchReceived.length < call.hostedBatchCount) {
                                     syncBatchTimings(call.hostedBatchCount, frameNow());
@@ -834,7 +877,11 @@ function createModelTrajectoryRecorder({
                         }
                         const usage = normalizeUsage(parsed.usage);
                         if (usage) {
+                            const explicitRound = Number.isInteger(parsed.vcpRound) ? parsed.vcpRound : null;
                             if (call.roundUsage) {
+                                const explicitRoundChanged = explicitRound !== null
+                                    && call.roundUsageKey !== null
+                                    && explicitRound !== call.roundUsageKey;
                                 const inputChanged = call.roundUsage.inputTokens > 0
                                     && usage.inputTokens > 0
                                     && usage.inputTokens !== call.roundUsage.inputTokens;
@@ -847,17 +894,20 @@ function createModelTrajectoryRecorder({
                                     && typeof usage.totalTokens === 'number'
                                     && typeof call.roundUsage.totalTokens === 'number'
                                     && usage.totalTokens < call.roundUsage.totalTokens;
-                                if (inputChanged || outputDecreased || totalDecreased) {
+                                if (explicitRoundChanged || inputChanged || outputDecreased || totalDecreased) {
                                     sealActiveToolCalls();
                                     commitRoundUsage();
                                     call.roundClosed = false;
                                     call.roundUsage = usage;
+                                    call.roundUsageKey = explicitRound;
                                     call.usageEpoch += 1;
                                 } else {
                                     call.roundUsage = mergeRoundUsage(call.roundUsage, usage);
+                                    if (explicitRound !== null) call.roundUsageKey = explicitRound;
                                 }
                             } else {
                                 call.roundUsage = usage;
+                                call.roundUsageKey = explicitRound;
                                 call.usageEpoch += 1;
                             }
                             changed = true;

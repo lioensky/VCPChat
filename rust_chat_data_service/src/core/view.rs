@@ -112,6 +112,14 @@ pub struct Origin {
     pub replaces: Vec<String>,
 }
 
+struct HostUsage {
+    round: usize,
+    rev: u64,
+    part: usize,
+    offset: usize,
+    json: String,
+}
+
 struct Turn {
     entry: String,
     question: Option<(String, Instant)>,
@@ -119,6 +127,7 @@ struct Turn {
     key: String,
     phase: Phase,
     parts: Vec<Part>,
+    host_usages: Vec<HostUsage>,
     preview: Preview,
     notes: [Note; 3],
     error: Option<String>,
@@ -184,7 +193,21 @@ struct Seen {
     offset: usize,
     draft: u64,
     notes: [u64; 3],
+    usage_revs: Vec<u64>,
     sent: bool,
+}
+
+impl Seen {
+    fn usage_rev(&self, round: usize) -> u64 {
+        self.usage_revs.get(round).copied().unwrap_or(0)
+    }
+
+    fn mark_usage(&mut self, round: usize, rev: u64) {
+        if self.usage_revs.len() <= round {
+            self.usage_revs.resize(round + 1, 0);
+        }
+        self.usage_revs[round] = rev;
+    }
 }
 
 pub enum Scope {
@@ -262,6 +285,7 @@ impl Views {
                     key: topic_key(topic),
                     phase: Phase::Waiting,
                     parts: vec![],
+                    host_usages: vec![],
                     preview: Preview::default(),
                     notes: Default::default(),
                     error: None,
@@ -412,7 +436,9 @@ impl Views {
         }
         self.turn(id, |turn| {
             // 只有读数（例如正文之前的存档通知）不算开始生成。
-            if events.iter().any(|event| !matches!(event, Event::Usage { .. } | Event::InputAudit(_) | Event::Checkpoint(_))) {
+            if events.iter().any(|event| {
+                !matches!(event, Event::Usage { .. } | Event::RoundUsage { .. } | Event::InputAudit(_) | Event::Checkpoint(_))
+            }) {
                 turn.phase = Phase::Streaming;
             }
             for event in events {
@@ -440,6 +466,22 @@ impl Views {
                         }
                     }
                     Event::Usage { input, output, at } => turn.notes[USAGE].set(Some(usage_json(input, output, Some(at)))),
+                    Event::RoundUsage { round, usage } => {
+                        let (part, offset) = match turn.parts.last() {
+                            Some(Part::Text(text)) | Some(Part::Reasoning(text)) => (turn.parts.len() - 1, text.len()),
+                            _ => (turn.parts.len(), 0),
+                        };
+                        let mut json = String::new();
+                        usage.write(&mut json);
+                        if let Some(slot) = turn.host_usages.iter_mut().find(|entry| entry.round == round) {
+                            slot.rev += 1;
+                            slot.part = part;
+                            slot.offset = offset;
+                            slot.json = json;
+                        } else {
+                            turn.host_usages.push(HostUsage { round, rev: 1, part, offset, json });
+                        }
+                    }
                     Event::InputAudit(audit) => turn.notes[INPUT_AUDIT].set(audit),
                     Event::Checkpoint(notice) => {
                         // 存档之前那次请求的用量不再作数：之后才订阅的窗口不该再拿到它。
@@ -519,7 +561,15 @@ impl Views {
             if first && !cursor.host && turn.phase.settled() {
                 // 结果已在历史里，窗口不必再看一遍。
                 let notes = [CHECKPOINT, USAGE, INPUT_AUDIT].map(|note| turn.notes[note].revision);
-                let seen = Seen { phase: Some(turn.phase), part: usize::MAX, offset: 0, draft: turn.preview.revision, notes, sent: true };
+                let seen = Seen {
+                    phase: Some(turn.phase),
+                    part: usize::MAX,
+                    offset: 0,
+                    draft: turn.preview.revision,
+                    notes,
+                    usage_revs: vec![],
+                    sent: true,
+                };
                 cursor.seen.insert(id.clone(), seen);
                 continue;
             }
@@ -651,7 +701,7 @@ impl Turn {
         }
         let recover = !host && (first || seen.draft < self.preview.base());
         if host || recover { seen.draft = self.preview.revision; }
-        self.append(&mut out, seen);
+        self.append(&mut out, seen, host);
         for (index, note) in self.notes.iter().enumerate() {
             if std::mem::replace(&mut seen.notes[index], note.revision) != note.revision {
                 if let Some(json) = &note.json {
@@ -679,14 +729,49 @@ impl Turn {
         (out.len() > empty).then(|| out + "}")
     }
 
-    fn append(&self, out: &mut String, seen: &mut Seen) {
+    fn append(&self, out: &mut String, seen: &mut Seen, host: bool) {
         let mut items = Vec::new();
+        let emit_usage = |items: &mut Vec<String>, seen: &mut Seen, entry: &HostUsage| {
+            if seen.usage_rev(entry.round) >= entry.rev {
+                return;
+            }
+            seen.mark_usage(entry.round, entry.rev);
+            items.push(format!("{{\"round\":{},\"rev\":{},\"usage\":{}}}", entry.round, entry.rev, entry.json));
+        };
+        let push_text_slice = |items: &mut Vec<String>, part: usize, kind: &str, text: &[u16], start: usize, end: usize, with_offset: bool| {
+            if end <= start {
+                return;
+            }
+            let mut item = if with_offset {
+                format!("{{\"part\":{part},\"offset\":{start},\"{kind}\":")
+            } else {
+                format!("{{\"part\":{part},\"{kind}\":")
+            };
+            write_str(&mut item, &text[start..end]);
+            item.push('}');
+            items.push(item);
+        };
+        if host {
+            for entry in &self.host_usages {
+                if (entry.part, entry.offset) <= (seen.part, seen.offset) {
+                    emit_usage(&mut items, seen, entry);
+                }
+            }
+        }
+        let mut tail_held = false;
         while let Some(part) = self.parts.get(seen.part) {
             let last = seen.part + 1 == self.parts.len();
             let (kind, text) = match part {
                 Part::Text(text) => ("text", text),
                 Part::Reasoning(text) => ("reasoning", text),
                 Part::Preview(end) => {
+                    if host {
+                        for entry in &self.host_usages {
+                            if entry.part == seen.part {
+                                emit_usage(&mut items, seen, entry);
+                            }
+                        }
+                    }
                     while seen.draft < *end {
                         let packet = &self.preview.tail[(seen.draft - self.preview.base()) as usize];
                         items.push(format!("{{\"preview\":{packet}}}"));
@@ -700,6 +785,13 @@ impl Turn {
                 Part::Calls(calls) => {
                     // offset 1 表示这一批已送出。
                     if seen.offset == 0 {
+                        if host {
+                            for entry in &self.host_usages {
+                                if entry.part == seen.part && entry.offset == 0 {
+                                    emit_usage(&mut items, seen, entry);
+                                }
+                            }
+                        }
                         items.push(format!("{{\"part\":{},\"calls\":{calls}}}", seen.part));
                         seen.offset = 1;
                     }
@@ -715,12 +807,33 @@ impl Turn {
             // 代理对的另一半可能还没到，先不送出前一半。
             if last && text.last().is_some_and(|c| (0xd800..0xdc00).contains(c)) {
                 end -= 1;
+                tail_held = true;
             }
-            if end > seen.offset {
-                let mut item = format!("{{\"part\":{},\"{kind}\":", seen.part);
-                write_str(&mut item, &text[seen.offset..end]);
-                item.push('}');
-                items.push(item);
+            let hold_tail_usage = tail_held && !self.phase.settled();
+            if host && self.host_usages.iter().any(|entry| entry.part == seen.part && seen.usage_rev(entry.round) < entry.rev) {
+                for entry in &self.host_usages {
+                    if entry.part != seen.part || seen.usage_rev(entry.round) >= entry.rev {
+                        continue;
+                    }
+                    if hold_tail_usage && entry.offset > end {
+                        continue;
+                    }
+                    let mut cut = entry.offset.min(end);
+                    if cut > seen.offset && cut < text.len() && (0xd800..0xdc00).contains(&text[cut - 1]) {
+                        cut -= 1;
+                    }
+                    if cut > seen.offset {
+                        push_text_slice(&mut items, seen.part, kind, text, seen.offset, cut, true);
+                        seen.offset = cut;
+                    }
+                    emit_usage(&mut items, seen, entry);
+                }
+                if end > seen.offset {
+                    push_text_slice(&mut items, seen.part, kind, text, seen.offset, end, true);
+                    seen.offset = end;
+                }
+            } else if end > seen.offset {
+                push_text_slice(&mut items, seen.part, kind, text, seen.offset, end, host);
                 seen.offset = end;
             }
             if last {
@@ -728,6 +841,13 @@ impl Turn {
             }
             seen.part += 1;
             seen.offset = 0;
+        }
+        if host && !(tail_held && !self.phase.settled()) {
+            for entry in &self.host_usages {
+                if entry.part >= self.parts.len() {
+                    emit_usage(&mut items, seen, entry);
+                }
+            }
         }
         if !items.is_empty() {
             out.push_str(",\"append\":[");
@@ -922,5 +1042,82 @@ mod tests {
         let late = frame(&views, &mut Cursor::new(Scope::Host));
         assert!(late["turns"][0]["id"] == "r1" && late["turns"][0].get("sent").is_none());
         assert!(views.board.lock().turns[0].1.sent.is_none());
+    }
+
+    #[test]
+    fn host_round_usage_keeps_order_across_split_and_stays_hidden_from_windows() {
+        use super::super::reply::Usage;
+        let views = Views::default();
+        views.open("r1", &topic("t"), None, Default::default());
+
+        let u0 = Usage { input: Some(100.0), output: Some(20.0), total: 120.0, cached: Some(60.0), reasoning: Some(5.0) };
+        let u1 = Usage { input: Some(250.0), output: Some(30.0), total: 280.0, cached: Some(180.0), reasoning: None };
+
+        // 仅 RoundUsage 不触发 Phase::Streaming
+        views.apply("r1", vec![Event::RoundUsage { round: 0, usage: u0.clone() }]);
+        assert_eq!(views.phase("r1"), Some(Phase::Waiting));
+
+        // 文本工具循环路径：首轮正文 -> 首轮 usage 更新 -> 批次文本（同 Part::Text 内） -> 次轮 usage
+        views.apply(
+            "r1",
+            vec![
+                Event::Text("你好".encode_utf16().collect()),
+                Event::RoundUsage { round: 0, usage: Usage { output: Some(25.0), total: 125.0, ..u0 } },
+                Event::Text("\n<<<[VCP_TOOL_BATCH_START:1]>>>".encode_utf16().collect()),
+                Event::Calls(r#"[{"id":"c1"}]"#.into()),
+                Event::RoundUsage { round: 1, usage: u1 },
+            ],
+        );
+
+        // Turn.parts 未被 RoundUsage 切碎：仍是 [Text, Calls]
+        assert_eq!(views.board.lock().turns[0].1.parts.len(), 2);
+
+        // 窗口端完全不可见 host usage 与 offset
+        let mut win = Cursor::new(Scope::Topics(vec![topic("t")]));
+        let wf = frame(&views, &mut win);
+        let w_append = wf["turns"][0]["append"].as_array().unwrap();
+        assert_eq!(w_append.len(), 2);
+        assert_eq!(w_append[0]["text"], "你好\n<<<[VCP_TOOL_BATCH_START:1]>>>");
+        assert!(w_append[0].get("offset").is_none());
+        assert!(w_append.iter().all(|item| item.get("usage").is_none()));
+
+        // Host 端严格按 正文(offset=0) -> Round0 usage -> 批次文本(offset=2) -> Calls -> Round1 usage 顺序输出
+        let mut host = Cursor::new(Scope::Host);
+        let hf = frame(&views, &mut host);
+        let h_append = hf["turns"][0]["append"].as_array().unwrap();
+        assert_eq!(h_append.len(), 5);
+        assert_eq!((&h_append[0]["part"], &h_append[0]["offset"], &h_append[0]["text"]), (&0.into(), &0.into(), &"你好".into()));
+        assert_eq!((&h_append[1]["round"], &h_append[1]["rev"], &h_append[1]["usage"]["outputTokens"], &h_append[1]["usage"]["cachedInputTokens"]), (&0.into(), &2.into(), &25.into(), &60.into()));
+        assert_eq!((&h_append[2]["part"], &h_append[2]["offset"], &h_append[2]["text"]), (&0.into(), &2.into(), &"\n<<<[VCP_TOOL_BATCH_START:1]>>>".into()));
+        assert!(h_append[3].get("calls").is_some());
+        assert_eq!((&h_append[4]["round"], &h_append[4]["usage"]["inputTokens"]), (&1.into(), &250.into()));
+
+        // 无新事件时不再重复吐出 usage
+        assert!(views.frame(&mut host).is_none());
+    }
+
+    #[test]
+    fn settled_turn_flushes_trailing_host_usage_even_after_lone_high_surrogate() {
+        use super::super::reply::Usage;
+        let views = Views::default();
+        views.open("r-sur", &topic("t"), None, Default::default());
+        let u0 = Usage { input: Some(120.0), output: Some(15.0), total: 135.0, cached: None, reasoning: None };
+        let mut units: Vec<u16> = "你好".encode_utf16().collect();
+        units.push(0xD83D); // 孤立高代理
+
+        let mut host = Cursor::new(Scope::Host);
+        views.apply("r-sur", vec![Event::Text(units), Event::RoundUsage { round: 0, usage: u0 }]);
+        // 流式未结束前，末尾孤立高代理暂缓锚定在其后的 usage
+        let streaming = frame(&views, &mut host);
+        let s_append = streaming["turns"][0]["append"].as_array().unwrap();
+        assert_eq!(s_append.len(), 1);
+        assert_eq!(s_append[0]["text"], "你好");
+
+        // 结束落定后，不得因孤立高代理永久阻塞末尾 HostUsage
+        views.finish("r-sur", &topic("t"), vec![], Some(r#"{"finishReason":"stop"}"#.into()), Phase::Completed, None);
+        let settled = frame(&views, &mut host);
+        let f_append = settled["turns"][0]["append"].as_array().unwrap();
+        assert_eq!(f_append.len(), 1);
+        assert_eq!((&f_append[0]["round"], &f_append[0]["usage"]["inputTokens"]), (&0.into(), &120.into()));
     }
 }

@@ -18,21 +18,43 @@ function guestIdentity(topic, message, authorId) {
     };
 }
 
+/** 将核心 camelCase / 旧测试简写 / 上游蛇形用量统一转成 OpenAI 兼容对象。 */
+function toOpenAiUsage(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (
+        raw.prompt_tokens !== undefined
+        || raw.input_tokens !== undefined
+        || raw.completion_tokens !== undefined
+        || raw.output_tokens !== undefined
+        || raw.total_tokens !== undefined
+    ) return raw;
+    const input = raw.inputTokens ?? raw.input;
+    const output = raw.outputTokens ?? raw.output;
+    const total = raw.totalTokens ?? raw.total;
+    if (input === undefined && output === undefined && total === undefined) return null;
+    const mapped = {};
+    if (input !== undefined) mapped.prompt_tokens = input;
+    if (output !== undefined) mapped.completion_tokens = output;
+    if (total !== undefined) mapped.total_tokens = total;
+    if (raw.cachedInputTokens !== undefined && raw.cachedInputTokens > 0) {
+        mapped.prompt_tokens_details = { cached_tokens: raw.cachedInputTokens };
+    }
+    if (raw.reasoningTokens !== undefined && raw.reasoningTokens > 0) {
+        mapped.completion_tokens_details = { reasoning_tokens: raw.reasoningTokens };
+    }
+    return mapped;
+}
+
 /** 结束帧里的用量：兼容上游原样写法与 input/output 两种；没有时用保存消息里的首轮用量。 */
 function usageOf(turn, message) {
     const raw = turn.settled?.lastUsage || turn.settled?.usage || turn.usage || message?.contextUsage;
-    if (!raw) return null;
-    if (raw.prompt_tokens !== undefined || raw.input_tokens !== undefined) return raw;
-    const input = raw.inputTokens ?? raw.input;
-    const output = raw.outputTokens ?? raw.output;
-    if (input === undefined && output === undefined) return null;
-    return { prompt_tokens: input, completion_tokens: output };
+    return toOpenAiUsage(raw);
 }
 
 /** 调用记录与心情共用一个句柄：请求发出时开始，回复的分片与结局都喂给它。 */
 function beginTrackedCall({ id, context, body }) {
     const { observeAgentMood, teeCall } = require('../agentMood');
-    const { messages, ...params } = body;
+    const { messages, vcpchatExtensions, ...params } = body;
     const call = beginTrajectoryCall({
         sessionKey: sessionKeyFromContext(context),
         requestId: id,
@@ -67,7 +89,12 @@ function createChatCoreEffects({
 
     function replyOf(id) {
         let reply = replies.get(id);
-        if (!reply) replies.set(id, reply = { topic: null, message: null, context: null, call: null, seen: [], started: false });
+        if (!reply) {
+            replies.set(id, reply = {
+                topic: null, message: null, context: null, call: null,
+                seen: [], seenUsage: new Map(), sawStreamUsage: false, started: false,
+            });
+        }
         return reply;
     }
 
@@ -84,6 +111,18 @@ function createChatCoreEffects({
 
     // 重连后的第一帧从头给全部内容：按段记下已送过的长度，只转新增部分。
     function append(id, reply, item, replay) {
+        if (item.usage) {
+            const round = Number.isInteger(item.round) ? item.round : 0;
+            const rev = Number.isInteger(item.rev) ? item.rev : 1;
+            if ((reply.seenUsage.get(round) || 0) >= rev) return;
+            reply.seenUsage.set(round, rev);
+            const usage = toOpenAiUsage(item.usage);
+            if (usage && normalizeUsage(usage)) {
+                reply.sawStreamUsage = true;
+                reply.call?.chunk({ usage, ...(Number.isInteger(item.round) ? { vcpRound: round } : {}) });
+            }
+            return;
+        }
         const sent = reply.seen[item.part] || 0;
         if (item.calls) {
             if (replay && sent) return;
@@ -94,18 +133,34 @@ function createChatCoreEffects({
         const key = typeof item.text === 'string' ? 'content' : 'reasoning_content';
         const full = item.text ?? item.reasoning;
         if (typeof full !== 'string') return;
-        const text = replay ? full.slice(sent) : full;
-        reply.seen[item.part] = replay ? Math.max(sent, full.length) : sent + full.length;
+        let text;
+        if (typeof item.offset === 'number') {
+            const end = item.offset + full.length;
+            if (end <= sent) return;
+            const skip = Math.max(0, sent - item.offset);
+            text = full.slice(skip);
+            reply.seen[item.part] = Math.max(sent, end);
+        } else {
+            text = replay ? full.slice(sent) : full;
+            reply.seen[item.part] = replay ? Math.max(sent, full.length) : sent + full.length;
+        }
         if (text) forward(id, reply, { choices: [{ delta: { [key]: text } }] });
     }
 
     function finishEffects(id, reply, phase, error, turn = {}) {
         if (!reply.context) return;
-        const usage = usageOf(turn, reply.message);
+        const settledUsage = usageOf(turn, reply.message);
+        // 流内已逐轮喂过 host 用量时，结束帧不再重复喂入 settledUsage，避免双计或中止时误借上轮用量。
+        const tailUsage = reply.sawStreamUsage ? null : settledUsage;
         // message.finishReason 是核心的结局，不是上游的结束原因，只认结束帧带来的。
         const reason = turn.settled?.finishReason || null;
-        if (usage || reason) {
-            reply.call?.chunk({ choices: [{ delta: {}, ...(reason ? { finish_reason: reason } : {}) }], ...(usage ? { usage } : {}) });
+        const model = typeof turn.settled?.model === 'string' && turn.settled.model ? turn.settled.model : null;
+        if (tailUsage || reason || model) {
+            reply.call?.chunk({
+                ...(model ? { model } : {}),
+                choices: [{ delta: {}, ...(reason ? { finish_reason: reason } : {}) }],
+                ...(tailUsage ? { usage: tailUsage } : {}),
+            });
         }
         if (phase === 'cancelled' || phase === 'retracted') {
             reply.call?.finish({ aborted: true });
@@ -116,7 +171,7 @@ function createChatCoreEffects({
             emit(id, reply, { type: 'error', error: reasonText });
         } else {
             reply.call?.finish();
-            const normalized = normalizeUsage(usage);
+            const normalized = normalizeUsage(settledUsage);
             emit(id, reply, { type: 'end', ...(normalized ? { usage: normalized } : {}) });
         }
         reply.context = null;
