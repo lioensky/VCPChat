@@ -1,6 +1,6 @@
 # VCPChat 项目文件目录结构
 
-> 自动生成于：2026-12-29 15:44:15  
+> 自动生成于：2026-12-31 01:49:53  
 
 > 项目根目录：`H:\VCP\VCPMain\VCPChat`  
 
@@ -10,25 +10,25 @@
 
 ## 文件统计
 
-- **总目录数**：282
-- **总文件数**：2357
+- **总目录数**：283
+- **总文件数**：2386
 - **文件类型数**：23
 
 | 类型 | 扩展名 | 数量 |
 | :--- | :--- | ---: |
-| JavaScript | `.js` | 1465 |
-| CSS | `.css` | 216 |
-| Rust | `.rs` | 204 |
-| JSON | `.json` | 167 |
-| Markdown | `.md` | 77 |
-| HTML | `.html` | 61 |
-| Python | `.py` | 37 |
-| JavaScript (CommonJS) | `.cjs` | 34 |
+| JavaScript | `.js` | 1487 |
+| CSS | `.css` | 217 |
+| Rust | `.rs` | 206 |
+| JSON | `.json` | 168 |
+| Markdown | `.md` | 74 |
+| HTML | `.html` | 63 |
+| JavaScript (CommonJS) | `.cjs` | 38 |
+| Python | `.py` | 38 |
 | JavaScript (ESM) | `.mjs` | 20 |
 | .example | `.example` | 20 |
 | TOML | `.toml` | 10 |
-| Batch Script | `.bat` | 9 |
 | Plain Text | `.txt` | 8 |
+| Batch Script | `.bat` | 8 |
 | YAML | `.yml` | 6 |
 | VBScript | `.vbs` | 6 |
 | .ini | `.ini` | 4 |
@@ -39,7 +39,7 @@
 | C# | `.cs` | 1 |
 | SQL | `.sql` | 1 |
 | .lock | `.lock` | 1 |
-| **合计** | - | **2357** |
+| **合计** | - | **2386** |
 
 ## 目录结构树
 
@@ -403,6 +403,14 @@ VCPChat/
 │   │   ├── tool-result.cjs
 │   │   └── ui.js
 │   ├── magic-dice-duel/
+│   │   ├── six/
+│   │   │   ├── content.cjs
+│   │   │   ├── match.cjs
+│   │   │   ├── panel.js
+│   │   │   ├── README.md
+│   │   │   ├── rules.cjs
+│   │   │   ├── session.cjs
+│   │   │   └── table.json
 │   │   ├── arena.css
 │   │   ├── arena.js
 │   │   ├── art.js
@@ -498,6 +506,9 @@ VCPChat/
 │   ├── log.html
 │   └── log.js
 ├── Loommodules/
+│   ├── bookmark.html
+│   ├── browser.html
+│   ├── browser.js
 │   ├── device-menu.html
 │   ├── manager.html
 │   ├── shell.html
@@ -739,6 +750,9 @@ VCPChat/
 │   │   │   ├── web-agent-page-runtime-core.js
 │   │   │   ├── web-agent-protocol.js
 │   │   │   └── web-agent-runtime-core.js
+│   │   ├── browserCore.js
+│   │   ├── browserProfile.js
+│   │   ├── browserTransfer.js
 │   │   ├── sideBrowserService.js
 │   │   └── VCPLoomManager.js
 │   ├── lyrics/
@@ -993,6 +1007,7 @@ VCPChat/
 │   │   ├── chatCoreMaterials.js
 │   │   ├── chatCoreRuntime.js
 │   │   ├── chatReplyFinish.js
+│   │   ├── childWindowSupport.js
 │   │   ├── composerDraftStore.js
 │   │   ├── conversationContext.js
 │   │   ├── conversationOverrides.js
@@ -1182,6 +1197,8 @@ VCPChat/
 │   │   │   │   ├── terminal.js
 │   │   │   │   └── tool-output.js
 │   │   │   ├── appearanceSideProvider.js
+│   │   │   ├── browserLibrary.js
+│   │   │   ├── browserNative.js
 │   │   │   ├── browserSideProvider.js
 │   │   │   ├── codeViewerSideProvider.js
 │   │   │   ├── menu-position.js
@@ -1263,6 +1280,7 @@ VCPChat/
 │   │   ├── settings-bridge.js
 │   │   ├── settlement.js
 │   │   ├── shared-source.js
+│   │   ├── showcase-settings.js
 │   │   ├── sidebar-resizer.js
 │   │   ├── standalone-chat-app.js
 │   │   ├── startup-theme-gate.js
@@ -1705,6 +1723,8 @@ VCPChat/
 │   ├── docx.js
 │   ├── loom-page.js
 │   ├── loom.js
+│   ├── loomBookmark.js
+│   ├── loomBrowser.js
 │   ├── README.md
 │   ├── scholar.js
 │   ├── shield.js
@@ -1952,6 +1972,7 @@ VCPChat/
 │   │   │   └── types.rs
 │   │   ├── field_slice/
 │   │   │   ├── binding.rs
+│   │   │   ├── bridge.rs
 │   │   │   ├── guard.rs
 │   │   │   ├── mod.rs
 │   │   │   ├── solve.rs
@@ -1973,6 +1994,7 @@ VCPChat/
 │   │   ├── file_service.rs
 │   │   ├── geo.rs
 │   │   ├── lang.rs
+│   │   ├── lean.rs
 │   │   ├── line_diff.rs
 │   │   ├── main.rs
 │   │   ├── native_graph.rs
@@ -2190,6 +2212,7 @@ VCPChat/
 │   │   ├── turn-navigator.css
 │   │   └── webawesome-adapter.css
 │   ├── animations.css
+│   ├── appearance-tokens.css
 │   ├── appearance.css
 │   ├── base.css
 │   ├── chat-messenger.css
@@ -2383,27 +2406,39 @@ VCPChat/
 │   │   │   ├── draftPatch.js
 │   │   │   ├── editCapsule.js
 │   │   │   ├── editPlan.js
+│   │   │   ├── evalLean.js
 │   │   │   ├── evalProcess.js
 │   │   │   ├── evalRust.js
 │   │   │   ├── evalSymbol.js
 │   │   │   ├── evalWorker.cjs
 │   │   │   ├── evalWorker.py
+│   │   │   ├── experiment.js
 │   │   │   ├── exportReport.js
 │   │   │   ├── gui-revert-file.js
 │   │   │   ├── indexerClient.js
+│   │   │   ├── leanBridge.js
+│   │   │   ├── leanDaemon.py
 │   │   │   ├── linkGraph.js
 │   │   │   ├── nativeEdit.js
 │   │   │   ├── nativeFiles.js
 │   │   │   ├── nativeService.js
+│   │   │   ├── observeNode.js
+│   │   │   ├── observePoints.js
+│   │   │   ├── observeWindow.js
 │   │   │   ├── plugin-manifest.json
+│   │   │   ├── pluginConfig.js
 │   │   │   ├── ProjectForgeService.js
 │   │   │   ├── projectHomeStore.js
+│   │   │   ├── queryBridge.js
+│   │   │   ├── queryForward.js
 │   │   │   ├── queryPool.cjs
 │   │   │   ├── queryPrimitives.js
 │   │   │   ├── queryReceipt.js
 │   │   │   ├── queryRunner.js
+│   │   │   ├── querySolve.js
 │   │   │   ├── queryTruncation.cjs
 │   │   │   ├── queryUnit.js
+│   │   │   ├── queryViews.js
 │   │   │   ├── queryWorker.cjs
 │   │   │   ├── references.js
 │   │   │   ├── resolvers.js
@@ -2659,8 +2694,6 @@ VCPChat/
 ├── package.json
 ├── poetry.lock
 ├── preload.js
-├── PRETEXT_INTEGRATION.md
-├── PRETEXT_INTEGRATION_CN.md
 ├── process_songs.py
 ├── pyproject.toml
 ├── README.md
@@ -2674,14 +2707,11 @@ VCPChat/
 ├── style.css
 ├── stylelint.ui-system.config.cjs
 ├── test.html
-├── test.md
 ├── vcpchatREADME_en.md
 ├── vcpchatREADME_jp.md
 ├── vcpchatREADME_ru.md
-├── VCP同步异步插件开发手册.md
 ├── 启动Vchat.vbs
 ├── 启动全部.vbs
-├── 打开indextts管理页_启动服务器.bat
 ├── 生成程序目录.bat
 └── 编译并部署音频引擎.bat
 ```
