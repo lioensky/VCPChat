@@ -15,7 +15,7 @@
 'use strict';
 
 import { replaceToolRequestBlocks } from '../../renderer/toolRequestScanner.js';
-import { stripToolBatches, TOOL_BATCH_START_PREFIX } from '../../renderer/toolBatchRegions.js';
+import { collectToolBatchRanges, stripToolBatches, TOOL_BATCH_START_PREFIX } from '../../renderer/toolBatchRegions.js';
 import { collectToolResultRanges, TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER } from '../../renderer/toolResultRegions.js';
 import { isVcpResultStatusSuccess, pairBatchToolResults, parseHostedToolBatch } from '../../renderer/hostedToolSummary.js';
 import { parseToolFields } from '../message-file-changes.js';
@@ -154,37 +154,71 @@ function stripBatchBoundaryWrappers(text, { stripLeadingEnd = false, stripTraili
     return result.trim();
 }
 
+function opensFence(line) {
+    const trimmed = line.endsWith('\r') ? line.slice(0, -1) : line;
+    let indent = 0;
+    while (indent < trimmed.length && (trimmed[indent] === ' ' || trimmed[indent] === '\t')) indent += 1;
+    if (indent > 3 || indent >= trimmed.length) return null;
+    const marker = trimmed[indent];
+    if (marker !== '`' && marker !== '~') return null;
+    let len = 0;
+    while (indent + len < trimmed.length && trimmed[indent + len] === marker) len += 1;
+    if (len < 3) return null;
+    // 同行后续再含反引号属于单行行内代码（如 ```foo```），不开启多行代码围栏。
+    if (marker === '`' && trimmed.indexOf('`', indent + len) !== -1) return null;
+    return { marker, len };
+}
+
+function closesFence(line, fence) {
+    const trimmed = line.endsWith('\r') ? line.slice(0, -1) : line;
+    let indent = 0;
+    while (indent < trimmed.length && (trimmed[indent] === ' ' || trimmed[indent] === '\t')) indent += 1;
+    if (indent > 3 || indent >= trimmed.length) return false;
+    let len = 0;
+    while (indent + len < trimmed.length && trimmed[indent + len] === fence.marker) len += 1;
+    if (len < fence.len) return false;
+    for (let i = indent + len; i < trimmed.length; i += 1) {
+        if (trimmed[i] !== ' ' && trimmed[i] !== '\t') return false;
+    }
+    return true;
+}
+
 function collectLineStartHostedBatches(text) {
     if (typeof text !== 'string' || !text.includes(TOOL_BATCH_START_PREFIX)) return [];
     const ranges = [];
-    // 与记录器 countLineStartHostedBatches 同构：跳过围栏代码块及已确认批次正文，防止字面示例或残缺反引号截断后续轮次
-    let inFence = false;
+    // 与记录器 scanLineStartHostedBatches 同构：跳过围栏代码块及已确认批次正文，防止字面示例或残缺反引号截断后续轮次
+    let fence = null;
     let cursor = 0;
     while (cursor <= text.length) {
         const nl = text.indexOf('\n', cursor);
         const lineEnd = nl === -1 ? text.length : nl;
         const line = text.slice(cursor, lineEnd);
-        if (/^\s*```/.test(line)) {
-            inFence = !inFence;
-        } else if (!inFence && line.startsWith(TOOL_BATCH_START_PREFIX)) {
-            const match = /^<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>/.exec(line);
-            if (match) {
-                const contentStart = cursor + match[0].length;
-                const endToken = `<<<[VCP_TOOL_BATCH_END:${match[1]}]>>>`;
-                const contentEnd = text.indexOf(endToken, contentStart);
-                const closed = contentEnd !== -1;
-                const end = closed ? contentEnd + endToken.length : text.length;
-                ranges.push({
-                    start: cursor,
-                    end,
-                    contentStart,
-                    contentEnd: closed ? contentEnd : text.length,
-                    closed,
-                    batchId: match[1]
-                });
-                if (!closed) break;
-                cursor = end;
-                continue;
+        if (fence) {
+            if (closesFence(line, fence)) fence = null;
+        } else {
+            const opened = opensFence(line);
+            if (opened) {
+                fence = opened;
+            } else if (line.startsWith(TOOL_BATCH_START_PREFIX)) {
+                const match = /^<<<\[VCP_TOOL_BATCH_START:([^\]\r\n]+)\]>>>/.exec(line);
+                if (match) {
+                    const contentStart = cursor + match[0].length;
+                    const endToken = `<<<[VCP_TOOL_BATCH_END:${match[1]}]>>>`;
+                    const contentEnd = text.indexOf(endToken, contentStart);
+                    const closed = contentEnd !== -1;
+                    const end = closed ? contentEnd + endToken.length : text.length;
+                    ranges.push({
+                        start: cursor,
+                        end,
+                        contentStart,
+                        contentEnd: closed ? contentEnd : text.length,
+                        closed,
+                        batchId: match[1]
+                    });
+                    if (!closed) break;
+                    cursor = end;
+                    continue;
+                }
             }
         }
         if (nl === -1) break;
@@ -580,40 +614,43 @@ function isHostedToolPlaceholder(message, activeToolIds) {
     });
 }
 
+const TRUNCATED_SUFFIX_RE = /\n…\[已截断 \d+ 个字符\]\s*$/;
+
 function isHostedReceiptUser(message) {
     if (message?.role !== 'user') return false;
+    if (!Array.isArray(message.parts) || message.parts.length === 0 || !message.parts.every(part => part?.kind === 'text')) {
+        return false;
+    }
     const text = partsText(message);
     if (!HOSTED_RECEIPT_USER_RE.test(text)) return false;
+    const ranges = collectToolBatchRanges(text);
+    if (ranges.length === 0) return false;
+    if (ranges.some(range => !range.closed) && !TRUNCATED_SUFFIX_RE.test(text)) return false;
     return stripToolBatches(text).replace(ROLE_DIVIDE_WRAPPER_RE, '').trim() === '';
 }
 
 /**
- * 过滤掉增量切片里上一轮已经展示过的 assistant 消息及其随行托管 FC 历史回执
- * （assistant(tool_calls) → tool("原始结果保留上下文摘要")… → user(VCP_TOOL_BATCH_START)），
- * 防止上一轮的托管工具回执溢出到下一轮输入区顶部。
+ * 过滤掉切片里上一轮已经展示过的 assistant 消息及其随行托管工具历史回执：
+ * - 旧版三件套：assistant(tool_calls) → tool("原始结果保留上下文摘要")… → user(VCP_TOOL_BATCH_START)
+ * - 新版直出：  [assistant(正文可选)] → user(VCP_TOOL_BATCH_START)…
  */
 function filterHostedIncrementalInputs(messages) {
     const out = [];
     let hostedIds = null;
-    let sawHostedTool = false;
     for (const message of messages) {
         if (message?.role === 'assistant') {
             const info = assistantToolCallInfo(message);
             hostedIds = info.hasToolCalls ? info.ids : null;
-            sawHostedTool = false;
             continue;
         }
         if (hostedIds && isHostedToolPlaceholder(message, hostedIds)) {
-            sawHostedTool = true;
             continue;
         }
-        if (sawHostedTool && isHostedReceiptUser(message)) {
+        if (isHostedReceiptUser(message)) {
             hostedIds = null;
-            sawHostedTool = false;
             continue;
         }
         hostedIds = null;
-        sawHostedTool = false;
         out.push(message);
     }
     return out;

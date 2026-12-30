@@ -534,3 +534,133 @@ test('toolResultFromBlock treats emoji-prefixed ✅ SUCCESS as success instead o
     assert.equal(expanded.length, 1);
     assert.equal(toolHasError(expanded[0]), false);
 });
+
+test('buildTimeline filters direct hosted batch receipts without tool placeholders while preserving real user messages', () => {
+    const receipt = (id) => ({
+        role: 'user',
+        parts: [{ kind: 'text', text: `<<<[VCP_TOOL_BATCH_START:${id}]>>>\n\n[本轮工具调用摘要:]\nFileOperator 调用成功\n[本轮工具调用摘要结束]\n\n<<<[VCP_TOOL_BATCH_END:${id}]>>>` }],
+    });
+    const textMsg = (role, text) => ({ role, parts: [{ kind: 'text', text }] });
+
+    const r1 = {
+        id: 't1',
+        request: { messages: [textMsg('system', 'sys'), textMsg('user', '第一问')] },
+        response: { text: '好的' },
+    };
+    // 上一轮首轮纯工具无正文、连续两批回执 + 最终答复，随后是第二问 + 带文字引用的用户消息
+    const r2 = {
+        id: 't2',
+        request: {
+            messages: [
+                ...r1.request.messages,
+                receipt('1001'),
+                receipt('1002'),
+                textMsg('assistant', '查完了'),
+                textMsg('user', '第二问'),
+                textMsg('user', `请看这段回执：\n${receipt('9999').parts[0].text}`),
+            ],
+        },
+        response: { text: '继续' },
+    };
+    // 历史截断变短（messages.length < previousCount）回退全量展示：历史里散布的托管回执全滤，真实 user 保留
+    const r3 = {
+        id: 't3',
+        request: {
+            messages: [
+                textMsg('system', 'sys'),
+                textMsg('assistant', '旧轮'),
+                receipt('2001'),
+                textMsg('user', '截断后提问'),
+            ],
+        },
+        response: { text: '收尾' },
+    };
+
+    const items = buildTimeline([r1, r2, r3]);
+    // r2 增量前导的两条托管回执被滤掉，保留「第二问」与带提问文字引用的消息
+    assert.equal(items[1].inputMessages[0].parts[0].text, '第二问');
+    assert.match(items[1].inputMessages[1].parts[0].text, /^请看这段回执：/);
+    assert.equal(items[1].inputMessages.length, 2);
+    // r3 历史截断回退全量：旧 assistant 与旧托管回执均被滤掉，仅留 system 与「截断后提问」
+    assert.deepEqual(items[2].inputMessages.map(m => m.parts[0].text), ['sys', '截断后提问']);
+
+    // 跨多轮增量切片中首轮纯工具调用（user 后紧跟无 assistant 正文的托管回执）应被过滤；
+    // 带图片附件 + 文本恰好是闭合 batch 标记的用户消息不得被误吞
+    const r4 = {
+        id: 't4',
+        request: {
+            messages: [
+                ...r3.request.messages,
+                textMsg('user', '上一轮旧问'),
+                receipt('3001'),
+                receipt('3002'),
+                textMsg('assistant', '查好了'),
+                {
+                    role: 'user',
+                    parts: [
+                        { kind: 'text', text: receipt('4001').parts[0].text },
+                        { kind: 'image', media: { id: 'img-1' } },
+                    ],
+                },
+            ],
+        },
+        response: { text: '好的' },
+    };
+    const itemsWithEdge = buildTimeline([r1, r2, r3, r4]);
+    assert.equal(itemsWithEdge[3].inputMessages.length, 2);
+    assert.equal(itemsWithEdge[3].inputMessages[0].parts[0].text, '上一轮旧问');
+    assert.equal(itemsWithEdge[3].inputMessages[1].parts.some(p => p.kind === 'image'), true);
+
+    // 以未闭合批次头开头的真实用户提问不得被误吞；超长被 truncateText 截断的真实托管回执仍应被过滤
+    const r5 = {
+        id: 't5',
+        request: {
+            messages: [
+                ...r4.request.messages,
+                textMsg('user', '<<<[VCP_TOOL_BATCH_START:5001]>>>\n\n[本轮工具调用摘要:]\n很长很长...\n…[已截断 12000 个字符]'),
+                textMsg('user', '<<<[VCP_TOOL_BATCH_START:demo]>>> 这段标记为什么没闭合？后面是真实提问'),
+            ],
+        },
+        response: { text: '已说明' },
+    };
+    const itemsWithUnclosed = buildTimeline([r1, r2, r3, r4, r5]);
+    assert.deepEqual(
+        itemsWithUnclosed[4].inputMessages.map(m => m.parts[0].text),
+        ['<<<[VCP_TOOL_BATCH_START:demo]>>> 这段标记为什么没闭合？后面是真实提问'],
+    );
+});
+
+test('buildOutputRows：行首单行三反引号与波浪围栏下与记录器围栏规则完全同构', () => {
+    const text = [
+        '```inline```',
+        '~~~',
+        '<<<[VCP_TOOL_BATCH_START:fake]>>>',
+        '~~~',
+        '先查一下',
+        '<<<[VCP_TOOL_BATCH_START:b1]>>>',
+        '```js',
+        'const x = 1;',
+        '<<<[VCP_TOOL_BATCH_END:b1]>>>',
+        '再查一下',
+        '<<<[VCP_TOOL_BATCH_START:b2]>>>',
+        'ok',
+        '<<<[VCP_TOOL_BATCH_END:b2]>>>',
+        '完成',
+    ].join('\n');
+    const rows = buildOutputRows({
+        text,
+        batchUsages: [
+            { inputTokens: 1000, outputTokens: 20, totalTokens: 1020 },
+            { inputTokens: 1000, outputTokens: 30, totalTokens: 1030 },
+        ],
+        trailingRoundUsage: { inputTokens: 1000, outputTokens: 40, totalTokens: 1040 },
+    });
+    assert.deepEqual(
+        rows.filter(r => r.roundNumber != null).map(r => [r.visualRole, r.roundNumber, r.roundUsage?.outputTokens]),
+        [
+            ['tool-result', 1, 20],
+            ['tool-result', 2, 30],
+            ['assistant', 3, 40],
+        ],
+    );
+});

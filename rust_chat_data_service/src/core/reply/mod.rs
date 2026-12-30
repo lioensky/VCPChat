@@ -37,6 +37,8 @@ pub enum Event {
     Draft(Option<Value>),
     /// 最近一次请求的用量；`at` 是报告时这条回复已有正文的长度（UTF-16 单元）。
     Usage { input: f64, output: f64, at: usize },
+    /// 单轮完整用量（供主进程轨迹保序消费，不面向窗口）。
+    RoundUsage { round: usize, usage: Usage },
     /// 这次请求的输入来源明细（JSON 对象）；None 表示这次请求没有明细。
     InputAudit(Option<String>),
     /// 后端的上下文存档已生效（JSON 对象）。在它之前报告的用量随之作废。
@@ -56,6 +58,7 @@ pub struct Reply {
     native: CallAssembler,
     drafts: Drafts,
     usage: usage::FirstRound,
+    rounds: usage::RoundTracker,
     meter: meter::Meter,
     relay: relay::Scanner,
     done: bool,
@@ -220,6 +223,9 @@ impl Reply {
             Err(fc::Reject::TooDeep) => Err("工具参数嵌套过深".into()),
         };
         // 放在正文之后：同一片里的正文算在这次报告之前。
+        if let Some((round, usage)) = self.rounds.observe(chunk, &self.session.text) {
+            out.push(Event::RoundUsage { round, usage });
+        }
         self.meter.observe(chunk, self.session.text.len(), out);
         pushed
     }

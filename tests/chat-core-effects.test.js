@@ -265,3 +265,212 @@ test('结束通知带核心结束时的上下文读数（最后一次请求的�
     effects.accept({ turns: [{ id: 'r2', phase: 'cancelled' }] });
     assert.deepEqual(sent.map(([, payload]) => payload.pressure), [pressure, null]);
 });
+
+test('多轮流内用量、缓存与思考 token、响应模型与 vcpchatExtensions 剔除完整落盘轨迹', async t => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const trajectory = require('../modules/modelTrajectory');
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-core-effects-rounds-'));
+    const recorder = trajectory.configureSharedRecorder({ rootDir });
+    t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+
+    const effects = createChatCoreEffects({ hooks: createHostHooks(), recordModelUsage: async () => {} });
+    const sentBody = {
+        ...body,
+        vcpchatExtensions: { schemaVersion: 1, messageTimestampBindings: [{ messageId: 'm1', textSha256: 'abc' }] },
+    };
+    const r1Usage = { inputTokens: 1000, outputTokens: 200, totalTokens: 1200, cachedInputTokens: 600, reasoningTokens: 80 };
+    const r2Usage = { inputTokens: 1500, outputTokens: 300, totalTokens: 1800, cachedInputTokens: 1000, reasoningTokens: 120 };
+    const r3Usage = { inputTokens: 2100, outputTokens: 150, totalTokens: 2250, cachedInputTokens: 1500, reasoningTokens: 50 };
+
+    effects.accept({ turns: [{ id: 'r-multi', topic, phase: 'streaming', sent: { name: '甲', body: sentBody }, append: [
+        { part: 0, offset: 0, reasoning: '先查一下' },
+        { round: 0, rev: 1, usage: r1Usage },
+        { part: 1, calls: [{ id: 'c1', type: 'function', function: { name: 'FileOperator', arguments: '{}' } }] },
+        { part: 2, offset: 0, text: '<<<[VCP_TOOL_BATCH_START:1798600001000]>>>\n[本轮工具调用摘要:] ok\n<<<[VCP_TOOL_BATCH_END:1798600001000]>>>\n' },
+        { round: 1, rev: 1, usage: r2Usage },
+        { part: 3, calls: [{ id: 'c2', type: 'function', function: { name: 'CodeSearcher', arguments: '{}' } }] },
+        { part: 4, offset: 0, text: '<<<[VCP_TOOL_BATCH_START:1798600002000]>>>\n[本轮工具调用摘要:] ok\n<<<[VCP_TOOL_BATCH_END:1798600002000]>>>\n最终答复' },
+        { round: 2, rev: 1, usage: r3Usage },
+    ] }] });
+    effects.accept({ turns: [{ id: 'r-multi', phase: 'completed', settled: {
+        usage: r1Usage, lastUsage: r3Usage, finishReason: 'stop', model: 'gemini-real-id',
+    } }] });
+
+    const { records } = await recorder.list('a__t');
+    assert.equal(records.length, 1);
+    const [record] = records;
+    assert.equal('vcpchatExtensions' in record.model.params, false);
+    assert.equal(record.response.modelId, 'gemini-real-id');
+    assert.equal(record.response.usage.rounds, 3);
+    assert.equal(record.response.usage.inputTokens, 4600);
+    assert.equal(record.response.usage.outputTokens, 650);
+    assert.equal(record.response.usage.cachedInputTokens, 3100);
+    assert.equal(record.response.usage.reasoningTokens, 250);
+    assert.equal(record.response.usage.lastRound.inputTokens, 2100);
+    assert.equal(record.response.usage.lastRound.cachedInputTokens, 1500);
+    assert.equal(record.response.batchUsages.length, 2);
+    assert.equal(record.response.batchUsages[0].inputTokens, 1000);
+    assert.equal(record.response.batchUsages[0].cachedInputTokens, 600);
+    assert.equal(record.response.batchUsages[1].inputTokens, 1500);
+    assert.equal(record.response.batchUsages[1].reasoningTokens, 120);
+});
+
+test('重连时同 part 带 offset 切分不丢字且流内 usage 按 (round, rev) 严格去重', () => {
+    const { effects, chunks } = setup();
+    const u0 = { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 50 };
+    effects.accept({ turns: [{ id: 'r-off', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: '你' },
+    ] }] });
+    // 重连回放：part 0 被 host usage 切成两段，且第一段覆盖已发出的 '你'
+    effects.accept({ reset: true, turns: [{ id: 'r-off', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: '你好' },
+        { round: 0, rev: 1, usage: u0 },
+        { part: 0, offset: 2, text: '<<<[VCP_TOOL_BATCH_START:1]>>>' },
+    ] }] });
+    // 再次重连回放相同内容与 usage，应当全部去重
+    effects.accept({ reset: true, turns: [{ id: 'r-off', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: '你好' },
+        { round: 0, rev: 1, usage: u0 },
+        { part: 0, offset: 2, text: '<<<[VCP_TOOL_BATCH_START:1]>>>' },
+    ] }] });
+    const texts = chunks.filter(c => c.choices?.[0]?.delta?.content).map(c => c.choices[0].delta.content);
+    const usages = chunks.filter(c => c.usage).map(c => c.usage);
+    assert.deepEqual(texts, ['你', '好', '<<<[VCP_TOOL_BATCH_START:1]>>>']);
+    assert.deepEqual(usages, [{ prompt_tokens: 100, completion_tokens: 20, total_tokens: 120, prompt_tokens_details: { cached_tokens: 50 } }]);
+});
+
+test('流内已有用量时中途取消不重喂 settled.lastUsage，保持 trailingRoundUsage 为 null 且不双计', async t => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const trajectory = require('../modules/modelTrajectory');
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-core-effects-abort-'));
+    const recorder = trajectory.configureSharedRecorder({ rootDir });
+    t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+
+    const effects = createChatCoreEffects({ hooks: createHostHooks(), recordModelUsage: async () => {} });
+    const u0 = { inputTokens: 800, outputTokens: 100, totalTokens: 900 };
+    effects.accept({ turns: [{ id: 'r-abort', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: '开始' },
+        { round: 0, rev: 1, usage: u0 },
+        { part: 1, calls: [{ id: 'c1', type: 'function', function: { name: 'FileOperator', arguments: '{}' } }] },
+        { part: 2, offset: 0, text: '\n<<<[VCP_TOOL_BATCH_START:1798600003000]>>>\n[本轮工具调用摘要:] ok\n<<<[VCP_TOOL_BATCH_END:1798600003000]>>>\n第二轮说一半' },
+    ] }] });
+    // 第二轮中途取消，尚未汇报第二轮用量；settled.lastUsage 仍是首轮 u0
+    effects.accept({ turns: [{ id: 'r-abort', phase: 'cancelled', settled: { usage: u0, lastUsage: u0 } }] });
+
+    const { records } = await recorder.list('a__t');
+    assert.equal(records.length, 1);
+    assert.equal(records[0].response.batchUsages.length, 1);
+    assert.equal(records[0].response.batchUsages[0].inputTokens, 800);
+    assert.equal(records[0].response.trailingRoundUsage, null);
+    assert.equal(records[0].response.usage.inputTokens, 800);
+});
+
+test('省略输入字段的蛇形用量对象不被 toOpenAiUsage 丢弃', () => {
+    const chunks = [];
+    const effects = createChatCoreEffects({
+        hooks: createHostHooks(),
+        recordModelUsage: async () => {},
+        beginCall: () => ({ chunk: c => chunks.push(c), finish() {}, fail() {}, abort() {} }),
+    });
+    effects.accept({ turns: [{ id: 'r-out-only', topic, phase: 'streaming', sent: sentFact, append: [
+        { round: 0, rev: 1, usage: { completion_tokens: 25, total_tokens: 25 } },
+    ] }] });
+    assert.deepEqual(chunks.at(-1).usage, { completion_tokens: 25, total_tokens: 25 });
+});
+
+test('文本协议多轮（无原生 tool_calls 且前后输入 token 相等）经由轨迹记录器准确切分两轮', async t => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const trajectory = require('../modules/modelTrajectory');
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-core-effects-text-multi-'));
+    const recorder = trajectory.configureSharedRecorder({ rootDir });
+    t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+
+    const effects = createChatCoreEffects({ hooks: createHostHooks(), recordModelUsage: async () => {} });
+    const u0 = { inputTokens: 1000, outputTokens: 25, totalTokens: 1025, cachedInputTokens: 600, reasoningTokens: 8 };
+    const u1 = { inputTokens: 1000, outputTokens: 30, totalTokens: 1030 };
+    effects.accept({ turns: [{ id: 'r-text-multi', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: '先查一下\n' },
+        { round: 0, rev: 1, usage: u0 },
+        { part: 0, offset: 5, text: '<<<[VCP_TOOL_BATCH_START:real]>>>\nok\n<<<[VCP_TOOL_BATCH_END:real]>>>\n答复' },
+        { round: 1, rev: 1, usage: u1 },
+    ] }] });
+    effects.accept({ turns: [{ id: 'r-text-multi', phase: 'completed', settled: { usage: u0, lastUsage: u1, finishReason: 'stop', model: 'm' } }] });
+
+    const { records } = await recorder.list('a__t');
+    assert.equal(records.length, 1);
+    assert.equal(records[0].response.usage.rounds, 2);
+    assert.equal(records[0].response.usage.inputTokens, 2000);
+    assert.equal(records[0].response.usage.outputTokens, 55);
+    assert.deepEqual(records[0].response.batchUsages, [u0]);
+    assert.deepEqual(records[0].response.trailingRoundUsage, u1);
+});
+
+test('端到端防漂移：行首单行三反引号/畸形头/波浪围栏、同输入显式轮次切换与非法流内用量回退', async t => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const trajectory = require('../modules/modelTrajectory');
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-core-effects-fence-round-'));
+    const recorder = trajectory.configureSharedRecorder({ rootDir });
+    t.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+
+    const effects = createChatCoreEffects({ hooks: createHostHooks(), recordModelUsage: async () => {} });
+    // 1) 行首单行 ```inline``` + 已换行畸形批次头 + ~~~ 围栏示例 + 批次内未闭合 ```js，3 轮精确落盘
+    const u0 = { inputTokens: 1000, outputTokens: 20, totalTokens: 1020 };
+    const u1 = { inputTokens: 1000, outputTokens: 30, totalTokens: 1030 };
+    const u2 = { inputTokens: 1000, outputTokens: 40, totalTokens: 1040 };
+    const p0 = '```inline```\n<<<[VCP_TOOL_BATCH_START:broken\n~~~\n<<<[VCP_TOOL_BATCH_START:fake]>>>\n~~~\n查一下\n';
+    const p1 = '<<<[VCP_TOOL_BATCH_START:b1]>>>\n```js\nconst x = 1;\n<<<[VCP_TOOL_BATCH_END:b1]>>>\n再查一下\n';
+    const p2 = '<<<[VCP_TOOL_BATCH_START:b2]>>>\nok\n<<<[VCP_TOOL_BATCH_END:b2]>>>\n完成';
+    effects.accept({ turns: [{ id: 'r-fence-3', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: p0 },
+        { round: 0, rev: 1, usage: u0 },
+        { part: 0, offset: p0.length, text: p1 },
+        { round: 1, rev: 1, usage: u1 },
+        { part: 0, offset: p0.length + p1.length, text: p2 },
+        { round: 2, rev: 1, usage: u2 },
+    ] }] });
+    effects.accept({ turns: [{ id: 'r-fence-3', phase: 'completed', settled: { usage: u0, lastUsage: u2, finishReason: 'stop', model: 'm' } }] });
+
+    // 2) 无工具批次的纠偏重试：依靠 Rust 权威 item.round 透传，同 inputTokens 仍准确记为 2 轮
+    effects.accept({ turns: [{ id: 'r-retry-round', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: '尝试一' },
+        { round: 0, rev: 1, usage: { inputTokens: 1000, outputTokens: 10, totalTokens: 1010 } },
+        { part: 0, offset: 3, text: '尝试二' },
+        { round: 1, rev: 1, usage: { inputTokens: 1000, outputTokens: 20, totalTokens: 1020 } },
+    ] }] });
+    effects.accept({ turns: [{ id: 'r-retry-round', phase: 'completed', settled: { finishReason: 'stop', model: 'm' } }] });
+
+    // 3) 非法/非有限流内 item.usage 不得置位 sawStreamUsage 屏蔽合法 settledUsage
+    effects.accept({ turns: [{ id: 'r-bad-usage', topic, phase: 'streaming', sent: sentFact, append: [
+        { part: 0, offset: 0, text: '正常文本' },
+        { round: 0, rev: 1, usage: { prompt_tokens: 'bad' } },
+    ] }] });
+    effects.accept({ turns: [{ id: 'r-bad-usage', phase: 'completed', settled: {
+        usage: { inputTokens: 400, outputTokens: 50, totalTokens: 450 },
+        finishReason: 'stop',
+        model: 'm',
+    } }] });
+
+    const { records } = await recorder.list('a__t');
+    assert.equal(records.length, 3);
+    assert.equal(records[0].response.usage.rounds, 3);
+    assert.equal(records[0].response.usage.inputTokens, 3000);
+    assert.equal(records[0].response.usage.outputTokens, 90);
+    assert.deepEqual(records[0].response.batchUsages, [u0, u1]);
+    assert.deepEqual(records[0].response.trailingRoundUsage, u2);
+
+    assert.equal(records[1].response.usage.rounds, 2);
+    assert.equal(records[1].response.usage.inputTokens, 2000);
+    assert.equal(records[1].response.usage.outputTokens, 30);
+
+    assert.equal(records[2].response.usage.inputTokens, 400);
+    assert.equal(records[2].response.usage.outputTokens, 50);
+    assert.equal(records[2].response.usage.estimated, undefined);
+});
