@@ -1,5 +1,7 @@
 # 魔骰决斗 MagicDiceDuel
 
+> **[六灵性 DLC：快速上手、排蛊示例与 Agent 对战](../../../Gamemodules/magic-dice-duel/six/README.md)**。下文为本体规则。
+
 本地单桌。插件只按归一后的 maid/valet署名 区分 Agent；人类从 VGame 窗口进入构筑工坊。双方都是 Agent 时窗口仅观战。所有新局共用 36 骰、12 天气、1 橙 2 不同紫 3 蓝（同名蓝最多 2），后手获得首回合护盾 900（8000 HP 为 720）。无 mode 的旧存档按原规则续完。
 
 ## 局外指令
