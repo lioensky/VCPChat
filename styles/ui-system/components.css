@@ -42,19 +42,20 @@
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-size="xl"] { min-height: calc(var(--vcp-ui-control-lg) + var(--vcp-ui-space-2)); padding: 0 var(--vcp-ui-space-5); font-size: var(--vcp-ui-font-emphasis); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button.is-block { width: 100%; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="primary"] { color: var(--vcp-ui-on-accent); background: var(--vcp-ui-accent); box-shadow: var(--vcp-ui-shadow-sm); }
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="primary"]:hover { background: var(--vcp-ui-accent-hover); box-shadow: var(--vcp-ui-shadow-md); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="primary"]:hover:not(:disabled) { background: var(--vcp-ui-accent-hover); box-shadow: var(--vcp-ui-shadow-md); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="secondary"] { color: var(--vcp-ui-text-primary); background: var(--vcp-ui-surface-strong); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="outline"] { border-color: var(--vcp-ui-control-border); background: transparent; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="ghost"], :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="link"] { color: var(--vcp-ui-text-accent); background: transparent; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="link"] { min-height: auto; padding: 0; border-radius: 0; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="danger"] { color: var(--vcp-ui-on-accent); background: var(--vcp-ui-danger); }
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="secondary"]:hover, :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="outline"]:hover, :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button[data-variant="ghost"]:hover { background: var(--vcp-ui-control-hover); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button:is([data-variant="secondary"], [data-variant="outline"], [data-variant="ghost"]):hover:not(:disabled) { background: var(--vcp-ui-control-hover); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button:active:not(:disabled), :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button:active:not(:disabled) { transform: translateY(1px); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-button:disabled, :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button:disabled { border-color: var(--vcp-ui-disabled-border); color: var(--vcp-ui-text-disabled); background: var(--vcp-ui-disabled-bg); opacity: 0.72; cursor: not-allowed; box-shadow: none; }
 
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button { width: var(--vcp-ui-control-md); height: var(--vcp-ui-control-md); padding: 0; color: var(--vcp-ui-text-secondary); background: transparent; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button[data-size="sm"] { width: var(--vcp-ui-control-sm); height: var(--vcp-ui-control-sm); }
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button:hover, :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button.is-active { color: var(--vcp-ui-text-primary); background: var(--vcp-ui-control-hover); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button:is(:hover, .is-active):not(:disabled) { color: var(--vcp-ui-text-primary); background: var(--vcp-ui-control-hover); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button[data-variant="secondary"]:not(:disabled, :hover) { color: var(--vcp-ui-text-primary); background: var(--vcp-ui-surface-strong); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button[data-variant="outline"] { border-color: var(--vcp-ui-border); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-icon-button[data-variant="danger"] { color: var(--vcp-ui-danger); }
 
@@ -88,7 +89,7 @@
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-select[data-size="sm"] { height: var(--vcp-ui-control-sm); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-select[data-size="lg"] { height: var(--vcp-ui-control-lg); }
 
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-checkbox { display: inline-flex; align-items: center; gap: var(--vcp-ui-space-2); min-height: var(--vcp-ui-control-sm); cursor: pointer; }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-checkbox { position: relative; display: inline-flex; align-items: center; gap: var(--vcp-ui-space-2); min-height: var(--vcp-ui-control-sm); cursor: pointer; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-checkbox input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-checkbox-box { display: grid; place-items: center; width: 18px; height: 18px; border: 1px solid var(--vcp-ui-border); border-radius: var(--vcp-ui-radius-sm); color: transparent; background: var(--vcp-ui-control-bg); transition: background var(--vcp-ui-transition-fast), border-color var(--vcp-ui-transition-fast); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-checkbox[data-state="checked"] .vcp-ui-checkbox-box, :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-checkbox[data-state="indeterminate"] .vcp-ui-checkbox-box { border-color: var(--vcp-ui-accent); color: var(--vcp-ui-on-accent); background: var(--vcp-ui-accent); }
@@ -129,7 +130,7 @@
 
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-tabs { display: flex; max-width: 100%; gap: var(--vcp-ui-space-1); border-bottom: 1px solid var(--vcp-ui-border); overflow-x: auto; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-tab { position: relative; min-height: var(--vcp-ui-control-lg); padding: 0 var(--vcp-ui-space-3); border: 0; color: var(--vcp-ui-text-secondary); background: transparent; cursor: pointer; white-space: nowrap; }
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-tab:hover { color: var(--vcp-ui-text-primary); background: var(--vcp-ui-surface-soft); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-tab:hover:not(:disabled) { color: var(--vcp-ui-text-primary); background: var(--vcp-ui-surface-soft); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-tab[aria-selected="true"] { color: var(--vcp-ui-text-accent); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-tab[aria-selected="true"]::after { position: absolute; right: var(--vcp-ui-space-2); bottom: 0; left: var(--vcp-ui-space-2); height: 2px; border-radius: var(--vcp-ui-radius-full); background: var(--vcp-ui-accent); content: ''; }
 
@@ -142,7 +143,7 @@
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-list-item { display: flex; align-items: center; width: 100%; min-width: 0; gap: var(--vcp-ui-density-gap); min-height: var(--vcp-ui-row-height); padding: var(--vcp-ui-space-2) var(--vcp-ui-space-3); border: 0; border-bottom: 1px solid var(--vcp-ui-border); color: inherit; text-align: left; background: transparent; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-list-item:last-child { border-bottom: 0; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope button.vcp-ui-list-item { cursor: pointer; }
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope button.vcp-ui-list-item:hover { background: var(--vcp-ui-surface-soft); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope button.vcp-ui-list-item:hover:not(:disabled) { background: var(--vcp-ui-surface-soft); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-list-item[data-state="selected"] { background: var(--vcp-ui-selection-bg); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-list-copy { display: grid; flex: 1; min-width: 0; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-list-copy span, :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-list-trailing { color: var(--vcp-ui-text-secondary); font-size: var(--vcp-ui-font-helper); }
@@ -189,12 +190,17 @@
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-segmented[data-size="sm"] { min-height: var(--vcp-ui-control-sm); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-segmented button { display: inline-flex; align-items: center; justify-content: center; gap: var(--vcp-ui-space-1); min-height: calc(var(--vcp-ui-control-md) - var(--vcp-ui-space-2)); padding: 0 var(--vcp-ui-space-3); border: 0; border-radius: calc(var(--vcp-ui-radius-control) - 3px); color: var(--vcp-ui-text-2); background: transparent; cursor: pointer; }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-segmented[data-size="sm"] button { min-height: calc(var(--vcp-ui-control-sm) - var(--vcp-ui-space-2)); padding-inline: var(--vcp-ui-space-2); font-size: var(--vcp-ui-font-helper); }
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-segmented button:hover { color: var(--vcp-ui-text-0); background: var(--vcp-ui-fill-1); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-segmented button:hover:not(:disabled, [aria-checked="true"]) { color: var(--vcp-ui-text-0); background: var(--vcp-ui-fill-1); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope :is(.vcp-ui-segmented button, .vcp-ui-tab, .vcp-ui-select, button.vcp-ui-list-item):disabled {
+        cursor: not-allowed;
+        color: var(--vcp-ui-text-disabled);
+        opacity: 0.72;
+    }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-segmented button[aria-checked="true"] { color: var(--vcp-ui-text-accent); background: var(--vcp-ui-selection-bg); box-shadow: var(--vcp-ui-shadow-sm); }
 
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: var(--vcp-ui-space-1); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-pagination button { display: grid; place-items: center; min-width: var(--vcp-ui-control-sm); height: var(--vcp-ui-control-sm); padding: 0 var(--vcp-ui-space-2); border: 1px solid transparent; border-radius: var(--vcp-ui-radius-control); color: var(--vcp-ui-text-2); background: transparent; cursor: pointer; }
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-pagination button:hover { color: var(--vcp-ui-text-0); background: var(--vcp-ui-fill-1); }
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-pagination button:hover:not(:disabled, [aria-current="page"]) { color: var(--vcp-ui-text-0); background: var(--vcp-ui-fill-1); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-pagination button[aria-current="page"] { border-color: var(--vcp-ui-border-strong); color: var(--vcp-ui-text-accent); background: var(--vcp-ui-selection-bg); }
     :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-pagination button:disabled { color: var(--vcp-ui-text-disabled); cursor: not-allowed; opacity: 0.6; }
 
@@ -457,7 +463,7 @@
         gap: var(--vcp-ui-space-2);
     }
 
-    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-settings-action-bar[data-state="saving"] button[type="submit"] {
+    :is(html, html.vcp-global-settings-host) .vcp-ui-scope .vcp-ui-settings-action-bar[data-state="saving"] [type="submit"] {
         cursor: progress;
         opacity: 0.78;
     }

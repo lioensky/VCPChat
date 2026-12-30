@@ -23,7 +23,7 @@ function normalizeThemeSnapshot(snapshot) {
         value: Object.freeze({ ready: snapshot.value.ready === true, preference, effective }),
     });
 }
-const SEMANTIC_THEME_TOKENS = Object.freeze({
+export const SEMANTIC_THEME_TOKENS = Object.freeze({
     dark: Object.freeze({
         '--vcp-ui-theme-bg-primary': 'oklch(0.04 0.012 230)',
         '--vcp-ui-theme-bg-secondary': 'oklch(0.18 0.015 230 / 0.92)',

@@ -150,6 +150,7 @@ const inlineStyleCompatibilityAllowlist = new Set([
     path.join(moduleDir, 'conversation-status-panel', 'floating.js'), // Popovers follow the measured anchor.
     path.join(moduleDir, 'conversation-status-panel', 'git-graph.js'), // The commit graph is sized from its layout.
     path.join(moduleDir, 'music-capsule.js'), // The measured expanded capsule width is published as a CSS variable.
+    path.join(moduleDir, 'component-showcase.js'), // The preview theme publishes the semantic theme tokens as CSS variables on its own root.
 ]);
 
 for (const file of filesIn(moduleDir, '.js')) {

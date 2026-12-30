@@ -357,6 +357,9 @@ waContractSelect.setDisabled(true);
 assert.equal(waContractSelect.control.disabled, true);
 waContractSelect.update({ size: 'sm' });
 assert.equal(waContractSelect.getValue(), 'Two', 'unrelated WA Select updates preserve setValue state');
+assert.ok(waContractSelect.element.classList.contains('vcp-ui-wa-select'), 'WA Select carries the adapter style hook');
+waContractSelect.destroy();
+assert.equal(waContractSelect.element.isConnected, false);
 
 const legacySelect = document.createElement('select');
 legacySelect.id = 'legacySelect';
