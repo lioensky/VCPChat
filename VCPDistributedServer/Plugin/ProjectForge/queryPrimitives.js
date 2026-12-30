@@ -4,8 +4,7 @@
  * ProjectForge query primitives.
  *
  * createPrimitives({ root, indexer, signal, limits }) resolves to a frozen
- * object with nine enumerable methods:
- *   files, outline, symbols, refs, graph, read, search, history, diff
+ * object with the read-only methods listed in queryRunner.ALLOWED_RPC_OPS.
  *
  * The returned q.graph() value is deliberately plain JSON. queryWorker.cjs
  * rebuilds depsOf()/rdepsOf()/files()/ipc() on the worker side; keeping the
@@ -14,8 +13,10 @@
 
 const fs = require('node:fs/promises');
 const fsSync = require('node:fs');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const readline = require('node:readline');
+const { once } = require('node:events');
 const { spawn } = require('node:child_process');
 const linkGraph = require('./linkGraph');
 const { scanWorkspace, DEFAULT_IGNORED_DIRS } = require('../../../modules/services/workspaceIndex.js');
@@ -79,11 +80,93 @@ function unwrapPathArg(value) {
     return value;
 }
 
-function decorateFileEntry(item) {
+function readTarget(target, options, args) {
+    const raw = unwrapPathArg(target);
+    if (typeof raw !== 'string' || !raw.trim()) throw new Error('q.read: target string is required');
+    const file = raw.trim();
+    // Direct callers can also pass read to Array.map without crossing the Worker.
+    if (args.length > 2) {
+        if (args.length === 3 && Number.isInteger(options) && Array.isArray(args[2]) && args[2][options] === target) return file;
+        throw new Error('q.read: expected q.read(path, {startLine, endLine}) or q.read("path:M-N")');
+    }
+    if (options === undefined) return file;
+    if (/[\r\n\u2028\u2029]/.test(file)) throw new Error('q.read: range requires a single-line path');
+
+    // A numeric suffix also covers :head:N and :tail:N. Never combine two selectors.
+    if (/#|:\d+(?:-\d+)?$/.test(file) || (typeof target === 'object' &&
+        (Object.hasOwn(target, 'startLine') || Object.hasOwn(target, 'endLine')))) {
+        throw new Error('q.read: use only one selector (path:M-N, path#symbol or range options)');
+    }
+    const invalid = () => new Error('q.read: expected {startLine, endLine} or {start, end} (1-based inclusive safe integers, start <= end)');
+    if (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).length !== 2) throw invalid();
+    const long = Object.hasOwn(options, 'startLine') && Object.hasOwn(options, 'endLine');
+    if (!long && !(Object.hasOwn(options, 'start') && Object.hasOwn(options, 'end'))) throw invalid();
+    const start = long ? options.startLine : options.start;
+    const end = long ? options.endLine : options.end;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) throw invalid();
+    return file + ':' + start + '-' + end;
+}
+
+function fileEntryData(item) {
     const entry = {
         path: String(item && item.path != null ? item.path : ''),
         size: Number(item && item.size) || 0,
     };
+    if (item && (typeof item.sha256 === 'string' || item.sha256 === null)) {
+        entry.sha256 = item.sha256;
+    }
+    return entry;
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const MAX_BATCH_READ_ITEMS = 2048;
+
+async function computeFileSha256(abs, signal) {
+    const file = await fs.open(abs, 'r');
+    try {
+        const before = await file.stat();
+        if (!before.isFile()) return null;
+        const hash = crypto.createHash('sha256');
+        const buf = Buffer.allocUnsafe(64 * 1024);
+        let left = before.size;
+        while (left > 0) {
+            if (signal?.aborted) return null;
+            const { bytesRead } = await file.read(buf, 0, Math.min(left, buf.length), null);
+            if (!bytesRead) return null;
+            hash.update(buf.subarray(0, bytesRead));
+            left -= bytesRead;
+        }
+        const after = await fs.lstat(abs);
+        if (!after.isFile() || before.size !== after.size || before.mtimeMs !== after.mtimeMs ||
+            before.ino !== after.ino || before.dev !== after.dev) return null;
+        return { sha256: hash.digest('hex'), size: before.size };
+    } finally {
+        await file.close();
+    }
+}
+
+function normalizeFilesArgs(glob, opts) {
+    let resolvedGlob = glob;
+    let resolvedOpts = opts;
+    if (glob && typeof glob === 'object' && !Array.isArray(glob) && opts === undefined) {
+        resolvedOpts = glob;
+        resolvedGlob = glob.glob;
+    }
+    if (resolvedGlob !== undefined && resolvedGlob !== null && typeof resolvedGlob !== 'string') {
+        throw new Error('q.files: glob must be a string');
+    }
+    if (resolvedOpts !== undefined && resolvedOpts !== null && (typeof resolvedOpts !== 'object' || Array.isArray(resolvedOpts))) {
+        throw new Error('q.files: options must be an object');
+    }
+    const hash = resolvedOpts && resolvedOpts.hash !== undefined ? resolvedOpts.hash : false;
+    if (typeof hash !== 'boolean') {
+        throw new Error('q.files: options.hash must be a boolean');
+    }
+    return { glob: resolvedGlob, hash };
+}
+
+function decorateFileEntry(item) {
+    const entry = fileEntryData(item);
     const descriptors = {
         toString: { value() { return this.path; }, enumerable: false, configurable: true },
         valueOf: { value() { return this.path; }, enumerable: false, configurable: true },
@@ -510,8 +593,11 @@ async function readLineRange(absPath, displayPath, startLine, endLine, maxBytes,
     let bytes = 0;
     let truncatedByBytes = false;
     try {
-        for await (const line of rl) {
-            if (signal && signal.aborted) throw new Error('QUERY_ABORTED: q.read 已被取消');
+        // Do not allocate a promise per skipped line. Listen before input can flow;
+        // once rejects on a read error or abort, and finally closes both handles.
+        const closed = once(rl, 'close', { signal: signal ?? undefined });
+        rl.on('line', (line) => {
+            if (rl.closed) return; // readline may emit more lines from the same chunk
             lineNo += 1;
             if (lineNo >= startLine && lineNo <= endLine) {
                 const lineBytes = Buffer.byteLength(line, 'utf8');
@@ -523,13 +609,17 @@ async function readLineRange(absPath, displayPath, startLine, endLine, maxBytes,
                         bytes = Buffer.byteLength(prefix, 'utf8');
                     }
                     truncatedByBytes = true;
-                    break;
+                    return rl.close();
                 }
                 bytes = nextBytes;
                 collected.push(line);
             }
-            if (lineNo > endLine) break;
-        }
+            if (lineNo >= endLine) rl.close();
+        });
+        await closed;
+    } catch (error) {
+        if (signal?.aborted) throw new Error('QUERY_ABORTED: q.read 已被取消');
+        throw error;
     } finally {
         rl.close();
         stream.destroy();
@@ -775,7 +865,7 @@ function covered(value, stats, known, flags) {
 function searchCoverage(hits, diag, filesTruncated, known, truncated = false) {
     const { candidateFiles, scannedFiles, skippedLargeFiles, skippedBinaryFiles, budgetExceeded, hitLimitReached } = diag;
     return covered(hits, { candidateFiles, scannedFiles, skippedLargeFiles, skippedBinaryFiles, budgetExceeded, hitLimitReached }, known, {
-        file_limit: filesTruncated, hit_limit: hitLimitReached, scan_budget: budgetExceeded,
+        file_limit: filesTruncated, hit_limit: hitLimitReached && !diag.exactFit, scan_budget: budgetExceeded,
         large_files: skippedLargeFiles > 0, binary_files: skippedBinaryFiles > 0,
         truncated: truncated && !filesTruncated && !hitLimitReached,
         unscanned: known && scannedFiles < candidateFiles && !hitLimitReached && !budgetExceeded && !skippedLargeFiles && !skippedBinaryFiles,
@@ -804,6 +894,7 @@ async function createPrimitives(options = {}) {
     // 查询墙钟截止（由 queryRunner 注入）；缺省 Infinity 时搜索只受自身 searchBudgetMs 约束。
     const queryDeadlineAt = typeof deadlineAt === 'number' && Number.isFinite(deadlineAt) ? deadlineAt : Infinity;
 
+    let solver;
     let stepsUsed = 0;
     let totalBytesUsed = 0;
     let searchBytesUsed = 0;
@@ -1019,7 +1110,46 @@ async function createPrimitives(options = {}) {
         return { paths, totalFiles: scanned.files.size, truncated: Boolean(scanned.truncated) };
     }
 
-    async function walkFiles(glob) {
+    // RPC sends only enumerable data; queryWorker.asPathRecords supplies its own methods.
+    const fileEntry = options.jsonFileEntries === true ? fileEntryData : decorateFileEntry;
+    async function fillMissingHashes(entries) {
+        const missing = [];
+        for (let i = 0; i < entries.length; i += 1) {
+            if (!SHA256_HEX_RE.test(entries[i].sha256 || '')) missing.push(i);
+        }
+        if (!missing.length) return 0;
+        let nextIndex = 0;
+        let failed = 0;
+        const workerCount = Math.min(WALK_STAT_CONCURRENCY, missing.length);
+        const workers = Array.from({ length: workerCount }, async () => {
+            while (true) {
+                throwIfAborted('files');
+                const idx = nextIndex++;
+                if (idx >= missing.length) return;
+                const entry = entries[missing[idx]];
+                const abs = path.join(realRoot, ...entry.path.split('/'));
+                try {
+                    const stat = await fs.lstat(abs);
+                    if (!stat.isFile() || path.relative(realRoot, await fs.realpath(abs)) !== path.relative(realRoot, abs)) {
+                        entry.sha256 = null;
+                        failed += 1;
+                        continue;
+                    }
+                    const digest = await computeFileSha256(abs, signal);
+                    if (digest) Object.assign(entry, digest);
+                    else { entry.sha256 = null; failed += 1; }
+                } catch {
+                    entry.sha256 = null;
+                    failed += 1;
+                }
+            }
+        });
+        await Promise.all(workers);
+        throwIfAborted('files');
+        return failed;
+    }
+
+    async function walkFiles(glob, { hash = false } = {}) {
         telemetry.filesCalls += 1;
         if (typeof indexer?.listFiles === 'function') {
             const nativeMaxFiles = hasLimitValue(rawLimits?.maxFiles)
@@ -1029,6 +1159,7 @@ async function createPrimitives(options = {}) {
             try {
                 native = await indexer.listFiles(realRoot, {
                     ...(glob ? { glob } : {}),
+                    ...(hash ? { hash: true } : {}),
                     ignoreDirs: [...DEFAULT_IGNORED_DIRS],
                     maxFiles: nativeMaxFiles,
                 });
@@ -1051,11 +1182,18 @@ async function createPrimitives(options = {}) {
                     if (cacheScan && !searchMetaCache.has(rel)) {
                         searchMetaCache.set(rel, { isFile: true, size, binary: false });
                     }
-                    results.push(decorateFileEntry({ path: rel, size }));
+                    const rawEntry = { path: rel, size };
+                    if (hash) {
+                        rawEntry.sha256 = typeof item.sha256 === 'string' && SHA256_HEX_RE.test(item.sha256)
+                            ? item.sha256
+                            : null;
+                    }
+                    results.push(fileEntry(rawEntry));
                 }
                 results.sort((a, b) => a.path.localeCompare(b.path));
+                const unhashed = hash ? await fillMissingHashes(results) : 0;
                 return recordCoverage('files', covered(results, { candidateFiles: native.files.length, scannedFiles: results.length },
-                    typeof native.truncated === 'boolean', { file_limit: native.truncated, filtered: results.length !== native.files.length }));
+                    typeof native.truncated === 'boolean', { file_limit: native.truncated, filtered: results.length !== native.files.length, unhashed: unhashed > 0 }));
             }
         }
         const { paths, truncated } = await scanProjectFiles('files', glob);
@@ -1071,7 +1209,9 @@ async function createPrimitives(options = {}) {
                 if (cacheScan && searchMetaCache.has(rel)) {
                     const cached = searchMetaCache.get(rel);
                     if (cached && cached.isFile) {
-                        ordered[index] = decorateFileEntry({ path: rel, size: cached.size });
+                        const rawEntry = { path: rel, size: cached.size };
+                        if (hash) rawEntry.sha256 = null;
+                        ordered[index] = fileEntry(rawEntry);
                     }
                     continue;
                 }
@@ -1083,7 +1223,9 @@ async function createPrimitives(options = {}) {
                         searchMetaCache.set(rel, { isFile, size: entry.size, binary: false });
                     }
                     if (!isFile) continue;
-                    ordered[index] = decorateFileEntry({ path: rel, size: entry.size });
+                    const rawEntry = { path: rel, size: entry.size };
+                    if (hash) rawEntry.sha256 = null;
+                    ordered[index] = fileEntry(rawEntry);
                 } catch {
                     continue;
                 }
@@ -1095,8 +1237,9 @@ async function createPrimitives(options = {}) {
         for (let i = 0; i < ordered.length; i += 1) {
             if (ordered[i] !== undefined) results.push(ordered[i]);
         }
+        const unhashed = hash ? await fillMissingHashes(results) : 0;
         return recordCoverage('files', covered(results, { candidateFiles: paths.length, scannedFiles: results.length }, true,
-            { file_limit: truncated, unscanned: results.length < paths.length }));
+            { file_limit: truncated, unscanned: results.length < paths.length, unhashed: unhashed > 0 }));
     }
 
     function normalizeSearchOptions(opts) {
@@ -1173,14 +1316,21 @@ async function createPrimitives(options = {}) {
                         limited.push(`工作区文件清单被截断 (上限 ${nativeMaxFiles} 个文件)`);
                     }
                     const hits = [];
+                    // Native hits are grouped by path. Only reuse a successfully checked spelling within this response.
+                    let previousPath, rel;
                     for (const rawHit of native.hits) {
                         if (hits.length >= options.maxResults) break;
-                        if (!rawHit || typeof rawHit.path !== 'string') continue;
-                        const rel = toPosixRel(rawHit.path);
-                        if (!isSafeNativeRel(rel, realRoot)) continue;
+                        const rawPath = rawHit?.path;
+                        if (typeof rawPath !== 'string') continue;
+                        if (rawPath !== previousPath) {
+                            const normalized = toPosixRel(rawPath);
+                            if (!isSafeNativeRel(normalized, realRoot)) continue;
+                            previousPath = rawPath;
+                            rel = normalized;
+                        }
                         const lineNum = Math.max(1, Math.floor(Number(rawHit.line) || 1));
                         const rawText = String(rawHit.text ?? '');
-                        const matched = regex.exec(rawText);
+                        const matched = rawText.length > limits.maxSearchLineChars && regex.exec(rawText);
                         const hit = {
                             path: rel,
                             line: lineNum,
@@ -1259,22 +1409,27 @@ async function createPrimitives(options = {}) {
                         glob: options.glob || '',
                         candidateFiles: candidateCount,
                         scannedFiles: scannedCount,
-                        diskReads: 0,
-                        cacheHits: 0,
+                        diskReads: null,
+                        cacheHits: null,
                         skippedLargeFiles,
                         skippedLargeSamples,
                         skippedBinaryFiles,
                         hitsCount: hits.length,
                         maxResults: options.maxResults,
                         hitLimitReached: hits.length >= options.maxResults,
-                        readBytes: 0,
+                        readBytes: null,
                         budgetExceeded: false,
                         native: true,
                     };
                     telemetry.searches.push(diag);
-                    const known = typeof native.truncated === 'boolean' && Number.isInteger(native.scannedFiles)
-                        && Number.isInteger(native.candidateFiles) && Number.isInteger(native.skippedLargeFiles)
-                        && Number.isInteger(native.skippedBinaryFiles);
+                    // Native Top-K reports actual overflow, unlike the JS early-stop scanner.
+                    const known = typeof native.truncated === 'boolean' && [native.scannedFiles, native.candidateFiles,
+                        native.skippedLargeFiles, native.skippedBinaryFiles].every(n => Number.isSafeInteger(n) && n >= 0)
+                        && scannedCount + skippedLargeFiles + skippedBinaryFiles <= candidateCount;
+                    if (diag.hitLimitReached && known && !native.truncated && native.filesTruncated === false &&
+                        native.hits.length === hits.length && scannedCount === candidateCount && scannedCount > 0) {
+                        diag.exactFit = true;
+                    }
                     recordCoverage('search', searchCoverage(hits, diag, filesTruncated, known, native.truncated || native.hits.length !== hits.length));
                     return { hits, limited };
                 }
@@ -1545,6 +1700,75 @@ async function createPrimitives(options = {}) {
     });
     const queryUnitMod = require('./queryUnit');
     const unitStore = queryUnitMod.createUnitStore();
+    const staticGraph = async () => {
+        if (!graphCache?.getGraph) {
+            requireIndexer('graph','facts');
+            const decls = { status:'disabled', apis:[], roleGlobals:null };
+            const facts = await indexer.facts(realRoot,{bridgeGlobals:linkGraph.bridgeGlobalsOf(decls), ignoreDirs:[...DEFAULT_IGNORED_DIRS]});
+            if (!facts || typeof facts !== 'object') throw Error('q.graph: AST indexer facts unavailable');
+            return linkGraph.buildGraph(realRoot,facts,decls);
+        }
+        const cache = graphCache;
+        return (await cache.getGraph(realRoot, { indexer, ignoreDirs: [...DEFAULT_IGNORED_DIRS],
+            maxAgeMs: 300000, traceMode:'static', allowPreloadExec:false })).graph;
+    };
+    // Only for bounded AST inputs. Never reuse a path across Query instances or cache edit authority.
+    const snapshots = new Map();
+    const diskVersions = new Map();
+    function pinDiskVersion(op, rel, version) {
+        const previous = diskVersions.get(rel);
+        if (previous && previous !== version) throw Error(`q.${op}: stale snapshot: ${rel}`);
+        diskVersions.set(rel, version);
+    }
+    const stampOf = s => `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+    async function readAstBytes(op, file, resolved) {
+        throwIfAborted(op);
+        const { abs, rel } = resolved || await assertInside(op,file);
+        const st = await fs.stat(abs, {bigint:true});
+        if (!st.isFile() || st.size > Math.min(limits.maxAstFileBytes,limits.maxFileBytes,512*1024))
+            throw Error(`q.${op}: invalid file or size limit: ${rel}`);
+        throwIfAborted(op);
+        const stamp = stampOf(st);
+        const stale = () => Error(`q.${op}: stale snapshot: ${rel}`);
+        let snap = snapshots.get(rel);
+        if (snap && (snap.abs !== abs || snap.stamp !== stamp)) throw stale();
+        if (!snap) {
+            // Charge unique input before I/O; each returned projection still pays its own payload cost.
+            reserveBytes(op, Number(st.size));
+            const pending = (async () => {
+                const raw = await fs.readFile(abs);
+                if (raw.length !== Number(st.size) || stampOf(await fs.stat(abs,{bigint:true})) !== stamp) throw stale();
+                if (raw.includes(0) || !require('node:buffer').isUtf8(raw)) throw Error(`q.${op}: not UTF-8: ${rel}`);
+                throwIfAborted(op);
+                pinDiskVersion(op, rel, crypto.createHash('sha256').update(raw).digest('hex'));
+                return raw;
+            })();
+            snap = {abs,stamp,pending};
+            snapshots.set(rel,snap);
+        }
+        try {
+            const raw = await snap.pending;
+            throwIfAborted(op);
+            return raw;
+        } catch (err) {
+            if (snapshots.get(rel) === snap) snapshots.delete(rel);
+            throw err;
+        }
+    }
+    const bridgeReader = require('./queryBridge').createBridgeReader({graph:staticGraph,read:file=>readAstBytes('graph',file),
+        find:async api=>(await searchFiles(api,normalizeSearchOptions({glob:'**/*.{js,ts,mjs,cjs,tsx,jsx}',is_regex:false,case_sensitive:true,max_results:50}))).hits});
+    function symbolSelector(target) {
+        if (!target || typeof target !== 'object' || Array.isArray(target) ||
+            (target.file === undefined && target.symbol === undefined)) return null;
+        const file = target.file ?? target.path;
+        const symbol = target.symbol;
+        if (typeof file !== 'string' || !file.trim() || file.includes('#') ||
+            (target.path !== undefined && target.path !== file) ||
+            typeof symbol !== 'string' || !symbol.trim() || symbol.includes('#')) {
+            throw new Error('expected unambiguous {file, symbol} or {path, symbol}');
+        }
+        return {path:file.trim(), symbol:symbol.trim()};
+    }
     const q = {
         async unit(target, opts = {}) {
             return runPrimitive('unit', async () => {
@@ -1553,7 +1777,8 @@ async function createPrimitives(options = {}) {
                     opts && typeof opts === 'object' ? opts.snippet : undefined,
                     'q.unit'
                 );
-                const name = unwrapPathArg(target);
+                const sel = symbolSelector(target);
+                const name = sel ? `${sel.path}#${sel.symbol}` : unwrapPathArg(target);
                 if (typeof name !== 'string') throw new Error('q.unit: expected file or file#function');
                 const [file, symbol, extra] = name.trim().split('#');
                 if (extra !== undefined || (symbol !== undefined && !symbol.trim())) throw new Error('q.unit: invalid selector');
@@ -1561,12 +1786,8 @@ async function createPrimitives(options = {}) {
                 if (!/\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx|py|pyi|rs)$/i.test(rel)) {
                     throw new Error('q.unit: supported languages are JS/TS/TSX/Python/Rust');
                 }
-                const limit = Math.min(512 * 1024, limits.maxFileBytes, limits.maxAstFileBytes);
-                const stat = await fs.stat(abs);
-                if (!stat.isFile() || stat.size > limit) throw new Error('q.unit: not a regular file within size limit');
-                reserveBytes('unit', stat.size);
-                const raw = await fs.readFile(abs);
-                if (raw.length !== stat.size || raw.includes(0) || !require('node:buffer').isUtf8(raw)) throw new Error('q.unit: file changed size or not UTF-8');
+                if (opts?.readSites !== undefined && typeof opts.readSites !== 'boolean') throw Error('q.unit: readSites must be boolean');
+                const raw = await readAstBytes('unit',file,{abs,rel});
                 const deep = Boolean(opts && typeof opts === 'object' && opts.deep === true);
                 let table;
                 try {
@@ -1575,6 +1796,7 @@ async function createPrimitives(options = {}) {
                         path: rel,
                         root: realRoot,
                         deep,
+                        ...(opts?.readSites ? { readSites:true } : {}),
                     });
                 } catch (err) {
                     throwIfAborted('unit');
@@ -1582,6 +1804,9 @@ async function createPrimitives(options = {}) {
                 }
                 if (!table || !Array.isArray(table.calls)) throw new Error('q.unit: snapshot unavailable; check selector, syntax and indexer version');
                 throwIfAborted('unit');
+                if (opts?.readSites && (table.readSitesIncluded !== true || !Array.isArray(table.bindings) ||
+                    table.bindings.some(b => !Array.isArray(b.readSites) || b.readSites.length !== b.reads?.length)))
+                    throw Error('q.unit: unavailable or incomplete readSites');
                 const result = unitStore.register(rel, raw, table, { snippetContext });
                 reserveBytes('unit', Buffer.byteLength(JSON.stringify(result)));
                 return result;
@@ -1593,9 +1818,10 @@ async function createPrimitives(options = {}) {
                 let file = '';
                 let symbol = '';
                 let mergedOpts = (opts && typeof opts === 'object' && !Array.isArray(opts)) ? { ...opts } : {};
-                if (target && typeof target === 'object' && !Array.isArray(target) && typeof target.path === 'string') {
-                    file = target.path;
-                    symbol = typeof target.symbol === 'string' ? target.symbol : '';
+                const sel = symbolSelector(target);
+                if (sel) {
+                    file = sel.path;
+                    symbol = sel.symbol;
                     mergedOpts = { ...target, ...mergedOpts };
                 } else {
                     const name = unwrapPathArg(target);
@@ -1637,22 +1863,11 @@ async function createPrimitives(options = {}) {
                     throw new Error('q.unitCallers: unavailable; check target and indexer version');
                 }
                 throwIfAborted('unitCallers');
-                const limit = Math.min(512 * 1024, limits.maxFileBytes, limits.maxAstFileBytes);
-                const { createHash } = require('node:crypto');
-                const isUtf8 = require('node:buffer').isUtf8;
                 const registeredFiles = [];
                 for (const entry of rawRes.files) {
                     const { abs, rel: fileRel } = await assertInside('unitCallers', entry.path);
-                    const stat = await fs.stat(abs);
-                    if (!stat.isFile() || stat.size > limit) {
-                        throw new Error('q.unitCallers: matched file exceeds size limit: ' + fileRel);
-                    }
-                    reserveBytes('unitCallers', stat.size);
-                    const raw = await fs.readFile(abs);
-                    if (raw.length !== stat.size || raw.includes(0) || !isUtf8(raw)) {
-                        throw new Error('q.unitCallers: file changed or not UTF-8: ' + fileRel);
-                    }
-                    const digest = createHash('sha256').update(raw).digest('hex');
+                    const raw = await readAstBytes('unitCallers',entry.path,{abs,rel:fileRel});
+                    const digest = diskVersions.get(fileRel);
                     if (typeof entry.sha256 === 'string' && entry.sha256 !== digest) {
                         throw new Error('q.unitCallers: stale snapshot: ' + fileRel);
                     }
@@ -1686,6 +1901,7 @@ async function createPrimitives(options = {}) {
                 }
                 const result = {
                     target: rawRes.target,
+                    ...(typeof rawRes.targetVersion === 'string' ? {targetVersion:rawRes.targetVersion} : {}),
                     scannedFiles: rawRes.scannedFiles,
                     matchedFiles: rawRes.matchedFiles,
                     totalCalls: rawRes.totalCalls,
@@ -1723,6 +1939,15 @@ async function createPrimitives(options = {}) {
                 }));
             });
         },
+        async solve(spec) {
+            return runPrimitive('solve', async () => {
+                solver ??= require('./querySolve').createSolver({ signal, deadlineAt: queryDeadlineAt });
+                const result = await solver.solve(spec);
+                throwIfAborted('solve');
+                reserveBytes('solve', Buffer.byteLength(JSON.stringify(result)));
+                return result;
+            });
+        },
         async history(opts = {}) {
             return runPrimitive('history', async () => {
                 if (!ledgerProvider) throw new Error('q.history: ledger provider unavailable');
@@ -1745,12 +1970,10 @@ async function createPrimitives(options = {}) {
                 return workingTreeDiff(realRoot, target, { signal, deadlineAt: queryDeadlineAt, maxBytes: limits.maxFileBytes });
             });
         },
-        async files(glob) {
+        async files(glob, opts) {
             return runPrimitive('files', async () => {
-                if (glob !== undefined && glob !== null && typeof glob !== 'string') {
-                    throw new Error('q.files: glob must be a string');
-                }
-                return walkFiles(glob);
+                const { glob: normalizedGlob, hash } = normalizeFilesArgs(glob, opts);
+                return walkFiles(normalizedGlob, { hash });
             });
         },
 
@@ -1769,14 +1992,23 @@ async function createPrimitives(options = {}) {
             });
         },
 
-        async read(target) {
-            return runPrimitive('read', async () => {
+        async read(target, options) {
+            const callArgs = arguments;
+            const readSingle = async (item, itemOpts, itemArgs) => {
                 telemetry.readCalls += 1;
-                const rawTarget = unwrapPathArg(target);
-                if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
-                    throw new Error('q.read: target string is required');
+                if (item?.sourceSpan) {
+                    if (itemOpts !== undefined) throw Error('q.read: conflicting node selector');
+                    const {path,version,start,end} = item.sourceSpan;
+                    const resolved = await assertInside('read',path);
+
+                    const bytes = await readAstBytes('read',path,resolved);
+                    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > bytes.length ||
+                        diskVersions.get(resolved.rel) !== version || !require('node:buffer').isUtf8(bytes.subarray(start,end)))
+                        throw Error('q.read: stale or invalid source span');
+                    reserveBytes('read',end-start);
+                    return bytes.toString('utf8',start,end);
                 }
-                const cleanTarget = rawTarget.trim();
+                const cleanTarget = readTarget(item, itemOpts, itemArgs);
                 const hashIdx = cleanTarget.indexOf('#');
                 if (hashIdx !== -1) {
                     const filePath = cleanTarget.slice(0, hashIdx).trim();
@@ -1855,7 +2087,13 @@ async function createPrimitives(options = {}) {
                     return slice.text;
                 }
 
-                const { abs } = await assertInside('read', cleanTarget);
+                const resolved = await assertInside('read', cleanTarget);
+                const { abs, rel } = resolved;
+                if (snapshots.has(rel)) {
+                    const raw = await readAstBytes('read',cleanTarget,resolved);
+                    reserveBytes('read',raw.length);
+                    return raw.toString('utf8');
+                }
                 const stat = await fs.stat(abs);
                 if (!stat.isFile()) throw new Error(`q.read: "${cleanTarget}" is not a regular file`);
                 if (stat.size > limits.maxFileBytes) {
@@ -1875,6 +2113,48 @@ async function createPrimitives(options = {}) {
                     );
                 }
                 return buffer.toString('utf8');
+            };
+
+            return runPrimitive('read', async () => {
+                if (Array.isArray(target)) {
+                    if (options !== undefined) {
+                        throw new Error('q.read(targets[]): batch read does not accept range options; encode :M-N or #symbol per item');
+                    }
+                    if (target.length === 0) return [];
+                    if (target.length > MAX_BATCH_READ_ITEMS) {
+                        throw new Error(`q.read(targets[]): batch size ${target.length} exceeds limit (${MAX_BATCH_READ_ITEMS})`);
+                    }
+                    const normalized = target.map((entry) => {
+                        if (entry && typeof entry === 'object' && typeof entry.path === 'string' &&
+                            Number.isInteger(entry.startLine) && Number.isInteger(entry.endLine) &&
+                            entry.startLine >= 1 && entry.endLine >= entry.startLine) {
+                            return `${entry.path}:${entry.startLine}-${entry.endLine}`;
+                        }
+                        return entry;
+                    });
+                    const results = new Array(normalized.length);
+                    let nextIndex = 0;
+                    let firstError = null;
+                    const concurrency = Math.min(16, normalized.length);
+                    const workers = Array.from({ length: concurrency }, async () => {
+                        while (!firstError) {
+                            throwIfAborted('read');
+                            const idx = nextIndex++;
+                            if (idx >= normalized.length) return;
+                            try {
+                                results[idx] = await readSingle(normalized[idx], undefined, [normalized[idx]]);
+                            } catch (error) {
+                                if (!firstError) firstError = error;
+                                return;
+                            }
+                        }
+                    });
+                    await Promise.all(workers);
+                    if (firstError) throw firstError;
+                    throwIfAborted('read');
+                    return results;
+                }
+                return readSingle(target, options, callArgs);
             });
         },
 
@@ -1939,44 +2219,12 @@ async function createPrimitives(options = {}) {
         async graph(options) {
             return runPrimitive('graph', async () => {
                 const glob = normalizeGraphGlob(options);
-                let g;
-                if (typeof graphCache?.getGraph === 'function') {
-                    ({ graph: g } = await graphCache.getGraph(realRoot, {
-                        indexer,
-                        ignoreDirs: Array.isArray(DEFAULT_IGNORED_DIRS) || DEFAULT_IGNORED_DIRS instanceof Set
-                            ? [...DEFAULT_IGNORED_DIRS]
-                            : undefined,
-                        maxAgeMs: 300000,
-                    }));
-                } else {
-                requireIndexer('graph', 'facts');
-                if (!linkGraph || typeof linkGraph.buildGraph !== 'function' || typeof linkGraph.loadPreloadDecls !== 'function') {
-                    throw new Error('q.graph: linkGraph module is unavailable');
+                if (options?.bridge !== undefined) {
+                    const edge=await bridgeReader.bridge(options.bridge,options.forwards===true);
+                    reserveBytes('graph',Buffer.byteLength(JSON.stringify(edge)));
+                    return edge;
                 }
-                let decls;
-                try {
-                    decls = await linkGraph.loadPreloadDecls(realRoot, { timeoutMs: limits.preloadTimeoutMs });
-                } catch (error) {
-                    decls = { status: 'failed', apis: [], roleGlobals: null, error: error.message };
-                }
-                const bridgeGlobals = typeof linkGraph.bridgeGlobalsOf === 'function'
-                    ? linkGraph.bridgeGlobalsOf(decls)
-                    : [];
-                let facts;
-                try {
-                    facts = await indexer.facts(realRoot, { bridgeGlobals });
-                } catch (error) {
-                    throw new Error(`q.graph: indexer facts failed: ${error.message}`);
-                }
-                if (!facts || typeof facts !== 'object') {
-                    throw new Error('q.graph: AST indexer facts unavailable');
-                }
-                try {
-                    g = linkGraph.buildGraph(realRoot, facts, decls);
-                } catch (error) {
-                    throw new Error(`q.graph: buildGraph failed: ${error.message}`);
-                }
-                }
+                const g = await staticGraph();
                 if (!g || !(g.files instanceof Map) || !(g.deps instanceof Map) || !(g.rdeps instanceof Map)) {
                     throw new Error('q.graph: graph structure mismatch (files/deps/rdeps must be Maps)');
                 }
@@ -2097,8 +2345,28 @@ async function createPrimitives(options = {}) {
                     if (opts.files !== undefined) files = opts.files;
                 }
 
+                const invalid = msg => { throw primitiveError('slice','QUERY_ARGUMENT','q.slice: '+msg); };
+                if (opts!==undefined && typeof opts!=='string' && (!opts || typeof opts!=='object'||Array.isArray(opts))) invalid('invalid options');
+                if (typeof opts==='string' && !opts.trim()) invalid('expected nonempty prop');
+                for (const [name,v,min] of [['line',line,1],['col',col,1],['offset',offset,0],['budget',budget,1]]) {
+                    if (v!==undefined && (!Number.isSafeInteger(v) || v<min)) invalid('invalid '+name);
+                }
+                if (col!==undefined && line===undefined || line!==undefined && offset!==undefined) invalid('conflicting coordinates: use line + col or byte offset');
+                if (prop!==undefined && (typeof prop!=='string'||!prop.trim())) invalid('expected nonempty prop');
+                if (files!==undefined) {
+                    if (!files || typeof files!=='object' || Array.isArray(files)) invalid('files must map relative paths to source');
+                    const seen = new Set();
+                    for (const [p,text] of Object.entries(files)) {
+                        const key=toPosixRel(p);
+                        if (!isSafeNativeRel(key,realRoot) || key.split('/').some(x=>!x||x==='.') || seen.has(key) || typeof text!=='string') invalid('invalid virtual source');
+                        seen.add(key);
+                        const bytes=Buffer.byteLength(text);
+                        if (bytes>limits.maxFileBytes) invalid('virtual source exceeds file limit');
+                        reserveBytes('slice',bytes);
+                    }
+                }
                 const relEntry = toPosixRel(entry);
-                if (!relEntry || relEntry.includes('..')) {
+                if (!isSafeNativeRel(relEntry,realRoot)) {
                     throw primitiveError('slice', 'QUERY_ARGUMENT', 'q.slice 路径必须是工程内合法相对路径');
                 }
                 const payload = {
@@ -2113,17 +2381,61 @@ async function createPrimitives(options = {}) {
                         ? [...DEFAULT_IGNORED_DIRS]
                         : undefined,
                 };
-                const result = await indexer.fieldSlice(realRoot, payload);
+                const bridges=opts?.bridges ?? target?.bridges ?? false;
+                if (bridges?.forwards!==undefined && typeof bridges.forwards!=='boolean') invalid('invalid forwards flag');
+                const explore=bridges?.forwards===true && Object.keys(bridges).length===1;
+                if (typeof bridges!=='boolean' && !explore && !(bridges && typeof bridges==='object' && bridges.caller &&
+                    typeof bridges.caller.path==='string' && typeof bridges.caller.version==='string' &&
+                    Number.isSafeInteger(bridges.caller.start) && Number.isSafeInteger(bridges.caller.end)))
+                    throw primitiveError('slice','QUERY_ARGUMENT','bridges expects boolean or {caller: bridge caller}');
+                if (target?.sourceSpan) {
+                    const {path,version,start,end} = target.sourceSpan;
+                    if (path!==relEntry || !/\.[cm]?[jt]sx?$/i.test(path) || !/^[a-f0-9]{64}$/.test(version) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<0 || end<=start ||
+                        files!==undefined || line!==undefined || col!==undefined || offset!==undefined) throw Error('q.slice: invalid or conflicting JS/TS node selector');
+                    const project=opts?.project;
+                    if (project!==undefined && (typeof project!=='string'||!project.trim()||prop!==undefined||bridges)) throw Error('q.slice: project requires one field without prop or bridges');
+                    const {caller} = target.sourceSpan;
+                    if (caller && (project!==undefined || prop!==undefined || bridges)) throw Error('q.slice: conflicting caller selection');
+                    const {pick}=target.sourceSpan;
+                    if (pick!==undefined && (!Number.isSafeInteger(pick)||pick<start||pick>=end||project!==undefined||caller)) invalid('conflicting candidate selector');
+                    payload.selection={start,end,version,project,caller,pick};
+                } else if (opts?.project!==undefined) throw Error('q.slice: project requires original node');
+                const solve=async plan=>{
+                    const r=await indexer.fieldSlice(realRoot,plan);
+                    throwIfAborted('slice');
+                    if (r?.coordinates==='raw-utf8' && (!plan.files || !Object.keys(plan.files).length)) {
+                        for (const [file,hash] of Object.entries(r.versions||{})) pinDiskVersion('slice',file,hash);
+                    }
+                    if (plan.selection && (!r?.selectionUsed || r.versions?.[relEntry]!==plan.selection.version || r.stop?.reason==='selection_snapshot')) throw Error('q.slice: stale or unsupported node selection');
+                    return r;
+                };
+                const result = await solve(payload);
                 if (!result || typeof result !== 'object') {
                     throw primitiveError('slice', 'SLICE_UNAVAILABLE', 'q.slice: AST indexer fieldSlice unavailable or returned null');
                 }
+                if (payload.selection?.caller) {
+                    const {call,index} = payload.selection.caller;
+                    const applied = result.versions?.[call.path]===call.version && result.trace?.some(([op,loc])=>op==='caller-frame' &&
+                        loc.file===call.path && loc.start===call.start && loc.end===call.end);
+                    if (!applied) throw Error('q.slice: unverified caller frame: '+(result.stop?.reason || 'unsupported-indexer'));
+                    result.caller = {call,index};
+                    result.evidence = 'static-selected-caller';
+                }
+                if (payload.files && Object.keys(payload.files).length) result.virtual = true;
+                if (bridges) {
+                    throwIfAborted('slice');
+                    const joined=await bridgeReader.follow(result,payload,bridges,solve);
+                    reserveBytes('slice',Buffer.byteLength(JSON.stringify(joined)));
+                    return joined;
+                }
+                reserveBytes('slice',Buffer.byteLength(JSON.stringify(result)));
                 return result;
             });
         },
     };
 
     const { compileStagedPlan } = require('./editPlan');
-    const compileEditPlan = staged => compileStagedPlan(staged, { resolveNode: unitStore.get });
+    const compileEditPlan = (staged, captureCandidate) => compileStagedPlan(staged, { resolveNode: unitStore.get, captureCandidate });
     Object.defineProperty(q, 'compileEditPlan', { value: compileEditPlan });
     Object.defineProperty(q, 'compileUnitCapsule', { value: compileEditPlan });
     Object.defineProperty(q, 'limits', {
@@ -2167,8 +2479,11 @@ async function createPrimitives(options = {}) {
     });
     Object.defineProperty(q, 'dispose', {
         value: () => {
+            solver?.dispose();
             cachedScan = null;
             unitStore.clear();
+            snapshots.clear();
+            diskVersions.clear();
             seenSearchBytes.clear();
             searchMetaCache.clear();
             searchTextCache.clear();

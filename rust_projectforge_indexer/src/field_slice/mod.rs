@@ -24,9 +24,10 @@ use crate::facts::DEFAULT_BRIDGE_GLOBALS;
 use crate::lang::{Family, Lang};
 use crate::scan::Cache;
 use crate::sfc;
-use crate::symbols::{normalize_source, parse};
+use crate::symbols::{has_lone_cr, parse};
 
 pub(crate) mod binding;
+pub mod bridge;
 pub(crate) mod guard;
 pub(crate) mod solve;
 #[cfg(test)]
@@ -52,7 +53,7 @@ pub struct SliceRequest {
     pub files: BTreeMap<String, String>,
     /// Entry file relative path (e.g. `modules/chatManager.js`).
     pub entry: String,
-    /// Exact UTF-8 byte offset in normalized LF source (compatible with v1).
+    /// Original UTF-8 byte offset, including BOM and CRLF.
     #[serde(default)]
     pub offset: Option<usize>,
     /// 1-based line number in entry file (alternative to `offset`).
@@ -73,7 +74,7 @@ pub struct SliceRequest {
 
 pub struct ParsedDoc {
     pub rel_path: String,
-    /// LF-normalized (and SFC in-place stripped for `.vue`/`.svelte`) source matching `tree` byte offsets.
+    /// Original byte layout (SFC masking is length preserving).
     pub src: String,
     pub sha256: String,
     pub tree: Option<Tree>,
@@ -180,13 +181,14 @@ fn infer_js_lang(rel_path: &str) -> Lang {
 }
 
 pub(crate) fn build_parsed_doc(rel_path: &str, raw_src: &str) -> ParsedDoc {
-    let norm = normalize_source(raw_src);
-    let sha256 = format!("{:x}", Sha256::digest(norm.as_bytes()));
+    let sha256 = format!("{:x}", Sha256::digest(raw_src.as_bytes()));
     let lang = infer_js_lang(rel_path);
-    let (prepared, lang_eff) = sfc::prepare(lang, &norm);
+    let (prepared, lang_eff) = sfc::prepare(lang, raw_src);
     let parse_src = prepared.into_owned();
     let mut parser = Parser::new();
-    let tree = parse(lang_eff, &parse_src, &mut parser).ok();
+    let tree = if has_lone_cr(raw_src) { None } else {
+        parse(lang_eff, &parse_src, &mut parser).ok()
+    };
     ParsedDoc {
         rel_path: rel_path.to_string(),
         src: parse_src,
@@ -442,6 +444,8 @@ pub(crate) struct Query<'a, 'env> {
     pub versions: BTreeMap<&'a str, String>,
     pub trace: Vec<(&'static str, Loc<'a>)>,
     pub frames: Vec<Frame<'a>>,
+    crossing: Option<bridge::Crossing<'a>>,
+    bridge_used: bool,
     pub memo: HashMap<Key<'a>, Site<'a>>,
     pub active: HashSet<Key<'a>>,
     pub hits: usize,
@@ -515,9 +519,9 @@ impl<'a, 'env> Query<'a, 'env> {
 }
 
 /// Resolves `(offset | line + col? + prop?)` into a concrete byte offset and matched consumer summary.
-fn resolve_entry_offset<'a>(root: Site<'a>, req: &SliceRequest) -> ResultAt<'a, usize> {
+fn resolve_entry_offset<'a>(root: Site<'a>, req: &SliceRequest, choices: &mut Vec<Value>) -> ResultAt<'a, usize> {
     if let Some(off) = req.offset {
-        if off >= root.src.len() {
+        if off >= root.src.len() || !root.src.is_char_boundary(off) {
             return Err(root.gap("offset", "byte offset within entry file"));
         }
         return Ok(off);
@@ -554,20 +558,17 @@ fn resolve_entry_offset<'a>(root: Site<'a>, req: &SliceRequest) -> ResultAt<'a, 
         return Err(root.gap("line_range", "line number within entry file"));
     };
 
-    let col_byte: Option<usize> = req.col.and_then(|c1| {
+    let col_byte = if let Some(c1) = req.col {
         if c1 == 0 {
-            return None;
+            return Err(root.gap("column_range", "1-based Unicode column"));
         }
-        let line_str = &root.src[l_start..l_end];
-        let mut char_idx = 1usize;
-        for (byte_off, _) in line_str.char_indices() {
-            if char_idx == c1 {
-                return Some(l_start + byte_off);
-            }
-            char_idx += 1;
-        }
-        Some(l_end.saturating_sub(1).max(l_start))
-    });
+        let line_str = root.src[l_start..l_end].trim_end_matches('\r');
+        let bom = if l_start == 0 && line_str.starts_with('\u{feff}') { 3 } else { 0 };
+        let visible = &line_str[bom..];
+        let (at, _) = visible.char_indices().nth(c1 - 1)
+            .ok_or_else(|| root.gap("column_range", "1-based Unicode column inside line"))?;
+        Some(l_start + bom + at)
+    } else { None };
 
     if req.prop.is_none() {
         if let Some(cb) = col_byte {
@@ -576,12 +577,12 @@ fn resolve_entry_offset<'a>(root: Site<'a>, req: &SliceRequest) -> ResultAt<'a, 
     }
 
     // Collect all property consumption sites intersecting `[l_start..=l_end]`.
-    let mut candidates: Vec<(usize, usize, String)> = Vec::new();
+    let mut candidates = Vec::new();
     collect_line_consumer_sites(root, l_start, l_end, &mut candidates);
 
     let prop_filter = req.prop.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if let Some(want) = prop_filter {
-        candidates.retain(|(_, _, name)| name == want);
+        candidates.retain(|(_, _, name, _)| name == want);
     }
 
     let line_loc = Loc {
@@ -591,47 +592,37 @@ fn resolve_entry_offset<'a>(root: Site<'a>, req: &SliceRequest) -> ResultAt<'a, 
         line: target_line,
     };
 
-    if candidates.is_empty() {
-        if let Some(cb) = col_byte {
-            return Ok(cb);
-        }
-        return Err(Gap {
-            at: line_loc,
-            reason: "entry",
-            need: "matching member property read or destructuring key on target line",
-        });
-    }
+    choose_read(candidates, line_loc, col_byte, choices)
+}
 
-    if let Some(cb) = col_byte {
-        if let Some(&(s, _, _)) = candidates
-            .iter()
-            .find(|&&(s, e, _)| cb >= s && cb <= e)
-            .or_else(|| candidates.iter().min_by_key(|&&(s, _, _)| s.abs_diff(cb)))
-        {
-            return Ok(s);
-        }
+type ReadHit<'a> = (usize, usize, String, Loc<'a>);
+fn choose_read<'a>(mut hits: Vec<ReadHit<'a>>, at: Loc<'a>, col: Option<usize>, choices: &mut Vec<Value>) -> ResultAt<'a, usize> {
+    if hits.is_empty() { return Err(Gap { at, reason:"entry", need:"matching property read in selected source" }); }
+    if let Some(cb) = col {
+        if let Some(hit) = hits.iter().find(|h| h.0 <= cb && cb < h.1) { return Ok(hit.0); }
+    } else if hits.len() == 1 { return Ok(hits[0].0); }
+    hits.sort_unstable_by_key(|h| h.0);
+    for (offset, _, field, loc) in hits.into_iter().take(17) {
+        choices.push(json!({"file":loc.file,"line":loc.line,"start":loc.start,"end":loc.end,"field":field,"offset":offset}));
     }
-
-    if candidates.len() == 1 {
-        return Ok(candidates[0].0);
-    }
-
-    Err(Gap {
-        at: line_loc,
-        reason: "ambiguous_entry",
-        need: "col or offset to disambiguate multiple property reads on target line",
-    })
+    Err(Gap { at, reason:if col.is_some() {"column_mismatch"} else {"ambiguous_entry"}, need:"pick an exact property from candidates" })
 }
 
 fn collect_line_consumer_sites<'a>(
     cur: Site<'a>,
     l_start: usize,
     l_end: usize,
-    out: &mut Vec<(usize, usize, String)>,
+    out: &mut Vec<ReadHit<'a>>,
 ) {
-    if cur.node.end_byte() < l_start || cur.node.start_byte() > l_end {
-        return;
+    let mut pending=vec![cur];
+    while let Some(site)=pending.pop() {
+        if site.node.end_byte() <= l_start || site.node.start_byte() > l_end { continue; }
+        collect_read(site,l_start,l_end,out);
+        pending.extend(site.children());
     }
+}
+
+fn collect_read<'a>(cur: Site<'a>, l_start: usize, l_end: usize, out: &mut Vec<ReadHit<'a>>) {
     match cur.kind() {
         "member_expression" => {
             if !solve::is_write_target(cur) {
@@ -641,7 +632,7 @@ fn collect_line_consumer_sites<'a>(
                             out.push((
                                 prop.node.start_byte(),
                                 prop.node.end_byte(),
-                                name.to_string(),
+                                name.to_string(), cur.loc(),
                             ));
                         }
                     }
@@ -656,7 +647,7 @@ fn collect_line_consumer_sites<'a>(
                             out.push((
                                 idx.node.start_byte(),
                                 idx.node.end_byte(),
-                                name.to_string(),
+                                name.to_string(), cur.loc(),
                             ));
                         }
                     }
@@ -668,7 +659,7 @@ fn collect_line_consumer_sites<'a>(
                 out.push((
                     cur.node.start_byte(),
                     cur.node.end_byte(),
-                    cur.text().to_string(),
+                    cur.text().to_string(), cur.loc(),
                 ));
             }
         }
@@ -679,7 +670,7 @@ fn collect_line_consumer_sites<'a>(
                         out.push((
                             key.node.start_byte(),
                             key.node.end_byte(),
-                            name.to_string(),
+                            name.to_string(), cur.loc(),
                         ));
                     }
                 }
@@ -687,9 +678,7 @@ fn collect_line_consumer_sites<'a>(
         }
         _ => {}
     }
-    for ch in cur.children() {
-        collect_line_consumer_sites(ch, l_start, l_end, out);
-    }
+
 }
 
 /// Primary workspace/service entry reusing `SliceDocCache` and `scan::Cache`.
@@ -697,6 +686,37 @@ pub fn analyze_request(
     req: SliceRequest,
     doc_cache: Option<&mut SliceDocCache>,
     scan_cache: Option<&mut Cache>,
+) -> Value {
+    analyze_with_bridge(req, doc_cache, scan_cache, None, None)
+}
+
+#[derive(Deserialize)]
+pub struct Selection {
+    pick: Option<usize>,
+    start: usize,
+    end: usize,
+    version: String,
+    #[serde(default)]
+    project: Option<String>,
+    caller: Option<bridge::Caller>,
+}
+
+impl Selection {
+    fn site<'a>(&self, root: Site<'a>, sha: Option<&String>) -> Expr<'a> {
+        let gap = root.gap("selection_snapshot", "exact AST span and raw SHA");
+        if sha != Some(&self.version) || self.start >= self.end || self.end > root.src.len() { return Err(gap); }
+        let node = root.node.named_descendant_for_byte_range(self.start, self.end).ok_or(gap)?;
+        if node.byte_range() != (self.start..self.end) { return Err(gap); }
+        Ok(root.with(node))
+    }
+}
+
+pub fn analyze_with_bridge(
+    req: SliceRequest,
+    doc_cache: Option<&mut SliceDocCache>,
+    scan_cache: Option<&mut Cache>,
+    bridge: Option<bridge::Bridge>,
+    selection: Option<Selection>,
 ) -> Value {
     let overrides: BTreeMap<String, String> = req
         .files
@@ -727,6 +747,8 @@ pub fn analyze_request(
         versions: BTreeMap::new(),
         trace: Vec::new(),
         frames: Vec::new(),
+        crossing: None,
+        bridge_used: false,
         memo: HashMap::new(),
         active: HashSet::new(),
         hits: 0,
@@ -742,18 +764,64 @@ pub fn analyze_request(
         line: req.line.unwrap_or(0),
     };
 
+    let mut choices = Vec::new();
     let outcome = q.load(&entry_norm, start_loc).and_then(|root| {
-        let off = resolve_entry_offset(root, &req)?;
-        q.consume_with_meta(root, off)
+        let off = if let Some(sel) = &selection {
+            let site = sel.site(root, q.versions.get(root.file))?;
+            if let Some(caller) = &sel.caller {
+                if bridge.is_some() || sel.project.is_some() || !req.files.is_empty() {
+                    return Err(site.gap("caller_context", "one disk caller only"));
+                }
+                let framed = q.resume(caller,root,site)?;
+                return q.consume_with_meta(framed,sel.start);
+            }
+            if let Some(field) = sel.project.as_deref() {
+                return q.project_selected(site, field);
+            }
+            let mut hits = Vec::new();
+            collect_line_consumer_sites(site, sel.start, sel.end - 1, &mut hits);
+            if let Some(prop) = &req.prop { hits.retain(|(_, _, name, _)| name == prop); }
+            if let Some(pick) = sel.pick {
+                hits.retain(|h| h.0 == pick && h.3 == site.loc());
+            }
+            choose_read(hits, site.loc(), None, &mut choices)?
+        } else { resolve_entry_offset(root, &req, &mut choices)? };
+        let root = match &bridge {
+            Some(spec) => q.attach(spec, root, off)?,
+            None => root,
+        };
+        let read = q.consume_with_meta(root, off)?;
+        if req.prop.as_deref().is_some_and(|name| name != read.0) { return Err(root.gap("field_mismatch", "selected property at offset")); }
+        Ok(read)
     });
 
     let (presence, field_name, consumer_loc, source, stop) = match outcome {
-        Ok((field, c_loc, Some(Ok(v)))) => ("present", Some(field), Some(c_loc), Some(v.loc()), None),
-        Ok((field, c_loc, Some(Err(g)))) => ("present", Some(field), Some(c_loc), None, Some(g)),
-        Ok((field, c_loc, None)) => ("absent", Some(field), Some(c_loc), None, None),
+        Ok((field, c_loc, Ok(Some(Ok(v))))) => ("present", Some(field), Some(c_loc), Some(v.loc()), None),
+        Ok((field, c_loc, Ok(Some(Err(g))))) => ("present", Some(field), Some(c_loc), None, Some(g)),
+        Ok((field, c_loc, Ok(None))) => ("absent", Some(field), Some(c_loc), None, None),
+        Ok((field, c_loc, Err(g))) => ("unknown", Some(field), Some(c_loc), None, Some(g)),
         Err(g) => ("unknown", None, None, None, Some(g)),
     };
 
+    // A gap is navigation evidence, not a resolved value. Reuse the already loaded tree.
+    let mut stop_json = json!(stop);
+    if !choices.is_empty() {
+        stop_json["truncated"] = json!(choices.len() > 16);
+        choices.truncate(16);
+        stop_json["candidates"] = Value::Array(choices);
+    }
+    if let Some(gap) = stop.filter(|g| g.reason == "parameter") {
+        let at = gap.at;
+        let symbol = q.load(at.file, at).ok().and_then(|root| {
+            let p = root.node.named_descendant_for_byte_range(at.start, at.end)?;
+            let owner = crate::code_unit::ancestors(p).find(|n| binding::is_fn_kind(n.kind()))?;
+            let (_, qualified) = crate::code_unit::js_ts::fn_names(owner, root.src)?;
+            Some(qualified)
+        });
+        if let Some(symbol) = symbol {
+            stop_json["target"] = json!({"file": at.file, "symbol": symbol});
+        }
+    }
     let steps = q.trace.len();
     let parsed = q.versions.len();
     let memo_hits = q.hits;
@@ -766,12 +834,16 @@ pub fn analyze_request(
 
     json!({
         "model": "js-sliced-v2",
+        "bridgeUsed": q.bridge_used,
+        "mappingChecked": q.bridge_used && bridge.is_some(),
+        "selectionUsed": selection.is_some(),
+        "coordinates": "raw-utf8",
         "evidence": "static-guarded",
         "presence": presence,
         "field": field_name,
         "consumer": consumer_loc,
         "source": source,
-        "stop": stop,
+        "stop": stop_json,
         "trace": trace,
         "versions": versions,
         "stats": {

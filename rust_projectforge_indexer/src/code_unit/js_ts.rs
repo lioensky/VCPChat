@@ -167,7 +167,7 @@ fn owner_container_name(n: N<'_>, src: &str) -> Option<String> {
     None
 }
 
-fn fn_names<'a>(n: N<'_>, src: &'a str) -> Option<(String, String)> {
+pub(crate) fn fn_names<'a>(n: N<'_>, src: &'a str) -> Option<(String, String)> {
     let short = if let Some(name) = n.child_by_field_name("name") {
         text(name, src).to_string()
     } else if let Some(p) = n.parent() {
@@ -535,6 +535,12 @@ fn build_def_info(target: N<'_>, src: &str, short: &str, qualified: &str) -> Val
                 None
             };
             let mut row = site(child);
+            let pattern_node = child.child_by_field_name("pattern").unwrap_or(child);
+            match pattern_node.kind() {
+                "rest_pattern" => row["rest"] = json!(true),
+                "this" => row["thisParam"] = json!(true),
+                _ => {}
+            }
             row["name"] = pname.map(Value::String).unwrap_or(Value::Null);
             param_rows.push(row);
         }
@@ -1026,6 +1032,8 @@ pub(crate) fn extract(
 
     let mut calls = vec![];
     let mut returns = vec![];
+    let mut controls = super::Controls::default();
+    let mut reads = super::ReadSites::default();
     let mut touched = HashSet::new();
     let mut plain_writes = HashSet::new();
     let mut unresolved = 0;
@@ -1039,6 +1047,7 @@ pub(crate) fn extract(
         if !opts.include_nested && n != target && e.fn_depth > target_fn_depth {
             continue;
         }
+        controls.visit(n, function)?;
         let field = |k: &str| n.child_by_field_name(k);
         match n.kind() {
             "variable_declarator"
@@ -1096,6 +1105,7 @@ pub(crate) fn extract(
                                 "line": id.start_position().row + 1,
                                 "kind": n.kind(),
                                 "call": call,
+                                "branchId": super::owner(id, function),
                                 "value": rhs.map(site)
                             });
                             names.rows[i]["writes"].as_array_mut().unwrap().push(row);
@@ -1120,10 +1130,7 @@ pub(crate) fn extract(
                 }
                 if let Some(i) = names.resolve_in(n, e.enclosing_scope, &scope_parent) {
                     touched.insert(i);
-                    names.rows[i]["reads"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!(n.start_position().row + 1));
+                    reads.record(&mut names.rows[i], n, src, function, opts.read_sites)?;
                 }
             }
             "call_expression" => {
@@ -1258,7 +1265,7 @@ pub(crate) fn extract(
                     (Value::Null, Value::Null, Value::Null)
                 };
 
-                let mut row = site(n);
+                let mut row = super::local_site(n, function);
                 // Chained calls f()() share start bytes: use end_byte as independent unique call ID.
                 row["id"] = json!(n.end_byte());
                 row["callee"] = json!(text(f, src).chars().take(96).collect::<String>());
@@ -1274,7 +1281,7 @@ pub(crate) fn extract(
                 row["trailingComma"] = json!(has_trailing_comma(args, ")"));
                 calls.push(row);
             }
-            "return_statement" => returns.push(site(n)),
+            "return_statement" => returns.push(super::local_site(n, function)),
             _ => {}
         }
         if calls.len() + returns.len() > MAX_SITES {
@@ -1301,6 +1308,8 @@ pub(crate) fn extract(
         "bindings": bindings,
         "calls": calls,
         "returns": returns,
+        "branches": controls.branches,
+        "throws": controls.throws,
         "imports": imports_table,
         "exports": exports_table,
         "unresolvedWrites": unresolved,
@@ -1391,6 +1400,7 @@ export class Worker {
                 symbol: Some("Worker.execute"),
                 resolve_ctx: Some(&ctx),
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -1446,6 +1456,7 @@ export function Card({ label }: { label: string }) {
                 symbol: Some("Card"),
                 resolve_ctx: Some(&ctx),
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -1475,6 +1486,7 @@ export function Card({ label }: { label: string }) {
                 symbol: Some("go"),
                 resolve_ctx: Some(&ctx),
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -1514,6 +1526,7 @@ function setup() {
                     symbol: Some(sym),
                     resolve_ctx: None,
                     include_nested: false,
+                    read_sites: false,
                 },
             )
         };
@@ -1540,4 +1553,19 @@ function setup() {
         );
         assert_eq!(run("this.ignoreMe").unwrap_err(), "function not found: this.ignoreMe");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn positional_parameter_markers() {
+    let src = "function f(this: Object, x: number, ...args: string[]) {}";
+    let mut parser = tree_sitter::Parser::new();
+    let table = super::extract_unit(&mut parser, src, super::ExtractOptions {
+        path: Some("a.ts"), lang: crate::lang::Lang::TypeScript, symbol: Some("f"),
+        resolve_ctx: None, include_nested: false,
+        read_sites: false,
+    }).unwrap();
+    let params = &table["def"]["params"];
+    assert_eq!(params[0]["thisParam"], true, "{params}");
+    assert_eq!(params[2]["rest"], true, "{params}");
 }

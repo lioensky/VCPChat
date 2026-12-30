@@ -229,8 +229,17 @@ function attachUnitSnippets(file, table, contextLines) {
             }, contextLines);
         }
     }
-    for (const ret of table.returns || []) {
-        ret.snippet = extractNodeSnippet(index, ret, contextLines);
+    for (const row of controlAndReturnNodes(table)) {
+        row.snippet = extractNodeSnippet(index, row, contextLines);
+    }
+}
+
+function* controlAndReturnNodes(table) {
+    yield* table.returns || [];
+    yield* table.throws || [];
+    for (const branch of table.branches || []) {
+        if (branch.condition) yield branch.condition;
+        yield branch;
     }
 }
 
@@ -287,7 +296,7 @@ function createUnitStore() {
         const handles = [];
         for (const call of table.calls || []) handles.push(call, ...(call.args || []));
         for (const b of table.bindings || []) for (const w of b.writes || []) if (w.value) handles.push(w.value);
-        handles.push(...(table.returns || []));
+        handles.push(...controlAndReturnNodes(table));
         if (table.def) handles.push(table.def, ...(table.def.params || []));
         bindHandles(file, bytes, handles);
         attachUnitSnippets(file, table, opts?.snippetContext ?? null);
@@ -310,6 +319,7 @@ function createUnitStore() {
     return {
         register,
         registerCalls,
+
         get,
         compile,
         clear() {

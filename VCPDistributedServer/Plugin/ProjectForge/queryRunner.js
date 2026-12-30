@@ -46,7 +46,7 @@ const IPC_ERROR_BYTES = 8 * 1024;
 const OOM_RE = /JavaScript heap out of memory|Allocation failed|Fatal error in|Reached heap limit|OOM/i;
 
 const ALLOWED_RPC_OPS = Object.freeze([
-    'files', 'outline', 'symbols', 'refs', 'graph', 'read', 'search', 'history', 'diff', 'slice', 'unit', 'unitCallers',
+    'files', 'outline', 'symbols', 'refs', 'graph', 'read', 'search', 'history', 'diff', 'slice', 'unit', 'unitCallers', 'solve',
 ]);
 
 /**
@@ -383,6 +383,12 @@ function runQuery(options = {}) {
         const ac = new AbortController();
         const warnings = [];
         const seenWarnings = new Set();
+        let callerCount = 0;
+        let readView = null;
+        // At most one bounded search and one bounded read, only until this query settles.
+        let bound = options.locationReceipt && options.onReceipt && code.length <= 4096 &&
+            /^\s*const\s/.test(code) && code.includes('search') ? {} : null;
+        let locations = null;
         const recordWarning = (message) => {
             const text = truncateUtf8(String(message == null ? '' : message).trim(), 512);
             if (!text || seenWarnings.has(text)) return;
@@ -479,7 +485,7 @@ function runQuery(options = {}) {
                     const rawPlan = JSON.parse(meta.stagedCapsuleJson);
                     if ((rawPlan?.kind === 'pf.editPlan.v1' || rawPlan?.kind === 'pf.editCapsule.v1') && rawPlan.count > 0) {
                         const compileFn = primitives.compileEditPlan || primitives.compileUnitCapsule;
-                        staged = typeof compileFn === 'function' ? compileFn(rawPlan) : rawPlan;
+                        staged = typeof compileFn === 'function' ? compileFn(rawPlan, options.captureCandidate) : rawPlan;
                     }
                 }
             } catch (error) {
@@ -497,6 +503,18 @@ function runQuery(options = {}) {
             void disposeOnce(primitives);
             if (Array.isArray(options.warnings) && warnings.length) {
                 options.warnings.push(...warnings);
+            }
+            if (options.onReceipt && typeof meta.receiptHints === 'string' && meta.receiptHints) {
+                try {
+                    const hints = JSON.parse(meta.receiptHints);
+                    const budget = effectiveLimits.maxOutputBytes;
+                    const direct = readView && !meta.stagedCapsuleJson && hints.root === readView.op;
+                    let view = direct ? readView.text : hints.locations === true ? locations : null;
+                    if (bound?.search && !meta.stagedCapsuleJson && value?._truncated === true) {
+                        view = require('./queryReceipt').boundSearchView(code, bound.search, bound.read, hints, budget, value);
+                    }
+                    options.onReceipt(hints, budget, view);
+                } catch { /* optional metadata */ }
             }
             if (staged) {
                 try {
@@ -551,10 +569,9 @@ function runQuery(options = {}) {
                         );
                         return;
                     }
-                    if (options.onReceipt && typeof message.receiptHints === 'string' && message.receiptHints) {
-                        try { options.onReceipt(JSON.parse(message.receiptHints), effectiveLimits.maxOutputBytes); } catch { /* optional metadata */ }
-                    }
+
                     finishOk(message.json, {
+                        receiptHints: message.receiptHints,
                         reusable: message.reusable === true,
                         heapUsedBytes: message.heapUsedBytes,
                         stagedCapsuleJson: typeof message.stagedCapsuleJson === 'string' ? message.stagedCapsuleJson : null,
@@ -586,6 +603,8 @@ function runQuery(options = {}) {
             }
             let args;
             try {
+                if (op === 'solve' && typeof message.argsJson === 'string' && Buffer.byteLength(message.argsJson) > 65536)
+                    throw new Error('q.solve: input exceeds 64 KiB');
                 args = typeof message.argsJson === 'string' ? JSON.parse(message.argsJson) : [];
                 if (!Array.isArray(args)) throw new Error('argsJson must encode a JSON array');
             } catch (error) {
@@ -605,7 +624,13 @@ function runQuery(options = {}) {
                     ac.signal,
                 );
                 if (settled) return;
-                if (op === 'graph') result = normalizeGraphSnapshot(result);
+                if (op === 'graph') {
+                    if (typeof args[0]?.bridge === 'string') {
+                        if (result?.kind !== 'ipc' || result.channel !== args[0].bridge || !['handlers','routes','callers','issues'].every(k=>Array.isArray(result[k])))
+                            throw makeQueryError('QUERY_GRAPH_SHAPE_ERROR','invalid bridge projection');
+                    } else result = normalizeGraphSnapshot(result);
+                }
+
                 if (['search', 'files', 'refs', 'unitCallers'].includes(op) && result?.meta) {
                     result = { $coverage: result.meta, value: result };
                 }
@@ -619,6 +644,27 @@ function runQuery(options = {}) {
                         'QUERY_RPC_SERIALIZE_ERROR: ' + (error && error.message || String(error)),
                     );
                     return;
+                }
+                if (bound) {
+                    if (op === 'search' && !bound.search && result?.$coverage &&
+                        Buffer.byteLength(jsonText) <= effectiveLimits.maxOutputBytes * 3) bound.search = result;
+                    else if (op === 'read' && bound.read === undefined && typeof result === 'string' &&
+                        Buffer.byteLength(result) <= effectiveLimits.maxOutputBytes) bound.read = result;
+                    else bound = null;
+                }
+                if (options.locationReceipt && result?.$coverage && op !== 'unitCallers') {
+                    try {
+                        const text = require('./queryReceipt').directView(code, op, result, jsonText, effectiveLimits.maxOutputBytes);
+                        if (text) readView = { op, text };
+                    } catch { /* optional presentation; never reject a valid RPC */ }
+                }
+                // One bounded view at most. The VM adds a second, flat copy of calls.
+                if (op === 'unitCallers' && options.locationReceipt) {
+                    locations = null;
+                    if (++callerCount === 1 && Buffer.byteLength(jsonText) * 2 + 10 > effectiveLimits.maxOutputBytes) {
+                        try { locations = require('./queryReceipt').callerLocations(result.value, effectiveLimits.maxOutputBytes); }
+                        catch { /* optional presentation; never reject a valid RPC */ }
+                    }
                 }
                 sendRpcOk(id, typeof jsonText === 'string' ? jsonText : 'null');
             } catch (error) {
@@ -712,6 +758,7 @@ function runQuery(options = {}) {
                     code,
                     maxPrimitiveSteps: effectiveLimits.maxPrimitiveSteps,
                     maxOutputBytes: effectiveLimits.maxOutputBytes,
+                    observationJson: options.observation === undefined ? undefined : JSON.stringify(options.observation),
                     reusable: canReuseWorker,
                 }, (error) => {
                     if (error) {
@@ -760,6 +807,7 @@ function runQuery(options = {}) {
                 indexer,
                 signal: ac.signal,
                 limits: primitiveLimits,
+                jsonFileEntries: true,
                 cacheScan: true,
                 graphCache: options.graphCache,
                 ledgerProvider: options.ledgerProvider,

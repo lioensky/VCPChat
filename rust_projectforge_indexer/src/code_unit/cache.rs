@@ -238,6 +238,7 @@ struct UnitSnapKey {
     rel: String,
     symbol: String,
     include_nested: bool,
+    read_sites: bool,
 }
 
 struct CachedUnitSnapshot {
@@ -661,6 +662,7 @@ impl CodeUnitCache {
         text: &str,
         symbol: Option<&str>,
         include_nested: bool,
+        read_sites: bool,
     ) -> Result<Value, String> {
         let Some(root) = root_opt else {
             return extract_unit(
@@ -672,6 +674,7 @@ impl CodeUnitCache {
                     symbol,
                     resolve_ctx: None,
                     include_nested,
+                    read_sites,
                 },
             );
         };
@@ -716,6 +719,7 @@ impl CodeUnitCache {
                 rel: rel.clone(),
                 symbol: sym_key.clone(),
                 include_nested,
+                read_sites,
             };
             if let Some(rc) = self.roots.get(&root_key) {
                 if let Some(snap) = rc.unit_snapshots.get(&snap_key) {
@@ -747,6 +751,7 @@ impl CodeUnitCache {
                 symbol,
                 resolve_ctx: Some(&rc.resolver),
                 include_nested,
+                read_sites,
             },
         );
 
@@ -761,6 +766,7 @@ impl CodeUnitCache {
                     rel,
                     symbol: sym_key,
                     include_nested,
+                    read_sites,
                 },
                 text_sha,
                 ep,
@@ -890,6 +896,7 @@ impl CodeUnitCache {
                             symbol: Some(symbol),
                             resolve_ctx: None,
                             include_nested: false,
+                            read_sites: false,
                         },
                     ) {
                         Ok(unit) => {
@@ -938,6 +945,7 @@ impl CodeUnitCache {
                                     symbol: None,
                                     resolve_ctx: Some(&rc.resolver),
                                     include_nested: false,
+                                    read_sites: false,
                                 },
                             )
                             .ok()?;
@@ -1200,6 +1208,7 @@ impl CodeUnitCache {
                             symbol: None,
                             resolve_ctx: Some(&rc.resolver),
                             include_nested: true,
+                            read_sites: false,
                         },
                     ) {
                         Ok(table) => table
@@ -1287,6 +1296,8 @@ impl CodeUnitCache {
                 "symbol": symbol,
                 "lang": target_lang.name(),
             },
+            "targetVersion": self.roots.get(&root_key)
+                .and_then(|rc| rc.files.get(&target_rel)).map(|file| &file.sha256),
             "skippedFiles": skipped_files,
             "scannedFiles": scanned,
             "matchedFiles": matched_files.len(),

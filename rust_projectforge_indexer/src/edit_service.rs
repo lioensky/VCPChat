@@ -94,6 +94,141 @@ fn batch_file_identity(path: &Path) -> Result<FileIdentity> {
     Ok(FileIdentity(path.canonicalize()?))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteEvidence {
+    batch_id: Option<i64>,
+    actor: Option<String>,
+    created_at: Option<String>,
+    external: bool,
+}
+
+impl WriteEvidence {
+    fn unrecorded() -> Self {
+        Self { batch_id: None, actor: Some("外部".into()), created_at: None, external: true }
+    }
+}
+
+struct Revision {
+    evidence: WriteEvidence,
+    before: Option<String>,
+    after: Option<String>,
+}
+
+// Both durable edit paths publish nodes; batch plans need not store placements.
+fn revisions(store: &Store, project: &str, path: &str, live: &str) -> Result<Vec<Revision>> {
+    use rusqlite::OptionalExtension;
+    let state: Option<Option<String>> = store.db.query_row(
+        "SELECT hash FROM file_state WHERE project_id=? AND file_path=?",
+        [project,path], |row| row.get(0)).optional()?;
+    let Some(hash) = state else { return Ok(Vec::new()) };
+    let mut rows = Vec::new();
+    if hash.as_deref() != Some(live) {
+        rows.push(Revision { evidence: WriteEvidence::unrecorded(), before: hash, after: Some(live.into()) });
+    }
+    let mut stmt = store.db.prepare(
+        "SELECT n.batch_id,b.maid,n.created_at,n.op,n.before_hash,n.after_hash
+         FROM nodes n LEFT JOIN batches b ON b.id=n.batch_id AND b.project_id=n.project_id
+         WHERE n.project_id=? AND n.file_path=? ORDER BY n.id DESC LIMIT 16")?;
+    for row in stmt.query_map([project,path], |r| {
+        let external = r.get::<_,String>(3)? == "external";
+        let actor = if external { Some("外部".into()) } else { r.get(1)? };
+        Ok(Revision {
+            evidence: WriteEvidence { batch_id:r.get(0)?, actor, created_at:r.get(2)?, external },
+            before:r.get(4)?, after:r.get(5)?,
+        })
+    })? { rows.push(row?); }
+    Ok(rows)
+}
+
+// Diagnostics are evidence, not proof that a particular writer broke the anchor.
+fn planning_failure(store: &Store, project: &str, maid: Option<&str>,
+    rejected: &edit_pipeline::RejectedPreparation) -> Value {
+    let mut result = json!({"state":"planningRejected","filePath":rejected.relative,
+        "sourceHash":rejected.snapshot_hash,"outcome":rejected.outcome});
+    let miss = rejected.outcome.errors.iter().any(|e| matches!(e.message.as_str(),
+        "target not found" | "elision anchors not found" | "expect anchor not found within drift budget"
+        | "symbol not found in snapshot outline"));
+    if miss {
+        if let Ok(history) = revisions(store, project, &rejected.relative, &rejected.snapshot_hash) {
+            if let Some(r) = history.into_iter().find(|r| r.evidence.external || maid != r.evidence.actor.as_deref()) {
+                result["recentWrite"] = json!(r.evidence);
+            }
+        }
+    }
+    result
+}
+
+// Walk backwards by content, not by old line numbers: edits above the symbol
+// may have shifted it. An intervening edit of beta must not hide a change to alpha.
+fn symbol_conflict(store: &Store, project: &str, maid: Option<&str>, steps: &[Step],
+    expected: Option<&str>, edit: &edit_pipeline::ReadyEdit) -> Result<Option<Value>> {
+    use crate::{edit::Action, symbol_address::{self, Selection}};
+    if expected.is_some() || edit.plan.expected_hash == edit.plan.after_hash { return Ok(None); }
+    let mut pending = Vec::new();
+    for p in &edit.plan.outcome.placements {
+        if p.op != "symbol" { continue; }
+        let st = steps.iter().find(|s| s.step == p.step).ok_or("missing planned step")?;
+        let current = &edit.snapshot.text[p.original_start_byte..p.original_end_byte];
+        if st.expect.as_ref().is_some_and(|s| {
+            let s = s.replace("\r\n", "\n").replace('\r', "\n");
+            s.strip_suffix('\n').unwrap_or(&s) == current.strip_suffix('\n').unwrap_or(current)
+        }) { continue; }
+        pending.push((st,p,current));
+    }
+    if pending.is_empty() { return Ok(None); }
+    let path = &edit.path.relative;
+    let history = revisions(store,project,path,&edit.snapshot.hash)?;
+    let own = |e: &WriteEvidence| !e.external && maid == e.actor.as_deref();
+    if history.iter().all(|r| own(&r.evidence)) { return Ok(None); }
+    let lang = crate::lang::Lang::from_path(&edit.path.absolute).ok_or("missing edit language")?;
+    let mut parser = tree_sitter::Parser::new();
+    let mut cursor = edit.snapshot.hash.as_str();
+    let mut budget = 16 * 1024 * 1024usize;
+    for revision in &history {
+        if pending.is_empty() { break; }
+        let e = &revision.evidence;
+        let uncertain = |reason: &str| Some(json!({"state":"planningRejected","filePath":path,
+            "sourceHash":edit.snapshot.hash,"code":"SYMBOL_HISTORY_UNCERTAIN",
+            "message":format!("{reason}，请重读后使用完整 expect 或局部 target")}));
+        if revision.after.as_deref() != Some(cursor) { return Ok(uncertain("符号历史链不连续")); }
+        let prior = if let Some(hash) = revision.before.as_deref() {
+            cursor = hash;
+            let size: usize = store.db.query_row("SELECT size FROM blobs WHERE hash=?",[hash],|r|r.get(0))?;
+            if size > budget { return Ok(uncertain("符号历史检查超出预算")); }
+            budget -= size;
+            Store::text_blob(&store.db,hash)?
+        } else { None };
+        let text = prior.as_deref().unwrap_or("");
+        let outline = crate::symbols::outline(lang,text,&mut parser)?;
+        if outline.has_error { return Ok(uncertain("历史符号无法可靠定位")); }
+        let lines: Vec<_> = text.split_inclusive('\n').collect();
+        let mut next = Vec::new();
+        for (st,p,current) in pending {
+            let Action::Symbol {symbol,body,pick,line,..} = &st.action else { unreachable!() };
+            let unchanged = match symbol_address::select(&outline.symbols,symbol,*pick,*line) {
+                Ok(Selection::Found(i)) => {
+                    let (a,b) = symbol_address::range(&outline.symbols[i],*body,0,lines.len())?;
+                    lines[a-1..b].iter().copied().eq(current.split_inclusive('\n'))
+                }
+                Ok(Selection::NotFound) => false,
+                _ => return Ok(uncertain("历史符号定位有歧义")),
+            };
+            if unchanged { next.push((st,p,current)); continue; }
+            if !own(e) {
+                let batch = e.batch_id.map(|id|format!("b{id}")).unwrap_or_else(||"未入账".into());
+                return Ok(Some(json!({"state":"planningRejected","filePath":path,
+                    "code":"SYMBOL_WRITE_CONFLICT","sourceHash":edit.snapshot.hash,
+                    "recentWrite":e,"step":st.step,"symbol":symbol,
+                    "startLine":p.original_start_line,"endLine":p.original_end_line,
+                    "message":format!("整符号覆盖冲突：#{symbol} 当前 L{}–L{}，最近变更 @{} ({batch})；请重读后使用完整 expect 或局部 target",p.original_start_line,p.original_end_line,e.actor.as_deref().unwrap_or("未署名"))})));
+            }
+        }
+        pending = next;
+    }
+    Ok(None)
+}
+
 async fn execute_batch(store: &mut Store, params: &Value, allowed_roots: &[PathBuf],
     review_file: impl AsyncFn(&str, &str, &str) -> std::result::Result<crate::validation::Review, String>,
 ) -> Result<Value> {
@@ -172,14 +307,18 @@ async fn execute_batch(store: &mut Store, params: &Value, allowed_roots: &[PathB
         let edit = match edit_pipeline::prepare_with_expected(&plan.root, &file.file_path,
             allowed_roots, &file.steps, false, file.expected_hash.as_deref()) {
             Ok(edit_pipeline::Preparation::Ready(edit)) => edit,
-            Ok(edit_pipeline::Preparation::Rejected(rejected)) => return reject(store, json!({
-                "state":"planningRejected", "filePath":file.file_path,
-                "sourceHash":rejected.snapshot_hash, "outcome":rejected.outcome,
-            })),
+            Ok(edit_pipeline::Preparation::Rejected(rejected)) => {
+                let result = planning_failure(store, &plan.project_id, plan.maid.as_deref(), &rejected);
+                return reject(store, result);
+            }
             Err(message) => return reject(store, json!({
                 "state":"planningRejected", "filePath":file.file_path, "message":message,
             })),
         };
+        if let Some(conflict) = symbol_conflict(store, &plan.project_id, plan.maid.as_deref(),
+            &file.steps, file.expected_hash.as_deref(), &edit)? {
+            return reject(store, conflict);
+        }
         let identity = batch_file_identity(&edit.path.absolute)?;
         if !identities.insert(identity.clone()) {
             return reject(store, json!({"state":"planningRejected", "filePath":file.file_path,
@@ -411,20 +550,12 @@ pub async fn execute(store: &mut Store, params: &Value, allowed_roots: &[PathBuf
     ).await?;
     match prepared {
         ValidatedPreparation::PlanningRejected(rejected) => {
+            let mut result = planning_failure(store, &request.project_id, request.maid.as_deref(), &rejected);
             if request.dry_run {
-                return Ok(json!({
-                    "dryRun": true,
-                    "state": "planningRejected",
-                    "filePath": request.file_path,
-                    "outcome": rejected.outcome,
-                    "sourceHash": rejected.snapshot_hash
-                }));
+                result["dryRun"] = json!(true);
+                return Ok(result);
             }
             if rejected.outcome.ambiguities.is_empty() {
-                let result=json!({
-                    "state":"planningRejected","outcome":rejected.outcome,
-                    "sourceHash":rejected.snapshot_hash
-                });
                 return persist_terminal_result(store, &request.operation_id, &request.project_id,
                     &request_hash, result);
             }
@@ -434,10 +565,7 @@ pub async fn execute(store: &mut Store, params: &Value, allowed_roots: &[PathBuf
                 &tx, &request.operation_id, &request.project_id, &request_hash,
                 &rejected.snapshot_hash, params, &rejected.outcome.ambiguities,
             )?;
-            let result=json!({
-                "state":"planningRejected","outcome":rejected.outcome,
-                "sourceHash":rejected.snapshot_hash,"ticketId":ticket_id
-            });
+            result["ticketId"] = json!(ticket_id);
             insert_operation(&tx, &request.operation_id, &request_hash, &result)?;
             tx.commit()?;
             Ok(result)
@@ -456,6 +584,15 @@ pub async fn execute(store: &mut Store, params: &Value, allowed_roots: &[PathBuf
                 &request_hash, result)
         }
         ValidatedPreparation::Ready { edit, review } => {
+            if let Some(mut conflict) = symbol_conflict(store, &request.project_id, request.maid.as_deref(),
+                &request.steps, request.expected_hash.as_deref(), &edit)? {
+                conflict["operationId"] = json!(request.operation_id);
+                if request.dry_run {
+                    conflict["dryRun"] = json!(true);
+                    return Ok(conflict);
+                }
+                return persist_terminal_result(store, &request.operation_id, &request.project_id, &request_hash, conflict);
+            }
             if request.dry_run {
                 let after = crate::text_snapshot::TextSnapshot::decode(edit.plan.bytes.clone())?;
                 let diff = crate::line_diff::unified(
@@ -540,6 +677,111 @@ mod tests {
 
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    fn symbol_request(id: &str, actor: &str, name: &str, content: &str) -> Value {
+        json!({"operationId":id,"projectId":"p1","maid":actor,"reason":"symbol guard",
+            "files":[{"filePath":"b.js","steps":[{"step":1,"op":"symbol","symbol":name,"content":content}]}]})
+    }
+
+    fn apply_batch(store: &mut Store, root: &Path, request: &Value) -> Value {
+        runtime().block_on(execute_batch(store, request, &[root.to_owned()], unsupported_review)).unwrap()
+    }
+
+    #[test]
+    fn symbol_guard_sees_through_interleaved_moves_and_rejects_atomically() {
+        let (_dir, mut store, root, fixture) = batch_fixture();
+        let file = root.join("b.js");
+        std::fs::write(&file, "function beta() {}\nfunction alpha() {}\n").unwrap();
+        let alpha = "function alpha() {\n  return 1;\n}";
+        let a = apply_batch(&mut store,&root,&symbol_request("a","A","alpha",alpha));
+        assert_eq!(a["status"],"ok");
+        let b = symbol_request("b","B","beta","function beta() {\n  return 2;\n}");
+        assert_eq!(apply_batch(&mut store,&root,&b)["status"],"ok");
+        let mut stale = symbol_request("stale","B","alpha","function alpha() {}");
+        stale["files"][0]["steps"][0]["expect"] = json!("function alpha() {");
+        stale["files"].as_array_mut().unwrap().insert(0,fixture["files"][0].clone());
+        stale["dryRun"] = json!(true);
+        let preview = apply_batch(&mut store,&root,&stale);
+        assert_eq!(preview["code"],"SYMBOL_WRITE_CONFLICT", "{preview}");
+        assert_eq!(preview["recentWrite"]["batchId"],a["batchId"]);
+        assert_eq!(preview["recentWrite"]["actor"],"A");
+        assert_eq!(preview["startLine"],4);
+        stale["dryRun"] = json!(false);
+        let refused = apply_batch(&mut store,&root,&stale);
+        assert_eq!(refused["state"],"planningRejected");
+        assert_eq!(apply_batch(&mut store,&root,&stale),refused);
+        assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(),"alpha\n");
+        assert!(std::fs::read_to_string(&file).unwrap().contains(alpha));
+        stale["operationId"] = json!("confirmed");
+        stale["files"][1]["steps"][0]["expect"] = json!(alpha.replace('\n',"\r\n"));
+        assert_eq!(apply_batch(&mut store,&root,&stale)["status"],"ok");
+    }
+
+    #[test]
+    fn symbol_guard_legacy_anonymous_pair_is_not_evidence_of_different_actors() {
+        let (_dir, mut store, root, _) = batch_fixture();
+        std::fs::write(root.join("b.js"),"function alpha() {}\n").unwrap();
+        for n in 1..=2 {
+            let mut req = symbol_request(&format!("anon-{n}"),"unused","alpha",
+                &format!("function alpha() {{ return {n}; }}"));
+            req.as_object_mut().unwrap().remove("maid");
+            assert_eq!(apply_batch(&mut store,&root,&req)["status"],"ok");
+        }
+        let known = symbol_request("named","未署名","alpha","function alpha() {}");
+        assert_eq!(apply_batch(&mut store,&root,&known)["code"],"SYMBOL_WRITE_CONFLICT");
+    }
+
+    #[test]
+    fn symbol_guard_external_before_and_after_journaling_and_checked_hash() {
+        let (_dir, mut store, root, _) = batch_fixture();
+        let file = root.join("b.js");
+        std::fs::write(&file,"function alpha() {}\nfunction beta() {}\n").unwrap();
+        let first = symbol_request("first","A","alpha","function alpha() { return 1; }");
+        assert_eq!(apply_batch(&mut store,&root,&first)["status"],"ok");
+        std::fs::write(&file,"function alpha() { return 3; }\nfunction beta() {}\n").unwrap();
+        let mut stale = symbol_request("stale","A","alpha","function alpha() {}");
+        let refusal = apply_batch(&mut store,&root,&stale);
+        assert_eq!(refusal["recentWrite"]["external"],true);
+        assert!(refusal["recentWrite"]["batchId"].is_null());
+        let b = symbol_request("other","A","beta","function beta() { return 2; }");
+        assert_eq!(apply_batch(&mut store,&root,&b)["status"],"ok");
+        stale["operationId"] = json!("retry");
+        let second = apply_batch(&mut store,&root,&stale);
+        assert_eq!(second["recentWrite"]["external"],true);
+        assert!(second["recentWrite"]["batchId"].is_number());
+        stale["operationId"] = json!("checked");
+        stale["files"][0]["expectedHash"] = second["sourceHash"].clone();
+        assert_eq!(apply_batch(&mut store,&root,&stale)["status"],"ok");
+    }
+
+    #[test]
+    fn symbol_guard_single_same_actor_and_scoped_target_are_not_blind_overwrites() {
+        let (_dir, mut store, root, _) = batch_fixture();
+        let file = root.join("mod.rs");
+        std::fs::write(&file,"fn alpha() {}\n").unwrap();
+        let validator = ValidatorProcess::new(root.clone(),root.clone(),root.clone(),std::time::Duration::from_secs(5));
+        let rt = runtime();
+        let mut run = |req: &Value| rt.block_on(execute(&mut store,req,std::slice::from_ref(&root),&validator)).unwrap();
+        let mut req = json!({"projectId":"p1","filePath":"mod.rs","reason":"single guard","maid":"A","operationId":"one",
+            "steps":[{"step":1,"op":"symbol","symbol":"alpha","content":"fn alpha() { let x = 1; }"}]});
+        assert_eq!(run(&req)["status"],"ok");
+        req["operationId"] = json!("two");
+        req["steps"][0]["content"] = json!("fn alpha() { let x = 2; }");
+        assert_eq!(run(&req)["status"],"ok");
+        req["operationId"] = json!("three");
+        req["maid"] = json!("B");
+        req["steps"][0]["content"] = json!("");
+        req["dryRun"] = json!(true);
+        assert_eq!(run(&req)["code"],"SYMBOL_WRITE_CONFLICT");
+        req["dryRun"] = json!(false);
+        let refusal = run(&req);
+        assert_eq!(refusal["code"],"SYMBOL_WRITE_CONFLICT");
+        assert_eq!(run(&req),refusal);
+        req["operationId"] = json!("four");
+        req["steps"][0] = json!({"step":1,"op":"target","symbol":"alpha","target":"x = 2","replace":"x = 3"});
+        assert_eq!(run(&req)["status"],"ok");
+        assert_eq!(std::fs::read_to_string(file).unwrap(),"fn alpha() { let x = 3; }\n");
     }
 
     #[test]

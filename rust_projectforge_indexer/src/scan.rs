@@ -428,6 +428,10 @@ pub(crate) fn to_posix(root: &Path, abs: &Path) -> String {
         .replace('\\', "/")
 }
 
+fn normal_relative(p: &Path) -> bool {
+    !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 fn join_rel_posix(root: &Path, rel_posix: &str) -> PathBuf {
     let mut out = root.to_path_buf();
     for seg in rel_posix.split('/') {
@@ -665,8 +669,9 @@ impl Cache {
         &mut self,
         root: &Path,
         ignore_dirs: &[String],
-    ) -> Option<Vec<(String, u64)>> {
-        let (can_skip, _) = self.sync_watch_delta(root, ignore_dirs, InventoryKind::All);
+    ) -> Option<&BTreeMap<String, (PathBuf, u64)>> {
+        let base = root.canonicalize().ok()?;
+        let (can_skip, _) = self.sync_watch_delta(&base, ignore_dirs, InventoryKind::All);
         if !can_skip {
             return None;
         }
@@ -675,12 +680,7 @@ impl Cache {
         if inv.all_truncated {
             return None;
         }
-        Some(
-            inv.all_files
-                .iter()
-                .map(|(rel, (_, sz))| (rel.clone(), *sz))
-                .collect(),
-        )
+        Some(&inv.all_files)
     }
 
     /// 挂载 OS 监听并缓存全量文件清单（按 POSIX 相对路径有序存储）。
@@ -691,19 +691,23 @@ impl Cache {
         entries: Vec<(String, PathBuf, u64)>,
         truncated: bool,
     ) {
-        let _ = self.watcher.watch(root);
-        let root_key = normalize_root_key(root);
+        let Ok(base) = root.canonicalize() else { return };
+        let _ = self.watcher.watch(&base);
+        let root_key = normalize_root_key(&base);
         let ignore_key = normalized_ignore_key(ignore_dirs);
         let inv = self.inventories.entry(root_key).or_default();
         if inv.ignore_key != ignore_key {
             inv.ignore_key = ignore_key;
             inv.clear_views();
         }
-        inv.root_path = Some(root.to_path_buf());
-        inv.all_files = entries
-            .into_iter()
-            .map(|(rel, abs, sz)| (rel, (abs, sz)))
-            .collect();
+        inv.root_path = Some(base.clone());
+        let mut files = BTreeMap::new();
+        for (rel, abs, sz) in entries {
+            let Ok(sub) = abs.strip_prefix(root) else { inv.clear_views(); return };
+            if !normal_relative(sub) { inv.clear_views(); return; }
+            files.insert(rel, (base.join(sub), sz));
+        }
+        inv.all_files = files;
         inv.all_truncated = truncated;
         inv.all_ready = true;
         inv.unit_dirty.clear();
@@ -716,13 +720,21 @@ impl Cache {
         root: &Path,
         ignore_dirs: &[String],
     ) -> (Option<Vec<(String, u64)>>, Vec<PathBuf>, bool) {
-        let (can_skip, _) = self.sync_watch_delta(root, ignore_dirs, InventoryKind::All);
-        let is_watching = self.watcher.is_watching(root);
+        let Ok(base) = root.canonicalize() else { return (None, Vec::new(), false) };
+        let (can_skip, _) = self.sync_watch_delta(&base, ignore_dirs, InventoryKind::All);
+        let is_watching = self.watcher.is_watching(&base);
         let root_key = normalize_root_key(root);
         let Some(inv) = self.inventories.get_mut(&root_key) else {
             return (None, Vec::new(), false);
         };
-        let dirty: Vec<PathBuf> = inv.unit_dirty.drain().collect();
+        // CodeUnitCache consumes paths relative to its own (possibly junction) input.
+        let mut dirty = Vec::with_capacity(inv.unit_dirty.len());
+        for path in inv.unit_dirty.drain() {
+            match path.strip_prefix(&base) {
+                Ok(sub) if normal_relative(sub) => dirty.push(root.join(sub)),
+                _ => inv.unit_needs_rescan = true,
+            }
+        }
         let needs_rescan = std::mem::replace(&mut inv.unit_needs_rescan, false);
         let watch_intact = is_watching && !needs_rescan;
         let all = if can_skip && !inv.all_truncated {
@@ -740,6 +752,7 @@ impl Cache {
 
     /// 当 `codeUnit` 或子 crate 扫描未填充顶层 `all_files` 时，挂载 OS 监听以持续捕获 `unit_dirty`。
     pub(crate) fn arm_unit_watch(&mut self, root: &Path, ignore_dirs: &[String]) {
+        let Ok(ref root) = root.canonicalize() else { return };
         let _ = self.watcher.watch(root);
         let root_key = normalize_root_key(root);
         let ignore_key = normalized_ignore_key(ignore_dirs);
@@ -793,7 +806,10 @@ impl Cache {
             self.files.remove(p);
             self.facts.remove(p);
             self.pending.remove(p);
-            let canon = p.canonicalize().ok();
+            let canon = p.canonicalize().ok().or_else(|| {
+                // Deleted file: recover the same physical prefix via its existing parent.
+                Some(p.parent()?.canonicalize().ok()?.join(p.file_name()?))
+            });
             if let Some(ref c) = canon {
                 self.files.remove(c);
                 self.facts.remove(c);
@@ -805,7 +821,7 @@ impl Cache {
                 .strip_prefix("//?/")
                 .unwrap_or(&clean_str)
                 .trim_end_matches('/');
-            let p_norm = normalize_root_key(p);
+            let p_norm = normalize_root_key(raw_target);
             let mut trigram_evictions: Vec<(String, String)> = Vec::new();
             for (root_key, inv) in &mut self.inventories {
                 let fast_rel = inv
@@ -820,8 +836,8 @@ impl Cache {
                     inv.unit_dirty.insert(p.clone());
                     trigram_evictions.push((root_key.clone(), rel));
                 } else if p_norm.starts_with(&prefix) && keep_case.len() > prefix.len() {
-                    inv.manual_dirty.insert(p.clone());
-                    inv.unit_dirty.insert(p.clone());
+                    inv.manual_dirty.insert(raw_target.to_path_buf());
+                    inv.unit_dirty.insert(raw_target.to_path_buf());
                     let rel = keep_case[prefix.len()..].to_string();
                     trigram_evictions.push((root_key.clone(), rel));
                 } else if p_norm == *root_key {
@@ -958,7 +974,9 @@ impl Cache {
 
         // 若出现 .gitignore 变更或目录级事件，清空所有已缓存视图并回退为全量重扫
         for p in &combined_dirty {
-            if p.file_name().and_then(|n| n.to_str()) == Some(".gitignore") || p.is_dir() {
+            if !p.strip_prefix(root).is_ok_and(normal_relative) ||
+                p.file_name().and_then(|n| n.to_str()) == Some(".gitignore") || p.is_dir() ||
+                (p.exists() && !p.canonicalize().is_ok_and(|real| real == *p)) {
                 if let Some(inv) = self.inventories.get_mut(&root_key) {
                     inv.clear_views();
                 }
@@ -975,11 +993,7 @@ impl Cache {
         if let Some(inv) = self.inventories.get_mut(&root_key) {
             for p in combined_dirty {
                 let rel = to_posix(root, &p);
-                let abs = if p.starts_with(root) {
-                    p.clone()
-                } else {
-                    join_rel_posix(root, &rel)
-                };
+                let abs = p.clone();
                 if path_has_ignored_dir(root, &abs, &ignored) {
                     continue;
                 }
@@ -1183,6 +1197,9 @@ impl Cache {
         if !root.is_dir() {
             return Err(format!("目录不存在：{}", root.display()));
         }
+        // Cache keys already resolve junctions. Inventory paths must use that same physical root.
+        let base = root.canonicalize().map_err(|e| e.to_string())?;
+        let root = base.as_path();
         self.ensure_hydrated(root);
         let use_persist = self.persist.is_some();
         let snapshot_path = if use_persist { None } else { facts_snapshot_path(root) };
@@ -1377,6 +1394,8 @@ impl Cache {
         if !root.is_dir() {
             return Err(format!("目录不存在：{}", root.display()));
         }
+        let base = root.canonicalize().map_err(|e| e.to_string())?;
+        let root = base.as_path();
         self.ensure_hydrated(root);
         let use_persist = self.persist.is_some();
 
@@ -1714,6 +1733,38 @@ mod srclang_tests {
             cache2.trigram_candidates(&repo, "alphaHydrate"),
             Some(vec!["alpha.js".to_string()])
         );
+    }
+
+    #[test]
+    fn physical_inventory_preserves_relative_paths_across_aliases() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let alias = dir.path().join("alias");
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"])
+            .arg(&alias).arg(&repo).output().unwrap().status.success());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&repo, &alias).unwrap();
+        let a = alias.join("a.js");
+        fs::write(&a, "function firstAlias() {}").unwrap();
+        let mut cache = Cache::with_persist_path(&dir.path().join("idx.db")).unwrap();
+        cache.store_all_inventory(&alias, &[], vec![("a.js".into(),a.clone(),24)],false);
+        for root in [&alias, &repo, &alias, &repo] {
+            let facts = cache.facts(root, &[], &[], &[]).unwrap();
+            assert_eq!(facts.files[0].path, "a.js");
+            assert_eq!(cache.search(root, &q("firstAlias")).unwrap().hits[0].path, "a.js");
+        }
+        fs::write(&a, "function otherAlias() {}").unwrap();
+        cache.invalidate_paths(std::slice::from_ref(&a));
+        assert_eq!(cache.search(&repo, &q("otherAlias")).unwrap().hits[0].path, "a.js");
+        let (_, dirty, intact) = cache.poll_unit_inventory(&alias, &[]);
+        if intact { assert!(dirty.contains(&a)); }
+        fs::remove_file(&a).unwrap();
+        cache.invalidate_paths(&[a]);
+        assert!(cache.facts(&repo, &[], &[], &[]).unwrap().files.is_empty());
+        assert!(cache.search(&alias, &q("otherAlias")).unwrap().hits.is_empty());
+        if let Some(all) = cache.try_get_all_inventory(&repo, &[]) { assert!(all.is_empty()); }
     }
 
     #[test]

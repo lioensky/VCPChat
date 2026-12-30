@@ -59,6 +59,46 @@ function renderTodos(todos) {
     if (!todos.length) return '- （暂无 todo）';
     return todos.map(t => `- ${TODO_ICON[t.status] || '[ ]'} #${t.seq} ${t.title}${t.note ? ` — ${t.note}` : ''}`).join('\n');
 }
+// Only fold generated sections. Never rewrite conclusions, appended reviews or
+// unrecognised reports. The stored report and details.project.report stay raw.
+function reportSnapshot(report, current, count) {
+    const header = /^# 验收报告：[^\n]*\n- 生成时间：[^\n]*\n- 根目录：[^\n]*\n- 改动统计：[^\n]*\n## Todo 完成情况（(?:\d+\/(\d+)|无)）\n/.exec(report);
+    if (!header) return report;
+    const start = header[0].length;
+    const end = report.indexOf('\n## 改动文件（', start);
+    if (end <= start) return report;
+    const rows = report.slice(start, end).split('\n');
+    const live = current.split('\n');
+    const empty = header[1] === undefined;
+    if (empty ? rows.length !== 1 || rows[0] !== '- （暂无 todo）'
+              : rows.length !== Number(header[1]) || live.length !== count) return report;
+    const same = new Set(live);
+    let saved = false;
+    for (let i = 0; !empty && i < rows.length; i++) {
+        const id = /^- \[[ x~!]\] (#\d+) /.exec(rows[i]);
+        if (!id) return report;
+        if (rows[i].length > 32 && same.has(rows[i])) {
+            rows[i] = '- ' + id[1] + ' 同上方当前 Todo（逐字一致）';
+            saved = true;
+        }
+    }
+    const tail = report.indexOf('\n## 结论\n', end);
+    if (tail <= end || report.indexOf('\n## 遗留问题\n', tail) < 0) return report;
+    const history = report.slice(end + 1, tail).split('\n');
+    const people = history.indexOf('## 参与者');
+    const timeline = history.indexOf('## 开发脉络');
+    if (!/^## 改动文件（\d+）$/.test(history[0]) || people < 2 || timeline <= people + 1) return report;
+    // Do not silently consume free-form prose or nonstandard section boundaries.
+    for (let i = 1; i < history.length; i++) {
+        if (i === people || i === timeline) continue;
+        if (!(i < people ? /^(?:\||- 无$)/ : i < timeline ? /^- / : /^(?:- b\d+ · |- （暂无改动）$|  - (?:n\d+ · |无文件节点$))/).test(history[i])) return report;
+    }
+    const head = saved ? report.slice(0, start) + rows.join('\n') : report.slice(0, end);
+    const timelineStart = report.indexOf('\n## 开发脉络\n', end);
+    if (timelineStart < 0 || timelineStart >= tail) return report;
+    const folded = head + '\n[历史文件清单和参与者已折叠；GetProject(full=true) 看原报告]' + report.slice(timelineStart);
+    return folded.length < report.length ? folded : report;
+}
 function whoOf(maid, kind) {
     if (maid) return `@${maid}`;
     return kind === 'external' ? '@外部' : '@未署名';
@@ -1106,6 +1146,7 @@ function createNativeService(options = {}) {
         return listProjects({ ...args, query }, 'SearchProjects');
     }
     async function getProject(args, executionContext) {
+        const full = A.bool(args.full);
         const { project, rootInfo } = await projectOf(args);
         await rememberProjectBinding(project, rootInfo, args, executionContext, { persistWorkTopic: true });
         const todos = await store().listTodos(project.id);
@@ -1115,6 +1156,7 @@ function createNativeService(options = {}) {
         const timeline = await store().timeline(project.id, { limit });
         const workTopics = await store().listWorkTopics(project.id);
         if (workTopics.length) project.work_topics = workTopics;
+        const currentTodos = renderTodos(todos);
         const parts = [
             `## 工程：${project.name}（\`${project.id}\`）`,
             projectHeader(project, rootInfo),
@@ -1123,11 +1165,11 @@ function createNativeService(options = {}) {
             // 首页是这件工作的计划，放在最前面。
             ...(homeOf(project.id).trim() ? ['### 首页', homeOf(project.id).trim()] : []),
             '### 参与者', renderContributors(contributors),
-            `### Todo（${todoProgress(todos).text}）`, renderTodos(todos),
+            `### Todo（${todoProgress(todos).text}）`, currentTodos,
             `### 最近开发脉络（${limit} 条）`, renderTimeline(timeline),
         ];
         if (workTopics.length) parts.push('### 施工话题（已登记）', renderWorkTopics(workTopics));
-        if (project.report) parts.push('### 验收报告', project.report);
+        if (project.report) parts.push('### 验收报告（历史快照，当前状态以上方工程与 Todo 为准）', full ? project.report : reportSnapshot(project.report, currentTodos, todos.length));
         return textResult(parts.join('\n'), { command: 'GetProject', project, todos, stats, timeline });
     }
     // 工程首页（projectHomeStore.js）。
@@ -1265,6 +1307,10 @@ function createNativeService(options = {}) {
         const seqs = key => A.list(A.pick(args, key)).map(v => Number(String(v).replace(/^#/, '')));
         const missing = [];
         const doingUpdated = [];
+        // The normal change list includes idempotent writes. Only signal a real transition.
+        const wasDoing = new Set(seqs('doing').length
+            ? (await store().listTodos(project.id)).filter(t => t.status === 'doing').map(t => Number(t.seq))
+            : []);
         const clearingSeqs = [];
         for (const status of ['done', 'doing', 'pending', 'blocked']) {
             for (const seq of seqs(status)) {
@@ -1304,11 +1350,15 @@ function createNativeService(options = {}) {
         return textResult([
             `## Todo 已更新 · ${project.name}（\`${project.id}\`）`,
             `- 变更：${changes.join('，') || '无'}`,
+            doingUpdated.length === 1 && !wasDoing.has(doingUpdated[0]) && !missing.length &&
+                todos.some(t => Number(t.seq) === doingUpdated[0] && t.status === 'doing')
+                ? `- 新进入 doing：#${doingUpdated[0]}` : '',
             missing.length ? `- ⚠️ 未找到的序号：${[...new Set(missing)].join('、')}` : '',
             `### Todo（${todoProgress(todos).text}）`, renderTodos(todos),
         ].filter(Boolean).join('\n'), { command: 'UpdateTodos', todos });
     }
     async function submitReport(args, executionContext) {
+        const full = A.bool(args.full);
         const { project, rootInfo } = await projectOf(args);
         const conclusion = A.str(args, 'conclusion', 'summary', 'report');
         if (!conclusion) throw new Error(`${P} SubmitReport 需要 conclusion（验收结论）。`);
@@ -1335,7 +1385,10 @@ function createNativeService(options = {}) {
             '## 遗留问题', issues || '- 无',
         ].join('\n');
         await store().updateProject(project.id, { report, status, reportBy: maid });
-        return textResult(report, { command: 'SubmitReport', projectId: project.id, status });
+        const ack = `✓ 验收报告已保存 · ${project.id} · ${status} · 提交者：${whoOf(maid)}\n` +
+            `Todo ${todoProgress(todos).text} · ${stats.fileCount} 个文件 · +${stats.added}/-${stats.removed} · ${issues ? '已记录遗留问题' : '未填遗留问题'}\n` +
+            `GetProject(projectId=${project.id}, full=true) 查看全文。`;
+        return textResult(full ? report : ack, { command: 'SubmitReport', projectId: project.id, status });
     }
     function projectIdsOf(args) {
         const ids = A.list(A.pick(args, 'projectIds', 'projectId', 'ids'));
@@ -2090,7 +2143,7 @@ function createNativeService(options = {}) {
             const totalScanned = searches.reduce((sum, s) => sum + (s.scannedFiles || 0), 0);
             const totalCacheHits = searches.reduce((sum, s) => sum + (s.cacheHits || 0), 0);
             const totalSkippedLarge = searches.reduce((sum, s) => sum + (s.skippedLargeFiles || 0), 0);
-            const hitLimitedCount = searches.filter((s) => s.hitLimitReached).length;
+            const hitLimitedCount = searches.filter(s => s.hitLimitReached && !s.exactFit).length;
             const searchUsed = Number(diag.searchBytesUsed) || 0;
             const searchMax = Number(diag.maxSearchBytes) || Number(diag.maxTotalBytes) || 1;
             const singleMax = Number(diag.maxSearchFileBytes) || Number(diag.maxFileBytes) || 1;
@@ -2109,9 +2162,14 @@ function createNativeService(options = {}) {
                 }
                 const uniqueFiles = Number(diag.uniqueSearchFiles) || 0;
                 const cacheNote = totalCacheHits > 0 ? `，缓存复用 ${totalCacheHits} 次` : '';
-                parts.push(`本次 q.search 共 ${searches.length} 次（候选 ${totalCandidates}、实扫 ${totalScanned}、唯一文件 ${uniqueFiles}${cacheNote}），唯一扫描 ${formatBytesHuman(searchUsed)} / ${formatBytesHuman(searchMax)} 上限`);
+                const nativeCount = searches.filter(s => s.native).length;
+                parts.push(`本次 q.search 共 ${searches.length} 次（候选 ${totalCandidates}、实扫 ${totalScanned}）`);
+                if (nativeCount) parts.push(`原生 ${nativeCount} 次的唯一文件数与读取字节未计量`);
+                if (nativeCount < searches.length) {
+                    parts.push(`${nativeCount ? '仅 JS 扫描：' : ''}唯一文件 ${uniqueFiles}${cacheNote}，唯一扫描 ${formatBytesHuman(searchUsed)} / ${formatBytesHuman(searchMax)} 上限`);
+                }
                 if (hitLimitedCount > 0) {
-                    parts.push(`有 ${hitLimitedCount} 次达到单次命中上限提前收束`);
+                    parts.push(`有 ${hitLimitedCount} 次达到单次命中上限，可能存在未返回命中`);
                 }
                 if (totalSkippedLarge > 0) {
                     const sampleText = samples.length
@@ -2157,12 +2215,17 @@ function createNativeService(options = {}) {
     }
 
     async function queryCmd(args, executionContext, signal) {
+        return evaluateQuery(args, executionContext, signal);
+    }
+
+    async function evaluateQuery(args, executionContext, signal, observed) {
         const { parseFormat, renderQuery } = require('./queryReceipt');
         const format = parseFormat(args.format);
         let hints, budget;
         const intent = A.parseQueryIntent(args, 'Query');
         const isCommit = intent.kind === 'commit';
-        const ctx = await projectOf(args, { write: isCommit });
+        if (observed && isCommit) throw new Error('Observation Query is read-only');
+        const ctx = observed?.ctx ?? await projectOf(args, { write: isCommit });
         const { project } = ctx;
         const scoped = scanRootOf(ctx, args);
         if (isCommit && scoped.root !== ctx.rootInfo.root) {
@@ -2255,16 +2318,20 @@ function createNativeService(options = {}) {
             },
         };
         let stagedPlan = null;
+        let locations = null;
         const value = await require('./queryRunner').runQuery({
+            locationReceipt: format === 'auto' || format === 'compact',
             root: scoped.root, code: args.code, indexer: runtime.indexer,
+            observation: observed?.receipt,
             graphCache: LG.defaultGraphCache,
             ledgerProvider,
             timeoutMs: args.timeoutms, limits: options.queryLimits, signal,
             onDiagnostics: (diag) => { diagnostics = diag; },
             onStagedPlan: (plan) => { stagedPlan = plan; },
-            onReceipt: (meta, limit) => { hints = meta; budget = limit; },
+            onReceipt: (meta, limit, view) => { hints = meta; budget = limit; locations = view; },
             warnings,
         });
+        if (observed && stagedPlan?.count) throw new Error('Observation Query cannot stage edits');
         let actionNote = '';
         let capsuleDetails = null;
         let capsuleError = null;
@@ -2333,11 +2400,12 @@ function createNativeService(options = {}) {
                 }
             }
         }
-        const note = formatQueryDiagnosticsNote(diagnostics, value);
+        const view = value?._truncated === true ? locations : null;
+        const note = formatQueryDiagnosticsNote(diagnostics, view ? null : value);
         const warningNote = warnings.length
             ? `[Query 提示]\n${warnings.map(w => `- ${w}`).join('\n')}`
             : '';
-        const text = [renderQuery(value, format, hints, budget), actionNote, warningNote, note].filter(Boolean).join('\n\n');
+        const text = [view || renderQuery(value, format, hints, budget), actionNote, warningNote, note].filter(Boolean).join('\n\n');
         const scopeNote = scoped.root === ctx.rootInfo.root
             ? ''
             : `\n\n[Query 范围] ${scoped.label} · 根 ${scoped.root}（返回路径相对该根，而非工程根）`;
@@ -2359,19 +2427,38 @@ function createNativeService(options = {}) {
 
     async function bashCmd(args, context, signal) {
         if (options.bashEnabled !== true && context?.allowBash !== true) throw new Error('ProjectForge Bash is disabled: host permission required');
-        const { project, rootInfo } = await projectOf(args, { write: true });
-        const value = await require('./bashRunner').runBash({ root: rootInfo.root, script: args.script ?? args.cmd,
+        const ctx = await projectOf(args, { write: true });
+        const { project, rootInfo } = ctx;
+        const script = args.script ?? args.cmd;
+        const trial = args.experiment !== undefined;
+        const full = A.bool(args.full);
+        if (!trial && script === '#pf-experiment') throw new Error('Bash experiment body required');
+        const { runBash, MAX_TIMEOUT_MS } = require('./bashRunner');
+        const requested = trial && args.timeoutms !== undefined ? Number(args.timeoutms) : MAX_TIMEOUT_MS;
+        if (trial && (!Number.isSafeInteger(requested) || requested < 1)) throw new Error('Bash experiment timeoutMs must be a positive integer');
+        const timeout = Math.min(requested, MAX_TIMEOUT_MS);
+        const deadline = performance.now() + timeout;
+        if (args.probe !== undefined && args.observe === undefined) throw new Error('Bash probe requires observe');
+        if (args.query !== undefined && ((!trial && args.observe === undefined) || typeof args.query !== 'string' || !args.query.trim())) {
+            throw new Error('Bash query requires observe or experiment and a non-empty JS body');
+        }
+        const run = cmd => runBash({ root: rootInfo.root, script: cmd,
             workdir: args.workdir, timeoutMs: args.timeoutms, maxBytes: args.maxbytes, executable: options.bashExecutable || undefined, signal });
+        const value = trial ? await require('./experiment').runExperiment({args,ctx,maid:maidOf(args,context),
+            indexer:runtime.indexer,limits:options.queryLimits,signal,deps:planDeps,deadline}) :
+            args.observe === undefined ? await run(script) : await require('./observeNode').runObserved({
+            root: rootInfo.root, indexer: runtime.indexer, limits: options.queryLimits, signal,
+            observe: args.observe, probe: args.probe, script, workdir: args.workdir,
+        }, run);
+        if (trial && requested > timeout) {
+            Object.assign(value, { timeoutClamped: true, requestedTimeoutMs: requested, timeoutMs: timeout });
+        }
         const lines = [`Bash: ${value.status}${value.exitCode == null ? '' : ` (exit ${value.exitCode})`}`];
         if (value.timeoutClamped) {
             lines.push(`[timeoutMs clamped from ${value.requestedTimeoutMs}ms to ${value.timeoutMs}ms safety ceiling]`);
         }
         if (value.error) lines.push(String(value.error.message || value.error.code));
-        for (const key of ['stdout', 'stderr']) {
-            const stream = value[key];
-            if (stream?.text) lines.push(`[${key}]`, stream.text);
-            if (stream?.truncated) lines.push(`[${key} truncated: ${stream.spillPath || 'full output unavailable'}]`);
-        }
+        let receiptHint = '', displayOut = value.stdout?.text;
         let truthReceipt = null;
         let binaryDrift = null;
         try {
@@ -2389,9 +2476,32 @@ function createNativeService(options = {}) {
                     || path.join(__dirname, 'bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'projectforge_indexer.exe' : 'projectforge_indexer');
                 binaryDrift = probeLiveBinaryDrift({ root: rootInfo.root, binaryPath: binPath });
             }
-            const receiptHint = formatTruthReceiptHint(truthReceipt, binaryDrift);
-            if (receiptHint) lines.push(receiptHint);
+            receiptHint = formatTruthReceiptHint(truthReceipt, binaryDrift);
+            if (!full && !trial && value.status === 'exited' && !value.signal &&
+                !value.stdout?.truncated && !value.stderr?.truncated) {
+                displayOut = require('./truthReceipt').testOutputView(cmdText, displayOut, truthReceipt);
+            }
         } catch { /* 非阻断 */ }
+        for (const key of ['stdout', 'stderr']) {
+            const stream = value[key];
+            if (stream?.text) lines.push(`[${key}]`, key === 'stdout' ? displayOut : stream.text);
+            if (stream?.truncated) lines.push(`[${key} truncated: ${stream.spillPath || 'full output unavailable'}]`);
+        }
+        if (receiptHint) lines.push(receiptHint);
+        if (trial) lines.push(require('./experiment').formatExperiment(value.observation,args.query===undefined));
+        if (args.query !== undefined && value.observation && !signal?.aborted) {
+            try {
+                const remaining = trial ? Math.min(10000,Math.ceil(deadline-performance.now())) : undefined;
+                if (trial && remaining<=0) throw new Error('Bash experiment deadline expired before analysis');
+                const analysis = await evaluateQuery({ projectid: project.id, code: args.query, timeoutms:remaining }, context, signal,
+                    { ctx: {project, rootInfo}, receipt: value.observation });
+                value.analysis = {ok:true, value:analysis.details.value};
+                lines.push(`[observe query] ${value.observation.status}`, analysis.content[0].text);
+            } catch (err) {
+                value.analysis = {ok:false, error:String(err?.message || err).slice(0,2048)};
+                lines.push(`[observe query failed] ${value.analysis.error}`);
+            }
+        } else if (!trial && value.observation) lines.push(require('./observeNode').formatObservation(value.observation));
         return textResult(lines.join('\n'), {
             command: 'Bash',
             projectId: project.id,

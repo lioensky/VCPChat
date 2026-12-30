@@ -10,6 +10,40 @@ fn snap(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 }
 
 #[test]
+fn raw_offsets_and_versions_across_modules_and_sfc() {
+    use sha2::{Digest, Sha256};
+    let lib = "\u{feff}// 🐳\r\nexport function make(){ return {user: '鲸'}; }";
+    for sep in ["\n", "\r\n"] {
+        let src = format!("\u{feff}import {{make}} from './lib.js';{sep}// 中文{sep}const r=make(); r.user;");
+        let files = snap(&[("i.js", &src), ("lib.js", lib)]);
+        let off = src.rfind("user").unwrap();
+        let r = analyze_snapshot(files, "i.js", Some(off), None, None, None);
+        assert_eq!(r["coordinates"], "raw-utf8");
+        assert_eq!(r["presence"], "present", "{r}");
+        assert_eq!(r["consumer"]["start"], off - 2);
+        assert_eq!(r["source"]["start"], lib.find("'鲸'").unwrap());
+        for (file, text) in [("i.js", src.as_str()), ("lib.js", lib)] {
+            assert_eq!(r["versions"][file], format!("{:x}", Sha256::digest(text.as_bytes())));
+        }
+    }
+    let vue = "<template>鲸</template>\r\n<script>const x={v:1}; x.v;</script>";
+    let r = analyze_snapshot(snap(&[("a.vue",vue)]), "a.vue", Some(vue.rfind('v').unwrap()), None, None, None);
+    assert_eq!(r["source"]["start"], vue.find('1').unwrap(), "{r}");
+}
+
+#[test]
+fn raw_parameter_gap_and_invalid_offsets() {
+    let src = "\u{feff}// 🐳\r\nfunction f(v) {return v.user}";
+    let run = |off| analyze_snapshot(snap(&[("i.js",src)]), "i.js", Some(off), None, None, None);
+    let r = run(src.find("user").unwrap());
+    assert_eq!(r["stop"]["reason"], "parameter");
+    assert_eq!(r["stop"]["at"]["start"], src.find('v').unwrap());
+    assert_eq!(run(src.find('🐳').unwrap()+1)["stop"]["reason"], "offset");
+    let cr = "const x={v:1};\rx.v";
+    assert_eq!(analyze_snapshot(snap(&[("i.js",cr)]), "i.js", None, Some(2), None, None)["presence"], "unknown");
+}
+
+#[test]
 fn discriminant_ternary_guard_prunes_skip_arm() {
     let files = snap(&[
         (
@@ -414,4 +448,37 @@ if ('toString' in r) {
     }
     let second = analyze_request(req, Some(&mut cache), None);
     assert_eq!(second["presence"], "absent", "stale tree returned despite content change: {second}");
+}
+
+#[test]
+fn parameter_gap_names_the_lexical_owner_without_inventing_a_value() {
+    for (src, name) in [
+        ("\u{feff}// 鲸\r\nfunction present(k, v){return v.length}", Some("present")),
+        ("const use = v => v.length", Some("use")),
+        ("function outer(){return xs.map(v => v.length)}", None),
+    ] {
+        let r = analyze_snapshot(snap(&[("p.js", src)]), "p.js", src.find("length"), None, None, None);
+        assert_eq!(r["presence"], "unknown");
+        assert_eq!(r["stop"]["reason"], "parameter", "{r}");
+        assert_eq!(r["stop"]["target"]["symbol"].as_str(), name, "{r}");
+        if name.is_some() { assert_eq!(r["stop"]["target"]["file"], "p.js"); }
+    }
+}
+
+#[test]
+fn forward_rest_and_bound_prefix_only_when_isolated() {
+    let run = |src: &str| analyze_snapshot(snap(&[("a.js",src)]), "a.js", Some(src.rfind("answer").unwrap()),None,None,None);
+    for src in [
+        "function pick(a,b){return b} function forward(tag,...xs){return pick(...xs)} forward(0,{}, {answer:42}).answer;",
+        "function pick(a,b){return b} const bound=pick.bind(null,0);bound({answer:42}).answer;",
+        "const pick=(a,b)=>b;const bound=pick.bind(null,0);function f(...args){return bound(...args)} f({answer:42}).answer;",
+    ] {
+        let r=run(src);assert_eq!(r["presence"],"present","{r}");assert_eq!(r["source"]["start"],src.find("42").unwrap());
+    }
+    for src in [
+        "function pick(x){return x} function f(...xs){xs.reverse();return pick(...xs)} f({answer:42},{}).answer;",
+        "function pick(x){return x} function f(...xs){const alias=xs;return pick(...xs)} f({answer:42}).answer;",
+        "function pick(x){return x} pick.bind=other;const b=pick.bind(null);b({answer:42}).answer;",
+        "function pick(x){return x} pick(...unknown).answer;",
+    ] { let r=run(src);assert_eq!(r["presence"],"unknown","{r}"); }
 }

@@ -27,6 +27,34 @@ test('coverage survives RPC; last-file cap and concurrent empty scans stay indep
     assert.equal(stable, true);
 });
 
+test('native path reuse never admits a rejected path or overwrites the last safe one', async t => {
+    const run = await fixture(t);
+    const hits = ['a.js','a.js','../bad','../bad','a.js','./b.js','a.js'].map((path,i) => ({path,line:i+1,text:'send'}));
+    const indexer = {searchText:async () => ({fallbackRegex:false,hits,scannedFiles:2,candidateFiles:2,
+        skippedLargeFiles:0,skippedBinaryFiles:0,filesTruncated:false,truncated:false})};
+    const [rows,meta] = await run(`const h=await q.search('send');return [h.map(r=>[r.path,r.line]),h.meta];`,{indexer});
+    assert.deepEqual(rows,[['a.js',1],['a.js',2],['a.js',5],['b.js',6],['a.js',7]]);
+    assert.equal(meta.coverage,'partial');
+});
+test('at cap only full native evidence can disprove overflow', async t => {
+    const run = await fixture(t);
+    const hits = [{path:'a.js',line:2,text:'send();'}];
+    const base = {fallbackRegex:false, hits, scannedFiles:1, candidateFiles:1, skippedLargeFiles:0,
+        skippedBinaryFiles:0, filesTruncated:false, truncated:false};
+    for (const overrides of [{}, {truncated:true}, {filesTruncated:true}, {skippedBinaryFiles:undefined},
+        {skippedLargeFiles:-1}, {candidateFiles:2}, {candidateFiles:2,skippedBinaryFiles:1},
+        {hits:[{path:'../outside.js'}, ...hits]}, {filesTruncated:undefined}]) {
+        let diag;
+        const meta = await run(`return (await q.search('send',{max_results:1})).meta`, {
+            indexer:{searchText:async () => ({...base,...overrides})}, onDiagnostics:d => { diag=d; }
+        });
+        assert.equal(meta.hitLimitReached, true);
+        assert.equal(meta.coverage, Object.keys(overrides).length ? 'partial' : 'complete', JSON.stringify(overrides));
+        assert.equal(diag.searches[0].readBytes, null);
+        assert.equal(diag.searches[0].diskReads, null);
+    }
+});
+
 test('native stats, skipped files, folded refs, missing stats and capped callers', async t => {
     const run = await fixture(t);
     const indexer = {

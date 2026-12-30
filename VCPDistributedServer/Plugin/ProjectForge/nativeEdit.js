@@ -477,6 +477,15 @@ function renderUnchanged(result, context) {
     return lines.join('\n');
 }
 
+function recentWriteHint(result) {
+    const w = result?.recentWrite;
+    if (!w || result.code === 'SYMBOL_WRITE_CONFLICT') return '';
+    if (w.external && w.batchId == null) return '盘面与末次账本不一致（@外部，未入账）；请重读后核对锚点。';
+    const actor = String(w.actor || '未署名').replace(/[\r\n\x00-\x1f]/g, ' ').slice(0, 128);
+    const at = w.createdAt ? ' · ' + w.createdAt : '';
+    return '该文件最近的其他写入：@' + actor + ' · b' + w.batchId + at + '（仅供核对，不代表冲突原因）。';
+}
+
 function renderPlanningRejected(result, context) {
     const outcome = result.outcome || result;
     const ambiguities = outcome.ambiguities || [];
@@ -492,6 +501,8 @@ function renderPlanningRejected(result, context) {
         return renderIssue(step?.symbol && error.message === 'symbol not found in snapshot outline'
             ? { ...error, message: `未找到符号 \`${step.symbol}\`（原生快照 outline 无此定义）` } : error);
     }).join('\n')}`);
+    const hint = recentWriteHint(result);
+    if (hint) lines.push('- ' + hint);
     if (ambiguities.length) lines.push(renderAmbiguities(ambiguities, ticketId, context.steps));
     if (!errors.length && !ambiguities.length) lines.push(`- ${result.message || '原生规划未产生可执行步骤。'}`);
     if (outcome.status === 'error') {
@@ -584,6 +595,8 @@ function renderEditResult(result, context = {}) {
             status: outcome.status || result.status || 'error',
             operationId: result.operationId || outcome.operationId || context.operationId || null,
             ticketId,
+            ...(result.recentWrite ? { recentWrite: result.recentWrite } : {}),
+            ...(result.code ? { code: result.code } : {}),
             sourceHash: outcome.sourceHash || result.sourceHash || null,
             errors: outcome.errors || (result.message ? [{ message: result.message }] : []),
             ambiguities: outcome.ambiguities || [],
@@ -606,4 +619,4 @@ function renderEditResult(result, context = {}) {
     throw new Error(`未识别的原生编辑结果状态：${result.state || result.status || '(empty)'}`);
 }
 
-module.exports = { buildEditRequest, buildBatchEditRequest, buildResolveRequest, renderEditResult };
+module.exports = { buildEditRequest, buildBatchEditRequest, buildResolveRequest, renderEditResult, recentWriteHint };

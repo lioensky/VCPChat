@@ -174,10 +174,13 @@ test('工程生命周期：创建 → 编辑 → 歧义票据 → 回退 → 删
     // 报告与工程读取
     await call({ command: 'UpdateTodos', projectId: pid, done: '1,2' });
     const report = await call({ command: 'SubmitReport', projectId: pid, conclusion: '完成' });
-    assert.match(textOf(report), /开发脉络/);
+    assert.match(textOf(report), /验收报告已保存/);
+    assert.doesNotMatch(textOf(report), /## 开发脉络/);
     const info = await call({ command: 'GetProject', projectId: pid });
     assert.match(textOf(info), /2\/2/);
     assert.match(textOf(info), /验收报告/);
+    assert.match(info.details.project.report, /## 开发脉络\n- b\d+ · /);
+    assert.ok(textOf(await call({ command:'GetProject', projectId:pid, full:true })).endsWith(info.details.project.report));
 
     // 删除工程只动数据库
     await call({ command: 'DeleteProjects', projectIds: pid });
@@ -282,7 +285,7 @@ test('maid：多 Agent 署名持久化、byMaid 过滤、参与者统计', async
     for (const who of ['@Nova', '@Aemeath', '@Cora']) assert.ok(info.includes(who), `缺少 ${who}`);
     assert.match(info, /创建者：@Nova/);
 
-    const report = textOf(await call({ command: 'SubmitReport', projectId: pid, conclusion: 'ok', maid: 'Cora' }));
+    const report = textOf(await call({ command: 'SubmitReport', projectId: pid, conclusion: 'ok', maid: 'Cora', full: true }));
     assert.match(report, /提交者：@Cora/);
     assert.match(report, /## 参与者/);
 });
@@ -594,6 +597,23 @@ test('工程查询：默认最新 10 个、自定义数量、工作区搜索与 
         }
     }
 });
+test('GetProject shares only equal Todo lines and preserves the original snapshot', async () => {
+    const projectId = await newProject('report-snapshot');
+    const note = (seq, note) => call({ command: 'UpdateTodos', projectId, seq, note });
+    const unchanged = 'unique snapshot text long enough to share without losing evidence';
+    await note(1, unchanged);
+    await note(2, 'waiting for restart at report time');
+    const conclusion = 'literal copy:\n- [ ] #1 写代码 — ' + unchanged;
+    const report = await call({ command: 'SubmitReport', projectId, conclusion, full: true });
+    await note(2, 'restart confirmed');
+    const result = await call({ command: 'GetProject', projectId });
+    const [live, old] = textOf(result).split('### 验收报告（历史快照');
+    assert.ok(live.includes(unchanged) && live.includes('restart confirmed'));
+    assert.match(old, /#1 同上方当前 Todo/);
+    assert.match(old, /waiting for restart at report time/);
+    assert.ok(old.includes(conclusion));
+    assert.equal(result.details.project.report, textOf(report));
+});
 test('施工话题登记：可选、同一署名和话题只更新时间，三个查询返回一致', async () => {
     const projectId = await newProject('work-topic-registered');
     const emptyId = await newProject('work-topic-empty');
@@ -715,7 +735,7 @@ test('脉络首屏100批、游标渐进与报告完整性相互独立', async ()
     assert.equal(third.timelineHasMore, false);
     assert.deepEqual([...detail.timeline, ...second.timeline, ...third.timeline].map(b => b.id), [...ids].reverse());
     await assert.rejects(forge.gui.getTimeline(pid, { beforeBatch: 'bad' }), /游标/);
-    const result = await call({ command: 'SubmitReport', projectId: pid, conclusion: '完整报告', maid: 'Kerr' });
+    const result = await call({ command: 'SubmitReport', projectId: pid, conclusion: '完整报告', maid: 'Kerr', full: true });
     const stored = (await forge.gui.getProject(pid)).project;
     assert.match(stored.report, /file-0\.js/);
     assert.match(stored.report, /file-204\.js/);

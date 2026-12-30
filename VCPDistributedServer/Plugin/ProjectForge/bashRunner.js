@@ -581,6 +581,7 @@ async function cleanup() {
 module.exports = {
     runBash,
     cleanup,
+    scrubbedParentEnv,
     resolveBash,
     MAX_TIMEOUT_MS,
     _test: {

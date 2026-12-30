@@ -30,30 +30,34 @@ function resolveRuntimeTarget(platform = process.platform, architecture = proces
     };
 }
 
-function buildAndDeploy() {
-    let target;
-    try {
-        target = resolveRuntimeTarget();
-    } catch (error) {
-        fail(error.message);
-    }
-
-    const rustRoot = __dirname;
-    const workspaceRoot = path.resolve(rustRoot, '..');
-    const manifestPath = path.join(rustRoot, 'Cargo.toml');
-
-    console.log(`[PF-Indexer build] Building native ${target.runtimeDirectoryName} release binary...`);
-    const cargo = spawnSync('cargo', ['build', '--release', '--locked', '--manifest-path', manifestPath], {
-        cwd: rustRoot,
-        env: process.env,
-        stdio: 'inherit',
-        shell: process.platform === 'win32',
+function runCargo(args) {
+    const cargo = spawnSync('cargo', args, {
+        cwd: __dirname, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
     });
-    if (cargo.error) fail(`Unable to launch Cargo: ${cargo.error.message}`);
-    if (cargo.status !== 0) fail(`Cargo exited with status ${cargo.status}.`);
+    if (cargo.error) throw cargo.error;
+    if (cargo.status !== 0) throw Error(`Cargo exited with status ${cargo.status}.`);
+    return cargo.stdout;
+}
 
-    const sourcePath = path.join(rustRoot, 'target', 'release', target.executableName);
-    if (!fs.existsSync(sourcePath)) fail(`Cargo succeeded but the binary was not found at ${sourcePath}.`);
+function releaseArtifact(output, target = resolveRuntimeTarget()) {
+    const artifacts = output.trim().split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line)).filter(m =>
+        m.reason === 'compiler-artifact' && m.target?.name === 'projectforge_indexer' &&
+        m.target.kind?.includes('bin') && !m.profile?.test && m.executable && path.isAbsolute(m.executable) &&
+        path.basename(m.executable) === target.executableName && m.manifest_path &&
+        fs.realpathSync(m.manifest_path) === fs.realpathSync(path.join(__dirname, 'Cargo.toml')));
+    if (artifacts.length !== 1) throw Error(`Expected one ProjectForge release artifact, got ${artifacts.length}.`);
+    return artifacts[0].executable;
+}
+
+function buildRelease() {
+    return releaseArtifact(runCargo(['build', '--release', '--locked', '--bin', 'projectforge_indexer', '--message-format=json-render-diagnostics']));
+}
+
+function buildAndDeploy() {
+    const target = resolveRuntimeTarget();
+    const workspaceRoot = path.resolve(__dirname, '..');
+    const sourcePath = buildRelease();
+    console.log(`[PF-Indexer build] ${target.runtimeDirectoryName} release: ${sourcePath}`);
 
     const destinationDirectory = path.join(
         workspaceRoot, 'VCPDistributedServer', 'Plugin', 'ProjectForge', 'bin', target.runtimeDirectoryName,
@@ -74,25 +78,15 @@ function buildAndDeploy() {
     try {
         fs.copyFileSync(sourcePath, temporaryPath);
         if (target.platform !== 'win32') fs.chmodSync(temporaryPath, 0o755);
-        // Windows locks running executables against deletion, but permits renaming a live image in
-        // the same directory so hot rebuilds succeed while VChat holds the previous sidecar.
-        if (fs.existsSync(destinationPath)) {
-            try {
-                fs.rmSync(destinationPath, { force: true });
-            } catch (error) {
-                if (target.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EBUSY' || error.code === 'EACCES')) {
-                    displacedPath = `${destinationPath}.running-old-${process.pid}-${Date.now()}`;
-                    try {
-                        fs.renameSync(destinationPath, displacedPath);
-                    } catch (renameErr) {
-                        fail(`无法替换或旁路重命名 ${destinationPath}（${renameErr.code || renameErr.message}）。`);
-                    }
-                } else {
-                    fail(`无法替换 ${destinationPath}（${error.code || error.message}）。请先停止 VCPDistributedServer / VChat 后重试。`);
-                }
-            }
+        // Prefer atomic replacement. A locked Windows image may only allow a rename.
+        try {
+            fs.renameSync(temporaryPath, destinationPath);
+        } catch (error) {
+            if (target.platform !== 'win32' || !['EPERM','EBUSY','EACCES'].includes(error.code) || !fs.existsSync(destinationPath)) throw error;
+            displacedPath = `${destinationPath}.running-old-${process.pid}-${Date.now()}`;
+            fs.renameSync(destinationPath, displacedPath);
+            fs.renameSync(temporaryPath, destinationPath);
         }
-        fs.renameSync(temporaryPath, destinationPath);
     } catch (deployErr) {
         if (displacedPath && !fs.existsSync(destinationPath) && fs.existsSync(displacedPath)) {
             try { fs.renameSync(displacedPath, destinationPath); } catch (_e) { /* best effort */ }
@@ -107,12 +101,22 @@ function buildAndDeploy() {
 }
 
 if (require.main === module) {
-    buildAndDeploy();
+    try {
+        const mode = process.argv[2];
+        if (mode === '--print-source') console.log(buildRelease());
+        else if (mode === '--candidate') {
+            // Read-only diagnostic only. Never deploy from a guessed path.
+            const meta = JSON.parse(runCargo(['metadata','--offline','--locked','--no-deps','--format-version','1']));
+            console.log(path.join(meta.target_directory, 'release', resolveRuntimeTarget().executableName));
+        } else if (mode === undefined) buildAndDeploy();
+        else throw Error(`Unknown build mode: ${mode}`);
+    } catch (error) { fail(error.message); }
 }
 
 module.exports = {
     SUPPORTED_PLATFORMS,
     SUPPORTED_ARCHITECTURES,
     resolveRuntimeTarget,
+    releaseArtifact,
     buildAndDeploy,
 };

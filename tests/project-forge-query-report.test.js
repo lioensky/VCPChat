@@ -27,7 +27,7 @@ async function makeWorkspace(t) {
     return dir;
 }
 
-test('zero new explicit primitives: q exposes only the canonical 14 methods', async (t) => {
+test('q exposes only the canonical 13 read-only and two staging methods', async (t) => {
     const root = await makeWorkspace(t);
     const keys = await runQuery({
         root,
@@ -43,6 +43,7 @@ test('zero new explicit primitives: q exposes only the canonical 14 methods', as
         'refs',
         'search',
         'slice',
+        'solve',
         'stageEdit',
         'stagedEdits',
         'symbols',
@@ -192,6 +193,18 @@ test('coverage gaps surface automatically in diagnostics and Query receipt even 
         code: 'const h = await q.search("hit", { glob: "b.js", max_results: 2 }); return h.length;',
     });
     assert.match(textOf(cappedRes), /证据完整性缺口：.*q\.search\(partial: hit_limit/);
+
+    assert.match(textOf(cappedRes), /原生 1 次.*未计量/);
+    assert.doesNotMatch(textOf(cappedRes), /唯一文件 0|唯一扫描 0 B/);
+    for (const max_results of [3, 4, 5]) {
+        const res = await forge.processToolCall({ command: 'Query', projectId, maid: 'test',
+            code: `const h = await q.search('hit',{glob:'b.js',max_results:${max_results}}); return [h.length,h.meta];` });
+        const [count, meta] = res.details.value;
+        assert.equal(count, Math.min(4, max_results));
+        assert.equal(meta.hitLimitReached, max_results <= 4);
+        assert.equal(meta.coverage, max_results < 4 ? 'partial' : 'complete');
+        assert.equal(/hit_limit|证据完整性缺口|达到单次命中上限/.test(textOf(res)), max_results < 4);
+    }
 
     const skippedCallerRes = await forge.processToolCall({
         command: 'Query',
