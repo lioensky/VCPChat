@@ -136,7 +136,7 @@ pub fn message_tokens(message: &Value) -> u64 {
         body = strip_hidden_window(&body);
     }
     let checkpoint = message.get("contextCompaction").and_then(|state| state.get("checkpoint"));
-    if let Some(checkpoint) = checkpoint.filter(|v| v.truthy()) {
+    if let Some(checkpoint) = checkpoint.filter(|v| v.truthy() && (body.is_empty() || !select::is_checkpoint(message))) {
         body.extend(string_of(Some(checkpoint)));
     }
 

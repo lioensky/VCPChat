@@ -149,6 +149,7 @@ function createChatCoreEffects({
 
     function finishEffects(id, reply, phase, error, turn = {}) {
         if (!reply.context) return;
+        const timing = turn.settled?.timing;
         const settledUsage = usageOf(turn, reply.message);
         // 流内已逐轮喂过 host 用量时，结束帧不再重复喂入 settledUsage，避免双计或中止时误借上轮用量。
         const tailUsage = reply.sawStreamUsage ? null : settledUsage;
@@ -163,14 +164,14 @@ function createChatCoreEffects({
             });
         }
         if (phase === 'cancelled' || phase === 'retracted') {
-            reply.call?.finish({ aborted: true });
+            reply.call?.finish({ aborted: true, ...(timing && { timing }) });
             emit(id, reply, { type: 'end', aborted: true });
         } else if (phase === 'failed') {
             const reasonText = error || '请求失败';
-            reply.call?.finish({ error: { name: 'Error', message: reasonText } });
+            reply.call?.finish({ error: { name: 'Error', message: reasonText }, ...(timing && { timing }) });
             emit(id, reply, { type: 'error', error: reasonText });
         } else {
-            reply.call?.finish();
+            reply.call?.finish(timing ? { timing } : undefined);
             const normalized = normalizeUsage(settledUsage);
             emit(id, reply, { type: 'end', ...(normalized ? { usage: normalized } : {}) });
         }

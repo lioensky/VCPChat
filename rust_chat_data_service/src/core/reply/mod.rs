@@ -62,6 +62,8 @@ pub struct Reply {
     meter: meter::Meter,
     relay: relay::Scanner,
     done: bool,
+    reported: bool,
+    server_warning: bool,
     /// 最近一帧带着结束原因，其后没有新的内容。
     terminal: bool,
     /// 最近一行 `data:` 不是完整的 JSON。
@@ -136,9 +138,7 @@ impl Reply {
             Err(js::ParseError::TooDeep) => return Err("响应嵌套过深".into()),
             _ => return Err("响应不是有效的 JSON".into()),
         };
-        if let Some(error) = refusal(&response) {
-            return Err(error);
-        }
+
         let Value::Obj(fields) = &mut response else { unreachable!("checked above") };
         let choices = fields.iter_mut().find(|(key, _)| js::eq(key, "choices")).map(|(_, choices)| choices);
         if let Some(Value::Arr(choices)) = choices {
@@ -176,13 +176,31 @@ impl Reply {
             Err(js::ParseError::TooDeep) => return Err("响应嵌套过深".into()),
             Ok(chunk) => chunk,
         };
-        if let Some(error) = refusal(&chunk) {
-            return Err(error);
-        }
         self.absorb(&chunk, out)
     }
 
+    pub fn reported_error(&self) -> bool {
+        self.reported
+    }
+
     fn absorb(&mut self, chunk: &Value, out: &mut Vec<Event>) -> Result<(), String> {
+        if let Some(error) = refusal(chunk) {
+            self.reported = true;
+            return Err(error);
+        }
+        self.absorb_payload(chunk, out)?;
+        // stop / [DONE] 只说明传输结束，不覆盖服务端明确声明的失败。
+        if let Some(error) = incomplete(chunk) {
+            let first = chunk.get("choices").and_then(Value::first);
+            self.server_warning = get(get(first, "delta"), "content").and_then(Value::as_str)
+                .is_some_and(|s| trim(s).starts_with(&u("> [!WARNING]")) && self.session.text.ends_with(s));
+            self.reported = true;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn absorb_payload(&mut self, chunk: &Value, out: &mut Vec<Event>) -> Result<(), String> {
         self.usage.observe(chunk);
         let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(String::from_utf16_lossy);
         if let Some(model) = text(chunk.get("model")) {
@@ -195,7 +213,9 @@ impl Reply {
             } else if preview.get("parts").and_then(Value::as_arr).is_some() {
                 out.push(Event::Draft(Some(preview.clone())));
             }
-            return Ok(());
+            if chunk.get("choices").is_none() && chunk.get("usage").is_none() && chunk.get("vcp_checkpoint").is_none() {
+                return Ok(());
+            }
         }
         let first = chunk.get("choices").and_then(Value::first);
         match text(get(first, "finish_reason")) {
@@ -255,7 +275,7 @@ impl Reply {
 
     /// 加上正在生成的内容后，上下文是否已到上限。
     pub fn over_budget(&self) -> bool {
-        self.relay.over_budget(self.native.pending())
+        self.relay.over_budget(self.native.pending(), self.meter.input())
     }
 
     /// 新出现的工具返回处：可以在此中止并接续。每处只报告一次。
@@ -310,6 +330,8 @@ impl Reply {
         match outcome {
             Outcome::Cancelled if blank && !segmented => content = u("用户已中止消息"),
             Outcome::Failed(error) if blank && !segmented => content = u(&format!("[系统错误] {error}")),
+            // 工具预算告警正文已由服务器给出，不再把整段告警重复拼进中断说明。
+            Outcome::Failed(_) if self.server_warning => {}
             Outcome::Failed(error) => {
                 let warning = u(&format!(
                     "\n\n> [!WARNING]\n> **流式响应中断**: {error}。已保存已接收的部分内容。"
@@ -385,6 +407,29 @@ fn push_text(out: &mut Vec<Event>, text: &[u16], reasoning: bool) {
         (_, false) => out.push(Event::Text(text.to_vec())),
         (_, true) => out.push(Event::Reasoning(text.to_vec())),
     }
+}
+
+fn incomplete(chunk: &Value) -> Option<String> {
+    let stage = get(chunk.get("vcp_context_budget"), "stage").and_then(Value::as_str);
+    let tool_limit = stage.is_some_and(|stage| js::eq(stage, "tool_loop"));
+    if !tool_limit && !chunk.get("vcp_incomplete").is_some_and(Value::truthy) {
+        return None;
+    }
+    let detail = |value: Option<&Value>| value.and_then(Value::as_str).map(trim).filter(|s| !s.is_empty())
+        .map(|s| String::from_utf16_lossy(&s[..s.len().min(240)]).split_whitespace().collect::<Vec<_>>().join(" "));
+    if tool_limit {
+        let first = chunk.get("choices").and_then(Value::first);
+        let hint = detail(get(get(first, "delta"), "content"));
+        return Some(hint.map(|s| s.trim_start_matches("> [!WARNING] > ").to_owned())
+            .filter(|s| !s.is_empty()).unwrap_or_else(|| "工具循环超过上下文上限".into()));
+    }
+    let mut error = detail(chunk.get("vcp_incomplete_reason")).unwrap_or_else(|| "本轮回复不完整".into());
+    let status = chunk.get("upstream_status");
+    if let Some(code) = status.and_then(Value::as_num).or_else(|| detail(status)?.parse().ok())
+        .filter(|n| n.fract() == 0.0 && (100.0..=599.0).contains(n)) {
+        error.push_str(&format!("（HTTP {code}）"));
+    }
+    Some(error)
 }
 
 /// 流内错误，规则与 `chatRequestError.js` 的 `chatResponseError` 相同。

@@ -22,6 +22,10 @@ pub struct Meter {
 }
 
 impl Meter {
+    pub(super) fn input(&self) -> f64 {
+        self.round.map_or(0.0, |(input, _)| input)
+    }
+
     /// `at`：此刻这条回复已有正文的长度（UTF-16 单元），窗口据此只把之后的正文算作增量。
     pub fn observe(&mut self, chunk: &Value, at: usize, out: &mut Vec<Event>) {
         let checkpoint = checkpoint(chunk.get("vcp_checkpoint"));

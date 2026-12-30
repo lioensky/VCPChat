@@ -268,12 +268,12 @@ impl Wire {
             if let Err(error) = inputs::use_guest(&self.app_data, &mut inputs, speaker) { return fail(error); }
         }
         let runtime = self.runtime(&plan.request, plan.guest);
-        match fit(&inputs, &runtime, pending) {
-            Ok(Fit::Fits) => {}
+        let preflight_tokens = match fit(&inputs, &runtime, pending) {
+            Ok(Fit::Fits(tokens)) => tokens,
             Ok(Fit::Missing(needs)) => return self.ask(pending, needs),
             Ok(Fit::Compact { through }) => return Step::Compact { through },
             Err(reason) => return Step::Fail(reason),
-        }
+        };
         match build(&inputs, &runtime, &pending.materials) {
             Ok(built) => {
                 let estimate = (!plan.guest).then(|| estimate(&inputs));
@@ -284,7 +284,9 @@ impl Wire {
                     transport: built.transport,
                     name: built.name,
                     prefix_estimate: estimate.as_ref().map(|e| e.prefix_estimate),
-                    budget: estimate.and_then(|e| e.budget).map(|budget| (budget.base, budget.limit)),
+                    budget: estimate.and_then(|e| e.budget).map(|budget| {
+                        relay_budget(preflight_tokens.unwrap_or(budget.base), budget.limit, pending.compacted)
+                    }),
                     author: inputs.guest.as_ref().map(|guest| self.guest_author(&inputs, &guest.agent_id)),
                 })
             }
@@ -387,8 +389,16 @@ fn offset_at(table: &[(f64, f64)], time: f64) -> i32 {
 
 // ---- 上下文预算 ----
 
+const COMPACT_RATIO: f64 = 0.85;
+
+fn relay_budget(base: f64, limit: f64, compacted: bool) -> (f64, f64) {
+    // 没有可压缩的历史，或刚压缩过：不能在入场时就再次预约同一条软线。
+    let soft = limit * COMPACT_RATIO;
+    (base, if !compacted && base < soft { soft } else { limit })
+}
+
 enum Fit {
-    Fits,
+    Fits(Option<f64>),
     Missing(Needs),
     Compact { through: Option<String> },
 }
@@ -396,26 +406,20 @@ enum Fit {
 /// `fitContext`：核心要求压缩，或估算接近上限时先压缩；压缩后仍放不下就失败。
 fn fit(inputs: &Inputs, runtime: &Runtime, pending: &Pending) -> Result<Fit, String> {
     if !is_true(inputs.settings.get("enableContextCompaction")) {
-        return Ok(Fit::Fits);
+        return Ok(Fit::Fits(None));
     }
     let readable = super::own(inputs);
-    if pending.compacted {
-        return Ok(match preflight(inputs, runtime, &pending.materials, &readable, true)? {
-            Preflight::Missing(needs) => Fit::Missing(needs),
-            _ => Fit::Fits,
-        });
-    }
     let (stored, earlier) = split(&readable);
-    if earlier.is_empty() {
-        return Ok(Fit::Fits);
+    if !pending.compacted && earlier.is_empty() {
+        return Ok(Fit::Fits(None));
     }
     // 要回应的用户消息已在历史里：它留在快照之后原样发出，不并入摘要。
     let through = stored.then(|| earlier.last().and_then(|last| str_of(last.get("id"))).map(String::from_utf16_lossy)).flatten();
-    if pending.plan.compress {
+    if !pending.compacted && pending.plan.compress {
         return Ok(Fit::Compact { through });
     }
-    Ok(match preflight(inputs, runtime, &pending.materials, &readable, false)? {
-        Preflight::Fits => Fit::Fits,
+    Ok(match preflight(inputs, runtime, &pending.materials, &readable, pending.compacted)? {
+        Preflight::Fits(tokens) => Fit::Fits(tokens),
         Preflight::Missing(needs) => Fit::Missing(needs),
         Preflight::Compact => Fit::Compact { through },
     })
@@ -428,7 +432,7 @@ fn split(readable: &[Value]) -> (bool, &[Value]) {
 }
 
 enum Preflight {
-    Fits,
+    Fits(Option<f64>),
     Missing(Needs),
     Compact,
 }
@@ -439,7 +443,7 @@ fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable
     let config = &inputs.config;
     let limit = number_of(config.get("contextTokenLimit"));
     if !(limit.is_finite() && limit > 0.0) {
-        return Ok(Preflight::Fits);
+        return Ok(Preflight::Fits(None));
     }
     let (stored, earlier) = split(readable);
     let pending = if stored {
@@ -463,8 +467,8 @@ fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable
     // 设了条数窗口时只发一部分历史，按整个话题锚定的用量不适用。
     let measured = (!select::windowed(config)).then(|| measure_history(&all, config)).filter(|measured| measured.anchored);
     let tokens = estimated.max(measured.as_ref().map_or(0.0, |measured| measured.total));
-    if needs.is_empty() && tokens < limit * 0.85 {
-        return Ok(Preflight::Fits);
+    if needs.is_empty() && tokens < limit * COMPACT_RATIO {
+        return Ok(Preflight::Fits(Some(tokens)));
     }
     let retained = select::window(select::effective(&all), config);
     let own = all[extra..all.len() - 1].as_ptr_range();
@@ -488,7 +492,7 @@ fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable
         let subject = if after { "压缩后的请求" } else { "当前请求（含展开附件）" };
         return Err(format!("{subject}估算 {} token，超过上限 {limit_text}；{hint}", number_text(tokens)));
     }
-    Ok(Preflight::Fits)
+    Ok(Preflight::Fits(Some(tokens)))
 }
 
 /// `POST /v1/chat/materials` 与 `/v1/chat/runtime` 的请求体按 JS 的语义解析（字符串可能含半个代理对）。
@@ -558,5 +562,13 @@ mod tests {
         assert!(pending.materials.canvas.is_some() && pending.asked.is_empty());
         pending.asked = vec![Need::Canvas];
         assert!(pending.answer(&[]).is_err());
+    }
+}
+
+#[test]
+fn relay_soft_threshold_only_on_fresh_crossing() {
+    assert_eq!(relay_budget(236753.0, 300000.0, false), (236753.0, 255000.0));
+    for (base, after) in [(254999.0, true), (255000.0, false), (275000.0, true)] {
+        assert_eq!(relay_budget(base, 300000.0, after), (base, 300000.0));
     }
 }

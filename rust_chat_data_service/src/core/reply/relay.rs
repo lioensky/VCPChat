@@ -44,7 +44,7 @@ impl Scanner {
         self.calls += calls.len() as u64;
     }
 
-    pub fn over_budget<'a>(&self, pending: impl Iterator<Item = &'a Call>) -> bool {
+    pub fn over_budget<'a>(&self, pending: impl Iterator<Item = &'a Call>, observed_input: f64) -> bool {
         let Some((base, limit)) = self.budget else { return false };
         let (mut calls, mut weight) = (self.calls, self.call_weight);
         for call in pending {
@@ -53,7 +53,8 @@ impl Scanner {
         }
         // JSON.stringify(calls)：两个方括号加逗号
         let calls = if calls > 0 { tokens(weight + calls + 1) } else { 0.0 };
-        base + tokens(self.text_weight) + calls >= limit
+        // 实报输入已含历轮工具结果，不能再与本地增量相加。
+        (base + tokens(self.text_weight) + calls).max(observed_input) >= limit
     }
 
     /// 结束标记出现后扫描全文；标记只到了一半或被代码围栏挡住时，留待后续内容复查。

@@ -2431,3 +2431,50 @@ async fn a_jev_decision_made_on_an_older_history_is_refused() {
     rig.group("sequential", sequential());
     assert!(rig.gsubmit("t", json!({ "opening": "random" })).await.is_err());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn incomplete_even_with_stop_and_done_pauses_the_queue_and_keeps_timing() {
+    let rig = rig().await;
+    rig.write("t", "[]");
+    let feed = rig.feed();
+    rig.send("t", "u1").await;
+    let id = rig.dispatch("t").await;
+    rig.send("t", "u2").await;
+    let frame = json!({"vcp_incomplete":true, "vcp_incomplete_reason":"idle_timeout", "upstream_status":504,
+        "choices":[{"delta":{"content":"部分正文"},"finish_reason":"stop"}],"usage":{"prompt_tokens":71}});
+    let packet = format!(": keepalive\n\ndata: {frame}\n\ndata: [DONE]\n\n");
+    feed.send(Ok(packet.as_bytes().to_vec())).await.unwrap();
+    rig.until(&id, Phase::Failed).await;
+    let saved = &rig.history("t")[1];
+    assert_eq!(saved["finishReason"], "failed");
+    assert!(saved["content"].as_str().unwrap().starts_with("部分正文"));
+    let queue = rig.queue("t");
+    let reason = queue["paused"].as_str().unwrap();
+    assert!(reason.contains("idle_timeout") && reason.contains("504"));
+    assert_eq!(queue["queue"][0]["messageId"], "u2");
+    let host = rig.frame(&mut Cursor::new(Scope::Host));
+    let facts = &host["turns"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap()["settled"];
+    assert_eq!(facts["usage"]["inputTokens"], 71);
+    assert_eq!(facts["timing"]["bytes"], packet.len());
+    assert!(facts["timing"]["byteChunks"].as_u64().unwrap() > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shrunken_anchor_still_reserves_handoff_before_hard_limit() {
+    let rig = rig().await;
+    let history = json!([{"id":"old","role":"user","content":"a".repeat(2250)},
+        {"id":"answer","role":"assistant","content":"ok","contextUsage":{"inputTokens":120,"prefixEstimate":750}}]);
+    rig.write("t", &history.to_string());
+    rig.backend.handoff.store(true, Ordering::Relaxed);
+    let feed = rig.feed();
+    rig.send("t", "u1").await;
+    rig.dispatch_with("t", json!({"limit":1000})).await;
+    // 本地 750 + 120，实报锚点仅 120，未到 1000 硬线。
+    send_all(&feed, &[&"x".repeat(360)]).await;
+    rig.wait("提前预约", || rig.backend.interrupts.lock().iter().any(|n| n["action"] == "prepare_handoff")).await;
+    send_all(&feed, &[RECEIPT]).await;
+    drop(feed);
+    let next = rig.asked("t").await;
+    assert_eq!(next["kind"], "compact");
+    assert_eq!(next["continuation"], true);
+}

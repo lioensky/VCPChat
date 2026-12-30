@@ -11,9 +11,9 @@
     "apiKey": "fixture-key"
   },
   "name": "林",
-  "prefixEstimate": 198,
+  "prefixEstimate": 109,
   "budget": {
-    "base": 213,
+    "base": 124,
     "limit": 128000
   }
 }

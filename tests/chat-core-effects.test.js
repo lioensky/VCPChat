@@ -474,3 +474,25 @@ test('端到端防漂移：行首单行三反引号/畸形头/波浪围栏、同
     assert.equal(records[2].response.usage.outputTokens, 50);
     assert.equal(records[2].response.usage.estimated, undefined);
 });
+
+test('Rust byte timing survives host settlement and JSONL replay independently of text deltas', async t => {
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const { createModelTrajectoryRecorder } = require('../modules/modelTrajectory');
+    const rootDir = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'core-timing-'));
+    t.after(() => fs.rm(rootDir, { recursive: true, force: true }));
+    const recorder = createModelTrajectoryRecorder({ rootDir });
+    const timing = { firstByteMs: 120, maxGapMs: 75, byteChunks: 7, bytes: 418, tailIdleMs: 16 };
+    for (const [phase, status] of [['completed', 'completed'], ['failed', 'error'], ['cancelled', 'aborted']]) {
+        const sessionKey = `agent_a__topic_${phase}`;
+        const effects = createChatCoreEffects({ hooks: createHostHooks(), beginCall: ({ id }) => recorder.begin({
+            sessionKey, requestId: id, source: { kind: 'main' }, model: body.model, messages: body.messages,
+        }) });
+        effects.accept({ turns: [{ id: phase, topic, phase: 'streaming', sent: sentFact, append: [{ part: 0, text: '答' }] }] });
+        effects.accept({ turns: [{ id: phase, phase, settled: { timing, finishReason: 'stop' } }] });
+        await recorder.list(sessionKey);
+        const [record] = (await createModelTrajectoryRecorder({ rootDir }).list(sessionKey)).records;
+        assert.equal(record.status, status);
+        assert.deepEqual(record.timing, timing);
+    }
+});

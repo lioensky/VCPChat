@@ -314,3 +314,46 @@ fn round_usage_ignores_unclosed_fence_inside_hosted_batch_and_inline_triple_back
         vec![(0, Some(1000.0), Some(20.0)), (1, Some(1000.0), Some(30.0)), (2, Some(1000.0), Some(40.0))]
     );
 }
+
+#[test]
+fn tool_limit_without_flag_preserves_last_frame_before_failure() {
+    let frame = serde_json::json!({
+        "vcp_context_budget":{"stage":"tool_loop"}, "usage":{"prompt_tokens":98},
+        "vcp_input_audit":{"items":[{"kind":"system"}]},
+        "choices":[{"delta":{"content":"工具超限"},"finish_reason":"stop"}]
+    });
+    let (mut reply, mut events) = run(&[&text("前文")]);
+    let error = reply.read(format!("data: {frame}\n\ndata: [DONE]\n\n").as_bytes(), &mut events).unwrap_err();
+    assert_eq!(error, "工具超限");
+    assert!(events.iter().any(|e| matches!(e, Event::RoundUsage { .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::InputAudit(Some(_)))));
+    assert!(content(&reply, Outcome::Failed(&error))["content"].as_str().unwrap().starts_with("前文工具超限"));
+    let (mut tail, mut out) = run(&[]);
+    tail.read(b"data: {\"vcp_incomplete\":true}", &mut out).unwrap();
+    assert_eq!(tail.end(&mut out).unwrap_err(), "本轮回复不完整");
+    assert!(tail.reported_error());
+}
+
+#[test]
+fn real_round_usage_is_a_floor_not_an_increment() {
+    let (mut reply, mut out) = run(&[]);
+    reply.set_budget(60.0, 85.0);
+    for (usage, expected) in [(r#"{"prompt_tokens":70}"#, false), (r#"{"prompt_tokens":100,"estimated":true}"#, false), (r#"{"prompt_tokens":85}"#, true)] {
+        reply.read(format!("data: {{\"usage\":{usage}}}\n\n").as_bytes(), &mut out).unwrap();
+        assert_eq!(reply.over_budget(), expected);
+    }
+}
+
+#[test]
+fn server_warning_is_not_repeated_and_whole_response_can_fail() {
+    let warning = "\n\n> [!WARNING]\n> 超出工具预算\n";
+    let frame = serde_json::json!({"vcp_incomplete":true, "vcp_context_budget":{"stage":"tool_loop"},
+        "choices":[{"message":{"content":warning}, "finish_reason":"stop"}]});
+    let mut reply = Reply::default();
+    reply.expect_whole();
+    let mut out = vec![];
+    reply.read(frame.to_string().as_bytes(), &mut out).unwrap();
+    let error = reply.end(&mut out).unwrap_err();
+    assert_eq!(error, "超出工具预算");
+    assert_eq!(content(&reply, Outcome::Failed(&error))["content"], warning);
+}

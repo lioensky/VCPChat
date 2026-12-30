@@ -671,6 +671,7 @@ fn launch(shared: &Arc<Shared>, owner: Owner, respawned: bool) {
 
 /// 收流中的请求。
 struct Live {
+    timing: super::upstream::NetworkTiming,
     transport: Transport,
     name: Option<String>,
     author: Option<Author>,
@@ -2374,8 +2375,9 @@ impl Owner {
         if let (Some(Budget { base, limit }), false) = (request.budget, self.group()) {
             reply.set_budget(base, limit);
         }
-        let (incoming, connection) = self.shared.upstream.open(&self.shared.tasks, &request.transport, request.body);
+        let (incoming, connection, timing) = self.shared.upstream.open(&self.shared.tasks, &request.transport, request.body);
         self.live = Some(Live {
+            timing,
             transport: request.transport,
             name: request.name,
             author: request.author,
@@ -2432,7 +2434,11 @@ impl Owner {
                     Some(Err(error))
                 }
             },
-            Some(Incoming::End) => Some(live.reply.end(&mut events)),
+            Some(Incoming::End) => {
+                let result = live.reply.end(&mut events);
+                reported = live.reply.reported_error();
+                Some(result)
+            },
             Some(Incoming::Failed(error)) => Some(Err(error)),
             None => Some(Err("连接意外结束".into())),
         };
@@ -2569,8 +2575,10 @@ impl Owner {
         self.shared.views.close_prepare(&id);
         let live = self.live.take();
         let mut reply = Reply::default();
+        let mut facts = String::new();
         let (mut name, mut author, mut prefix) = (None, None, None);
         if let Some(live) = live {
+            live.timing.write_facts(&mut facts);
             reply = live.reply;
             (name, author, prefix) = (live.name, live.author, live.prefix_estimate);
             if let Some(relay) = live.relay.filter(|_| phase == Phase::Completed) {
@@ -2601,7 +2609,6 @@ impl Owner {
         }
         // 先落盘再写历史：之后任何时候退出，重启都能补上。
         let _ = self.persist().await;
-        let mut facts = String::new();
         reply.write_facts(&mut facts);
         self.unsaved = Some(Unsaved { phase, error, recovered: false, facts });
         self.save().await;

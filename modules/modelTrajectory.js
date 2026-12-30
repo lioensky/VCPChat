@@ -916,7 +916,7 @@ function createModelTrajectoryRecorder({
                     } catch (_error) { /* 记录失败不影响聊天 */ }
                 },
                 /** 结束一次调用；response 是非流式的完整响应体，error 为 {name, message, stack?}，aborted 表示被用户中止。 */
-                finish({ response = null, error = null, aborted = false } = {}) {
+                finish({ response = null, error = null, aborted = false, timing = null } = {}) {
                     try {
                         if (call.done) return;
                         call.done = true;
@@ -963,6 +963,8 @@ function createModelTrajectoryRecorder({
                         }
                         const status = aborted ? 'aborted' : error ? 'error' : 'completed';
                         const record = snapshotOf(call, status);
+                        // Rust 传输层统计，不与 response.timings 的工具批次时刻混用。
+                        if (timing) record.timing = timing;
                         pending.get(call.sessionKey)?.delete(call.id);
                         if (pending.get(call.sessionKey)?.size === 0) pending.delete(call.sessionKey);
                         emit({ sessionKey: call.sessionKey, id: call.id, status });

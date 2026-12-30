@@ -70,7 +70,7 @@ function estimateMessageBody(message) {
         }
     } else if (content != null) text = JSON.stringify(content);
     if (text && !isContextCheckpoint(message)) text = stripHiddenToolResults(text);
-    if (message?.contextCompaction?.checkpoint) text += message.contextCompaction.checkpoint;
+    if (message?.contextCompaction?.checkpoint && (!text || !isContextCheckpoint(message))) text += message.contextCompaction.checkpoint;
     let hasVisibleAttachment = false;
     for (const attachment of attachments) {
         const data = attachment?._fileManagerData || attachment;
