@@ -196,8 +196,16 @@ html .vcp-ui-scope wa-select.vcp-ui-select-proxy::part(combobox) {
     background: var(--vcp-ui-control-bg);
 }
 
+html .vcp-ui-scope wa-input.vcp-ui-wa-input[aria-invalid="true"]::part(input-wrapper),
+html .vcp-ui-scope wa-textarea.vcp-ui-wa-textarea[aria-invalid="true"]::part(textarea-wrapper),
+html .vcp-ui-scope wa-select.vcp-ui-wa-select[aria-invalid="true"]::part(combobox),
 html .vcp-ui-scope wa-select.vcp-ui-select-proxy[aria-invalid="true"]::part(combobox) {
     border-color: var(--vcp-ui-danger);
+}
+
+html .vcp-ui-scope wa-button.vcp-ui-wa-icon-button[aria-pressed="true"]::part(base) {
+    color: var(--vcp-ui-text-accent);
+    background: var(--vcp-ui-selection-bg);
 }
 
 html .vcp-ui-scope wa-select.vcp-ui-select-proxy::part(listbox) {
@@ -240,7 +248,7 @@ html .vcp-ui-scope wa-dialog.vcp-ui-wa-dialog::part(header) {
     border-bottom: 1px solid var(--vcp-ui-border);
 }
 html .vcp-ui-scope wa-dialog.vcp-ui-wa-dialog::part(title) {
-    font-size: var(--vcp-ui-font-heading);
+    font-size: var(--vcp-ui-font-title);
     font-weight: 700;
 }
 html .vcp-ui-scope wa-dialog.vcp-ui-wa-dialog::part(body) {

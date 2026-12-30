@@ -633,6 +633,12 @@ function settingsActionBarEnhancer(element, options = {}, { removeOnDestroy = fa
         element.dataset.state = state.deleting ? 'deleting' : state.saving ? 'saving' : state.error ? 'error' : state.dirty ? 'dirty' : 'clean';
         submit.setAttribute('aria-busy', String(Boolean(state.saving)));
         danger?.setAttribute('aria-busy', String(Boolean(state.deleting)));
+        // Only factory-owned buttons can be locked here. Enhanced forms own
+        // their existing disabled state and save coordinator.
+        if (removeOnDestroy) {
+            submit.disabled = Boolean(state.saving || state.deleting);
+            if (danger) danger.disabled = submit.disabled;
+        }
     };
 
     controller = makeController(element, state, () => {
@@ -913,6 +919,7 @@ function buttonFactory(options = {}) {
             waSize(wa, current.size, ['sm', 'md', 'lg', 'xl'], { sm: 's', md: 'm', lg: 'l', xl: 'l' });
             wa.disabled = Boolean(current.disabled || current.loading);
             wa.loading = Boolean(current.loading);
+            wa.setAttribute('aria-busy', String(Boolean(current.loading)));
             wa.setAttribute('type', current.type || 'button');
             wa.replaceChildren();
             if (!current.loading && current.icon) {
@@ -957,10 +964,12 @@ function iconButtonFactory(options = {}) {
             wa.setAttribute('variant', variants[current.variant] || 'neutral');
             wa.setAttribute('appearance', appearances[current.variant] || 'plain');
             waSize(wa, current.size, ['sm', 'md'], { sm: 's', md: 'm' });
-            wa.disabled = Boolean(current.disabled);
+            wa.disabled = Boolean(current.disabled || current.loading);
             wa.loading = Boolean(current.loading);
+            wa.setAttribute('aria-busy', String(Boolean(current.loading)));
             wa.setAttribute('aria-label', current.label || 'Icon button');
-            wa.setAttribute('aria-pressed', String(Boolean(current.active)));
+            if (current.active !== undefined) wa.setAttribute('aria-pressed', String(Boolean(current.active)));
+            else wa.removeAttribute('aria-pressed');
             wa.setAttribute('title', current.title || current.label || '');
             wa.replaceChildren(icon(current.icon));
         });
@@ -973,11 +982,14 @@ function iconButtonFactory(options = {}) {
     return makeController(element, state, current => {
         if (!current.label) devWarn('IconButton requires a non-empty aria-label.');
         setCommon(element, current, ['ghost', 'secondary', 'outline', 'danger'], ['sm', 'md']);
-        element.disabled = Boolean(current.disabled);
+        element.disabled = Boolean(current.disabled || current.loading);
+        element.setAttribute('aria-busy', String(Boolean(current.loading)));
+        if (current.active !== undefined) element.setAttribute('aria-pressed', String(Boolean(current.active)));
+        else element.removeAttribute('aria-pressed');
         element.classList.toggle('is-active', Boolean(current.active));
         element.setAttribute('aria-label', current.label || 'Icon button');
         element.title = current.title || current.label || '';
-        element.replaceChildren(icon(current.icon));
+        element.replaceChildren(current.loading ? icon('progress_activity', 'vcp-ui-spinner') : icon(current.icon));
     });
 }
 
@@ -1056,6 +1068,7 @@ function textControlFactory(kind, options = {}) {
 function selectFactory(options = {}) {
     const wa = waControl('select', { value: options.value ?? '', disabled: options.disabled });
     if (wa) {
+        wa.className = 'vcp-ui-wa-select';
         const state = { size: 'md', options: [], value: '', placeholder: '', ...options };
         const controller = makeController(wa, state, current => {
             waSize(wa, current.size);
@@ -1086,12 +1099,7 @@ function selectFactory(options = {}) {
             });
             if (current.value !== undefined) wa.value = String(current.value);
         });
-        controller._listen(wa, 'change', event => {
-            // Only relay the trusted Web Awesome change; the relayed Event we
-            // dispatch below would otherwise re-enter this listener forever
-            // (RangeError: call stack size exceeded).
-            if (event.isTrusted) emit(wa, 'change');
-        });
+        controller._listen(wa, 'change', () => { state.value = wa.value; });
         bridgeNativeControl(wa, 'select');
         waFocus(controller, wa);
         attachControlApi(controller, wa);
@@ -1103,6 +1111,7 @@ function selectFactory(options = {}) {
     const controller = makeController(element, state, current => {
         setCommon(element, current, ['default'], ['sm', 'md', 'lg']);
         element.disabled = Boolean(current.disabled);
+        element.required = Boolean(current.required);
         element.setAttribute('aria-invalid', String(Boolean(current.invalid)));
         element.replaceChildren();
         if (current.placeholder) {
@@ -1119,6 +1128,7 @@ function selectFactory(options = {}) {
         element.value = String(current.value ?? '');
     });
     attachControlApi(controller, element);
+    controller._listen(element, 'change', () => { state.value = element.value; });
     return controller;
 }
 
@@ -1152,7 +1162,6 @@ function checkboxFactory(options = {}) {
     input.type = 'checkbox';
     const visual = document.createElement('span');
     visual.className = 'vcp-ui-checkbox-box';
-    visual.append(icon('check'));
     const label = document.createElement('span');
     element.append(input, visual, label);
     const state = { label: 'Checkbox', checked: false, indeterminate: false, ...options };
@@ -1162,7 +1171,7 @@ function checkboxFactory(options = {}) {
         input.disabled = Boolean(current.disabled);
         element.classList.toggle('is-disabled', input.disabled);
         element.dataset.state = current.indeterminate ? 'indeterminate' : input.checked ? 'checked' : 'unchecked';
-        visual.firstChild.textContent = current.indeterminate ? 'remove' : 'check';
+        visual.replaceChildren(icon(current.indeterminate ? 'remove' : 'check'));
         label.textContent = current.label;
     });
     controller._listen(input, 'change', () => {
@@ -1238,6 +1247,8 @@ function fieldFactory(options = {}) {
     controlHost.className = 'vcp-ui-field-control';
     const message = document.createElement('div');
     message.className = 'vcp-ui-field-message';
+    message.id = `vcp-ui-field-message-${safeUUID()}`;
+    message.setAttribute('aria-live', 'polite');
     element.append(header, controlHost, message);
     const state = { label: 'Field', helper: '', error: '', required: false, ...options };
     return makeController(element, state, current => {
@@ -1248,12 +1259,19 @@ function fieldFactory(options = {}) {
         if (current.control) {
             const control = current.control.element || current.control;
             if (controlHost.firstChild !== control) controlHost.replaceChildren(control);
-            const native = control.matches?.('input, textarea, select') ? control : control.querySelector?.('input, textarea, select');
+            const native = current.control.control || (control.matches?.('input, textarea, select')
+                ? control : control.querySelector?.('input, textarea, select'));
             if (native) {
                 if (!native.id) native.id = `vcp-ui-field-${safeUUID()}`;
                 label.htmlFor = native.id;
                 native.required = Boolean(current.required);
                 native.setAttribute('aria-invalid', String(Boolean(current.error)));
+                const descriptions = new Set((native.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean));
+                descriptions.add(message.id);
+                native.setAttribute('aria-describedby', [...descriptions].join(' '));
+                if (current.control.control && current.control.update) {
+                    current.control.update({ required: current.required, invalid: Boolean(current.error), invalidMessage: current.error });
+                }
             }
         }
     });
@@ -1308,7 +1326,7 @@ function cardFactory(options = {}) {
             wa.tabIndex = 0;
         }
         const state = { title: '', description: '', variant: options.interactive ? 'interactive' : 'default', ...options };
-        return makeController(wa, state, current => {
+        const controller = makeController(wa, state, current => {
             wa.dataset.variant = normalize(current.variant, ['default', 'outlined', 'interactive', 'selected'], 'default', 'variant');
             wa.appearance = wa.dataset.variant === 'outlined' ? 'outlined' : 'filled';
             if (current.interactive || options.interactive) wa.setAttribute('aria-pressed', String(wa.dataset.variant === 'selected'));
@@ -1330,6 +1348,12 @@ function cardFactory(options = {}) {
             if (current.content) appendContent(body, current.content);
             wa.append(body);
         });
+        if (options.interactive) controller._listen(wa, 'keydown', event => {
+            if (event.target !== wa || !['Enter', ' '].includes(event.key)) return;
+            event.preventDefault();
+            wa.click();
+        });
+        return controller;
     }
     const element = document.createElement(options.interactive ? 'button' : 'section');
     if (element instanceof HTMLButtonElement) element.type = 'button';
@@ -1337,7 +1361,7 @@ function cardFactory(options = {}) {
     const state = { title: '', description: '', variant: options.interactive ? 'interactive' : 'default', ...options };
     return makeController(element, state, current => {
         element.dataset.variant = normalize(current.variant, ['default', 'outlined', 'interactive', 'selected'], 'default', 'variant');
-        element.setAttribute('aria-pressed', String(element.dataset.variant === 'selected'));
+        if (options.interactive) element.setAttribute('aria-pressed', String(element.dataset.variant === 'selected'));
         element.replaceChildren();
         const title = document.createElement('strong');
         title.textContent = current.title;
@@ -1348,12 +1372,26 @@ function cardFactory(options = {}) {
     });
 }
 
+function selectEnabledItem(state) {
+    if (!state.items.some(item => !item.disabled && item.value === state.value)) {
+        state.value = state.items.find(item => !item.disabled)?.value ?? '';
+    }
+}
+
+function selectButton(element, button, attribute) {
+    for (const item of element.children) {
+        item.setAttribute(attribute, String(item === button));
+        item.tabIndex = item === button ? 0 : -1;
+    }
+    emit(element, 'change');
+}
+
 function tabsFactory(options = {}) {
     const wa = waControl('tab-group', {});
     if (wa) {
         const state = { items: [], value: '', ...options };
         const controller = makeController(wa, state, current => {
-            if (!current.value && current.items[0]) current.value = current.items[0].value;
+            selectEnabledItem(current);
             wa.replaceChildren();
             (current.items || []).forEach(item => {
                 const tab = document.createElement('wa-tab');
@@ -1369,9 +1407,10 @@ function tabsFactory(options = {}) {
         });
         controller._listen(wa, 'wa-tab-show', event => {
             if (event.target !== wa) return;
-            if (event.detail?.name !== undefined) state.value = event.detail.name;
+            state.value = event.detail?.name ?? wa.active;
             emit(wa, 'change');
         });
+        controller.getValue = () => state.value;
         return controller;
     }
     const element = document.createElement('div');
@@ -1381,7 +1420,7 @@ function tabsFactory(options = {}) {
     let controller;
     controller = makeController(element, state, current => {
         element.replaceChildren();
-        if (!current.value && current.items[0]) current.value = current.items[0].value;
+        selectEnabledItem(current);
         current.items.forEach(item => {
             const button = document.createElement('button');
             button.type = 'button';
@@ -1394,8 +1433,7 @@ function tabsFactory(options = {}) {
             button.textContent = item.label;
             button.addEventListener('click', () => {
                 state.value = item.value;
-                controller.update();
-                emit(element, 'change');
+                selectButton(element, button, 'aria-selected');
             });
             element.append(button);
         });
@@ -1411,6 +1449,7 @@ function tabsFactory(options = {}) {
         tabs[next].click();
         tabs[next].focus();
     });
+    controller.getValue = () => state.value;
     return controller;
 }
 
@@ -1580,6 +1619,9 @@ function tooltipFactory(options = {}) {
             listen(records, triggerNode, 'mouseleave', () => controller.update({ open: false }));
             listen(records, triggerNode, 'focus', () => controller.update({ open: true }));
             listen(records, triggerNode, 'blur', () => controller.update({ open: false }));
+            listen(records, triggerNode, 'keydown', event => {
+                if (event.key === 'Escape' && state.open) controller.update({ open: false });
+            });
         }
         bubble.textContent = current.content;
         if (element.firstChild !== triggerNode || element.lastChild !== bubble) element.replaceChildren(triggerNode, bubble);
@@ -1614,7 +1656,7 @@ function segmentedControlFactory(options = {}) {
     controller = makeController(element, state, current => {
         element.dataset.size = normalize(current.size, ['sm', 'md'], 'md', 'size');
         element.setAttribute('aria-label', current.label);
-        if (!current.value && current.items[0]) current.value = current.items[0].value;
+        selectEnabledItem(current);
         element.replaceChildren();
         current.items.forEach(item => {
             const button = document.createElement('button');
@@ -1630,8 +1672,7 @@ function segmentedControlFactory(options = {}) {
             button.append(label);
             button.addEventListener('click', () => {
                 state.value = item.value;
-                controller.update();
-                emit(element, 'change');
+                selectButton(element, button, 'aria-checked');
             });
             element.append(button);
         });
@@ -1646,6 +1687,7 @@ function segmentedControlFactory(options = {}) {
         items[next].click();
         items[next].focus();
     });
+    controller.getValue = () => state.value;
     return controller;
 }
 
@@ -1664,25 +1706,25 @@ function paginationFactory(options = {}) {
         const end = Math.min(pageCount, start + maxButtons - 1);
         start = Math.max(1, end - maxButtons + 1);
         element.replaceChildren();
-        const addButton = (label, page, disabled, ariaLabel = label) => {
+        const addButton = (label, page, disabled, ariaLabel) => {
             const button = document.createElement('button');
             button.type = 'button';
             button.disabled = disabled;
-            button.setAttribute('aria-label', ariaLabel);
+            button.setAttribute('aria-label', ariaLabel || `第 ${page} 页`);
             button.setAttribute('aria-current', page === current.page && !disabled ? 'page' : 'false');
-            button.textContent = label;
+            if (ariaLabel) button.append(icon(label));
+            else button.textContent = label;
             button.addEventListener('click', () => {
                 state.page = page;
                 controller.update();
+                element.querySelector('[aria-current="page"]')?.focus();
                 emit(element, 'change');
             });
             element.append(button);
         };
         addButton('chevron_left', current.page - 1, current.page === 1, '上一页');
-        element.lastChild.classList.add('vcp-ui-icon');
-        for (let page = start; page <= end; page += 1) addButton(String(page), page, false, `第 ${page} 页`);
+        for (let page = start; page <= end; page += 1) addButton(String(page), page, false);
         addButton('chevron_right', current.page + 1, current.page === pageCount, '下一页');
-        element.lastChild.classList.add('vcp-ui-icon');
     });
     return controller;
 }
@@ -1910,7 +1952,12 @@ function modalFactory(options = {}) {
             first.focus();
         }
     });
-    queueMicrotask(() => controller.focus());
+    queueMicrotask(() => {
+        if (!overlay.isConnected) return;
+        const initial = dialog.querySelector('[autofocus]');
+        if (initial) initial.focus();
+        else controller.focus();
+    });
     return controller;
 }
 
@@ -1951,24 +1998,27 @@ function confirmFactory(options = {}) {
 
 function inputDialogFactory(options = {}) {
     const form = document.createElement('form');
+    form.noValidate = true;
     form.className = 'vcp-ui-dialog-form';
     const control = options.multiline
         ? textControlFactory('textarea', { value: options.value, placeholder: options.placeholder, rows: options.rows || 4 })
         : textControlFactory('input', { value: options.value, placeholder: options.placeholder });
-    control.element.setAttribute('autofocus', '');
+    control.control.setAttribute('autofocus', '');
+    control.control.setAttribute('aria-label', options.title || '请输入');
     const error = document.createElement('div');
     error.className = 'vcp-ui-dialog-error';
+    error.setAttribute('role', 'alert');
     form.append(control.element, error);
     let modal;
     const cancel = buttonFactory({ label: options.cancelLabel || '取消', variant: 'ghost' });
     const submit = buttonFactory({ label: options.confirmLabel || '确认', variant: 'primary', type: 'submit' });
     modal = modalFactory({ ...options, content: form, actions: [cancel, submit] });
-    const native = control.element.querySelector('input, textarea');
+    const native = control.control;
     const validate = () => {
         const value = native.value.trim();
         const message = options.required && !value ? '此项不能为空' : options.validate?.(value);
         error.textContent = message || '';
-        native.setAttribute('aria-invalid', String(Boolean(message)));
+        control.update({ value: native.value, invalid: Boolean(message), invalidMessage: message });
         return message ? null : value;
     };
     cancel.element.addEventListener('click', () => modal.close(null));
@@ -2124,12 +2174,14 @@ function appPageShellFactory(options = {}) {
         const hasWindowControls = Boolean(header.querySelector('.vcp-ui-window-controls'));
         if (!current.embedded && current.windowControls && !hasWindowControls) {
             windowControls = windowControlsFactory({
+                pin: current.pin,
+                onPin: current.onPin,
                 onMinimize: current.onMinimize,
                 onMaximize: current.onMaximize,
                 onClose: current.onClose,
             });
             header.append(windowControls.element);
-        } else if (current.embedded && hasWindowControls) {
+        } else if ((current.embedded || !current.windowControls) && hasWindowControls) {
             windowControls?.destroy();
             windowControls = null;
         }
@@ -2206,10 +2258,11 @@ function createFeedbackOwnerRecord(label) {
     };
 }
 
-function ensureFeedbackHost() {
-    if (feedbackHost?.isConnected) return feedbackHost;
-    feedbackHost = document.createElement('div');
-    feedbackHost.className = 'vcp-ui-feedback-host vcp-ui-scope';
+function ensureFeedbackHost(owner = rootFeedbackOwner) {
+    if (owner.host) return owner.host;
+    if (!owner.container && feedbackHost?.isConnected) return feedbackHost;
+    const host = document.createElement('div');
+    host.className = 'vcp-ui-feedback-host vcp-ui-scope';
 
     const loadingLayer = document.createElement('div');
     loadingLayer.className = 'vcp-ui-loading-layer';
@@ -2232,9 +2285,11 @@ function ensureFeedbackHost() {
     const dialogHost = document.createElement('div');
     dialogHost.className = 'vcp-ui-dialog-host';
 
-    feedbackHost.append(loadingLayer, toastStack, dialogHost);
-    document.body.append(feedbackHost);
-    return feedbackHost;
+    host.append(loadingLayer, toastStack, dialogHost);
+    (owner.container || document.body).append(host);
+    if (owner.container) owner.host = host;
+    else feedbackHost = host;
+    return host;
 }
 
 function runDialog(factory, owner = rootFeedbackOwner) {
@@ -2268,7 +2323,7 @@ function processDialogQueue() {
         processDialogQueue();
     });
     activeDialog = { controller: dialog, item };
-    ensureFeedbackHost().querySelector('.vcp-ui-dialog-host').append(dialog.element);
+    ensureFeedbackHost(item.owner).querySelector('.vcp-ui-dialog-host').append(dialog.element);
 }
 
 function removeToast(owner, controller) {
@@ -2281,7 +2336,7 @@ function removeToast(owner, controller) {
 function createOwnedToast(owner, message, options = {}) {
     if (!owner.active) return null;
     const text = String(message ?? '');
-    const stack = ensureFeedbackHost().querySelector('.vcp-ui-toast-stack');
+    const stack = ensureFeedbackHost(owner).querySelector('.vcp-ui-toast-stack');
     if (stack && text) {
         const existing = [...owner.toasts].find(t => t.element?.textContent?.includes(text));
         if (existing) {
@@ -2301,7 +2356,7 @@ function createOwnedToast(owner, message, options = {}) {
         return originalDestroy();
     };
     owner.toasts.add(controller);
-    ensureFeedbackHost().querySelector('.vcp-ui-toast-stack').append(controller.element);
+    stack.append(controller.element);
     const duration = options.duration ?? 4200;
     if (duration > 0) {
         const timer = setTimeout(() => controller.destroy(), duration);
@@ -2310,13 +2365,15 @@ function createOwnedToast(owner, message, options = {}) {
     return controller;
 }
 
-function updateLoadingLayer() {
-    const host = loadingTokens.size ? ensureFeedbackHost() : feedbackHost;
+function updateLoadingLayer(owner) {
+    const tokens = [...loadingTokens.values()].filter(token => owner.container
+        ? token.owner === owner : !token.owner.container);
+    const host = tokens.length ? ensureFeedbackHost(owner) : owner.container ? owner.host : feedbackHost;
     const layer = host?.querySelector('.vcp-ui-loading-layer');
     if (!layer) return loadingTokens.size;
-    layer.hidden = loadingTokens.size === 0;
-    if (loadingTokens.size) {
-        const latest = [...loadingTokens.values()].reduce((current, candidate) => (
+    layer.hidden = tokens.length === 0;
+    if (tokens.length) {
+        const latest = tokens.reduce((current, candidate) => (
             !current || candidate.sequence > current.sequence ? candidate : current
         ), null);
         layer.querySelector('.vcp-ui-loading-label').textContent = latest?.label || '正在处理';
@@ -2334,7 +2391,7 @@ function setOwnedLoading(owner, visible, label = '正在处理') {
         const token = owner.loading.pop();
         if (token) loadingTokens.delete(token);
     }
-    return updateLoadingLayer();
+    return updateLoadingLayer(owner);
 }
 
 async function disposeFeedbackOwner(owner) {
@@ -2350,13 +2407,16 @@ async function disposeFeedbackOwner(owner) {
     if (activeDialog?.item.owner === owner) activeDialog.controller.close(null);
     [...owner.toasts].forEach(controller => controller.destroy());
     owner.loading.splice(0).forEach(token => loadingTokens.delete(token));
-    updateLoadingLayer();
+    updateLoadingLayer(owner);
+    owner.host?.remove();
+    owner.host = null;
     processDialogQueue();
 }
 
-function createFeedbackHandle(scope) {
+function createFeedbackHandle(scope, { container } = {}) {
     const label = scope?.label ? `feedback:${scope.label}` : 'feedback-owner';
     const owner = createFeedbackOwnerRecord(label);
+    owner.container = container;
     feedbackOwners.add(owner);
     let disposePromise = null;
     const handle = Object.freeze({
@@ -2382,8 +2442,8 @@ function createFeedbackHandle(scope) {
 }
 
 const feedback = Object.freeze({
-    owner(scope) {
-        return createFeedbackHandle(scope);
+    owner(scope, options) {
+        return createFeedbackHandle(scope, options);
     },
     toast(message, options = {}) {
         return createOwnedToast(rootFeedbackOwner, message, options);
@@ -2403,6 +2463,8 @@ const feedback = Object.freeze({
         [...feedbackOwners, rootFeedbackOwner].forEach(owner => {
             [...owner.toasts].forEach(controller => controller.destroy());
             owner.loading.splice(0).forEach(token => loadingTokens.delete(token));
+            owner.host?.remove();
+            owner.host = null;
         });
         activeDialog?.controller.close(null);
         activeDialog = null;
