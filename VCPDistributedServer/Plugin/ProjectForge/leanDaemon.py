@@ -583,7 +583,7 @@ async def handle_eval_symbol(req: dict[str, Any]) -> dict[str, Any]:
     start_line = max(1, int(req.get("startLine") or 1))
     end_line = max(start_line, min(len(lines), int(req.get("endLine") or len(lines))))
     mode = str(req.get("mode") or "axioms")
-    timeout_s = max(2.0, min(105.0, float(req.get("timeoutMs", 25000)) / 1000.0))
+    timeout_s = max(2.0, min(1800.0, float(req.get("timeoutMs", 1800000)) / 1000.0))
 
     slot = await HUB.get_slot(str(lake_root))
     async with slot.lock:

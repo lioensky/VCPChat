@@ -11,8 +11,8 @@ const { execFileSync } = require('node:child_process');
 const runner = require('./evalProcess');
 const { isPathInside, toPosixRelative } = require('../../shared/fileKit/paths');
 
-const DEFAULT_TIMEOUT_MS = 30_000;
-const MAX_TIMEOUT_MS = 175_000; // Leave 5 seconds for cleanup and the response.
+const MAX_TIMEOUT_MS = 1_800_000; // Single 30-minute safety ceiling; omitted timeoutMs runs until completion up to this cap.
+const DEFAULT_TIMEOUT_MS = MAX_TIMEOUT_MS;
 const DEFAULT_MAX_BYTES = runner.OUTPUT_LIMIT;
 
 const GIT_BASH_CANDIDATES = Object.freeze([
@@ -443,7 +443,7 @@ function validateSignal(signal) {
  * @param {string} options.root absolute project root; workdir must resolve inside it
  * @param {string} options.script bash script text, executed from a private temp script file
  * @param {string} [options.workdir] relative to root or an absolute path inside root
- * @param {number} [options.timeoutMs=30000] 1..175000; timeout kills the whole process tree
+ * @param {number} [options.timeoutMs=1800000] positive integer (oversized values clamp to 1800000); timeout kills the whole process tree
  * @param {number} [options.maxBytes=65536] per-stream inline tail budget, positive integer only
  * @param {string} [options.executable] absolute bash override; otherwise auto-detected Git Bash
  * @param {AbortSignal} [options.signal] cancellation; kills the tree and rejects with BASH_ABORTED
@@ -493,10 +493,12 @@ async function runBash(options = {}) {
     if (typeof script !== 'string' || !script.trim() || script.includes('\0')) {
         fail('BASH_ARGUMENT', 'script must be a nonempty string without NUL');
     }
-    const timeoutMs = options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : Number(options.timeoutMs);
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) {
-        fail('BASH_ARGUMENT', `timeoutMs must be an integer in 1..${MAX_TIMEOUT_MS}`);
+    const rawTimeout = options.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : Number(options.timeoutMs);
+    if (!Number.isSafeInteger(rawTimeout) || rawTimeout < 1) {
+        fail('BASH_ARGUMENT', 'timeoutMs must be a positive integer');
     }
+    const timeoutClamped = rawTimeout > MAX_TIMEOUT_MS;
+    const timeoutMs = timeoutClamped ? MAX_TIMEOUT_MS : rawTimeout;
     const maxBytes = options.maxBytes === undefined ? DEFAULT_MAX_BYTES : Number(options.maxBytes);
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) {
         fail('BASH_ARGUMENT', 'maxBytes must be a positive integer');
@@ -554,6 +556,7 @@ async function runBash(options = {}) {
             workdirRelative: cwd.rel,
             bashPath,
             timeoutMs,
+            ...(timeoutClamped ? { requestedTimeoutMs: rawTimeout, timeoutClamped: true } : {}),
             maxBytes,
         };
         // fd 3 is an eval-worker protocol detail; bash does not use it.
@@ -579,6 +582,7 @@ module.exports = {
     runBash,
     cleanup,
     resolveBash,
+    MAX_TIMEOUT_MS,
     _test: {
         bashCandidates,
         deriveWinPathCandidates,

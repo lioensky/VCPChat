@@ -180,7 +180,7 @@ pf_eval_symbol(projectId, path, args?, kwargs?, setup?, timeoutMs?, symbol?, pic
 - `args` 为标量数组或 JSON 数组字符串（含嵌套对象/数组时传 JSON 字符串），默认 `[]`；`setup` 是对应语言的异步准备函数体，返回参数数组，与 `args` 互斥。
 - Rust 仅运行已有标准 `#[test]`，可用 `package` / `features` 限定构建、`target` / `testPick` 消歧；不支持 Rust `setup` 或临时 harness。零命中或 ignored 不算通过。
 - Lean 4 基于常驻热态 ScratchPool 零写盘执行三模态：无参默认核验 Elaborated 类型与 `#print axioms` 三公理健全性；`args` 传候选策略字符串数组（如 `["grind", "omega", "linarith"]`，配可选 `line`）在符号孔位并发试跑并返回闭合目标的 `winningTactic`；`setup` 传 `#eval ...` 表达式即时求值。
-- `timeoutMs`：JS / Python 默认 5000，Lean 4 默认 25000，Rust 默认 100000，上限 110000。工程根 `.projectforge-eval.json` 可指定 node / python / cargo / leanPython / elanHome；Python 按配置 → `.venv` → PATH 选择，失败不换环境。
+- `timeoutMs` 可选，省略时默认运行至自然完成（30 分钟安全上限兜底）。工程根 `.projectforge-eval.json` 可指定 node / python / cargo / leanPython / elanHome；Python 按配置 → `.venv` → PATH 选择，失败不换环境。
 - `returned` 仅表示函数或 `#eval` 返回，`passed` 才表示实际测试或 Lean 健全性/策略试跑通过；查看阶段错误、typed-v1 值、源码 hash 与有界日志。TS 裸文件、局部闭包或需实例化场景交由 `pf_bash` 或终端构建测试验证。
 
 ## 可选 Bash

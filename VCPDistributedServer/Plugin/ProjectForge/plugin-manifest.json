@@ -8,7 +8,7 @@
   "pluginType": "hybridservice",
   "communication": {
     "protocol": "direct",
-    "timeout": 180000
+    "timeout": 1860000
   },
   "entryPoint": {
     "type": "nodejs",
@@ -215,7 +215,7 @@
       },
       {
         "command": "Bash",
-        "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。timeoutMs 默认 30000，范围 1..175000。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断；运行 node --test / cargo test / pytest 时自动附带真值收据（识别 0 passed / skipped>0 的 FAKE_GREEN）及活体二进制漂移提示。",
+        "description": "在可写工程运行一次非交互 Bash。projectId、script 必填，可选 workdir、timeoutMs、maxBytes。省略 timeoutMs 时默认运行至自然完成（30 分钟安全上限兜底）。宿主 BASH_ENABLED 或可信 executionContext.allowBash 必须开启；工具参数不能授权。workdir 是起点不是沙箱，写盘不生成 Forge 回滚快照。Windows 临时脚本路径为 $0。分别报告 stdout、stderr、退出码、超时和截断；运行 node --test / cargo test / pytest 时自动附带真值收据（识别 0 passed / skipped>0 的 FAKE_GREEN）及活体二进制漂移提示。",
         "example": "<<<[TOOL_REQUEST]>>>\ntool_name:「始」ProjectForge「末」,\ncommand:「始」Bash「末」,\nprojectId:「始」p123「末」,\nscript:「始」git status --short「末」\n<<<[END_TOOL_REQUEST]>>>",
         "invocation": {
           "routeKey": "command",
@@ -255,8 +255,8 @@
       },
       {
         "command": "EvalSymbol",
-        "description": "可信工程的函数与定理试跑器（不是安全沙箱）。必需 projectId、path=文件#符号；复用 AST 定位，可用 symbol、pick、line 消歧。JS/CJS/ESM 调用真实模块的可访问导出函数/对象方法，Python 按包导入调用函数，Rust 仅运行已有标准 #[test]，Lean 4 基于热态 ScratchPool 零写盘执行三模态（默认核验类型与 #print axioms 三公理、args 传策略数组并发试跑、setup 传 #eval 求值）。args 为 JSON 参数数组；kwargs 为 Python JSON 关键字参数对象；setup 为对应语言准备表达式/异步函数体，与 args 互斥。timeoutMs 为总截止时间：JS/Py 默认5000、Lean 默认25000、Rust 默认100000，上限110000。Rust 可选 package、features；运行目标歧义用 testPick（不要与 AST pick 混用）。工程根 .projectforge-eval.json 可配置 node/python/cargo 可执行文件；Python 优先配置、工程 .venv、PATH，失败不换环境。Rust 使用离线 Cargo 编译再精确匹配测试，零/ignored 测试绝不报通过。返回 returned 仅代表函数返回，passed 仅代表实际测试通过；typed-v1 返回值和有界日志在 details 中，默认简报。模块加载/setup 都可能写盘联网；只允许可写工程，默认不生成施工快照，不保证被测代码无副作用或结果可重复。",
-        "example": "command=EvalSymbol, projectId=p123, path=src/math.py#normalize, args=[[3,4]], timeoutMs=5000",
+        "description": "可信工程的函数与定理试跑器（不是安全沙箱）。必需 projectId、path=文件#符号；复用 AST 定位，可用 symbol、pick、line 消歧。JS/CJS/ESM 调用真实模块的可访问导出函数/对象方法，Python 按包导入调用函数，Rust 仅运行已有标准 #[test]，Lean 4 基于热态 ScratchPool 零写盘执行三模态（默认核验类型与 #print axioms 三公理、args 传策略数组并发试跑、setup 传 #eval 求值）。args 为 JSON 参数数组；kwargs 为 Python JSON 关键字参数对象；setup 为对应语言准备表达式/异步函数体，与 args 互斥。省略 timeoutMs 时默认运行至自然完成（30 分钟安全上限兜底）。Rust 可选 package、features；运行目标歧义用 testPick（不要与 AST pick 混用）。工程根 .projectforge-eval.json 可配置 node/python/cargo 可执行文件；Python 优先配置、工程 .venv、PATH，失败不换环境。Rust 使用离线 Cargo 编译再精确匹配测试，零/ignored 测试绝不报通过。返回 returned 仅代表函数返回，passed 仅代表实际测试通过；typed-v1 返回值和有界日志在 details 中，默认简报。模块加载/setup 都可能写盘联网；只允许可写工程，默认不生成施工快照，不保证被测代码无副作用或结果可重复。",
+        "example": "command=EvalSymbol, projectId=p123, path=src/math.py#normalize, args=[[3,4]]",
         "invocation": {
           "routeKey": "command",
           "command": "EvalSymbol",

@@ -2363,6 +2363,9 @@ function createNativeService(options = {}) {
         const value = await require('./bashRunner').runBash({ root: rootInfo.root, script: args.script ?? args.cmd,
             workdir: args.workdir, timeoutMs: args.timeoutms, maxBytes: args.maxbytes, executable: options.bashExecutable || undefined, signal });
         const lines = [`Bash: ${value.status}${value.exitCode == null ? '' : ` (exit ${value.exitCode})`}`];
+        if (value.timeoutClamped) {
+            lines.push(`[timeoutMs clamped from ${value.requestedTimeoutMs}ms to ${value.timeoutMs}ms safety ceiling]`);
+        }
         if (value.error) lines.push(String(value.error.message || value.error.code));
         for (const key of ['stdout', 'stderr']) {
             const stream = value[key];

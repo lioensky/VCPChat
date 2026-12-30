@@ -304,8 +304,20 @@ test('validation: only parameter shape and approved timeout are enforced', { ski
         error => error.code === 'BASH_ARGUMENT');
     await assert.rejects(run('echo x', { timeoutMs: 0 }),
         error => error.code === 'BASH_ARGUMENT');
-    await assert.rejects(run('echo x', { timeoutMs: 110001 }),
+    await assert.rejects(run('echo x', { timeoutMs: -5 }),
         error => error.code === 'BASH_ARGUMENT');
+    await assert.rejects(run('echo x', { timeoutMs: 1.5 }),
+        error => error.code === 'BASH_ARGUMENT');
+    // Omitted timeoutMs defaults to the single 30-minute safety ceiling; >30min positive integers clamp instead of rejecting.
+    const defaultBudget = await BR.runBash({ root, script: 'printf "default-ceiling\\n"', executable: bashPath }).then(remember);
+    assert.equal(defaultBudget.ok, true);
+    assert.equal(defaultBudget.timeoutMs, BR.MAX_TIMEOUT_MS);
+    assert.equal(defaultBudget.timeoutClamped, undefined);
+    const clamped = await run('printf "clamped-ok\\n"', { timeoutMs: BR.MAX_TIMEOUT_MS + 600_000 });
+    assert.equal(clamped.ok, true);
+    assert.equal(clamped.timeoutMs, BR.MAX_TIMEOUT_MS);
+    assert.equal(clamped.requestedTimeoutMs, BR.MAX_TIMEOUT_MS + 600_000);
+    assert.equal(clamped.timeoutClamped, true);
     await assert.rejects(run('echo x', { maxBytes: 0 }),
         error => error.code === 'BASH_ARGUMENT');
     await assert.rejects(run('echo x', { signal: {} }),

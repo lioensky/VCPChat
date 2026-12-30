@@ -230,10 +230,16 @@ class PluginManager {
 
         if (this.debugMode) console.log(`[DistPluginManager] Calling executePlugin for: ${toolName} with prepared param:`, executionParam);
         
-        return this.executePlugin(toolName, executionParam);
+        return this.executePlugin(toolName, executionParam, executionContext);
     }
 
-    async executePlugin(pluginName, inputData) {
+    async executePlugin(pluginName, inputData, executionContext = {}) {
+        const externalSignal = executionContext?.signal;
+        if (externalSignal?.aborted) {
+            throw externalSignal.reason instanceof Error
+                ? externalSignal.reason
+                : Object.assign(new Error(`Plugin "${pluginName}" execution aborted before start.`), { name: 'AbortError', code: 'ABORT_ERR' });
+        }
         const plugin = this.plugins.get(pluginName);
         if (!plugin) {
             throw new Error(`[DistPluginManager] Plugin "${pluginName}" not found.`);
@@ -324,12 +330,35 @@ class PluginManager {
                 return null;
             };
 
+            let onExternalAbort = null;
+            const cleanupExternalAbort = () => {
+                if (externalSignal && onExternalAbort && typeof externalSignal.removeEventListener === 'function') {
+                    try { externalSignal.removeEventListener('abort', onExternalAbort); } catch { /* ignore */ }
+                    onExternalAbort = null;
+                }
+            };
+
             const timeoutId = setTimeout(() => {
+                cleanupExternalAbort();
                 if (!initialResponseSent) {
                     this._killProcessTree(pluginProcess.pid, pluginName);
                     reject(new Error(`Plugin "${pluginName}" execution timed out.`));
                 }
             }, timeoutDuration);
+
+            if (externalSignal && typeof externalSignal.addEventListener === 'function') {
+                onExternalAbort = () => {
+                    cleanupExternalAbort();
+                    if (initialResponseSent) return;
+                    clearTimeout(timeoutId);
+                    this._killProcessTree(pluginProcess.pid, pluginName);
+                    const abortErr = externalSignal.reason instanceof Error
+                        ? externalSignal.reason
+                        : Object.assign(new Error(`Plugin "${pluginName}" execution aborted.`), { name: 'AbortError', code: 'ABORT_ERR' });
+                    reject(abortErr);
+                };
+                externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+            }
 
             pluginProcess.stdout.setEncoding('utf8');
             pluginProcess.stdout.on('data', (data) => {
@@ -355,11 +384,13 @@ class PluginManager {
 
             pluginProcess.on('error', (err) => {
                 clearTimeout(timeoutId);
+                cleanupExternalAbort();
                 reject(new Error(`Failed to start plugin "${pluginName}": ${err.message}`));
             });
 
             pluginProcess.on('exit', (code, signal) => {
                 clearTimeout(timeoutId);
+                cleanupExternalAbort();
                 if (isAsyncPlugin && initialResponseSent) {
                     if (this.debugMode) console.log(`[DistPluginManager] Async plugin ${pluginName} exited after initial response.`);
                     return;
