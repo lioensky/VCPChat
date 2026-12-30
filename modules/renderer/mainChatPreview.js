@@ -52,7 +52,7 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
         if (!target) return;
         if (target.receipt) {
             target.resolve(result?.id);
-            if (!result?.success || result.replayed) {
+            if (!result?.success || result.replayed || (result.messageId && result.messageId !== target.message.id)) {
                 pending.delete(target.message.id);
                 paintRows();
             }
@@ -67,6 +67,7 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
         rows = entries;
         for (const row of rows) {
             pending.delete(row.message.id);
+            for (const id of row.message._mergedSubmitIds || []) pending.delete(id);
             if ((row.message.id && row.message.id === thinking?.message?.id) || row.entryId === thinking?.entry) {
                 finishPreview(thinking);
             }
@@ -200,6 +201,7 @@ export function createMainChatPreview({ root, input, manager, render, selected, 
         const texts = [];
         for (const m of messages) {
             // 排队行的 preview 可能截断，只拿窗口里有全文的。
+            if (m._mergedSubmitIds?.length) continue; // 等核心退回合并全文，不能预填首条缓存
             const text = manager.getSentDraft(m.id)?.content ?? (m === question ? m.content : '');
             if (typeof text === 'string' && text) {
                 texts.push(text);

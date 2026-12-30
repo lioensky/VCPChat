@@ -194,3 +194,15 @@ test('首帧为访客时移除错误主场占位，停止仍交给真实回复',
     assert.equal(node.isConnected, false);
     assert.deepEqual(calls, [['stop', stop]]);
 });
+
+test('合并提交沿用首条 ID，投影先到或回执先到都不残留第二条', t => {
+    for (const first of [true, false]) {
+        const { preview, rows } = fixture(t);
+        const row = preview.enqueue({}, { id: 'u2', role: 'user', content: '后' });
+        const merged = [{ entryId: 'e', message: { id: 'u1', role: 'user', content: '前\n后' } }];
+        if (first) preview.setRows(merged);
+        preview.submitted(row, { success: true, queued: true, id: 'e', messageId: 'u1' });
+        if (!first) preview.setRows(merged);
+        assert.deepEqual(rows(), merged);
+    }
+});

@@ -391,7 +391,8 @@ export const chatManager = (() => {
     }
 
     // 消息里的附件换回输入框的形状
-    const toDraftAttachment = ({ src, name, type, size, isLiveReference, _fileManagerData = {} }) => ({
+    const toDraftAttachment = ({ src, name, type, size, isLiveReference, _clientEditUid, _fileManagerData = {} }) => ({
+        ...(_clientEditUid ? { _clientEditUid } : {}),
         originalName: name, localPath: src, file: { name, type, size }, _fileManagerData,
         ...(isLiveReference ? { isLiveReference } : {}),
     });
@@ -404,9 +405,11 @@ export const chatManager = (() => {
         const files = [];
         for (const message of messages) {
             retractOptimisticSend(message?.id);
-            const draft = sentDrafts.get(message?.id);
+            const aliases = Array.isArray(message?._mergedSubmitIds) ? message._mergedSubmitIds : [];
+            const draft = aliases.length ? null : sentDrafts.get(message?.id);
+            for (const id of aliases) sentDrafts.delete(id);
             sentDrafts.delete(message?.id);
-            const text = draft ? draft.content : (typeof message?.content === 'string' ? message.content : '');
+            const text = draft ? draft.content : (typeof message?.content === 'string' ? message.content : message?.content?.text || '');
             if (text && !alreadyDisplayed?.has(message.id)) texts.push(text);
             files.push(...(draft?.attachedFiles ?? message?.attachments?.map(toDraftAttachment) ?? []));
         }
@@ -2717,7 +2720,11 @@ export const chatManager = (() => {
                 throw new Error(accepted?.error || accepted?.code || '消息暂挂失败');
             }
             preview?.submitted(local, accepted);
-            if (!request && !sentOptimistically) rememberSentDraft(userMessage.id, { content: rawInputSnapshot, attachedFiles: [...attachedFiles] });
+            if (accepted.messageId && accepted.messageId !== userMessage.id) {
+                retractOptimisticSend(userMessage.id);
+                sentDrafts.delete(userMessage.id);
+                sentDrafts.delete(accepted.messageId);
+            } else if (!request && !sentOptimistically) rememberSentDraft(userMessage.id, { content: rawInputSnapshot, attachedFiles: [...attachedFiles] });
             if (!request && !sentOptimistically && isSendContextCurrent() && messageInput.value === rawInputSnapshot
                 && attachedFilesRef.get() === attachedFiles) {
                 attachedFilesRef.set([]);

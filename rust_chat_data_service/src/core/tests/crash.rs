@@ -129,11 +129,16 @@ async fn a_withdrawal_that_cannot_be_recorded_keeps_the_message_queued() {
     assert!(rig.core.topics.withdraw(&topic("t"), second.clone()).await.is_err());
     rig.mend();
     let queued = |rig: &Rig| rig.queue("t")["queue"].as_array().unwrap().iter().map(|item| item["messageId"].clone()).collect::<Vec<_>>();
-    assert_eq!(queued(&rig), [json!("u2"), json!("u3")]);
-    rig.core.topics.withdraw(&topic("t"), third).await.unwrap();
+    assert_eq!(second, third);
+    assert_eq!(queued(&rig), [json!("u2")]);
+    rig.break_saves();
+    assert!(rig.core.topics.submit(rig.submit_as("t", json!({"message":message("u4", "user")}))).await.is_err());
+    rig.mend();
     rig.restart();
     rig.wait("排队还在", || rig.queue("t")["paused"].is_string()).await;
     assert_eq!(queued(&rig), [json!("u2")]);
+    rig.core.topics.withdraw(&topic("t"), third).await.unwrap();
+    assert_eq!(rig.queue("t")["returned"][0]["message"]["content"]["text"], "你好\n你好");
 }
 
 // ---- 二：重新回复 ----

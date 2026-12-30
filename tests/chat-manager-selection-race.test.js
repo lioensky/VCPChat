@@ -65,7 +65,7 @@ function createFixture(options = {}) {
         .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/renderer\/attachmentSortable\.js['"];\s*/, '')
         .replace(/import\s*\{\s*publishConversationSelection\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
         .replace(/import\s*\{\s*unconfirmedSubmits\s*\}\s*from\s*['"][^'"]+['"];\s*/, '')
-        .replace(/\bexport\s+(?=const\s+chatManager\b)/, '');
+        .replace(/^export\s+(?=function\b|const\s+chatManager\b)/gm, '');
     // 切换完成时发出去的会话，记下来给断言用
     window.__publishedSelections = [];
     window.eval(`const publishConversationSelection = selection => window.__publishedSelections.push(selection);\n${chatManagerSource}\nwindow.__testChatManager = chatManager;`);
@@ -1454,6 +1454,22 @@ test('没能马上入场的消息改由暂挂队列显示；按停止交回时�
             file: { name: 'a.txt', type: 'text/plain', size: 1 }, _fileManagerData: { hash: 'h' } }]);
         assert.deepEqual(fixture.state().history.map(message => message.id), ['a-message']);
         assert.equal(fixture.state().visibleMessageIds.length, 1);
+    } finally { fixture.dom.window.close(); }
+});
+
+test('整条撤回使用合并正文和所有附件，不被第一条发送缓存覆盖', async () => {
+    const fixture = createFixture({ coreSubmit: async () => ({ success: true, queued: true }) });
+    try {
+        await selectAdmissionFixture(fixture);
+        const input = fixture.window.document.getElementById('messageInput');
+        input.value = '前';
+        await fixture.chatManager.handleSendMessage();
+        const first = fixture.state().history.at(-1);
+        input.value = '新草稿';
+        fixture.chatManager.restoreSentDrafts([{ ...first, _mergedSubmitIds: ['second'], content: '前\n后',
+            attachments: ['a', 'b'].map(name => ({ name, src: '/' + name, _clientEditUid: name })) }]);
+        assert.equal(input.value, '前\n后\n\n新草稿');
+        assert.equal(fixture.state().attachedFiles.map(file => file._clientEditUid).join(','), 'a,b');
     } finally { fixture.dom.window.close(); }
 });
 

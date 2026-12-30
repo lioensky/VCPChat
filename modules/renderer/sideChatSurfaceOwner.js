@@ -868,6 +868,7 @@ export async function mountSideChatSurface(container, {
             });
             unconfirmedSubmits().note(coreTopic, message, accepted);
             if (!accepted?.success) throw new Error(accepted?.error || accepted?.code || '消息未能提交');
+            if (accepted.messageId && accepted.messageId !== message.id) coreSession.retractOptimistic(message.id);
             updateStatus('就绪');
         } catch (error) {
             if (message) coreSession.retractOptimistic(message.id);
