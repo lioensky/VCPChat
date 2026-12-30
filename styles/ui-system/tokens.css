@@ -20,7 +20,8 @@
        the settings overlay and appearance studio are dark surfaces even while
        the rest of the app runs its light theme. */
 
-    :root {
+    :root,
+    html .vcp-ui-scope[data-preview-theme="dark"] {
 
 
         --vcp-ui-palette-cyan: oklch(0.75 0.14 230);
@@ -240,7 +241,8 @@
         --vcp-ui-modal-height: 760px;
     }
 
-    body[data-vcp-theme="light"] {
+    body[data-vcp-theme="light"],
+    html .vcp-ui-scope[data-preview-theme="light"] {
 
 
         --vcp-ui-palette-cyan: oklch(0.75 0.14 230);
@@ -457,12 +459,21 @@
         --vcp-ui-density-gap: var(--vcp-ui-space-3);
     }
 
-    :is(html, html.vcp-appearance-studio-host) body[data-vcp-theme="light"] .vcp-ui-scope {
+    :is(html, html.vcp-appearance-studio-host) body[data-vcp-theme="light"] .vcp-ui-scope:not([data-preview-theme="dark"]),
+    html .vcp-ui-scope[data-preview-theme="light"] {
         color-scheme: light;
         --vcp-ui-backdrop: oklch(0.2 0.01 240 / 0.28);
         --vcp-ui-shadow-sm: 0 1px 2px oklch(0.12 0.01 230 / 0.08);
         --vcp-ui-shadow-md: 0 8px 22px oklch(0.12 0.01 230 / 0.12);
         --vcp-ui-shadow-lg: 0 18px 48px oklch(0.12 0.01 230 / 0.18);
+    }
+
+    html .vcp-ui-scope[data-preview-theme] .vcp-ui-scope {
+        color-scheme: inherit;
+        --vcp-ui-backdrop: inherit;
+        --vcp-ui-shadow-sm: inherit;
+        --vcp-ui-shadow-md: inherit;
+        --vcp-ui-shadow-lg: inherit;
     }
 
     @media (prefers-reduced-motion: reduce) {
