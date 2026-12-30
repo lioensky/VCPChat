@@ -1,13 +1,19 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
+
+function subscribe(channel, callback) {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld('topicLibrary', {
+    isMac: process.platform === 'darwin',
     owners: () => ipcRenderer.invoke('topic-library:owners'),
-    onThemeUpdated: callback => {
-        ipcRenderer.on('theme-updated', (_event, mode) => callback(mode));
-    },
-    onThemeStylesheetUpdated: callback => {
-        ipcRenderer.on('theme-stylesheet-updated', (_event, revision) => callback(revision));
-    },
+    onThemeUpdated: callback => subscribe('theme-updated', callback),
+    onThemeStylesheetUpdated: callback => subscribe('theme-stylesheet-updated', callback),
+    onFontScaleUpdated: callback => subscribe('appearance-font-scale-updated', callback),
     query: request => ipcRenderer.invoke('topic-library:query', request),
     select: request => ipcRenderer.invoke('topic-library:select', request),
     moveArchive: request => ipcRenderer.invoke('topic-library:archive-move', request),
@@ -25,10 +31,6 @@ contextBridge.exposeInMainWorld('topicLibrary', {
     reorder: request => ipcRenderer.invoke('topic-library:reorder', request),
     migrationPreview: scope => ipcRenderer.invoke('topic-library:migration-preview', scope),
     migrationChange: request => ipcRenderer.invoke('topic-library:migration-change', request),
-    onOwnerChanged: callback => {
-        ipcRenderer.on('topic-library:owner-changed', (_event, value) => callback(value));
-    },
-    onSortChanged: callback => {
-        ipcRenderer.on('topic-library:sort-changed', (_event, value) => callback(value));
-    },
+    onOwnerChanged: callback => subscribe('topic-library:owner-changed', callback),
+    onSortChanged: callback => subscribe('topic-library:sort-changed', callback),
 });
