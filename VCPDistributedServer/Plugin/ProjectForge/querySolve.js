@@ -3,6 +3,7 @@
 // Pure constraints, not claims about the source program. Only the host chooses the
 // trusted Z3 binary. Neither workspace files nor Query strings are executable here.
 const path = require('node:path');
+const { getSetting } = require('./pluginConfig');
 const { spawn } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
 const unknown = reason => ({ status: 'unknown', reason });
@@ -251,7 +252,7 @@ function createSolver({ signal, deadlineAt = Infinity } = {}) {
             if (ms < 1) return unknown('timeout');
             remaining -= ms;
             const start = performance.now();
-            try { return await run(plan, process.env.PROJECTFORGE_Z3_BINARY, ms, controller.signal); }
+            try { return await run(plan, getSetting('PROJECTFORGE_Z3_BINARY'), ms, controller.signal); }
             finally { remaining += Math.max(0, ms - Math.ceil(performance.now() - start)); }
         },
         dispose() { signal?.removeEventListener('abort', cancel); cancel(); },

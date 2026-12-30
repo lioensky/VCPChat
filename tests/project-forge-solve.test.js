@@ -7,7 +7,18 @@ const { createSolver, compile, receipt } = require(pf+'querySolve');
 const binary = process.env.PROJECTFORGE_Z3_BINARY;
 const live = { skip:binary ? false : 'set PROJECTFORGE_Z3_BINARY to a trusted absolute Z3 path' };
 const spec = { vars:{x:'Int',ok:'Bool'}, constraints:[['<','x',0], 'ok'] };
+function mockPluginEnv(t, initial = '') {
+    const fs = require('node:fs');
+    const file = path.resolve(__dirname, pf, 'config.env');
+    const stat = fs.statSync, read = fs.readFileSync;
+    let raw = initial, stamp = -1;
+    t.mock.method(fs, 'statSync', (p, ...args) => p === file ? {mtimeMs: stamp, size: raw.length} : stat(p, ...args));
+    t.mock.method(fs, 'readFileSync', (p, ...args) => p === file ? raw : read(p, ...args));
+    return text => { raw = text; stamp--; };
+}
+
 function configure(t, value) {
+    if (value === undefined) mockPluginEnv(t);
     const key = 'PROJECTFORGE_Z3_BINARY';
     t.after(() => { if (binary === undefined) delete process.env[key]; else process.env[key] = binary; });
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
@@ -145,4 +156,16 @@ test('solve: incremental base + cases, original indices, no sticky assertions, i
     assert.deepEqual(await s.solve({vars:{},constraints:[true],cases:[[false],[true]]}),
         {status:'batch',results:[{status:'unsat'},{status:'sat',model:{}}]});
     assert.equal((await s.solve({...rich,cases:Array(7).fill([true])})).reason,'call-limit');
+});
+
+test('solve: plugin config fallback, process override and live reload', async t => {
+    const key = 'PROJECTFORGE_Z3_BINARY';
+    configure(t, '   ');
+    const update = mockPluginEnv(t, `${key}="relative"`);
+    const solver = createSolver(); t.after(() => solver.dispose());
+    assert.equal((await solver.solve(spec)).reason, 'invalid-binary-path');
+    update('');
+    assert.equal((await solver.solve(spec)).reason, 'not-configured');
+    process.env[key] = 'relative';
+    assert.equal((await solver.solve(spec)).reason, 'invalid-binary-path');
 });

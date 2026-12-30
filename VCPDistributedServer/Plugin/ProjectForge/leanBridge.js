@@ -9,7 +9,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { isPathInside, toPosixRelative } = require('../../shared/fileKit/paths');
 
 const DAEMON_SCRIPT = path.join(__dirname, 'leanDaemon.py');
-const PLUGIN_CONFIG_ENV = path.join(__dirname, 'config.env');
+const { parseEnvText, readPluginConfigEnv, getSetting } = require('./pluginConfig');
 const STARTUP_TIMEOUT_MS = 10_000;
 const IDLE_SHUTDOWN_MS = 15 * 60 * 1000;
 const UNAVAILABLE_COOLDOWN_MS = 60_000;
@@ -19,7 +19,7 @@ const MAX_CHANGED_LEAN_FILES = 16;
 let daemonState = null; // { child, rl, pending, nextId, ready, idleTimer, pythonExe }
 let unavailableUntil = 0;
 let unavailableReason = null;
-let pluginEnvCache = { mtimeMs: -1, values: {} };
+
 
 function existsFileSync(p) {
     try { return fs.statSync(p).isFile(); } catch { return false; }
@@ -27,50 +27,6 @@ function existsFileSync(p) {
 
 function existsDirSync(p) {
     try { return fs.statSync(p).isDirectory(); } catch { return false; }
-}
-
-/**
- * 解析插件本地 config.env（带 mtime 缓存，支持热改，无外部依赖）。
- */
-function parseEnvText(raw) {
-    const out = {};
-    for (const line of String(raw || '').split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith('#')) continue;
-        const eq = trimmed.indexOf('=');
-        if (eq <= 0) continue;
-        const key = trimmed.slice(0, eq).trim();
-        let val = trimmed.slice(eq + 1).trim();
-        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-            val = val.slice(1, -1);
-        }
-        if (key) out[key] = val;
-    }
-    return out;
-}
-
-function readPluginConfigEnv(configPath = PLUGIN_CONFIG_ENV) {
-    try {
-        const st = fs.statSync(configPath);
-        if (configPath === PLUGIN_CONFIG_ENV && st.mtimeMs === pluginEnvCache.mtimeMs) {
-            return pluginEnvCache.values;
-        }
-        const values = parseEnvText(fs.readFileSync(configPath, 'utf8'));
-        if (configPath === PLUGIN_CONFIG_ENV) {
-            pluginEnvCache = { mtimeMs: st.mtimeMs, values };
-        }
-        return values;
-    } catch {
-        return {};
-    }
-}
-
-function getSetting(key, pluginEnv = readPluginConfigEnv()) {
-    const fromProcess = process.env[key];
-    if (typeof fromProcess === 'string' && fromProcess.trim() !== '') return fromProcess.trim();
-    const fromFile = pluginEnv[key];
-    if (typeof fromFile === 'string' && fromFile.trim() !== '') return fromFile.trim();
-    return '';
 }
 
 function isAutoCheckEnabled(projectConfig = {}, pluginEnv = readPluginConfigEnv()) {
