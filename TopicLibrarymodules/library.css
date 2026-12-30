@@ -15,9 +15,32 @@
     --control-h: 2.125rem;
     --control-h-sm: 1.875rem;
 
+    --ease: 150ms cubic-bezier(.2, .6, .3, 1);
+
+    font-family: var(--font-sans);
+    font-size: calc(14px * var(--vcp-appearance-font-scale, 1));
+    line-height: 1.5;
+    height: 100%;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+}
+
+/* 部分皮肤在 :root 显式声明了 color-scheme: dark；需在 :root 同步切换为 light。 */
+:root:has(body.light-theme) {
+    color-scheme: light;
+}
+
+*, *::before, *::after {
+    box-sizing: border-box;
+}
+
+/* 主题派生变量与主滚动容器均落在 body 上：../styles/themes.css 的浅色变量（含 --scrollbar-*）
+   覆写在 body.light-theme，让 body 承担滚动可确保全部皮肤的昼夜配色与滚动条同步生效；
+   使用 :root body 特异性 (0,1,1) 压住部分皮肤在 :root 内嵌套的暗色壁纸背景。 */
+:root body {
     --accent: var(--highlight-text, #4f86f7);
     --btn-solid-bg: var(--button-bg, var(--highlight-text, #4f86f7));
-    --btn-solid-fg: var(--button-text, #ffffff);
+    --btn-solid-fg: var(--text-on-accent, #ffffff);
 
     --surface-canvas: var(--primary-bg, Canvas);
     --surface-panel: var(--secondary-bg, Canvas);
@@ -39,24 +62,30 @@
     --shadow-sm: 0 1px 2px rgb(0 0 0 / 8%);
     --shadow-md: 0 8px 24px rgb(0 0 0 / 18%);
     --shadow-lg: 0 18px 48px rgb(0 0 0 / 32%);
+    --shadow-hover: 0 4px 14px rgb(0 0 0 / 16%);
+    --shadow-segment-inset: inset 0 -1px 0 rgb(0 0 0 / 25%);
 
-    --ease: 150ms cubic-bezier(.2, .6, .3, 1);
-
-    font-family: var(--font-sans);
-    font-size: 14px;
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-}
-
-*, *::before, *::after {
-    box-sizing: border-box;
-}
-
-body, body.light-theme {
+    color-scheme: dark;
     margin: 0;
     padding: 0;
-    min-height: 100vh;
+    height: 100%;
+    overflow: auto;
     color: var(--text-main);
+    background: var(--surface-canvas);
+}
+
+body.light-theme {
+    --tone-success: #15803d;
+    --tone-warning: #b45309;
+    --tone-danger: #c93b33;
+
+    --shadow-sm: 0 1px 2px rgb(15 23 42 / 6%);
+    --shadow-md: 0 8px 24px rgb(15 23 42 / 12%);
+    --shadow-lg: 0 18px 48px rgb(15 23 42 / 22%);
+    --shadow-hover: 0 4px 14px rgb(15 23 42 / 10%);
+    --shadow-segment-inset: inset 0 -1px 0 rgb(15 23 42 / 14%);
+
+    color-scheme: light;
     background: var(--surface-canvas);
 }
 
@@ -80,9 +109,13 @@ body:has(dialog:modal) {
     align-items: flex-end;
     justify-content: space-between;
     gap: 1rem;
-    padding: .2rem 9rem .7rem 0;
+    padding: .2rem max(9rem, 148px) .7rem 0;
     margin-bottom: .9rem;
     border-bottom: 1px solid var(--line-subtle);
+}
+
+body.mac-titlebar .mast {
+    padding-inline: max(5rem, 78px) 0;
 }
 
 .mast-title {
@@ -493,7 +526,7 @@ input:not([type="checkbox"]):enabled:hover {
     flex-basis: 0;
     min-inline-size: 0;
     border-radius: 4px;
-    box-shadow: inset 0 -1px 0 rgb(0 0 0 / 25%);
+    box-shadow: var(--shadow-segment-inset);
 }
 
 #distribution-legend {
@@ -876,7 +909,7 @@ main {
 .card:hover {
     border-color: color-mix(in srgb, var(--accent) 55%, var(--line-base));
     background: color-mix(in srgb, var(--surface-hover) 32%, var(--surface-panel));
-    box-shadow: 0 4px 14px rgb(0 0 0 / 10%);
+    box-shadow: var(--shadow-hover);
 }
 
 .card:active {
@@ -1089,6 +1122,10 @@ dialog.modal[open] {
 dialog.modal::backdrop {
     background: rgb(0 0 0 / 54%);
     backdrop-filter: blur(4px);
+}
+
+body.light-theme dialog.modal::backdrop {
+    background: rgb(15 23 42 / 28%);
 }
 
 .modal-header {
@@ -1347,7 +1384,7 @@ dialog.modal-calendar {
     }
 
     .mast {
-        padding-inline-end: 6.5rem;
+        padding-inline-end: max(6.5rem, 144px);
     }
 
     .category-block {

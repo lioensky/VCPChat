@@ -192,8 +192,11 @@ function dateBoundary(value, nextDay = false) {
     if (nextDay) date.setDate(date.getDate() + 1);
     return date.getTime();
 }
-async function load(quiet = false, refreshOrder = false) {
+async function load(quiet = false, refreshOrder = false, options = {}) {
     if (!scope()) return;
+    const { targetPage = page, anchorPagination = false } = options;
+    const fallbackPage = committedRequest?.page ?? page;
+    if (anchorPagination) page = targetPage;
     const token = ++queryEpoch;
     if (!quiet) {
         previewEpoch++;
@@ -209,8 +212,8 @@ async function load(quiet = false, refreshOrder = false) {
         refreshSelection();
     }
     const pageSize = Number($('page-size').value);
-    const request = quiet && committedRequest ? { ...committedRequest, page, ...(refreshOrder ? order() : {}) } : {
-        ...scope(), page, pageSize, search: $('search').value, ...order(), status: $('state').value || undefined,
+    const request = quiet && committedRequest ? { ...committedRequest, page: targetPage, ...(refreshOrder ? order() : {}) } : {
+        ...scope(), page: targetPage, pageSize, search: $('search').value, ...order(), status: $('state').value || undefined,
         location: $('location').value, historySearch: $('search-history').checked,
         categoryIds: selectedCategories(),
         fromTime: dateBoundary($('date-from').value), untilTime: dateBoundary($('date-until').value, true),
@@ -219,16 +222,33 @@ async function load(quiet = false, refreshOrder = false) {
         const result = await window.topicLibrary.query(request);
         if (token !== queryEpoch) return;
         page = result.page;
-        committedRequest = request;
+        committedRequest = { ...request, page };
         pageIds = result.items.map(item => item.id);
         const last = Math.max(1, Math.ceil(result.total / request.pageSize));
         $('status').textContent = result.total ? `共 ${result.total} 个话题` : '没有匹配的话题';
+        const pagination = anchorPagination ? document.querySelector('.pagination') : null;
+        const scroller = document.body;
+        const scrollBefore = scroller.scrollTop;
+        const anchorTop = pagination && scrollBefore > 0 ? pagination.getBoundingClientRect().top : null;
         $('cards').replaceChildren(...result.items.map(card));
+        if (anchorTop !== null) {
+            const delta = pagination.getBoundingClientRect().top - anchorTop;
+            if (Math.abs(delta) >= 0.5) scroller.scrollTop += delta;
+        }
         $('page').textContent = `${page} / ${last}`;
         $('previous').disabled = page === 1;
         $('next').disabled = page === last;
         refreshSelection();
-    } catch (error) { if (token === queryEpoch) $('status').textContent = error.message; }
+    } catch (error) {
+        if (token === queryEpoch) {
+            if (anchorPagination) page = fallbackPage;
+            $('status').textContent = error.message;
+        }
+    }
+}
+function turnPage(nextPage) {
+    if (nextPage < 1) return;
+    void load(true, false, { targetPage: nextPage, anchorPagination: true });
 }
 async function moveArchive(purge = false) {
     const owner = scope();
@@ -591,7 +611,7 @@ async function pollJob() {
     } catch (error) { if (epoch === batchEpoch) $('batch-status').textContent = error.message; }
     finally { setTimeout(pollJob, 900); }
 }
-$('previous').addEventListener('click', () => { if (page > 1) { page--; void load(); } });
+$('previous').addEventListener('click', () => turnPage(page - 1));
 
 function showClassification(next) {
     jevJob = next;
@@ -665,19 +685,35 @@ async function pollClassification() {
     } catch (error) { if (epoch === jevEpoch) $('jev-status').textContent = error.message; }
     finally { setTimeout(pollClassification, 950); }
 }
-$('next').addEventListener('click', () => { page++; void load(); });
+$('next').addEventListener('click', () => turnPage(page + 1));
 (async () => {
+    const applyTheme = mode => {
+        if (mode !== 'light' && mode !== 'dark') return false;
+        document.body.classList.toggle('light-theme', mode === 'light');
+        return true;
+    };
+    const applyFontScale = scale => {
+        if (scale !== 'small' && scale !== 'normal' && scale !== 'large') return false;
+        document.documentElement.dataset.vcpFontScale = scale;
+        return true;
+    };
+    const api = window.topicLibrary;
+    if (!api) return;
+    if (api.isMac) document.body.classList.add('mac-titlebar');
+    const initialParams = new URLSearchParams(window.location.search);
+    applyTheme(initialParams.get('theme'));
+    applyFontScale(initialParams.get('fontScale'));
+    let themeUpdated = false;
+    let fontScaleUpdated = false;
+    api.onThemeUpdated?.(mode => { if (applyTheme(mode)) themeUpdated = true; });
+    api.onThemeStylesheetUpdated?.(revision => {
+        if (Number.isSafeInteger(revision) && revision > 0) $('topic-theme').href = `../styles/themes.css?v=${revision}`;
+    });
+    api.onFontScaleUpdated?.(scale => { if (applyFontScale(scale)) fontScaleUpdated = true; });
     try {
-        let themeUpdated = false;
-        const applyTheme = mode => {
-            if (mode === 'light' || mode === 'dark') document.body.classList.toggle('light-theme', mode === 'light');
-        };
-        window.topicLibrary.onThemeUpdated?.(mode => { themeUpdated = true; applyTheme(mode); });
-        window.topicLibrary.onThemeStylesheetUpdated?.(revision => {
-            if (Number.isSafeInteger(revision)) $('topic-theme').href = `../styles/themes.css?v=${revision}`;
-        });
-        const data = await window.topicLibrary.owners();
+        const data = await api.owners();
         if (!themeUpdated) applyTheme(data.themeMode);
+        if (!fontScaleUpdated) applyFontScale(data.fontScale);
         owners = data.owners;
         userAvatar = data.userAvatar;
         for (const owner of owners) {

@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { findAvatarUrl } = require('./agentHandlers');
-const { BrowserWindow, ipcMain, nativeTheme } = require('electron');
+const { BrowserWindow, ipcMain, nativeTheme, screen } = require('electron');
 const { createTopicLibraryQuery } = require('../services/topicLibraryQuery');
 const { createTopicOutlineBatch } = require('../services/topicOutlineBatch');
 const { createTopicClassificationBatch } = require('../services/topicClassificationBatch');
@@ -12,10 +12,32 @@ const { moveRelative } = require('../shared/topicOrder');
 const { conversationKey } = require('../services/historyMutationQueue');
 const { applyTopicCategoryOperation } = require('../services/topicCategories');
 const { previewMarkerMigration, applyMarkerMigration } = require('../services/topicMarkerMigration');
+const { getCurrentFontScale, getCachedFontScale } = require('./themeHandlers');
+const {
+    buildTitleBarOverlay,
+    attachThemeTitleBarOverlay,
+    attachChildWindowZoom,
+    restoreChildWindowBounds,
+    attachChildWindowBoundsPersistence,
+} = require('../services/childWindowSupport');
 
-function initializeTopicLibrary({ getMainWindow, agentDir, groupDir, userAvatarFile, historyQueue, statePath, agentConfigManager, jev, archiveHost, openChildWindows = [] }) {
+function initializeTopicLibrary({
+    getMainWindow,
+    agentDir,
+    groupDir,
+    userAvatarFile,
+    historyQueue,
+    statePath,
+    agentConfigManager,
+    jev,
+    archiveHost,
+    openChildWindows = [],
+    getFontScale = getCurrentFontScale,
+    getInitialFontScale = getCachedFontScale,
+}) {
     const service = createTopicLibraryQuery({ agentDir, groupDir, historyQueue });
     const batch = createTopicOutlineBatch({ statePath, historyQueue, validateTopic: service.validateTopic });
+    const boundsFile = statePath ? path.join(path.dirname(statePath), 'window-bounds.json') : null;
     let window;
     let initialScope = null;
     let sortPreferences = null;
@@ -24,6 +46,23 @@ function initializeTopicLibrary({ getMainWindow, agentDir, groupDir, userAvatarF
     function from(event, target) {
         return target && !target.isDestroyed() && event.sender === target.webContents
             && event.senderFrame === target.webContents.mainFrame;
+    }
+    function normalizeFontScale(scale) {
+        return scale === 'small' || scale === 'large' ? scale : 'normal';
+    }
+    async function readFontScale() {
+        try {
+            return normalizeFontScale(await getFontScale?.());
+        } catch {
+            return 'normal';
+        }
+    }
+    function readInitialFontScale() {
+        try {
+            return normalizeFontScale(getInitialFontScale?.());
+        } catch {
+            return 'normal';
+        }
     }
     async function owners() {
         const result = [];
@@ -43,7 +82,8 @@ function initializeTopicLibrary({ getMainWindow, agentDir, groupDir, userAvatarF
         }
         const userAvatar = userAvatarFile ? await fs.stat(userAvatarFile).then(stat => stat.isFile() ? pathToFileURL(userAvatarFile).href : null, () => null) : null;
         return { owners: result, initialScope, sortPreferences, userAvatar,
-            themeMode: nativeTheme.shouldUseDarkColors ? 'dark' : 'light' };
+            themeMode: nativeTheme.shouldUseDarkColors ? 'dark' : 'light',
+            fontScale: await readFontScale() };
     }
     function updateSort(preferences) {
         sortPreferences = preferences;
@@ -55,25 +95,48 @@ function initializeTopicLibrary({ getMainWindow, agentDir, groupDir, userAvatarF
     ipcMain.on('open-topic-library', (event, scope, preferences) => {
         if (!from(event, getMainWindow())) return;
         updateSort(preferences);
-        if (window && !window.isDestroyed()) { window.show(); window.focus(); return; }
+        if (window && !window.isDestroyed()) {
+            if (window.isMinimized?.()) window.restore();
+            window.show();
+            window.focus();
+            return;
+        }
         initialScope = { itemType: scope?.itemType, itemId: scope?.itemId };
-        const win = new BrowserWindow({ width: 1100, height: 760, minWidth: 660, minHeight: 450,
+        const themeMode = nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
+        const initialFontScale = readInitialFontScale();
+        const restoredBounds = restoreChildWindowBounds(boundsFile, { minWidth: 660, minHeight: 450 }, { screen });
+        const win = new BrowserWindow({
+            width: restoredBounds?.width || 1100,
+            height: restoredBounds?.height || 760,
+            ...(restoredBounds ? { x: restoredBounds.x, y: restoredBounds.y } : {}),
+            minWidth: 660, minHeight: 450,
             title: 'VChat 话题库', show: false, titleBarStyle: 'hidden',
-            ...(process.platform === 'darwin' ? {} : { titleBarOverlay: { color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#eeeeee' : '#343941', height: 36 } }),
+            ...(process.platform !== 'darwin'
+                ? { titleBarOverlay: buildTitleBarOverlay({ isDark: themeMode === 'dark', height: 36 }) }
+                : {}),
             webPreferences: { preload: path.join(__dirname, '../../preloads/topic-library.js'), sandbox: true,
                 contextIsolation: true, nodeIntegration: false } });
         window = win;
         openChildWindows.push(win);
         win.setMenu(null);
+        attachThemeTitleBarOverlay(win, { height: 36, nativeTheme });
+        attachChildWindowZoom(win, { getZoomSource: getMainWindow });
+        attachChildWindowBoundsPersistence(win, boundsFile, { label: 'TopicLibrary' });
         win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         win.webContents.on('will-navigate', event => event.preventDefault());
-        win.once('ready-to-show', () => win.show());
+        win.once('ready-to-show', () => {
+            if (win.isDestroyed()) return;
+            if (restoredBounds?.maximized) win.maximize();
+            win.show();
+        });
         win.once('closed', () => {
             const index = openChildWindows.indexOf(win);
             if (index !== -1) openChildWindows.splice(index, 1);
             if (window === win) { window = null; purgeConfirmation = null; }
         });
-        win.loadFile(path.join(__dirname, '../../TopicLibrarymodules/index.html')).catch(error => {
+        win.loadFile(path.join(__dirname, '../../TopicLibrarymodules/index.html'), {
+            query: { theme: themeMode, fontScale: initialFontScale },
+        }).catch(error => {
             console.error('[TopicLibrary] Cannot open window:', error);
             if (!win.isDestroyed()) win.destroy();
         });

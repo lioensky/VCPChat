@@ -14,7 +14,73 @@ let openChildWindows = []; // To be initialized
 let WALLPAPER_THUMBNAIL_CACHE_DIR;
 let PROJECT_ROOT;
 let settingsManager;
+let boundSettingsManager = null;
 let isInitialized = false;
+let currentFontScale = 'normal';
+let fontScaleRevision = 0;
+
+function resolveFontScale(settings) {
+    const candidate = settings?.appearanceProfile?.fontScale ?? settings?.fontScale;
+    return candidate === 'small' || candidate === 'large' ? candidate : 'normal';
+}
+
+function syncFontScale(settings, { broadcast = true } = {}) {
+    const nextScale = resolveFontScale(settings);
+    fontScaleRevision += 1;
+    if (nextScale === currentFontScale) return;
+    currentFontScale = nextScale;
+    if (broadcast) {
+        broadcastThemeUpdate(nextScale, 'appearance-font-scale-updated');
+    }
+}
+
+async function getCurrentFontScale() {
+    if (typeof settingsManager?.readSettings !== 'function') return currentFontScale;
+    const revisionAtStart = fontScaleRevision;
+    try {
+        const scale = resolveFontScale(await settingsManager.readSettings());
+        if (fontScaleRevision === revisionAtStart) {
+            fontScaleRevision += 1;
+            currentFontScale = scale;
+        }
+        return currentFontScale;
+    } catch {
+        return currentFontScale;
+    }
+}
+
+function getCachedFontScale() {
+    return currentFontScale;
+}
+
+const handleSettingsUpdated = settings => {
+    syncFontScale(settings);
+};
+
+const handleSettingsExternalUpdated = payload => {
+    if (payload?.settings && typeof payload.settings === 'object') {
+        syncFontScale(payload.settings);
+        return;
+    }
+    void getCurrentFontScale();
+};
+
+function bindSettingsManager(nextManager) {
+    if (boundSettingsManager === nextManager) return;
+    if (typeof boundSettingsManager?.off === 'function') {
+        boundSettingsManager.off('settings-updated', handleSettingsUpdated);
+        boundSettingsManager.off('settings-external-updated', handleSettingsExternalUpdated);
+    } else if (typeof boundSettingsManager?.removeListener === 'function') {
+        boundSettingsManager.removeListener('settings-updated', handleSettingsUpdated);
+        boundSettingsManager.removeListener('settings-external-updated', handleSettingsExternalUpdated);
+    }
+    boundSettingsManager = nextManager || null;
+    if (typeof boundSettingsManager?.on === 'function') {
+        boundSettingsManager.on('settings-updated', handleSettingsUpdated);
+        boundSettingsManager.on('settings-external-updated', handleSettingsExternalUpdated);
+    }
+    void getCurrentFontScale();
+}
 
 const handleOpenThemesWindow = () => {
     createThemesWindow();
@@ -176,7 +242,8 @@ function createThemesWindow() {
     });
 
     themesWindow.on('closed', () => {
-        openChildWindows = openChildWindows.filter(win => win !== themesWindow);
+        const index = openChildWindows.indexOf(themesWindow);
+        if (index !== -1) openChildWindows.splice(index, 1);
         themesWindow = null;
     });
 }
@@ -187,6 +254,8 @@ function initialize(options) {
     PROJECT_ROOT = options.projectRoot;
     settingsManager = options.settingsManager;
     WALLPAPER_THUMBNAIL_CACHE_DIR = path.join(options.APP_DATA_ROOT_IN_PROJECT, 'WallpaperThumbnailCache');
+
+    bindSettingsManager(settingsManager);
 
     if (isInitialized) {
         return;
@@ -239,5 +308,8 @@ function broadcastThemeUpdate(theme, channel = 'theme-updated') {
 
 module.exports = {
     initialize,
-    broadcastThemeUpdate
+    broadcastThemeUpdate,
+    resolveFontScale,
+    getCurrentFontScale,
+    getCachedFontScale
 };

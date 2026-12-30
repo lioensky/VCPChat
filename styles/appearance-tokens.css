@@ -1,0 +1,8 @@
+/* Shared appearance scalar tokens consumed by main window and standalone child windows. */
+
+html {
+    --vcp-appearance-font-scale: 1;
+}
+
+html[data-vcp-font-scale="small"] { --vcp-appearance-font-scale: 0.92; }
+html[data-vcp-font-scale="large"] { --vcp-appearance-font-scale: 1.1; }
