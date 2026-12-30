@@ -145,7 +145,7 @@ function makeIndexer({ symbols = [], hits = [], facts = null } = {}) {
     };
 }
 
-test('createPrimitives exposes nine methods and only canonical host budgets', async (t) => {
+test('createPrimitives exposes only the canonical query methods and host budgets', async (t) => {
     const root = await makeWorkspace(t);
     const q = await createPrimitives({
         root,
@@ -158,7 +158,7 @@ test('createPrimitives exposes nine methods and only canonical host budgets', as
         },
     });
 
-    assert.deepEqual(Object.keys(q).sort(), ['diff', 'files', 'graph', 'history', 'outline', 'read', 'refs', 'search', 'slice', 'symbols', 'unit', 'unitCallers']);
+    assert.deepEqual(Object.keys(q).sort(), ['diff', 'files', 'graph', 'history', 'outline', 'read', 'refs', 'search', 'slice', 'solve', 'symbols', 'unit', 'unitCallers']);
     assert.equal(Object.prototype.propertyIsEnumerable.call(q, 'limits'), false);
     assert.equal(q.limits.maxPrimitiveSteps, 3);
     assert.equal(q.limits.maxFiles, 7);
@@ -245,6 +245,105 @@ test('q.files reuses workspace ignores and supports comma/brace globs', async (t
     const limited = await createPrimitives({ root, indexer: makeIndexer(), limits: { maxFiles: 1 } });
     assert.equal((await limited.files()).length, 1);
     await assert.rejects(q.files(123), /q\.files: glob must be a string/);
+});
+
+test('q.read range: CRLF across chunks, byte cutoff and stream cleanup on early close, error or abort', async t => {
+    const root = await makeWorkspace(t);
+    await fs.writeFile(path.join(root, 'range.txt'), 'nonempty');
+    const plain = await createPrimitives({ root, signal: null });
+    t.after(() => plain.dispose?.());
+    assert.equal(await plain.read('range.txt:1'), 'nonempty');
+    const { PassThrough } = require('node:stream');
+    const { getEventListeners } = require('node:events');
+    const io = require('node:fs');
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const warnings = [];
+    const q = await createPrimitives({root, signal, limits:{maxFileBytes:7}, onWarning:w => warnings.push(w)});
+    t.after(() => q.dispose?.());
+    let stream, send;
+    t.mock.method(io, 'createReadStream', () => {
+        stream = new PassThrough({encoding:'utf8'});
+        setImmediate(send, stream);
+        return stream;
+    });
+    const cleaned = () => {
+        assert.equal(stream.destroyed, true);
+        assert.equal(getEventListeners(signal, 'abort').length, 0);
+    };
+    send = s => { s.write('skip\r'); s.write('\n鲸\r\n鲸\r\nextra\n'); };
+    assert.equal(await q.read('range.txt:2-3'), '鲸\n鲸');
+    assert.deepEqual(warnings, []);
+    cleaned();
+    send = s => s.write('鲸🐳extra\nkept out\n');
+    assert.equal(await q.read('range.txt:1-10'), '鲸🐳');
+    assert.equal(warnings.length, 1);
+    cleaned();
+    send = s => s.destroy(new Error('range IO fault'));
+    await assert.rejects(q.read('range.txt:1-2'), /range IO fault/);
+    cleaned();
+    send = s => { s.write('first\n'); controller.abort(); };
+    await assert.rejects(q.read('range.txt:1-2'), /已被取消/);
+    cleaned();
+});
+
+test('q.read range options share the legacy slice, warnings and payload budget', async t => {
+    const root = await makeWorkspace(t);
+    await writeFile(root, 'range.txt', 'first\r\n鲸\r\nthree\r\nlast\r\n');
+    const warnings = [];
+    const q = await createPrimitives({ root, onWarning: w => warnings.push(w) });
+    const expected = await q.read('range.txt:2-3');
+    assert.equal(expected, '鲸\nthree');
+    assert.deepEqual(await Promise.all(['range.txt:2-3'].map(q.read)), [expected]);
+    assert.equal(await q.read('range.txt', { startLine: 2, endLine: 3 }), expected);
+    assert.equal(await q.read({ path: 'range.txt' }, { start: 2, end: 3 }), expected);
+    assert.equal(await q.read('range.txt', { start: 4, end: 20 }), 'last');
+    assert.equal(await q.read('range.txt', { start: 5, end: 6 }), '');
+    assert.ok(warnings.some(w => w.includes('range.txt:5-6')));
+    await assert.rejects(q.read('../outside.txt', { start: 1, end: 1 }), /outside project root/);
+    const tight = await createPrimitives({ root, limits: { maxTotalBytes: 3 } });
+    assert.equal(await tight.read('range.txt', { start: 2, end: 2 }), '鲸');
+    await assert.rejects(tight.read('range.txt:1'), /cumulative read budget/);
+});
+
+test('q.read forwards ranges through the Worker without changing file entries or map callbacks', async t => {
+    const root = await makeWorkspace(t);
+    const text = 'one\ntwo\nthree\nfour\n';
+    await writeFile(root, 'data.txt', text);
+    const result = await runQuery({ root, code: `
+        const [file] = await q.files('data.txt');
+        return Promise.all([
+            q.read(file, { startLine: 2, endLine: 3 }), q.read(file.path, { start: 1, end: 1 }),
+            q.read({ path: file.path, startLine: 3, endLine: 4 }), q.read(file, undefined),
+            ...[file, file.path].map(q.read)
+        ]);
+    ` });
+    assert.deepEqual(result, ['two\nthree', 'one', 'three\nfour', text, text, text]);
+});
+
+test('q.read rejects malformed options and competing selectors rather than reading the whole file', async t => {
+    const root = await makeWorkspace(t);
+    await writeFile(root, 'data.txt', 'one\ntwo\n');
+    const q = await createPrimitives({ root });
+    const pair = { start: 1, end: 2 };
+    const invalid = [null, 2, [], {}, { start: 1 }, { endLine: 2 }, { start: 1, endLine: 2 },
+        { ...pair, start: 0 }, { ...pair, end: 0 }, { ...pair, start: 1.5 }, { ...pair, start: '1' },
+        { ...pair, end: 2 ** 53 }, { ...pair, start: 3 }, { ...pair, typo: 1 },
+        { ...pair, startLine: 1, endLine: 2 }];
+    for (const opts of invalid) await assert.rejects(q.read('data.txt', opts), /q\.read:.*startLine/);
+    await assert.rejects(q.read('data.txt', undefined, 2), /q\.read:.*startLine/);
+    await assert.rejects(q.read('data\n.txt', pair), /single-line path/);
+    for (const suffix of [':1', ':1-2', ':head:2', ':tail:2', '#fn']) {
+        await assert.rejects(q.read('data.txt' + suffix, pair), /q\.read:.*selector/);
+    }
+    const rejected = await runQuery({ root, code: `
+        const bad = [() => q.read('data.txt', { lines: '1-2' }), () => q.read('data.txt', 1, 2),
+            () => q.read({ path: 'data.txt', startLine: 1, endLine: 1 }, { start: 1, end: 2 })];
+        const out = [];
+        for (const f of bad) { try { await f(); out.push(false); } catch (e) { out.push(e.message.includes('q.read:')); } }
+        return out;
+    ` });
+    assert.deepEqual(rejected, [true, true, true]);
 });
 
 test('q.read returns full, line-range and symbol slices with boundary checks', async (t) => {
@@ -1247,4 +1346,171 @@ test('q.files ignores .forge directory by default', async t => {
     await writeFile(root, 'keep.js', 'module.exports = 2;\n');
     const files = await runQuery({ root, code: 'return (await q.files()).map(f => f.path);' });
     assert.deepEqual(files, ['keep.js']);
+});
+
+test('q.files({ hash: true }) returns exact sha256 without altering default entry shape', async t => {
+    const crypto = require('node:crypto');
+    const root = await makeWorkspace(t);
+    const bodyA = 'const alpha = "鲸鱼";\n';
+    const bodyB = 'export const beta = 42;\n';
+    await writeFile(root, 'src/a.js', bodyA);
+    await writeFile(root, 'src/b.js', bodyB);
+    const expectedA = crypto.createHash('sha256').update(bodyA).digest('hex');
+    const expectedB = crypto.createHash('sha256').update(bodyB).digest('hex');
+
+    const res = await runQuery({
+        root,
+        code: `
+            const plain = await q.files('src/*.js');
+            const hashed = await q.files('src/*.js', { hash: true });
+            const objStyle = await q.files({ glob: 'src/*.js', hash: true });
+            return {
+                plainKeys: plain.map(f => Object.keys(f).sort()),
+                hashed: hashed.map(f => ({ path: f.path, size: f.size, sha256: f.sha256, endsJs: f.endsWith('.js') })),
+                objHashes: objStyle.map(f => f.sha256),
+            };
+        `,
+    });
+    assert.deepEqual(res.plainKeys, [['path', 'size'], ['path', 'size']]);
+    assert.deepEqual(res.hashed, [
+        { path: 'src/a.js', size: Buffer.byteLength(bodyA), sha256: expectedA, endsJs: true },
+        { path: 'src/b.js', size: Buffer.byteLength(bodyB), sha256: expectedB, endsJs: true },
+    ]);
+    assert.deepEqual(res.objHashes, [expectedA, expectedB]);
+
+    await assert.rejects(
+        runQuery({ root, code: 'return await q.files("src/*.js", { hash: "yes" });' }),
+        /options\.hash must be a boolean/,
+    );
+});
+
+test('q.read(targets[]) reads >256 files in a single step while enforcing shared byte budget', async t => {
+    const root = await makeWorkspace(t);
+    const total = 280;
+    const writes = [];
+    for (let i = 0; i < total; i += 1) {
+        const name = `batch/f_${String(i).padStart(3, '0')}.txt`;
+        writes.push(writeFile(root, name, `line1-${i}\nline2-${i}\n`));
+    }
+    await Promise.all(writes);
+
+    const out = await runQuery({
+        root,
+        code: `
+            const files = await q.files('batch/*.txt');
+            const bodies = await q.read(files);
+            const sliced = await q.read([
+                'batch/f_000.txt:2-2',
+                { path: 'batch/f_001.txt', startLine: 1, endLine: 1 },
+            ]);
+            const empty = await q.read([]);
+            return {
+                count: bodies.length,
+                first: bodies[0],
+                last: bodies[bodies.length - 1],
+                sliced,
+                empty,
+            };
+        `,
+    });
+    assert.equal(out.count, total);
+    assert.equal(out.first, 'line1-0\nline2-0\n');
+    assert.equal(out.last, `line1-${total - 1}\nline2-${total - 1}\n`);
+    assert.deepEqual(out.sliced, ['line2-0', 'line1-1']);
+    assert.deepEqual(out.empty, []);
+
+    await assert.rejects(
+        runQuery({ root, code: 'return await q.read(["batch/f_000.txt"], { startLine: 1, endLine: 1 });' }),
+        /batch read does not accept range options/,
+    );
+    await assert.rejects(
+        runQuery({
+            root,
+            limits: { maxTotalBytes: 256 },
+            code: 'const files = await q.files("batch/*.txt"); return await q.read(files);',
+        }),
+        /QUERY_READ_BUDGET_EXCEEDED/,
+    );
+});
+
+test('sandbox exposes pure in-realm UTF-8 TextEncoder and TextDecoder without host escape', async t => {
+    const root = await makeWorkspace(t);
+    const res = await runQuery({
+        root,
+        code: `
+            const enc = new TextEncoder();
+            const dec = new TextDecoder();
+            const sample = 'Hello 溟月 🐳!';
+            const bytes = enc.encode(sample);
+            const roundTrip = dec.decode(bytes);
+            const dest = new Uint8Array(9);
+            const into = enc.encodeInto('A溟🐳', dest);
+            const bomDecoded = new TextDecoder().decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x6f, 0x6b]));
+            const bomKept = new TextDecoder('utf-8', { ignoreBOM: true }).decode(new Uint8Array([0xef, 0xbb, 0xbf, 0x6f, 0x6b]));
+            let fatalThrew = false;
+            try {
+                new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([0xff, 0xfe]));
+            } catch (e) {
+                fatalThrew = e instanceof TypeError;
+            }
+            const hostEscape = enc.constructor.constructor('return typeof process')();
+            return {
+                encoding: [enc.encoding, dec.encoding],
+                byteLen: bytes.length,
+                roundTrip,
+                into,
+                bomDecoded,
+                bomKeptCode: bomKept.charCodeAt(0),
+                fatalThrew,
+                hostEscape,
+            };
+        `,
+    });
+    assert.deepEqual(res.encoding, ['utf-8', 'utf-8']);
+    assert.equal(res.byteLen, Buffer.byteLength('Hello 溟月 🐳!', 'utf8'));
+    assert.equal(res.roundTrip, 'Hello 溟月 🐳!');
+    assert.deepEqual(res.into, { read: 4, written: 8 });
+    assert.equal(res.bomDecoded, 'ok');
+    assert.equal(res.bomKeptCode, 0xfeff);
+    assert.equal(res.fatalThrew, true);
+    assert.equal(res.hostEscape, 'undefined');
+    const malformed = [[0xe2, 65], [0xf0, 0x90, 66], [0xe0, 0x80, 0x80], [0xed, 0xa0, 0x80], [0xf4, 0x8f, 0xbf, 0xbf]];
+    const result = await runQuery({root, code: 'return ' + JSON.stringify(malformed) + '.map(a => new TextDecoder().decode(Uint8Array.from(a)))'});
+    assert.deepEqual(result, malformed.map(a => new TextDecoder().decode(Uint8Array.from(a))));
+});
+
+test('fusion III: AST input is shared, payloads charged, drift and cancellation never silently reuse', async t=>{
+    const root=await makeWorkspace(t), text='function same(){}';
+    const abs=await writeFile(root,'m.js',text);
+    const indexer={codeUnit: async ()=>({calls:[]}),fieldSlice: async ()=>({coordinates:'raw-utf8',versions:{'m.js':'0'.repeat(64)}})};
+    const ac=new AbortController();
+    const q=await createPrimitives({root,indexer,signal:ac.signal});
+    const orig=fs.readFile;
+    let reads=0;
+    t.mock.method(fs,'readFile',async (...args)=>{if(path.basename(args[0])==='m.js') reads++; return orig(...args);});
+    const [a,b]=await Promise.all([q.unit('m.js'),q.unit('m.js')]);
+    assert.equal(a.version,b.version);
+    const size=Buffer.byteLength(JSON.stringify(a));
+    assert.equal(q.getDiagnostics().totalBytesUsed,text.length+2*size);
+    assert.equal(await q.read('m.js'),text);
+    assert.equal(reads,1);
+    const span={sourceSpan:{path:'m.js',version:a.version,start:9,end:13}};
+    assert.equal(await q.read(span),'same');
+    assert.equal(reads,1);
+    assert.equal((await q.slice({entry:'m.js',line:1,files:{'m.js':'x.y'}})).virtual,true);
+    await assert.rejects(q.slice('m.js:1'),/stale snapshot/);
+    const tight=await createPrimitives({root,indexer,limits:{maxTotalBytes:text.length+size}});
+    await tight.unit('m.js');
+    await assert.rejects(tight.unit('m.js'),/cumulative read budget/);
+    tight.dispose();
+    await fs.writeFile(abs,text.replace('same','next'));
+    await fs.utimes(abs,new Date(),new Date(100000));
+    await assert.rejects(q.unit('m.js'),/stale snapshot/);
+    await assert.rejects(q.read(span),/stale snapshot/);
+    q.dispose();
+    const fresh=await createPrimitives({root,indexer,signal:ac.signal});
+    assert.notEqual((await fresh.unit('m.js')).version,a.version);
+    ac.abort();
+    await assert.rejects(fresh.unit('m.js'),{code:'QUERY_ABORTED'});
+    fresh.dispose();
 });

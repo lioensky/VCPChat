@@ -11,6 +11,7 @@ pub struct ReadyEdit {
 }
 
 pub struct RejectedPreparation {
+    pub relative: String,
     pub snapshot_hash: String,
     pub outcome: Outcome,
 }
@@ -198,6 +199,7 @@ pub(crate) fn prepare_with_expected(
         Ok(plan)=>Ok(Preparation::Ready(ReadyEdit {path,snapshot,plan})),
         Err(outcome)=> {
             let rejected=RejectedPreparation {
+                relative:path.relative,
                 snapshot_hash:snapshot.hash.clone(),
                 outcome,
             };

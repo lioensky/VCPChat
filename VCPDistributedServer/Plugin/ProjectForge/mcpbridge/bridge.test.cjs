@@ -132,12 +132,33 @@ test('schemas reject VCP fields, unknown edits and incorrect types', () => {
         assert.throws(() => validateArguments('pf_edit_code', { projectId: 'p1', path: 'a.js', reason: 'fix', ...extra }));
     }
     validateArguments('pf_update_todos', { projectId: 'p1', done: [1, 2] });
+    for (const [tool, fields] of [['pf_bash',{script:'pwd'}],['pf_submit_report',{conclusion:'ok'}],['pf_get_project',{}]]) {
+        for (const full of [true,false]) validateArguments(tool, { projectId:'p1',...fields,full });
+        assert.throws(() => validateArguments(tool, { projectId:'p1',...fields,full:'true' }));
+    }
     validateArguments('pf_eval_symbol', { projectId: 'p1', path: 'a.rs#test', target: 'lib' });
     validateArguments('pf_query', { projectId: 'p1', code: 'return 42;', timeoutMs: 30000 });
     validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', workdir: '.', timeoutMs: 300000, maxBytes: 1024 });
     validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', timeoutMs: 3600000 });
     validateArguments('pf_eval_symbol', { projectId: 'p1', path: 'a.rs#test', timeoutMs: 600000 });
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', timeoutMs: 0 }), /timeoutMs/);
+    validateArguments('pf_bash', { projectId: 'p1', script: 'node --test a.js', observe: 'lib.js#fn' });
+    const cmd = { projectId: 'p1', script: 'node --test a.js b.mjs' };
+    const obs = { ...cmd, observe: 'lib.js#fn' };
+    const opts = { probe: '({argc})=>argc', query: 'return obs.entry.samples' };
+    const trial = { ...cmd, script: '#pf-experiment', experiment: 'return {entry:"a.js"}' };
+    validateArguments('pf_bash', { ...trial, query: 'return obs.measurement.status' });
+    for (const extra of [{script:'pwd'}, {workdir:'src'}, {observe:'a.js#f'}, {probe:'()=>1'}, {experiment:' '}]) {
+        assert.throws(() => validateArguments('pf_bash', { ...trial, ...extra }));
+    }
+    assert.throws(() => validateArguments('pf_bash', { ...cmd, script:trial.script }), /experiment/);
+    validateArguments('pf_bash', { ...obs, ...opts });
+    for (const [key, expression] of Object.entries(opts)) {
+        validateArguments('pf_bash', { ...obs, [key]: expression });
+        assert.throws(() => validateArguments('pf_bash', { ...cmd, [key]: expression }), /requires observe/);
+        for (const bad of [' ', false, {}]) assert.throws(() => validateArguments('pf_bash', { ...obs, [key]: bad }));
+    }
+    assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'node --test a.js', observe: ' ' }));
     assert.throws(() => validateArguments('pf_query', { projectId: 'p1', code: ' ', timeoutMs: 30001 }));
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', allowBash: true }));
     assert.throws(() => validateArguments('pf_bash', { projectId: 'p1', script: 'pwd', maxBytes: 1024 * 1024 + 1 }));

@@ -777,6 +777,8 @@ pub(crate) fn extract(
     // Pass 3: collect writes, reads, calls, returns within target (excluding nested functions).
     let mut calls = vec![];
     let mut returns = vec![];
+    let mut controls = super::Controls::default();
+    let mut reads = super::ReadSites::default();
     let mut touched = HashSet::new();
     let mut plain_writes = HashSet::new();
     let mut unresolved = 0usize;
@@ -788,6 +790,7 @@ pub(crate) fn extract(
         if !opts.include_nested && n != target && ancestors(n).take_while(|p| *p != target).any(is_fn) {
             continue;
         }
+        controls.visit(n, is_fn)?;
         match n.kind() {
             "assignment" | "augmented_assignment" | "named_expression" | "for_statement" => {
                 let lhs = if n.kind() == "named_expression" {
@@ -826,6 +829,7 @@ pub(crate) fn extract(
                                 "line": id.start_position().row + 1,
                                 "kind": n.kind(),
                                 "call": call,
+                                "branchId": super::owner(id, is_fn),
                                 "value": rhs.map(site),
                             });
                             names.rows[i]["writes"].as_array_mut().unwrap().push(row);
@@ -843,10 +847,7 @@ pub(crate) fn extract(
             {
                 if let Some(i) = names.resolve(n) {
                     touched.insert(i);
-                    names.rows[i]["reads"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!(n.start_position().row + 1));
+                    reads.record(&mut names.rows[i], n, src, is_fn, opts.read_sites)?;
                 }
             }
             "call" => {
@@ -941,7 +942,7 @@ pub(crate) fn extract(
                     }
                 }
 
-                let mut row = site(n);
+                let mut row = super::local_site(n, is_fn);
                 row["id"] = json!(n.end_byte());
                 row["callee"] = json!(text(f, src).chars().take(96).collect::<String>());
                 row["binding"] = resolved_binding
@@ -958,7 +959,7 @@ pub(crate) fn extract(
                 row["trailingComma"] = json!(has_trailing_comma(args, ")"));
                 calls.push(row);
             }
-            "return_statement" => returns.push(site(n)),
+            "return_statement" => returns.push(super::local_site(n, is_fn)),
             _ => {}
         }
         if calls.len() + returns.len() > MAX_SITES {
@@ -984,6 +985,8 @@ pub(crate) fn extract(
         "bindings": bindings,
         "calls": calls,
         "returns": returns,
+        "branches": controls.branches,
+        "throws": controls.throws,
         "imports": imports_out,
         "exports": collect_exports(root, src),
         "unresolvedWrites": unresolved,
@@ -1025,6 +1028,7 @@ class Service:
             symbol: Some("Service.work"),
             resolve_ctx: Some(&ctx),
             include_nested: false,
+            read_sites: false,
         };
         let u = extract(&mut Parser::new(), src, &opts).unwrap();
         assert_eq!(u["lang"], "python");
@@ -1074,6 +1078,7 @@ def outer(items):
                 symbol: Some("outer"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -1095,6 +1100,7 @@ def outer(items):
                 symbol: Some("outer.bump"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -1121,6 +1127,7 @@ def outer(items):
                 symbol: Some("run"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap_err();

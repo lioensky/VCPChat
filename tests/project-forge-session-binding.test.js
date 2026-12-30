@@ -330,3 +330,18 @@ test('端到端：单文件 EditCode / CreateFile / MoveCode 统一默认 revert
         await env.cleanup();
     }
 });
+
+test('UpdateTodos emits only newly entered doing, including concurrent duplicate writes', async () => {
+    const env = await createEnv();
+    try {
+        const ctx = { vcpContext: { agentName: 'Test', topicId: 'todo-switch' } };
+        const made = await env.call({ command: 'CreateProject', name: 'Test', workspace: 'sb', dir: 'alpha', todos: 'One,Two' }, ctx);
+        const update = async args => textOf(await env.call({ command: 'UpdateTodos', projectId: made.details.project.id, ...args }, ctx));
+        const first = await Promise.all([update({ doing: '1' }), update({ doing: '1' })]);
+        assert.equal(first.filter(s => s.includes('- 新进入 doing：#1')).length, 1);
+        assert.doesNotMatch(await update({ seq: '1', note: 'progress' }), /新进入 doing/);
+        assert.match(await update({ done: '1', doing: '2' }), /#1→done，#2→doing\r?\n- 新进入 doing：#2/);
+        assert.doesNotMatch(await update({ doing: '1', blocked: '1' }), /新进入 doing/);
+        assert.doesNotMatch(await update({ doing: '1', done: '999' }), /新进入 doing/);
+    } finally { await env.cleanup(); }
+});

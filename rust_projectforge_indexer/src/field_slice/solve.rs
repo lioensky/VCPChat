@@ -55,14 +55,15 @@ struct BlockReturns<'a> {
     unsupported: Option<Gap<'a>>,
 }
 
+// Locate the read independently of evaluating its receiver. A known read can have unknown presence.
+type Consumption<'a> = (&'a str, Loc<'a>, ResultAt<'a, Option<Expr<'a>>>);
+
 impl<'a, 'env> Query<'a, 'env> {
-    /// Entry point: locates the property consumption site at `offset`, resolves receiver & field,
-    /// and returns `(field_name, consumer_loc, Option<Expr>)`.
-    pub(crate) fn consume_with_meta(
+    pub(super) fn consume_with_meta(
         &mut self,
         root: Site<'a>,
         offset: usize,
-    ) -> ResultAt<'a, (&'a str, Loc<'a>, Option<Expr<'a>>)> {
+    ) -> ResultAt<'a, Consumption<'a>> {
         if offset >= root.src.len() {
             return Err(root.gap("offset", "byte offset within entry file"));
         }
@@ -77,72 +78,58 @@ impl<'a, 'env> Query<'a, 'env> {
         while let Some(n) = cur {
             let s = root.with(n);
             match s.kind() {
-                "member_expression" => {
+                "member_expression" | "subscript_expression" => {
                     let obj = s.get("object")?;
                     if offset >= obj.node.end_byte() {
                         if is_write_target(s) {
                             return Err(s.gap("write_site", "property read site"));
                         }
-                        let prop = s.get("property")?;
-                        let field = static_prop_name(prop)?;
-                        let recv = if is_global_host_ident(obj) {
-                            let target = resolve_global_mount(self, field, s)?;
-                            let val = self.eval_target(target, false)?;
-                            let res = self.collapse_value_source(val);
-                            return Ok((field, s.loc(), Some(res)));
+                        let field = if s.kind() == "member_expression" {
+                            static_prop_name(s.get("property")?)?
                         } else {
-                            self.eval_expr(obj, false)?
+                            self.resolve_subscript_key(s.get("index")?)?
                         };
-                        let projected = self.project_value_set(recv, field, s)?;
+                        let projected = if is_global_host_ident(obj) {
+                            resolve_global_mount(self, field, s)
+                                .and_then(|target| self.eval_target(target, false))
+                                .map(|val| Some(self.collapse_value_source(val)))
+                        } else {
+                            self.eval_expr(obj, false)
+                                .and_then(|recv| self.project_value_set(recv, field, s))
+                        };
                         return Ok((field, s.loc(), projected));
                     }
                 }
-                "subscript_expression" => {
-                    let obj = s.get("object")?;
-                    if offset >= obj.node.end_byte() {
-                        if is_write_target(s) {
-                            return Err(s.gap("write_site", "property read site"));
+                "shorthand_property_identifier_pattern" | "pair_pattern" => {
+                    let field = if s.kind() == "pair_pattern" {
+                        let key = s.get("key")?;
+                        if contains_nested_object_pattern(s.get("value")?)
+                            && !(key.node.start_byte()..=key.node.end_byte()).contains(&offset) {
+                            cur = n.parent();
+                            continue;
                         }
-                        let idx = s.get("index")?;
-                        let field = self.resolve_subscript_key(idx)?;
-                        let recv = if is_global_host_ident(obj) {
-                            let target = resolve_global_mount(self, field, s)?;
-                            let val = self.eval_target(target, false)?;
-                            let res = self.collapse_value_source(val);
-                            return Ok((field, s.loc(), Some(res)));
-                        } else {
-                            self.eval_expr(obj, false)?
-                        };
-                        let projected = self.project_value_set(recv, field, s)?;
-                        return Ok((field, s.loc(), projected));
-                    }
-                }
-                "shorthand_property_identifier_pattern" => {
-                    let field = s.text();
+                        static_prop_name(key)?
+                    } else {
+                        s.text()
+                    };
                     let obj_pat = enclosing_object_pattern_for_prop(s)?;
-                    let container = self.eval_object_pattern_source(obj_pat)?;
-                    let projected = self.project_value_set(container, field, s)?;
+                    let projected = self.eval_object_pattern_source(obj_pat)
+                        .and_then(|container| self.project_value_set(container, field, s));
                     return Ok((field, s.loc(), projected));
-                }
-                "pair_pattern" => {
-                    let key = s.get("key")?;
-                    let val = s.get("value")?;
-                    let on_key =
-                        offset >= key.node.start_byte() && offset <= key.node.end_byte();
-                    let on_leaf_binding = !contains_nested_object_pattern(val);
-                    if on_key || on_leaf_binding {
-                        let field = static_prop_name(key)?;
-                        let obj_pat = enclosing_object_pattern_for_prop(s)?;
-                        let container = self.eval_object_pattern_source(obj_pat)?;
-                        let projected = self.project_value_set(container, field, s)?;
-                        return Ok((field, s.loc(), projected));
-                    }
                 }
                 _ => {}
             }
             cur = n.parent();
         }
         Err(leaf.gap("entry", "member property read or destructuring pattern"))?
+    }
+
+    pub(super) fn project_selected(&mut self, site: Site<'a>, field: &'a str)
+        -> ResultAt<'a, Consumption<'a>> {
+        self.step("project", site)?;
+        let projected = self.eval_expr(site, false)
+            .and_then(|value| self.project_value_set(value, field, site));
+        Ok((field, site.loc(), projected))
     }
 
     fn eval_object_pattern_source(&mut self, obj_pat: Site<'a>) -> ResultAt<'a, ValueSet<'a>> {
@@ -232,7 +219,7 @@ impl<'a, 'env> Query<'a, 'env> {
         let Some(idx) = param_idx else {
             return Err(param_node.gap("parameter", "formal parameter index"));
         };
-        let arg_opt = self.frames[frame_idx].args.get(idx).copied();
+        let arg_opt = self.frames[frame_idx - 1].args.get(idx).copied();
         match arg_opt {
             Some(arg) => {
                 if let Some(def) = default_expr {
@@ -323,6 +310,15 @@ impl<'a, 'env> Query<'a, 'env> {
 
     fn eval_expr_step(&mut self, site: Site<'a>, awaiting: bool) -> ResultAt<'a, ValueSet<'a>> {
         self.step("eval", site)?;
+        if let Some(edge) = &self.crossing {
+            if site.loc() == edge.args[0].loc() {
+                return Err(site.gap("ipc_event", "Electron-supplied event"));
+            }
+            if edge.request && edge.args.iter().skip(1).any(|a| unwrap_transparent(*a).loc() == site.loc()) {
+                self.step("bridge-arg", site)?;
+                self.bridge_used = true;
+            }
+        }
         match site.kind() {
             "object" | "array" | "string" | "number" | "true" | "false" | "null" | "undefined"
             | "template_string" | "regex" => Ok(ValueSet::Single(site)),
@@ -595,13 +591,87 @@ impl<'a, 'env> Query<'a, 'env> {
         Err(idx.gap("computed_key", "static string or number property key"))
     }
 
-    fn eval_call(&mut self, call: Site<'a>, awaiting: bool) -> ResultAt<'a, ValueSet<'a>> {
-        let callee = unwrap_transparent(call.get("function")?);
-        let args_node = call.get("arguments")?;
-        let raw_args = args_node.children();
-        if raw_args.iter().any(|a| a.kind() == "spread_element") {
-            return Err(call.gap("spread_args", "positional call arguments"));
+    // Reject aliases, mutations and escapes: the only use of the rest array must be this spread.
+    pub(super) fn forwarded_args(&mut self, call: Site<'a>) -> ResultAt<'a, Vec<Site<'a>>> {
+        let raw = call.get("arguments")?.children();
+        if !raw.iter().any(|s| s.kind()=="spread_element") { return Ok(raw); }
+        let gap = call.gap("spread_args", "single-use rest parameter in the active frame");
+        let mut out = Vec::new();
+        for s in raw {
+            if s.kind() != "spread_element" { out.push(s); continue; }
+            let name = s.single()?;
+            if name.kind() != "identifier" { return Err(gap); }
+            let owner = crate::code_unit::ancestors(s.node).find(|n| is_fn_kind(n.kind())).ok_or(gap)?;
+            let function = s.with(owner);
+            let params = function.get("parameters")?.children();
+            let rest = params.last().and_then(|p| unpack_formal_param(*p)).filter(|p| p.is_rest).ok_or(gap)?;
+            let ident = rest.pattern.single()?;
+            let frame = find_frame_for_fn(self, s.frame, function).ok_or(gap)?;
+            if ident.kind()!="identifier" || ident.text()!=name.text() ||
+                !Self::isolated_reference(function, ident, name) { return Err(gap); }
+            self.step("forward-rest", s)?;
+            out.extend(self.frames[frame - 1].args.iter().skip(params.len()-1).copied());
+            if out.len()>256 { return Err(gap); }
         }
+        Ok(out)
+    }
+
+    fn isolated_reference(scope: Site<'a>, decl: Site<'a>, use_at: Site<'a>) -> bool {
+        let mut stack = vec![scope];
+        let mut left = 8192usize;
+        while let Some(s) = stack.pop() {
+            if left == 0 { return false; }
+            left -= 1;
+            if matches!(s.kind(), "with_statement" | "ERROR") { return false; }
+            if matches!(s.kind(), "identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern") &&
+                (s.text()=="eval" || (s.text()==decl.text() && s.node!=decl.node && s.node!=use_at.node)) { return false; }
+            stack.extend(s.children());
+        }
+        true
+    }
+
+    fn local_bound_target(&mut self, callee: Site<'a>, args: &mut Vec<Site<'a>>) -> ResultAt<'a, Site<'a>> {
+        let bound = if callee.kind()=="identifier" {
+            match resolve_ident(self, callee) {
+                Ok((_,Target::Value(v))) if v.kind()=="call_expression" => v,
+                _ => return Ok(callee),
+            }
+        } else { callee };
+        if bound.kind()!="call_expression" { return Ok(callee); }
+        let access = bound.get("function")?;
+        if access.kind()!="member_expression" || access.get("property")?.text()!="bind" { return Ok(callee); }
+        let gap = bound.gap("bind_target", "unmodified local function and explicit receiver");
+        let receiver = unwrap_transparent(access.get("object")?);
+        let target = if receiver.kind()=="identifier" {
+            let (_,Target::Value(f)) = resolve_ident(self,receiver)? else { return Err(gap); };
+            let name = f.field("name").filter(|n| n.text()==receiver.text()).or_else(|| {
+                let parent = f.with(f.node.parent()?);
+                (parent.kind()=="variable_declarator").then(||parent.field("name")).flatten()
+            }).filter(|n| n.text()==receiver.text()).ok_or(gap)?;
+            let scope = f.with(crate::code_unit::ancestors(f.node).last().ok_or(gap)?);
+            if !Self::isolated_reference(scope,name,receiver) { return Err(gap); }
+            f
+        } else { receiver };
+        if !is_fn_kind(target.kind()) { return Err(gap); }
+        let mut prefix = self.forwarded_args(bound)?;
+        if prefix.is_empty() || prefix.len()+args.len()>257 { return Err(gap); }
+        prefix.remove(0); // this is never a positional argument.
+        prefix.append(args);
+        *args=prefix;
+        self.step("bind-prefix",bound)?;
+        Ok(target)
+    }
+
+    fn eval_call(&mut self, call: Site<'a>, awaiting: bool) -> ResultAt<'a, ValueSet<'a>> {
+        if let Some(edge) = self.crossing.as_ref().filter(|e| !e.request && e.call.loc() == call.loc()).cloned() {
+            if !awaiting { return Err(call.gap("async_promise", "await IPC response")); }
+            if self.bridge_used { return Err(call.gap("bridge_budget", "single static crossing")); }
+            self.step("bridge-return", edge.function)?;
+            self.bridge_used = true;
+            return self.eval_fn_invocation(edge.function, edge.args, call, true);
+        }
+        let callee = unwrap_transparent(call.get("function")?);
+        let mut raw_args = self.forwarded_args(call)?;
 
         // CommonJS `require('./mod')`
         if callee.kind() == "identifier"
@@ -646,6 +716,7 @@ impl<'a, 'env> Query<'a, 'env> {
             }
         }
 
+        let callee = self.local_bound_target(callee, &mut raw_args)?;
         let callee_vs = self.eval_expr(callee, false)?;
         match callee_vs {
             ValueSet::Single(fn_site) => {

@@ -61,6 +61,16 @@ function vmBootstrap() {
     'use strict';
     const bridge = globalThis.__bridge;
     delete globalThis.__bridge;
+    const readOnly = typeof globalThis.__obsJson === 'string';
+    function freezeReceipt(x) {
+        if (x && typeof x === 'object') {
+            for (const child of Object.values(x)) freezeReceipt(child);
+            Object.freeze(x);
+        }
+        return x;
+    }
+    const obs = readOnly ? freezeReceipt(JSON.parse(globalThis.__obsJson)) : undefined;
+    delete globalThis.__obsJson;
     const outputBudgetBytes = Number.isSafeInteger(globalThis.__maxOutputBytes) && globalThis.__maxOutputBytes > 0
         ? globalThis.__maxOutputBytes
         : 16384;
@@ -70,6 +80,103 @@ function vmBootstrap() {
     globalThis.console = Object.freeze({
         log: noop, info: noop, warn: noop, error: noop, debug: noop, trace: noop,
     });
+
+    // Pure in-realm UTF-8 TextEncoder / TextDecoder (no host prototype exposure).
+    class SandboxTextEncoder {
+        get encoding() { return 'utf-8'; }
+        encode(input = '') {
+            const str = String(input);
+            const out = new Uint8Array(utf8Bytes(str));
+            this.encodeInto(str, out);
+            return out;
+        }
+        encodeInto(source, destination) {
+            if (!(destination instanceof Uint8Array)) throw new TypeError('TextEncoder.encodeInto: destination must be a Uint8Array');
+            const str = String(source);
+            let read = 0;
+            let written = 0;
+            const cap = destination.length;
+            for (let i = 0; i < str.length; i += 1) {
+                let cp = str.codePointAt(i);
+                const step = cp > 0xffff ? 2 : 1;
+                if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
+                const need = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+                if (written + need > cap) break;
+                if (need === 1) {
+                    destination[written++] = cp;
+                } else if (need === 2) {
+                    destination[written++] = 0xc0 | (cp >> 6);
+                    destination[written++] = 0x80 | (cp & 0x3f);
+                } else if (need === 3) {
+                    destination[written++] = 0xe0 | (cp >> 12);
+                    destination[written++] = 0x80 | ((cp >> 6) & 0x3f);
+                    destination[written++] = 0x80 | (cp & 0x3f);
+                } else {
+                    destination[written++] = 0xf0 | (cp >> 18);
+                    destination[written++] = 0x80 | ((cp >> 12) & 0x3f);
+                    destination[written++] = 0x80 | ((cp >> 6) & 0x3f);
+                    destination[written++] = 0x80 | (cp & 0x3f);
+                }
+                read += step;
+                if (step === 2) i += 1;
+            }
+            return { read, written };
+        }
+    }
+
+    class SandboxTextDecoder {
+        constructor(label = 'utf-8', options = {}) {
+            const norm = String(label == null ? 'utf-8' : label).trim().toLowerCase();
+            if (norm !== 'utf-8' && norm !== 'utf8' && norm !== 'unicode-1-1-utf-8') {
+                throw new RangeError(`TextDecoder: unsupported encoding "${label}" (only utf-8 is supported in sandbox)`);
+            }
+            this._fatal = Boolean(options && options.fatal);
+            this._ignoreBOM = Boolean(options && options.ignoreBOM);
+        }
+        get encoding() { return 'utf-8'; }
+        get fatal() { return this._fatal; }
+        get ignoreBOM() { return this._ignoreBOM; }
+        decode(input) {
+            if (input === undefined || input === null) return '';
+            let bytes;
+            if (input instanceof Uint8Array) {
+                bytes = input;
+            } else if (ArrayBuffer.isView(input)) {
+                bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+            } else if (input instanceof ArrayBuffer) {
+                bytes = new Uint8Array(input);
+            } else {
+                throw new TypeError('TextDecoder.decode: input must be an ArrayBuffer or ArrayBufferView');
+            }
+            const fail = () => {
+                if (this._fatal) throw new TypeError('TextDecoder.decode: invalid UTF-8 byte sequence');
+                return '\ufffd';
+            };
+            let i = 0;
+            if (!this._ignoreBOM && bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+                i = 3;
+            }
+            let out = '';
+            while (i < bytes.length) {
+                const b = bytes[i++];
+                if (b < 0x80) { out += String.fromCharCode(b); continue; }
+                if (b < 0xc2 || b > 0xf4) { out += fail(); continue; }
+                let left = b < 0xe0 ? 1 : b < 0xf0 ? 2 : 3;
+                let cp = b & (0x3f >> left);
+                let lo = b === 0xe0 ? 0xa0 : b === 0xf0 ? 0x90 : 0x80;
+                let hi = b === 0xed ? 0x9f : b === 0xf4 ? 0x8f : 0xbf;
+                while (left && i < bytes.length && bytes[i] >= lo && bytes[i] <= hi) {
+                    cp = (cp << 6) | (bytes[i++] & 63);
+                    lo = 0x80; hi = 0xbf; left--;
+                }
+                out += left ? fail() : String.fromCodePoint(cp);
+            }
+            return out;
+        }
+    }
+
+    globalThis.TextEncoder = SandboxTextEncoder;
+    globalThis.TextDecoder = SandboxTextDecoder;
 
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
@@ -93,6 +200,9 @@ function vmBootstrap() {
             path: String(item && item.path != null ? item.path : ''),
             size: Number(item && item.size) || 0,
         };
+        if (item && (typeof item.sha256 === 'string' || item.sha256 === null)) {
+            entry.sha256 = item.sha256;
+        }
         const descriptors = {
             toString: { value() { return this.path; }, enumerable: false, configurable: true },
             valueOf: { value() { return this.path; }, enumerable: false, configurable: true },
@@ -174,6 +284,7 @@ function vmBootstrap() {
         if (lines && Number.isInteger(startLine) && startLine >= 1 && Number.isInteger(endLine) && endLine >= startLine) {
             return `${target.path}:${startLine}-${endLine}`;
         }
+        if (lines && Number.isSafeInteger(target.line) && target.line > 0) return `${target.path}:${target.line}`;
         return target.path;
     }
 
@@ -607,13 +718,39 @@ function vmBootstrap() {
     }
 
     const receiptKinds = new WeakMap();
+    // Only an unchanged, directly returned result may use the host's original view.
+    const callerViews = new WeakMap();
+    let callerResults = 0;
+    function canShowLocations(value) {
+        const original = callerViews.get(value);
+        if (!original || 'toJSON' in value || Object.keys(value).length !== original.keys.length) return false;
+        for (const k of original.keys) {
+            if (Object.getOwnPropertyDescriptor(value, k)?.value !== original[k]) return false;
+        }
+        const { files, calls, target } = value;
+        if (target?.file !== original.file || target?.symbol !== original.symbol ||
+            target?.lang !== original.lang || Object.keys(target).length !== original.targetKeys ||
+            files.length !== value.matchedFiles || calls.length !== value.totalCalls ||
+            'toJSON' in files || 'toJSON' in target) return false;
+        let i = 0;
+        for (let j = 0; j < files.length; j++) {
+            const file = Object.getOwnPropertyDescriptor(files, j)?.value;
+            if (!file || file !== original.entries[j] || !file.calls.length || 'toJSON' in file.calls) return false;
+            for (const c of file.calls) {
+                if (calls[i++] !== c || c.path !== file.path || !c.target || 'toJSON' in c.target || c.target.file !== original.file ||
+                    c.target?.symbol !== original.symbol) return false;
+            }
+        }
+        return i === calls.length;
+    }
     function tagged(kind, value) {
         if (value && typeof value === 'object') receiptKinds.set(value, kind);
         return value;
     }
-    function describeResult(value) {
+    function describeResult(value, projected) {
         if (!value || typeof value !== 'object') return '';
         const root = receiptKinds.get(value);
+        if (projected && root === 'unitCallers' && canShowLocations(value)) return JSON.stringify({ root, locations: true });
         if (root) return JSON.stringify({ root });
         const parts = [];
         let count = 0;
@@ -630,6 +767,7 @@ function vmBootstrap() {
             let serialized;
             try {
                 serialized = JSON.stringify(args);
+                if (op === 'solve' && serialized.length > 65536) throw new Error('input exceeds 64 KiB');
             } catch (error) {
                 reject(new Error('Invalid arguments to q.' + op + ': ' + String(error && error.message || error)));
                 return;
@@ -657,7 +795,7 @@ function vmBootstrap() {
         });
     }
 
-    function makeGraphHandle(snapshot) {
+    function makeGraphHandle(snapshot, filter) {
         const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
         const filesList = Array.isArray(snap.files) ? snap.files : [];
         const depsMap = snap.deps && typeof snap.deps === 'object' ? snap.deps : {};
@@ -692,6 +830,28 @@ function vmBootstrap() {
             files() {
                 return filesList.map(toPosixRel);
             },
+            async bridge(channel, options) {
+                if (filter) throw Error('q.graph.bridge: requires unfiltered graph');
+                if (typeof channel !== 'string') throw Error('q.graph.bridge: expected IPC channel');
+                const field=options?.field;
+                if (field!==undefined && (typeof field!=='string'||!field.trim())) throw Error('q.graph.bridge: expected field name');
+                if(options?.forwards!==undefined && typeof options.forwards!=='boolean') throw Error('q.graph.bridge: forwards must be boolean');
+                const edge=await invokeHost('graph', [{bridge:channel,...(options?.forwards?{forwards:true}:{})}]);
+                if(options?.forwards&&!edge.forwards)throw Error('q.graph.bridge: reload ProjectForge JS host');
+                rememberEdge(edge);
+                if (field===undefined) return edge;
+                // Lexical reads are candidates. Only a slice that traverses this call can confirm a consumer.
+                const reads=edge.callers.flatMap(c=>c.reads.filter(r=>r.field===field).map(read=>({c,read})));
+                const impacts=[];
+                for (const {c,read} of reads.slice(0,8)) {
+                    const s=await q.slice({entry:c.path,offset:read.offset,bridges:{caller:c}});
+                    const crossing=s.crossings?.find(x=>x.channel===channel && x.direction==='response');
+                    const linked=!!crossing && s.versions?.[c.path]===c.version;
+                    impacts.push({path:c.path,version:c.version,read,callStart:c.start,linked,
+                        presence:linked?s.presence:'unknown',source:linked?s.source:null,stop:s.bridgeGap?.reason||s.stop?.reason||null});
+                }
+                return {...edge,field,impacts,impactTruncated:reads.length>8 || edge.callers.some(c=>c.reads.length>=32) || edge.issues.length>0};
+            },
             ipc() {
                 return asPathRecords(ipcList.map((item) => {
                     const source = item && typeof item === 'object' ? item : {};
@@ -713,6 +873,189 @@ function vmBootstrap() {
 
     const stagedEdits = [];
     const nodeHandles = new WeakMap();
+    // Only original VM objects carry navigation context. Plain targets are selectors, never edit handles.
+    const parameterStops = new WeakMap();
+    const locations = new WeakMap();
+    const referenceHints = new WeakMap();
+    const readOwners = new WeakMap();
+    const parameterLinks = new WeakMap();
+    function resumeTarget(gap, opts) {
+        if (gap.error) throw Error(gap.error);
+        const call = opts?.caller, link = parameterLinks.get(call);
+        if (!link || link.version !== gap.version || link.param.start !== gap.start || link.param.end !== gap.end ||
+            link.target.file !== gap.target.file || link.target.symbol !== gap.target.symbol || linkReason(call,link.target))
+            throw Error('q.slice: expected original matching caller from q.unitCallers(parameter)');
+        if (link.reason) throw Error('q.slice: unavailable argument: '+link.reason);
+        if (!gap.consume || gap.consume.path !== gap.target.file || Object.keys(opts).some(k=>k!=='caller' && k!=='budget'))
+            throw Error('q.slice: requires local field consumption without conflicting selectors');
+        const caller = {call:locations.get(call),parameter:locations.get(link.param),argument:locations.get(link.arg),index:link.index};
+        return {...gap.consume,caller};
+    }
+    async function consumers(owner, opts) {
+        const field = opts?.prop, from = locations.get(opts?.from);
+        if (typeof field !== 'string' || !field.trim() || (opts.from !== undefined && !from) ||
+            Object.keys(opts).some(k=>!['prop','from','budget'].includes(k))) throw Error('q.slice: expected binding with prop and optional original from');
+        if (!/\.[cm]?[jt]sx?$/i.test(owner.path)) throw Error('q.slice: binding consumers require JS/TS');
+        const hits = owner.sites.filter(r=>r.member?.field===field && r.member.writeTarget===false);
+        const impacts = [];
+        for (const read of hits.slice(0,8)) {
+            const s = owner.ambiguous ? null : await q.slice(read.member,{prop:field,budget:opts.budget});
+            const consumer = locations.get(s?.consumer), source = locations.get(s?.source);
+            const linked = !!consumer && consumer.path===owner.path && consumer.version===owner.version &&
+                consumer.start===read.member.start && consumer.end===read.member.end && s.field===field;
+            const sameSource = !from || !linked || !source ? null : source.path===from.path && source.version===from.version && source.start===from.start && source.end===from.end;
+            impacts.push({read,linked,sameSource,presence:linked?s.presence:'unknown',source:linked?s.source:null,
+                stop:s?.stop??null,reason:owner.ambiguous?'ambiguous-binding':linked?null:s?.stop?.reason||'unverified-consumer'});
+        }
+        return {coverage:'direct-members',field,impacts,truncated:hits.length>8,ambiguous:owner.ambiguous};
+    }
+    function branchChain(u, node) {
+        const chain = [], byId = new Map(u.branches?.map(b=>[b.id,b]));
+        let id = node.branchId;
+        while (id != null) {
+            const parent = byId.get(id);
+            if (!parent || parent.start > node.start || parent.end < node.end) throw Error('q.unit: incomplete branch chain');
+            chain.push(parent);
+            byId.delete(id);
+            id = parent.branchId;
+        }
+        return chain; // lexical only, innermost first
+    }
+    async function inspectReference(hint, opts) {
+        const u = await q.unit(hint.path,{...opts,deep:true,readSites:true});
+        // refs supplies a name and line, not a unique occurrence or a resolved definition.
+        const matches = [];
+        const calls = new Map(u.calls.map(c=>[c.start,c]));
+        for (const b of u.bindings) if (b.name === hint.name) {
+            for (const read of b.readSites) if (read.line === hint.line) {
+                const c = calls.get(read.start);
+                matches.push({binding:b.id,read,ambiguous:!!b.ambiguous,
+                    call:!b.ambiguous && c?.binding===b.id && c.callee===b.name ? c : null});
+            }
+        }
+        u.reference = {...hint,matches,reason:matches.length===0?'unresolved':
+            matches.length!==1?'multiple-reads':matches[0].ambiguous?'ambiguous-binding':null};
+        return u;
+    }
+    function remember(row, owner = row) {
+        if (!row || !owner) return;
+        const {start,end} = row;
+        const path = owner.path ?? owner.file, version = owner.version;
+        if (typeof path === 'string' && /^[a-f0-9]{64}$/.test(version) && Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end > start)
+            locations.set(row,{path,version,start,end});
+    }
+    // Only host-planned locations, never measured labels or user copies. Presence is not execution.
+    if (obs?.status==='recorded' && (obs.mode==='points'||obs.mode==='experiment')) {
+        for (const site of obs.sites) remember(site,{path:site.path,version:obs.versions[site.path]});
+    }
+    function rememberEdge(edge) {
+        for (const n of [edge.call,edge.route,edge.handler,...(edge.handlers||[]),...(edge.callers||[]),...(edge.routes||[])]) {
+            if (!n) continue;
+            remember(n);
+            for (const x of [n.callback,...(n.args||[]),...(n.params||[]),...(n.reads||[])]) remember(x,n);
+        }
+        for (const call of [edge,...(edge.callers||[])]) {
+            for(const s of [...(call.when||[]),...(call.exposure?.support||call.route?.support||[])]) remember(s);
+            remember(call.window?.create); remember(call.window?.load);
+        }
+        for(const c of edge.forwards?.candidates||[]) {
+            for(const n of [c.call,c.route,...c.chain,...c.when])remember(n);
+            for(const a of c.args||(c.argument?[c.argument]:[])) {
+                remember(a);
+                for(const b of a.branches||[]){remember(b.when);remember(b.value);}
+            }
+        }
+        remember(edge.callback,edge.handler);
+        remember(edge.arg,edge.call);
+    }
+    function precise(target) {
+        const span = locations.get(target);
+        if (!span && target && typeof target === 'object' && ('start' in target || 'end' in target || 'sourceSpan' in target)) throw Error('expected original node or source location');
+        return span;
+    }
+    function readSelector(item, options) {
+        const span = precise(item);
+        if (span) {
+            if (options !== undefined) throw Error('q.read: conflicting node selector');
+            return {sourceSpan:span};
+        }
+        return toPathTarget(item,{lines:options === undefined || item?.startLine !== undefined});
+    }
+    async function relocate(span,opts,callSite) {
+        const u = await q.unit(span.path,{...opts,deep:true});
+        if (u.version !== span.version) throw Error('q.unit: stale evidence');
+        const nodes = [u.def,...(u.def?.params||[]),...u.calls.flatMap(c=>[c,...c.args]),
+            ...u.bindings.flatMap(b=>b.writes.map(w=>w.value)),...u.returns,...(u.throws||[]),
+            ...(u.branches||[]).flatMap(b=>[b,b.condition])];
+        const hits = (callSite ? u.calls : nodes).filter(n=>n && n.start===span.start && n.end===span.end);
+        let selected = hits.length === 1 ? hits[0] : null;
+        if (!callSite && hits.length > 1) {
+            // A call can also appear as the value of a write, an argument or a condition.
+            // Keep its full call handle; never choose between distinct syntax or two calls.
+            const calls = hits.filter(n => Array.isArray(n.args));
+            const call = calls[0];
+            const projections = new Set([
+                ...u.calls.flatMap(c => c.args), ...u.bindings.flatMap(b => b.writes.map(w => w.value)),
+                ...(u.branches || []).map(b => b.condition),
+            ]);
+            if (calls.length === 1 && u.calls.includes(call) && hits.every(n =>
+                nodeHandles.has(n) && n.kind === call.kind && (n === call || projections.has(n)))) selected = call;
+        }
+        if (!selected) throw Error('q.unit: expected one exact registered AST node; got '+hits.length);
+        u.node = selected;
+        if (callSite && (u.node.callee!==callSite.callee || u.node.branchId!==callSite.branchId)) throw Error('q.unit: call context mismatch');
+        u.branchChain = branchChain(u,u.node);
+        return u;
+    }
+    function unitSelector(target) {
+        if (target && typeof target === 'object') {
+            const def = nodeHandles.get(target)?.definition;
+            if (def) return def.target;
+            if (['start','end','at'].some(k => Object.hasOwn(target,k))) throw new Error('expected original parameter, argument or slice stop');
+            if (isPathRecordLike(target) && ('startLine' in target || 'endLine' in target)) {
+                const symbol = target.qualifiedName || target.name;
+                if (!Number.isSafeInteger(target.startLine) || target.startLine < 1 || !Number.isSafeInteger(target.endLine) || target.endLine < target.startLine ||
+                    typeof symbol !== 'string' || !symbol.trim() || (target.symbol !== undefined && target.symbol !== symbol) || (target.file !== undefined && target.file !== target.path))
+                    throw new Error('expected unambiguous declaration');
+                return {file:target.path, symbol};
+            }
+            if (isPathRecordLike(target) && Object.hasOwn(target,'line') && !target.symbol) throw new Error('line is not a definition; select a declaration or use .path');
+            if ('symbol' in target || 'file' in target) return target;
+        }
+        return toPathTarget(target);
+    }
+    function bindCall(call, bind, version) {
+        // Keep caller projections customizable without trusting their mutable target for navigation.
+        const target = call.target && {file:call.target.file, symbol:call.target.symbol};
+        if (Array.isArray(call.evidence)) Object.freeze(call.evidence);
+        let spread = false;
+        for (const [index, arg] of call.args.entries()) {
+            spread ||= arg.kind === 'spread_element';
+            bind(arg);
+            nodeHandles.get(arg).argument = {call, target, index, spread, version};
+        }
+        Object.freeze(call.args);
+        bind(call);
+    }
+    function linkReason(call, target) {
+        if (!/\.[cm]?[jt]sx?$/i.test(target.file)) return 'unsupported-language';
+        if (call.target?.file !== target.file || call.target?.symbol !== target.symbol ||
+            !['same-file-binding','import-direct','import-alias'].includes(call.resolution) ||
+            !call.evidence?.includes('def-verified') || !call.evidence.includes('lexical-binding')) return 'unverified-target';
+        return null;
+    }
+    function paramReason(p) {
+        if (p.thisParam) return 'this';
+        if (p.rest || p.kind === 'rest_pattern') return 'rest';
+        return null;
+    }
+    function linkArgument(call, formal) {
+        const {target, index, param} = formal;
+        const arg = call.args[index];
+        const reason = linkReason(call, target) || paramReason(param) ||
+            (call.args.some((a,i) => i <= index && a.kind === 'spread_element') ? 'spread' : !arg ? 'omitted' : null);
+        return {call, index, arg:reason ? null : arg, reason};
+    }
     function normalizeStagedStep(step) {
         if (!step || typeof step !== 'object' || Array.isArray(step)) {
             throw new Error('q.stageEdit: step must be an object');
@@ -750,7 +1093,48 @@ function vmBootstrap() {
         async refs(name, opts) {
             const result = await invokeHost('refs', opts === undefined ? [name] : [name, opts]);
             for (const key of ['declarations', 'usages', 'folded']) asPathRecords(result[key]);
+            for (const row of result.usages || []) if (typeof name==='string' && typeof row.path==='string' && Number.isSafeInteger(row.line) && row.line>0)
+                referenceHints.set(row,{path:row.path,line:row.line,name,confidence:row.confidence});
             return result;
+        },
+        async solve(spec) {
+            if (arguments.length !== 1) throw new Error('q.solve: expected one constraint specification');
+            // Bind a manual assertion to an existing location, not to a copy of its JSON.
+            // Keep source objects local: never serialize them into the solver or grant a handle.
+            if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return invokeHost('solve',[spec]);
+            const base = [], groups = [];
+            let linked = false;
+            function strip(list, refs) {
+                if (!Array.isArray(list)) return list;
+                if (list.length > 128) throw Error('q.solve: shared constraint budget exceeded');
+                return list.map((item,i) => {
+                    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+                    const {at,expr} = item;
+                    if (!Object.hasOwn(item,'expr') || !Object.hasOwn(item,'at') ||
+                        Object.keys(item).length !== 2 || !locations.has(at))
+                        throw Error('q.solve: expected {expr,at} with original registered source location');
+                    refs.push(Object.freeze({index:i,at}));
+                    linked = true;
+                    return expr;
+                });
+            }
+            const wire = {...spec};
+            wire.constraints = strip(wire.constraints,base);
+            const offset = wire.constraints?.length;
+            if (Array.isArray(wire.cases)) {
+                if (wire.cases.length > 16) throw Error('q.solve: expected at most 16 cases');
+                wire.cases = wire.cases.map((list,i) => strip(list,groups[i]=[]));
+            }
+            const out = await invokeHost('solve',[wire]);
+            if (!linked) return out;
+            function attach(row,i) {
+                const refs = base.concat((groups[i] || []).map(r=>Object.freeze({index:offset+r.index,at:r.at})));
+                const relevant = refs.filter(r=>row.status==='sat' || (row.status==='unsat' && row.core?.includes(r.index)));
+                Object.defineProperty(row,'evidence',{value:Object.freeze(relevant),enumerable:false});
+            }
+            if (out.status==='batch') out.results.forEach(attach);
+            else attach(out,0);
+            return out;
         },
         async history(opts) {
             return asPathRecords(await invokeHost('history', opts === undefined ? [] : [opts]));
@@ -762,11 +1146,14 @@ function vmBootstrap() {
             asPathRecords(result.files);
             return result;
         },
-        async files(glob) {
-            return asPathRecords(await invokeHost('files', glob === undefined ? [] : [glob]));
+        async files(glob, opts) {
+            const args = opts !== undefined ? [glob, opts] : (glob === undefined ? [] : [glob]);
+            return asPathRecords(await invokeHost('files', args));
         },
         async outline(targetPath) {
-            return await invokeHost('outline', [toPathTarget(targetPath)]);
+            const path = toPathTarget(targetPath);
+            const rows = await invokeHost('outline', [path]);
+            return asPathRecords(rows.map(row => ({...row,path})));
         },
         async symbols(opts) {
             return asPathRecords(await invokeHost('symbols', opts === undefined ? [] : [opts]));
@@ -785,67 +1172,191 @@ function vmBootstrap() {
                 glob = options.glob;
             }
             const args = glob === undefined || glob === null ? [] : [glob];
-            return makeGraphHandle(await invokeHost('graph', args));
+            return makeGraphHandle(await invokeHost('graph', args), glob);
         },
-        async read(target) {
-            return await invokeHost('read', [toPathTarget(target, { lines: true })]);
+        async read(target, options) {
+            if (Array.isArray(target)) {
+                const mapped = target.map(item => readSelector(item));
+                return await invokeHost('read', options === undefined ? [mapped] : [mapped, options]);
+            }
+            // Array.map passes (item, index, array); never send the array over RPC.
+            if (arguments.length > 2) {
+                const items = arguments[2];
+                if (arguments.length !== 3 || !Number.isInteger(options) || !Array.isArray(items) || items[options] !== target) {
+                    throw new Error('q.read: expected q.read(path, {startLine, endLine}) or q.read("path:M-N")');
+                }
+                options = undefined;
+            }
+            const path = readSelector(target,options);
+            return await invokeHost('read', options === undefined ? [path] : [path, options]);
         },
         async search(query, opts) {
             return asPathRecords(await invokeHost('search', opts === undefined ? [query] : [query, opts]));
         },
         async unit(target, opts) {
-            const u = await invokeHost('unit', opts === undefined ? [toPathTarget(target)] : [toPathTarget(target), opts]);
+            if (referenceHints.has(target)) return inspectReference(referenceHints.get(target),opts);
+            if (locations.has(target) && nodeHandles.has(target) && Array.isArray(target.args)) return relocate(locations.get(target),opts,target);
+            if (locations.has(target) && !nodeHandles.has(target)) return relocate(locations.get(target),opts);
+            const gap = parameterStops.get(target);
+            const arg = nodeHandles.get(target)?.argument;
+            if (gap?.error) throw new Error(gap.error);
+            if (arg && (!arg.target || linkReason(arg.call, arg.target))) throw new Error('q.unit: unverified argument target');
+            const sel = gap?.target || arg?.target || unitSelector(target);
+            const u = await invokeHost('unit', opts === undefined ? [sel] : [sel, opts]);
+            // A warm host may predate this worker and silently ignore new options.
+            if (opts?.readSites === true && u.readSitesIncluded !== true)
+                throw Error('q.unit: host ignored readSites; reload ProjectForge JS host');
+            const definition = nodeHandles.get(target)?.definition;
+            const version = gap?.version ?? arg?.version ?? definition?.version;
+            if (definition && (!u.def || u.def.start !== target.start || u.def.end !== target.end || u.def.qualified !== sel.symbol)) throw new Error('q.unit: definition mismatch');
+            if (isPathRecordLike(target) && target.startLine !== undefined &&
+                (!u.def || u.def.line !== target.startLine || u.def.qualified !== sel.symbol)) throw new Error('q.unit: declaration mismatch');
+            if (version !== undefined && version !== u.version) throw new Error('q.unit: stale navigation snapshot');
+            if ((gap || arg) && (!u.def || u.path !== sel.file || u.def.qualified !== sel.symbol)) throw new Error('q.unit: navigation target mismatch');
             const bind = row => {
+                remember(row,u);
                 nodeHandles.set(row, { handle: row.handle, path: u.path });
                 delete row.handle;
                 Object.freeze(row);
             };
             if (u.def) {
-                for (const p of u.def.params || []) bind(p);
+                const target = {file:u.path, symbol:u.def.qualified};
+                let index = 0;
+                for (const p of u.def.params || []) {
+                    bind(p);
+                    nodeHandles.get(p).formal = {target, version:u.version, index:p.thisParam ? null : index++, param:p};
+                }
+                if (gap) {
+                    u.param = u.def.params.find(p => p.start === gap.start && p.end === gap.end);
+                    if (!u.param) throw new Error('q.unit: parameter snapshot mismatch');
+                } else if (arg) {
+                    const p = u.def.params.find(p => nodeHandles.get(p).formal.index === arg.index);
+                    u.reason = arg.spread ? 'spread' : p ? paramReason(p) : u.def.params.some(p => paramReason(p) === 'rest') ? 'rest' : 'extra';
+                    u.param = u.reason ? null : p;
+                }
                 if (Array.isArray(u.def.params)) Object.freeze(u.def.params);
                 bind(u.def);
+                nodeHandles.get(u.def).definition = {target,version:u.version};
             }
-            for (const c of u.calls || []) {
-                for (const a of c.args || []) bind(a);
-                Object.freeze(c.args);
-                bind(c);
+            for (const c of u.calls || []) bindCall(c, bind, c.target?.file === u.path ? u.version : undefined);
+            for (const b of u.bindings || []) {
+                for (const w of b.writes || []) if (w.value) bind(w.value);
+                for (const read of b.readSites || []) {
+                    remember(read,u);
+                    if (read.member) { remember(read.member,u); Object.freeze(read.member); }
+                    Object.freeze(read);
+                }
+                if (b.readSites) readOwners.set(b,{sites:Object.freeze(b.readSites),ambiguous:!!b.ambiguous,path:u.path,version:u.version});
             }
-            for (const b of u.bindings || []) for (const w of b.writes || []) if (w.value) bind(w.value);
             for (const r of u.returns || []) bind(r);
+            for (const r of u.throws || []) bind(r);
+            for (const branch of u.branches || []) {
+                if (branch.condition) bind(branch.condition);
+                bind(branch);
+            }
             return u;
         },
         async unitCallers(target, opts) {
-            const payloadTarget = (target && typeof target === 'object' && !Array.isArray(target) && typeof target.path === 'string')
-                ? target
-                : toPathTarget(target);
+            if (parameterStops.has(target)) target = (await q.unit(target)).param;
+            if (isPathRecordLike(target) && Object.hasOwn(target,'startLine')) target = (await q.unit(target)).def;
+            const formal = nodeHandles.get(target)?.formal;
+            const definition = nodeHandles.get(target)?.definition;
+            const payloadTarget = formal?.target || unitSelector(target);
             const res = await invokeHost('unitCallers', opts === undefined ? [payloadTarget] : [payloadTarget, opts]);
+            const owner = formal || definition;
+            if (owner && (res.targetVersion !== owner.version || res.target?.file !== owner.target.file || res.target.symbol !== owner.target.symbol)) {
+                throw new Error('q.unitCallers: stale or unverified definition snapshot');
+            }
             const bind = (row, filePath) => {
+                remember(row,{path:filePath,version:versions.get(filePath)});
                 nodeHandles.set(row, { handle: row.handle, path: filePath });
                 delete row.handle;
                 Object.freeze(row);
             };
+            const versions = new Map(res.files.map(f=>[f.path,f.version]));
             const flatCalls = [];
             for (const fileEntry of res.files || []) {
                 for (const c of fileEntry.calls || []) {
-                    for (const a of c.args || []) bind(a, fileEntry.path);
-                    Object.freeze(c.args);
-                    if (Array.isArray(c.evidence)) Object.freeze(c.evidence);
-                    bind(c, fileEntry.path);
+                    bindCall(c, row => bind(row, fileEntry.path), res.targetVersion);
                     flatCalls.push(c);
                 }
                 Object.freeze(fileEntry.calls);
                 Object.freeze(fileEntry);
             }
             res.calls = Object.freeze(flatCalls);
+            if (formal) {
+                res.param = formal.param;
+                res.links = flatCalls.map(c => {
+                    const link = linkArgument(c,formal);
+                    parameterLinks.set(c,{...formal,arg:link.arg,reason:link.reason});
+                    return link;
+                });
+            } else if (++callerResults === 1 && res.target && res.files) callerViews.set(res, {
+                ...res, keys: Object.keys(res), file: res.target.file, symbol: res.target.symbol,
+                lang: res.target.lang, targetKeys: Object.keys(res.target).length, entries: res.files.slice(),
+            });
             return res;
         },
         async slice(target, opts) {
-            const payloadTarget = (target && typeof target === 'object' && !Array.isArray(target) && typeof target.entry === 'string')
+            if (readOwners.has(target)) return consumers(readOwners.get(target),opts);
+            const gap = parameterStops.get(target);
+            if (!gap && (opts?.caller !== undefined || target?.caller !== undefined)) throw Error('q.slice: expected original parameter stop');
+            const span = gap ? resumeTarget(gap,opts) : precise(target);
+            if (gap) opts = {budget:opts.budget};
+            const payloadTarget = span ? {entry:span.path,sourceSpan:span} : (target && typeof target === 'object' && !Array.isArray(target) && typeof target.entry === 'string')
                 ? target
                 : toPathTarget(target, { lines: true });
-            return await invokeHost('slice', opts === undefined ? [payloadTarget] : [payloadTarget, opts]);
+            const result = await invokeHost('slice', opts === undefined ? [payloadTarget] : [payloadTarget, opts]);
+            if((opts?.bridges??target?.bridges)?.forwards && result.forwardSearchRequested!==true)
+                throw Error('q.slice: host ignored forwards; reload ProjectForge JS host');
+            if (gap) {
+                const {call,index} = span.caller, applied = result.caller?.call;
+                if (result.evidence !== 'static-selected-caller' || result.caller?.index !== index ||
+                    !applied || applied.path !== call.path || applied.version !== call.version ||
+                    applied.start !== call.start || applied.end !== call.end)
+                    throw Error('q.slice: host did not confirm selected caller; reload ProjectForge JS host');
+            }
+            if (!result.virtual && result.coordinates==='raw-utf8') {
+                for (const loc of [result.source,result.consumer,result.stop?.at,...(result.trace||[]).map(t=>t[1])]) {
+                    if (loc) remember(loc,{file:loc.file,version:result.versions?.[loc.file]});
+                }
+                for (const c of result.stop?.candidates||[]) {
+                    remember(c,{file:c.file,version:result.versions?.[c.file]});
+                    const slot=locations.get(c);
+                    if (slot) slot.pick=c.offset;
+                    Object.freeze(c);
+                }
+                for (const x of result.crossings||[]) rememberEdge(x);
+                if(result.bridgeGap?.forwards)rememberEdge(result.bridgeGap);
+            }
+            if (readOnly && obs?.mode!=='experiment' && result.crossings?.length) for (const x of result.crossings) {
+                // Evidence of local activity only, never an IPC transaction identifier.
+                const sites=[];
+                if (obs?.status==='recorded') for (const [index,s] of obs.sites.entries()) {
+                    if (obs.versions?.[s.path]!==result.versions?.[s.path] || !obs.versions?.[s.path]) continue;
+                    for (const [role,n] of [['caller',x.call],['handler',{...x.handler,...x.callback}]]) {
+                        if (s.path===n.path && s.start>=n.start && s.end<=n.end)
+                            sites.push({role,index,loaded:s.loaded,count:s.loaded?s.count:null});
+                    }
+                }
+                x.observation={scope:'lexical-only',status:obs?.status,sites};
+            }
+            if (result.stop?.reason === 'parameter') {
+                const {target: owner, at} = result.stop;
+                const version = result.versions?.[at?.file];
+                const error = result.virtual ? 'q.slice: virtual sources are read-only' :
+                    !owner || owner.file !== at?.file || result.coordinates !== 'raw-utf8' || !/^[a-f0-9]{64}$/.test(version)
+                        ? 'q.slice: no verified parameter owner' : null;
+                const first = result.trace?.[0];
+                const consume = !gap && !result.crossings?.length && first?.[0]==='consume' ? locations.get(first[1]) : null;
+                parameterStops.set(result.stop, {target:freezeReceipt(owner), version, start:at?.start, end:at?.end, error,consume});
+                Object.freeze(at);
+                Object.freeze(result.stop);
+            }
+            return result;
         },
         stageEdit(targetPath, step) {
+            if (readOnly) throw new Error('q.stageEdit: observation query is read-only');
             const ref = nodeHandles.get(targetPath);
             if (ref) {
                 if (stagedEdits.length >= 256) throw new Error('q.stageEdit: exceeded max 256 staged edits per query');
@@ -895,7 +1406,7 @@ function vmBootstrap() {
 
     return {
         compile(userCode) {
-            return new AsyncFunction('q', String(userCode));
+            return readOnly ? new AsyncFunction('q', 'obs', String(userCode)) : new AsyncFunction('q', String(userCode));
         },
         getStagedCapsuleJson() {
             return stagedEdits.length ? JSON.stringify(q.stagedEdits()) : null;
@@ -911,7 +1422,7 @@ function vmBootstrap() {
                     // The host may have gone away; the worker exit path reports it.
                 }
             };
-            Promise.resolve().then(() => fn(q)).then(
+            Promise.resolve().then(() => readOnly ? fn(q, obs) : fn(q)).then(
                 (rawResult) => {
                     let jsonText;
                     try {
@@ -921,7 +1432,7 @@ function vmBootstrap() {
                         return;
                     }
                     let hints = '';
-                    try { hints = describeResult(rawResult); } catch { /* optional */ }
+                    try { hints = describeResult(rawResult, jsonText.includes('"_truncated":true')); } catch { /* optional */ }
                     complete(true, typeof jsonText === 'string' ? jsonText : 'null', hints);
                 },
                 (error) => {
@@ -937,7 +1448,7 @@ function vmBootstrap() {
     };
 }
 
-function buildVmRunner(callRpc, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
+function buildVmRunner(callRpc, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES, observationJson) {
     const sandbox = Object.create(null);
     const context = vm.createContext(sandbox, {
         name: 'projectforge-query-worker',
@@ -945,6 +1456,7 @@ function buildVmRunner(callRpc, maxOutputBytes = DEFAULT_MAX_OUTPUT_BYTES) {
     });
 
     sandbox.__maxOutputBytes = positiveInt(maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES, 1);
+    if (typeof observationJson === 'string') sandbox.__obsJson = observationJson;
     sandbox.__bridge = (op, argsJson, onResolve, onReject) => {
         if (typeof op !== 'string') {
             try { onReject('QUERY_RPC_FORBIDDEN: invalid primitive op'); } catch { /* disposed */ }
@@ -1127,7 +1639,7 @@ async function handleMessage(message) {
 
     let runner;
     try {
-        runner = buildVmRunner((op, argsJson) => callHostRpc(session, op, argsJson), session.maxOutputBytes);
+        runner = buildVmRunner((op, argsJson) => callHostRpc(session, op, argsJson), session.maxOutputBytes, message.observationJson);
     } catch (error) {
         settleSessionError(session, 'QUERY_BOOTSTRAP_ERROR', formatError(error), { fatal: true });
         return;

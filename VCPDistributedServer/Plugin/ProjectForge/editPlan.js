@@ -12,6 +12,7 @@
  */
 
 const { createHash } = require('node:crypto');
+const { recentWriteHint } = require('./nativeEdit');
 
 const P = '[ProjectForge]';
 const MAX_PLAN_STEPS = 256;
@@ -36,7 +37,7 @@ function planError(prefix, message, code = null) {
 /**
  * 将单个文件的节点字节补丁折叠为行段替换，并产出前后 sha256 以便原生预检逐字节复核。
  */
-function compileFilePatches({ path, bytes, version }, patches, prefix = 'q.unit') {
+function compileFilePatches({ path, bytes, version }, patches, prefix = 'q.unit', capture) {
     patches.sort((x, y) => x.a - y.a);
     const chunks = [];
     let pos = 0;
@@ -49,6 +50,8 @@ function compileFilePatches({ path, bytes, version }, patches, prefix = 'q.unit'
     }
     chunks.push(bytes.subarray(pos));
     const next = Buffer.concat(chunks);
+    // Host-only scratch, not a verified preview. Never put buffers on a serialized plan.
+    if (capture) capture(path, next, patches.map(({start,end}) => ({path,start,end})));
     const bom = bytes.subarray(0, 3).equals(Buffer.from([239, 187, 191])) ? 3 : 0;
     const first = patches[0].a;
     const start = Math.max(bom, first ? bytes.lastIndexOf(10, first - 1) + 1 : 0);
@@ -63,7 +66,9 @@ function compileFilePatches({ path, bytes, version }, patches, prefix = 'q.unit'
         path,
         beforeHash: version,
         afterHash: sha256(next),
-        edits: [{ lines: `${line(start)}-${line(stop)}`, content }],
+        // Native line replacement strips one terminal LF, then restores the source
+        // terminator. Empty means delete the line; encode a blank body as one LF.
+        edits: [{ lines: `${line(start)}-${line(stop)}`, content: content === '' || content.endsWith('\n') ? content + '\n' : content }],
     };
 }
 
@@ -185,12 +190,12 @@ function compileStagedPlan(staged, options = {}) {
             default:
                 throw planError(prefix, 'unknown action');
         }
-        groups.get(file).push({ a, b, parts });
+        groups.get(file).push({ a, b, parts, start, end });
     }
 
     const plan = [];
     for (const [file, patches] of groups) {
-        plan.push(compileFilePatches(file, patches, prefix));
+        plan.push(compileFilePatches(file, patches, prefix, options.captureCandidate));
     }
     return {
         ...staged,
@@ -248,6 +253,8 @@ function formatRejectionReason(res) {
     if (!detail) {
         detail = state === 'ambiguous' ? '存在多处匹配候选，请缩小 target 或改用 symbol 窗口' : '预检未通过';
     }
+    const hint = recentWriteHint(res);
+    if (hint) detail += '；' + hint;
     return { state, where, detail, summary: `${state}${where}: ${detail}` };
 }
 
@@ -378,6 +385,8 @@ function renderCompactBatchResult(result, { projectId, stepCount, previews, reas
     const details = {
         status: outcome.status || result?.status || 'error',
         state: rejected.state,
+        ...(result?.recentWrite ? { recentWrite: result.recentWrite } : {}),
+        ...(result?.code ? { code: result.code } : {}),
         operationId: result?.operationId || operationId || null,
         filePath: result?.filePath || null,
         line: result?.line ?? null,

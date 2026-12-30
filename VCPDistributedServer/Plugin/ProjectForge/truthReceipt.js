@@ -223,4 +223,32 @@ function formatTruthReceiptHint(receipt, drift = null) {
     return lines.join('\n');
 }
 
-module.exports = { parseTruthReceipt, probeLiveBinaryDrift, formatTruthReceiptHint };
+// Presentation only: never feed a folded stream back into the verdict or the process result.
+function testOutputView(cmd, stdout, receipt) {
+    if (receipt?.runner !== 'node-test' || receipt.verdict !== 'PASS' || receipt.passed < 4 ||
+        receipt.passed !== receipt.total || !stdout || !/^(?:[\w]+=[\w./:-]+[ \t]+)*node[ \t]+--test(?:[ \t]+[\w./:=@-]+)*$/.test(cmd.trim())) return stdout;
+    const lines = stdout.split('\n');
+    const visible = [];
+    let count = 0, summaries = 0;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^(?:ℹ|#) tests \d+\r?$/.test(line)) summaries++;
+        if (/^ *✔ [^\r\n]+ \(\d+(?:\.\d+)?ms\)\r?$/.test(line)) {
+            count++;
+            continue;
+        }
+        // Only flat, ordinary TAP successes. Keep unknown YAML/diagnostics verbatim.
+        if (line.startsWith('# Subtest: ') && !line.includes('\x1b') &&
+            lines[i+1]?.replace(/\r$/, '') === `ok ${count+1} - ${line.slice(11).replace(/\r$/, '')}` &&
+            /^  ---\r?$/.test(lines[i+2]) && /^  duration_ms: \d+(?:\.\d+)?\r?$/.test(lines[i+3])) {
+            const end = i + (/^  type: 'test'\r?$/.test(lines[i+4]) ? 5 : 4);
+            if (/^  \.\.\.\r?$/.test(lines[end])) { count++; i = end; continue; }
+        }
+        visible.push(line);
+    }
+    if (count !== receipt.passed || summaries !== 1) return stdout;
+    const view = `[已折叠 ${count} 条通过明细；full=true 显示原输出]\n` + visible.join('\n');
+    return Buffer.byteLength(view) < Buffer.byteLength(stdout) ? view : stdout;
+}
+
+module.exports = { parseTruthReceipt, probeLiveBinaryDrift, formatTruthReceiptHint, testOutputView };

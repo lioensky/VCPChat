@@ -71,6 +71,59 @@ async function createRepoFixture(t, files, opts = {}) {
     };
 }
 
+test('node replacement keeps the exact frame including blank lines, BOM and literal bitwise OR', async t => {
+    const cases = [
+        ['a.js', '', '\nbar()\n', ''], ['b.js', '\uFEFF', '\r\nbar()\r\n', ''],
+        ['c.js', '', '', ''], ['d.js', '', '\n', '(1 | mask)'], ['e.js', '', '\r\n', ''],
+    ];
+    const f = await createRepoFixture(t, { ...Object.fromEntries(cases.map(([p, pre, post]) => [p, pre + 'foo()' + post])), 'delete.js': 'foo()\nbar()\n' });
+    for (const [p, pre, post, replace] of cases) {
+        const r = await f.call('Query', { commit: true, reason: 'exact call edit',
+            code: 'const u = await q.unit(' + JSON.stringify(p) + '); q.stageEdit(u.calls[0], {replace:' + JSON.stringify(replace) + '}); return 1;' });
+        assert.deepEqual(f.readBuf(p), Buffer.from(pre + replace + post), p + ': ' + r.content[0].text);
+    }
+    await f.call('EditCode', {path:'delete.js', op:'delete', lines:'1-1', reason:'remove line'});
+    assert.equal(f.read('delete.js'), 'bar()\n');
+});
+
+test('native conflicts: interleaved agents and external snapshots keep original diagnostics', async t => {
+    const f = await createRepoFixture(t, { 'a.js': 'function alpha() { return 1; }\nfunction beta() {}\n', 'b.txt':'same\n' });
+    const edit = (maid, fields) => f.call('EditCode', { maid, reason: 'guard-test', ...fields });
+    const miss = { path:'a.js', target:'no_such_anchor_984', replace:'new' };
+    const clean = await edit('B', miss);
+    assert.equal(clean.details.recentWrite, undefined);
+    const first = await edit('A', { path:'a.js', target:'return 1;', replace:'return 2;' });
+    assert.equal(first.details.status, 'ok');
+    const failed = await edit('B', miss);
+    assert.equal(failed.details.recentWrite?.actor, 'A', failed.content[0].text);
+    assert.equal(failed.details.recentWrite.batchId, first.details.batchId);
+    assert.match(failed.content[0].text, /target not found/);
+    assert.match(failed.content[0].text, /@A · b\d+/);
+    assert.equal((await edit('A', miss)).details.recentWrite, undefined);
+    const refused = await edit('B', { files: [
+        { path:'b.txt', target:'same', replace:'changed' },
+        { path:'a.js', symbol:'alpha', content:'function alpha() {}' },
+    ] });
+    assert.equal(refused.details.code, 'SYMBOL_WRITE_CONFLICT', refused.content[0].text);
+    assert.equal(f.read('b.txt'), 'same\n');
+    assert.match(f.read('a.js'), /return 2/);
+    f.write('a.js', f.read('a.js').replace('return 2', 'return 3'));
+    const live = await edit('B', { files:[miss] });
+    assert.equal(live.details.recentWrite.external, true);
+    assert.equal(live.details.recentWrite.batchId, null);
+    assert.match(live.content[0].text, /@外部，未入账/);
+    const other = await edit('B', { path:'a.js', symbol:'beta', content:'function beta() { return 4; }' });
+    assert.equal(other.details.status, 'ok', other.content[0].text);
+    const recorded = await edit('B', miss);
+    assert.equal(recorded.details.recentWrite.external, true);
+    assert.ok(recorded.details.recentWrite.batchId > first.details.batchId);
+    assert.match(recorded.content[0].text, /@外部 · b\d+/);
+    assert.match(f.read('a.js'), /return 3/);
+    const summary = editPlan.formatRejectionReason({state:'planningRejected', filePath:'a.js',
+        outcome:{errors:[{step:1,message:'target not found'}]}, recentWrite: recorded.details.recentWrite});
+    assert.match(summary.summary, /target not found.*@外部 · b\d+/);
+});
+
 test('architecture boundaries: EditPlan is independent infrastructure, Capsule is a thin shell, queryUnit has no capsule coupling', () => {
     const pfDir = path.resolve(__dirname, '../VCPDistributedServer/Plugin/ProjectForge');
     const editPlanSrc = fs.readFileSync(path.join(pfDir, 'editPlan.js'), 'utf8');

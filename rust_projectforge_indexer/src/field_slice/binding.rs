@@ -892,13 +892,35 @@ fn lookup_in_import<'a>(
 }
 
 pub(crate) fn is_unshadowed_ident(id_site: Site<'_>, target: &str) -> bool {
+    unshadowed_except(id_site, target, None)
+}
+
+// A protocol adapter may recognize a specific declaration, never a spelling alone.
+pub(super) fn unshadowed_except<'a>(id_site: Site<'a>, target: &str,
+    allow: Option<&dyn Fn(Site<'a>, Site<'a>) -> bool>) -> bool {
     let mut cur = id_site.node.parent();
     while let Some(p) = cur {
         let scope = id_site.with(p);
-        if is_fn_kind(scope.kind()) {
-            if let Some(params) = scope.field("parameters").or_else(|| scope.field("parameter")) {
-                if pattern_mentions_name(params, target) {
-                    return false;
+        if is_fn_kind(scope.kind()) && scope.field("parameters").or_else(|| scope.field("parameter"))
+            .is_some_and(|params| pattern_mentions_name(params, target)) {
+            return false;
+        }
+        if allow.is_some() {
+            if matches!(scope.kind(), "catch_clause" | "for_statement") && scope_shadows_name(scope, target) {
+                return false;
+            }
+            if matches!(scope.kind(), "class" | "class_declaration" | "function_expression" | "generator_function")
+                && scope.field("name").is_some_and(|n| n.text() == target) { return false; }
+            if scope.kind() == "program" || is_fn_kind(scope.kind()) {
+                // `var` inside an unrelated block can still shadow the receiver here.
+                let mut pending = scope.children();
+                while let Some(s) = pending.pop() {
+                    if is_fn_kind(s.kind()) || matches!(s.kind(), "class" | "class_declaration") { continue; }
+                    if s.kind() == "variable_declaration" && s.children().iter().any(|d|
+                        d.field("name").is_some_and(|pat| pattern_mentions_name(pat, target))) { return false; }
+                    if s.kind() == "for_in_statement" && s.field("kind").is_some_and(|k| k.text() == "var")
+                        && s.field("left").is_some_and(|pat| pattern_mentions_name(pat, target)) { return false; }
+                    pending.extend(s.children());
                 }
             }
         }
@@ -910,8 +932,12 @@ pub(crate) fn is_unshadowed_ident(id_site: Site<'_>, target: &str) -> bool {
                 return false;
             }
         }
-        if matches!(scope.kind(), "statement_block" | "program") {
-            for stmt in scope.children() {
+        let switch = allow.is_some() && scope.kind() == "switch_body";
+        if switch || matches!(scope.kind(), "statement_block" | "program") {
+            let statements = if switch {
+                scope.children().into_iter().flat_map(Site::children).collect()
+            } else { scope.children() };
+            for stmt in statements {
                 let decl = if stmt.kind() == "export_statement" {
                     stmt.field("declaration").unwrap_or(stmt)
                 } else {
@@ -928,14 +954,14 @@ pub(crate) fn is_unshadowed_ident(id_site: Site<'_>, target: &str) -> bool {
                     "lexical_declaration" | "variable_declaration" => {
                         for d in decl.children() {
                             if d.field("name")
-                                .is_some_and(|pat| pattern_mentions_name(pat, target))
+                                .is_some_and(|pat| pattern_mentions_name(pat, target)) && !allow.is_some_and(|ok| ok(decl, d))
                             {
                                 return false;
                             }
                         }
                     }
                     "import_statement" => {
-                        if pattern_mentions_name(decl, target) {
+                        if pattern_mentions_name(decl, target) && !allow.is_some_and(|ok| ok(decl, decl)) {
                             return false;
                         }
                     }

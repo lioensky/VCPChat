@@ -211,6 +211,8 @@ struct RustWalker<'a> {
     touched: HashSet<usize>,
     unresolved: usize,
     limit_err: Option<String>,
+    reads: super::ReadSites,
+    read_sites: bool,
 }
 
 impl<'a> RustWalker<'a> {
@@ -434,7 +436,7 @@ impl<'a> RustWalker<'a> {
                                 | "empty_statement"
                         );
                         if is_tail_expr {
-                            let mut ret = site(child);
+                            let mut ret = super::local_site(child, is_fn);
                             ret["implicit"] = json!(true);
                             self.returns.push(ret);
                         }
@@ -476,6 +478,7 @@ impl<'a> RustWalker<'a> {
                                         "line": id.start_position().row + 1,
                                         "kind": "let_declaration",
                                         "call": call,
+                                        "branchId": super::owner(id, is_fn),
                                         "value": site(v),
                                     });
                                     self.rows[i]["writes"].as_array_mut().unwrap().push(row);
@@ -497,10 +500,7 @@ impl<'a> RustWalker<'a> {
                             if let Some(i) = self.resolve_name(text(l, self.src)) {
                                 self.touched.insert(i);
                                 if n.kind() == "compound_assignment_expr" {
-                                    self.rows[i]["reads"]
-                                        .as_array_mut()
-                                        .unwrap()
-                                        .push(json!(l.start_position().row + 1));
+                                    self.record_read(l);
                                 }
                                 let unwrapped = rhs.map(unwrap_value_expr);
                                 let call = unwrapped
@@ -515,6 +515,7 @@ impl<'a> RustWalker<'a> {
                                     "line": l.start_position().row + 1,
                                     "kind": n.kind(),
                                     "call": call,
+                                    "branchId": super::owner(l, is_fn),
                                     "value": rhs.map(site),
                                 });
                                 self.rows[i]["writes"].as_array_mut().unwrap().push(row);
@@ -543,6 +544,7 @@ impl<'a> RustWalker<'a> {
                                     "line": id.start_position().row + 1,
                                     "kind": "for_expression",
                                     "call": Value::Null,
+                                    "branchId": super::owner(id, is_fn),
                                     "value": Value::Null,
                                 }));
                             }
@@ -665,7 +667,7 @@ impl<'a> RustWalker<'a> {
                         self.limit_err = Some("unit site limit".into());
                         return;
                     }
-                    self.returns.push(site(n));
+                    self.returns.push(super::local_site(n, is_fn));
                 }
                 for child in kids(n) {
                     self.walk_stmt_or_expr(child, scope_node);
@@ -702,10 +704,9 @@ impl<'a> RustWalker<'a> {
         let name = text(id, self.src);
         if let Some(i) = self.resolve_name(name) {
             self.touched.insert(i);
-            self.rows[i]["reads"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(id.start_position().row + 1));
+            if let Err(e) = self.reads.record(&mut self.rows[i], id, self.src, is_fn, self.read_sites) {
+                self.limit_err = Some(e);
+            }
         }
     }
 
@@ -810,7 +811,7 @@ impl<'a> RustWalker<'a> {
             _ => {}
         }
 
-        let mut row = site(n);
+        let mut row = super::local_site(n, is_fn);
         row["id"] = json!(n.end_byte());
         row["callee"] = json!(text(raw_f, self.src).chars().take(96).collect::<String>());
         row["binding"] = resolved_binding
@@ -957,6 +958,8 @@ pub(crate) fn extract(
         touched: HashSet::new(),
         unresolved: 0,
         limit_err: None,
+        reads: super::ReadSites::default(),
+        read_sites: opts.read_sites,
     };
 
     walker.hoist_items(root);
@@ -1036,8 +1039,21 @@ pub(crate) fn extract(
         })
         .collect();
 
+    // Rust file units already walk top-level functions, but not nested closures by default.
+    let mut controls = super::Controls::default();
+    for &n in &nodes {
+        if !super::branch(n) || n.start_byte() < target.start_byte() || n.end_byte() > target.end_byte() { continue; }
+        if !opts.include_nested {
+            let mut fns = ancestors(n).take_while(|&p| p != target).filter(|&p| is_fn(p));
+            if target == root && !fns.next().is_some_and(|p| p.kind() == "function_item") { continue; }
+            if fns.next().is_some() { continue; }
+        }
+        controls.visit(n, is_fn)?;
+    }
     Ok(json!({
         "lang": "rust",
+        "branches": controls.branches,
+        "throws": controls.throws,
         "def": def_info,
         "bindings": bindings,
         "calls": walker.calls,
@@ -1088,6 +1104,7 @@ impl Engine {
             symbol: Some("Engine::work"),
             resolve_ctx: Some(&ctx),
             include_nested: false,
+            read_sites: false,
         };
         let u = extract(&mut Parser::new(), src, &opts).unwrap();
         assert_eq!(u["lang"], "rust");
@@ -1137,6 +1154,7 @@ impl Engine {
                 symbol: Some("run"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap_err();

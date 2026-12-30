@@ -701,6 +701,7 @@ mod tests {
                 caller_src,
                 None,
                 true,
+                false,
             )
             .unwrap();
         assert_eq!(u1["calls"][0]["target"]["file"], "src/core.ts");
@@ -739,6 +740,7 @@ mod tests {
                 caller_src,
                 None,
                 true,
+                false,
             )
             .unwrap();
         assert!(unit_cache.unit_cache_hits() >= hits_before_warm + 2);
@@ -815,6 +817,7 @@ mod tests {
                 caller_src,
                 None,
                 true,
+                false,
             )
             .unwrap();
         let hits_after_unit = unit_cache.unit_cache_hits();

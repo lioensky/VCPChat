@@ -52,6 +52,122 @@ pub(crate) fn site(n: N<'_>) -> Value {
     })
 }
 
+// Lexical containment only. A call inside the condition is not guarded by that condition.
+fn branch(n: N<'_>) -> bool {
+    matches!(n.kind(),
+        "if_statement" | "elif_clause" | "if_expression" | "conditional_expression"
+        | "ternary_expression" | "switch_statement" | "switch_case" | "switch_default"
+        | "match_statement" | "case_clause" | "match_expression" | "match_arm"
+        | "for_statement" | "for_in_statement" | "for_expression" | "while_statement"
+        | "while_expression" | "loop_expression" | "do_statement" | "catch_clause" | "except_clause")
+}
+
+fn owner(n: N<'_>, is_fn: fn(N<'_>) -> bool) -> Option<usize> {
+    let mut child = n;
+    for p in ancestors(n).take_while(|&p| !is_fn(p)) {
+        if branch(p) {
+            let field = |name: &str| p.child_by_field_name(name) == Some(child);
+            let in_body = match p.kind() {
+                // Python's conditional has three unnamed fields, ordered yes/test/no.
+                "conditional_expression" => kids(p).get(1) != Some(&child),
+                "switch_case" => !field("value"),
+                "switch_default" => true,
+                "match_arm" => field("value"),
+                "except_clause" => child.kind() == "block",
+                _ => field("body") || field("consequence") || field("alternative")
+                    || matches!(child.kind(), "elif_clause" | "else_clause"),
+            };
+            if in_body { return Some(p.start_byte()); }
+        }
+        child = p;
+    }
+    None
+}
+
+fn local_site(n: N<'_>, is_fn: fn(N<'_>) -> bool) -> Value {
+    let mut row = site(n);
+    row["branchId"] = json!(owner(n, is_fn));
+    row
+}
+
+// `reads` remains a list of line numbers. Only materialize sites on demand.
+#[derive(Default)]
+struct ReadSites { used: usize }
+
+impl ReadSites {
+    fn record(&mut self, row: &mut Value, n: N<'_>, src: &str, is_fn: fn(N<'_>) -> bool, enabled: bool) -> Result<(), String> {
+        row["reads"].as_array_mut().unwrap().push(json!(n.start_position().row + 1));
+        if !enabled { return Ok(()); }
+        if self.used >= MAX_SITES { return Err("unit read site limit".into()); }
+        self.used += 1;
+        let mut read = local_site(n, is_fn);
+        // Only direct, static members. Reading a receiver doesn't imply reading its field.
+        if let Some(p) = n.parent() {
+            let fields = match p.kind() {
+                "member_expression" => Some(("object", "property")),
+                "attribute" => Some(("object", "attribute")),
+                "field_expression" => Some(("value", "field")),
+                _ => None,
+            };
+            if let Some((base, key)) = fields {
+                if p.child_by_field_name(base) == Some(n) {
+                    if let Some(k) = p.child_by_field_name(key) {
+                        let mut member = site(p);
+                        member["field"] = json!(text(k, src));
+                        let mut lhs = p;
+                        while let Some(next) = lhs.parent().filter(|a| matches!(a.kind(),
+                            "parenthesized_expression" | "array_pattern" | "object_pattern" | "pair_pattern" | "list_pattern" | "tuple_pattern" | "as_expression" | "non_null_expression")) { lhs = next; }
+                        member["writeTarget"] = json!(lhs.parent().is_some_and(|a| {
+                            a.child_by_field_name("left") == Some(lhs) && matches!(a.kind(),
+                                "assignment" | "assignment_expression" | "augmented_assignment" | "augmented_assignment_expression" | "compound_assignment_expr" | "for_in_statement" | "for_statement")
+                                || matches!(a.kind(), "update_expression" | "delete_statement")
+                                || (a.kind() == "unary_expression" && a.child_by_field_name("operator").is_some_and(|op| op.kind() == "delete"))
+                        }));
+                        read["member"] = member;
+                    }
+                }
+            }
+        }
+        if row.get("readSites").is_none() { row["readSites"] = json!([]); }
+        row["readSites"].as_array_mut().unwrap().push(read);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Controls {
+    branches: Vec<Value>,
+    throws: Vec<Value>,
+}
+
+impl Controls {
+    fn visit(&mut self, n: N<'_>, is_fn: fn(N<'_>) -> bool) -> Result<(), String> {
+        if branch(n) {
+            let mut row = local_site(n, is_fn);
+            let test = match n.kind() {
+                "switch_statement" | "switch_case" | "match_expression" => n.child_by_field_name("value"),
+                "match_statement" => n.child_by_field_name("subject"),
+                "conditional_expression" => kids(n).get(1).copied(), // Python: yes if test else no
+                _ => n.child_by_field_name("condition"),
+            };
+            // Keep mandatory JS parentheses in place when replacing a predicate.
+            row["condition"] = json!(test.filter(|v| v.kind() != "empty_statement").map(|v| {
+                let expr = if v.kind() == "parenthesized_expression" {
+                    let parts = kids(v);
+                    if parts.len() == 1 { parts[0] } else { v }
+                } else { v };
+                site(expr)
+            }));
+            self.branches.push(row);
+        } else if matches!(n.kind(), "throw_statement" | "raise_statement") {
+            self.throws.push(local_site(n, is_fn));
+        }
+        if self.branches.len() + self.throws.len() > MAX_SITES {
+            return Err("unit control site limit".into());
+        }
+        Ok(())
+    }
+}
 pub(crate) fn has_trailing_comma(list_node: N<'_>, close_token: &str) -> bool {
     (0..list_node.child_count())
         .rev()
@@ -111,6 +227,7 @@ pub struct ExtractOptions<'a> {
     pub symbol: Option<&'a str>,
     pub resolve_ctx: Option<&'a ResolveCtx>,
     pub include_nested: bool,
+    pub read_sites: bool,
 }
 
 /// Backward-compatible JS entrypoint used by legacy callers.
@@ -125,6 +242,7 @@ pub(crate) fn extract(parser: &mut Parser, src: &str, symbol: Option<&str>) -> R
             symbol,
             resolve_ctx: None,
             include_nested: false,
+            read_sites: false,
         },
     )
 }
@@ -152,6 +270,7 @@ fn shift_site_obj(val: &mut Value, delta: u64) {
         shift_u64_field(obj, "id", delta);
         shift_u64_field(obj, "start", delta);
         shift_u64_field(obj, "end", delta);
+        shift_u64_field(obj, "branchId", delta);
     }
 }
 
@@ -182,10 +301,17 @@ fn shift_unit_offsets(unit: &mut Value, bom_offset: usize) {
             if let Some(obj) = b.as_object_mut() {
                 shift_u64_field(obj, "id", delta);
                 shift_u64_field(obj, "scope", delta);
+                if let Some(reads) = obj.get_mut("readSites").and_then(Value::as_array_mut) {
+                    for r in reads {
+                        shift_site_obj(r, delta);
+                        if let Some(m) = r.get_mut("member") { shift_site_obj(m, delta); }
+                    }
+                }
                 if let Some(writes) = obj.get_mut("writes").and_then(Value::as_array_mut) {
                     for w in writes {
                         if let Some(wo) = w.as_object_mut() {
                             shift_u64_field(wo, "call", delta);
+                            shift_u64_field(wo, "branchId", delta);
                             if let Some(val) = wo.get_mut("value") {
                                 shift_site_obj(val, delta);
                             }
@@ -209,9 +335,12 @@ fn shift_unit_offsets(unit: &mut Value, bom_offset: usize) {
             }
         }
     }
-    if let Some(returns) = root.get_mut("returns").and_then(Value::as_array_mut) {
-        for r in returns {
-            shift_site_obj(r, delta);
+    for key in ["returns", "branches", "throws"] {
+        if let Some(rows) = root.get_mut(key).and_then(Value::as_array_mut) {
+            for r in rows {
+                shift_site_obj(r, delta);
+                if let Some(test) = r.get_mut("condition") { shift_site_obj(test, delta); }
+            }
         }
     }
 }
@@ -234,6 +363,12 @@ pub(crate) fn extract_unit(
         Lang::Rust => rust_lang::extract(parser, body, &opts),
         _ => Err(format!("unsupported unit language: {}", opts.lang.name())),
     }?;
+    if opts.read_sites {
+        unit["readSitesIncluded"] = json!(true);
+        for row in unit["bindings"].as_array_mut().unwrap() {
+            if row.get("readSites").is_none() { row["readSites"] = json!([]); }
+        }
+    }
     if bom_offset > 0 {
         shift_unit_offsets(&mut unit, bom_offset);
     }
@@ -283,6 +418,7 @@ mod bom_cr_tests {
                 symbol: Some("work"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -322,6 +458,7 @@ mod bom_cr_tests {
                 symbol: Some("work"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -346,6 +483,7 @@ mod bom_cr_tests {
                 symbol: Some("work"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
@@ -362,10 +500,115 @@ mod bom_cr_tests {
                 symbol: Some("work"),
                 resolve_ctx: None,
                 include_nested: false,
+                read_sites: false,
             },
         )
         .unwrap();
         assert_eq!(slice_span(rs_raw, &rs["calls"][0]), "foo(a)");
         assert_eq!(slice_span(rs_raw, &rs["returns"][0]), "return r");
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    fn unit(src: &str, lang: Lang, deep: bool) -> Value {
+        extract_unit(&mut Parser::new(), src, ExtractOptions {
+            lang, path: None, symbol: Some("f"), resolve_ctx: None, include_nested: deep,
+            read_sites: false,
+        }).unwrap()
+    }
+
+    fn span<'a>(src: &'a str, n: &Value) -> &'a str {
+        &src[n["start"].as_u64().unwrap() as usize..n["end"].as_u64().unwrap() as usize]
+    }
+
+    #[test]
+    fn read_sites_follow_resolved_bindings() {
+        for (lang, src) in [
+            (Lang::JavaScript, "\u{feff}function f(x){ /*鲸*/\r\n if(x){x.k=1; return x.k+x.k;} }"),
+            (Lang::Python, "\u{feff}def f(x): #鲸\r\n if x:\r\n  return x.k+x.k\r\n"),
+            (Lang::Rust, "\u{feff}fn f(x:X){ /*鲸*/\r\n if true { return x.k+x.k; } }"),
+        ] {
+            let plain = unit(src, lang, false);
+            assert!(plain.get("readSitesIncluded").is_none());
+            let u = extract_unit(&mut Parser::new(), src, ExtractOptions {
+                lang, path: None, symbol: Some("f"), resolve_ctx: None, include_nested: false, read_sites: true,
+            }).unwrap();
+            let row = u["bindings"].as_array().unwrap().iter().find(|b| b["name"] == "x").unwrap();
+            let sites = row["readSites"].as_array().unwrap();
+            assert_eq!(sites.len(), row["reads"].as_array().unwrap().len());
+            let fields: Vec<_> = sites.iter().filter(|r| r["member"]["writeTarget"] == false).collect();
+            assert_eq!(fields.len(), 2, "{u}");
+            assert_ne!(fields[0]["start"], fields[1]["start"]);
+            for r in fields {
+                assert_eq!(span(src,r), "x");
+                assert_eq!(span(src,&r["member"]), "x.k");
+                assert_eq!(r["branchId"], u["branches"][0]["id"]);
+            }
+        }
+    }
+
+    #[test]
+    fn exact_controls_and_owners() {
+        for (lang, src) in [
+            (Lang::TypeScript, "\u{feff}function f(x:number){ /*鲸*/\r\n if (x) {let y = g(); if(y) throw y; return y;} }"),
+            (Lang::Python, "\u{feff}def f(x): #鲸\r\n if x:\r\n  y = g()\r\n  if y: raise E\r\n  return y\r\n"),
+            (Lang::Rust, "\u{feff}fn f(x:bool){ /*鲸*/\r\n if x {let y = g(); if y {panic!();} return y;} }"),
+        ] {
+            let u = unit(src, lang, false);
+            let outer = &u["branches"][0];
+            let inner = &u["branches"][1];
+            assert_eq!(outer["id"], src.find("if").unwrap());
+            assert_eq!(span(src, &outer["condition"]), "x");
+            assert_eq!(span(src, &inner["condition"]), "y");
+            assert_eq!(inner["branchId"], outer["id"]);
+            assert_eq!(u["calls"][0]["branchId"], outer["id"]);
+            assert_eq!(u["returns"][0]["branchId"], outer["id"]);
+            let y = u["bindings"].as_array().unwrap().iter().find(|b| b["name"] == "y").unwrap();
+            assert_eq!(y["writes"][0]["branchId"], outer["id"]);
+            if matches!(lang, Lang::Rust) {
+                assert_eq!(u["throws"], json!([]));
+            } else {
+                assert_eq!(u["throws"][0]["branchId"], inner["id"]);
+                assert!(span(src, &u["throws"][0]).starts_with(['t','r']));
+            }
+        }
+    }
+
+    #[test]
+    fn control_headers_keep_only_enclosing_bodies() {
+        for (lang, src, expected) in [
+            (Lang::JavaScript, "function f(){if(outer()){if(check()) yes();else no();for(init();test();next()) work();switch(key()){case tag(): hit();}}}",
+             vec![("outer()",None),("check()",Some("if(outer")),("yes()",Some("if(check")),("no()",Some("if(check")),("init()",Some("if(outer")),("test()",Some("if(outer")),("next()",Some("if(outer")),("work()",Some("for(")),("key()",Some("if(outer")),("tag()",Some("switch(")),("hit()",Some("case "))]),
+            (Lang::Python, "def f():\n if outer():\n  while check(): work()\n  return yes() if test() else no()\n",
+             vec![("outer()",None),("check()",Some("if outer")),("work()",Some("while")),("test()",Some("if outer")),("yes()",Some("yes() if")),("no()",Some("yes() if"))]),
+            (Lang::Rust, "fn f(){ if outer() { for x in items() { work(); } match key() { _ => hit(), } } }",
+             vec![("outer()",None),("items()",Some("if outer")),("work()",Some("for x")),("key()",Some("if outer")),("hit()",Some("_ =>"))]),
+        ] {
+            let u = unit(src, lang, false);
+            for (expr, prefix) in expected {
+                let call = u["calls"].as_array().unwrap().iter().find(|c| span(src,c)==expr).unwrap();
+                assert_eq!(call["branchId"], json!(prefix.map(|p|src.find(p).unwrap())), "{expr} in {src}");
+            }
+        }
+    }
+
+    #[test]
+    fn controls_respect_function_boundary_and_delimiters() {
+        let src = "function f(x){if(x){function h(){if(x) throw x;} for(let i=0;i<x;i++) {switch(i){case 1: return x?i:0;default: break;}}} try {} catch(e){throw e;} }";
+        let u = unit(src, Lang::JavaScript, false);
+        let rows = u["branches"].as_array().unwrap();
+        assert_eq!(rows.len(), 7);
+        for (i, text) in [(0,"x"),(1,"i<x"),(2,"i"),(3,"1"),(4,"x")] {
+            assert_eq!(span(src, &rows[i]["condition"]), text);
+        }
+        assert_eq!(u["throws"][0]["branchId"], rows[6]["id"]);
+        let deep = unit(src, Lang::JavaScript, true);
+        assert!(deep["branches"][1]["branchId"].is_null());
+        assert_eq!(deep["throws"][0]["branchId"], deep["branches"][1]["id"]);
+        let py = "def f(x):\n return 7 if x else 4\n";
+        assert_eq!(span(py, &unit(py, Lang::Python, false)["branches"][0]["condition"]), "x");
     }
 }

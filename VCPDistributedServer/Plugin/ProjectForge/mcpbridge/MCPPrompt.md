@@ -20,10 +20,10 @@ pf_create_workspace(path, alias?, createDir?)
 pf_create_project(name, workspace?, dir?, todos?)
 pf_list_projects(workspace?, query?, includeDeleted?, limit?)
 pf_search_projects(workspace, query, includeDeleted?, limit?)
-pf_get_project(projectId, timeline?)
+pf_get_project(projectId, timeline?, full?)
 pf_register_work_topic(projectId, topicId)
 pf_update_todos(projectId, add?, done?, doing?, pending?, blocked?, remove?, seq?, title?, note?)
-pf_submit_report(projectId, conclusion, issues?, status?)
+pf_submit_report(projectId, conclusion, issues?, status?, full?)
 pf_mount_repo(projectId, alias, workspace?|root?)
 pf_list_mounts(projectId)
 pf_remove_mount(projectId, alias)
@@ -32,7 +32,7 @@ pf_federated_impact(projectId, changedPaths?)
 
 - `pf_list_projects` 默认返回最新 10 项；`workspace="all"` 可跨工作区列出。`pf_search_projects` 按指定工作区与关键词检索已登记工程。
 - `todos` / `add` 使用换行或逗号分隔内容；状态和删除字段使用序号列表，`seq` 配合 `title` / `note` 修改单项。
-- `pf_get_project` 查看待办、最近批次及报告，续接工程时优先读取；`pf_register_work_topic` 登记当前话题 ID 供跨端协同溯源。
+- `pf_submit_report` 始终保存完整报告，默认只回凭据。`pf_get_project` 默认保留报告开发脉络，可折叠重复 Todo、历史文件清单和参与者；两者 full=true 查看报告原文，timeline 只限制近期批次。续接工程优先读取 `pf_get_project`；`pf_register_work_topic` 登记当前话题 ID 供跨端协同溯源。
 - `pf_mount_repo` 为当前工程挂载兄弟仓别名（传已启用 `workspace` 或白名单绝对路径 `root`），挂载后可在 `pf_read_code` 与 `pf_outline` 中以 `@alias/相对路径` 跨仓只读（修改兄弟仓文件时切换至该仓自身工程执行）；`pf_federated_impact` 扫描主仓与挂载子仓间的 `http` / `ws` / `vcp-tool` 跨界协议波及（可选 `changedPaths` 聚焦改动文件）；`pf_list_mounts` 与 `pf_remove_mount` 查看或解除挂载。
 - 报告 `status=review|accepted|active`，默认 `review`；结论如实报告实际完成与验证结果。
 
@@ -83,11 +83,13 @@ pf_query(projectId, code, format?, timeoutMs?, scope?, commit?, reason?, todo?, 
 ```
 
 - `code` 是可 `await` 的 JS 函数体，显式 `return` 可 JSON 序列化的结果（优先返回计数、路径、行号和关键样本）。`format` 支持 `"auto"`（默认，原生结果及一层组合转 Markdown，自定义对象保 JSON）、`"md"`、`"json"`（精确机器字段）、`"compact"`（精简结构视图）。超时默认 10 秒、上限 30 秒；输出默认 16 KiB 智能增量投影，结构化结果同步载于 `structuredContent`；`q.files` / `q.search` / `q.refs` / `q.unitCallers` 返回值可读 `.meta` 覆盖率三态。
-- 基础九原语：`q.files(glob?)`、`q.search(query, opts?)`、`q.read('file' | 'file:M-N' | 'file:head:N' | 'file:tail:N' | 'file#sym')`、`q.outline(path)`、`q.symbols(opts?)`、`q.refs(name, opts?)`（跨文件引用置信度分层）、`q.graph(glob? | {glob?})`、`q.history(opts?)` 与 `q.diff('bN' | 'nN' | 'path' | opts?)`。返回条目挂载 `PathRecord` 原型，既可当路径字符串使用，也可原样传给 `q.read` / `q.outline` / `q.diff` / `g.depsOf` 自动拆包。
+- 基础九原语：`q.files(glob?)`（q.files(glob?, {hash:true}) 或 q.files({glob?,hash:true}) 可选返回原始字节 sha256（失败为 null，查 .meta）；q.read(targets[]) 单步按序返回字符串数组，最多 2048 项，选择器逐项写，共享默认 24 MiB 读取预算，任一错误拒绝整批。沙箱支持 UTF-8 TextEncoder 和单次 TextDecoder。）、`q.search(query, opts?)`、`q.read('file' | 'file:M-N' | 'file:head:N' | 'file:tail:N' | 'file#sym')`、`q.read(path,{startLine,endLine})`（或 `{start,end}`，从 1 起含两端，不与路径选择器混用）、`q.outline(path)`、`q.symbols(opts?)`、`q.refs(name, opts?)`（跨文件引用置信度分层）、`q.graph(glob? | {glob?})`、`q.history(opts?)` 与 `q.diff('bN' | 'nN' | 'path' | opts?)`。返回条目挂载 `PathRecord` 原型，既可当路径字符串使用，也可原样传给 `q.read` / `q.outline` / `q.diff` / `g.depsOf` 自动拆包。
+- 可选约束求解：`await q.solve({vars:{x:'Int',ok:'Bool'},constraints:[['>=','x',1],'ok'],timeoutMs:200})`。约束逐条取且；用布尔值、安全整数、变量名和前缀数组，支持 `= != < <= > >= + - * and or not`，另有三元 `ite`，`not` 一元，其余二元，乘法至少一侧为整数常量。`status` 为 `sat`（附 `model`，超安全范围整数为十进制字符串）、`unsat` 或 `unknown`（附 `reason`）。只裁决所给约束，不证明实际执行；缺配置、超时等未知结果不可排除候选。宿主启动前设置 `PROJECTFORGE_Z3_BINARY` 为可信 Z3 绝对路径；不传求解器命令。每次 1–3000 ms，默认 200 ms；每轮至多 16 次、累计预算 3000 ms。
+- 分组示例：`return await q.solve({vars:{x:'Int'},constraints:[['>=','x',1]],cases:[[['<','x',1]],[['>=','x',3]]],core:true,minimize:'x',timeoutMs:1000});`。['ite',条件,同型真值,同型假值]；minimize/maximize 二选一，整数目标，sat.optimum 经严格更优无解复查，未确认则 unknown。cases 为 1..16 组非空附加约束，返回 {status:'batch',results} 按序，整批失败可直接 unknown；每组占一次，共享时间与 128 条约束/1024 节点。core:true 时 unsat.core 为公共约束拼本组后从 0 起的冲突索引，不保证最小。约束可写 {expr,at}，at 为同轮已登记 unit/调用方/slice/bridge 原节点或位置，仅标注手工前提。带标注时单项结果 r.evidence（同轮非枚举）含 {index,at}，sat 保留全部标注，unsat 只留核心中的标注；可 await q.read(r.evidence.map(e=>e.at))，不提升编辑权。观测后处理可用已核对版本的 obs 事实建模，不自动推断实际执行。
 - 三大结构原语：
   - `q.unit('file#函数' | 'file', { deep?, snippet?: boolean|0..5 })`：提取 JS/TS/TSX、Python、Rust 的纯静态结构（`def/params`、`bindings`、`calls`、`writes`、`returns`、`imports`、`exports`；传 `snippet` 直接附带带行号局部源码，免二次 `q.read`）；
   - `q.unitCallers('file#符号' | { path, symbol }, { includeTests?, maxFiles?, maxCalls?, snippet?: boolean|0..5 })`：反查跨文件静态调用候选，每条附真实匹配依据 `resolution` 与结构化证据链 `evidence`；
-  - `q.slice('file:line', { prop?, col?, budget? })`：从 JS/TS 消费点逆向溯源字段定义、透传与停止边界（`presence` / `source` / `stop`）。
+  - `q.slice('file:line', { prop?, col?, budget? })`：从 JS/TS 消费点逆向溯源字段定义、透传与停止边界（`presence` / `source` / `stop`）。 同轮原对象可传 q.read(命中/节点/证据)；q.unit(target,{readSites:true}) 取绑定读点，(await q.unit(call)).branchChain 仅词法分支。JS/TS 字段 s=await q.slice(hit,{prop:"tier"})，若停在形参，核实 (await q.unitCallers(s.stop)).calls 中的原调用 c 后 await q.slice(s.stop,{caller:c})。Electron 单跳用 bridges:true；bridges:{forwards:true} 的 bridgeGap?.forwards 是条件候选，不证明执行。只读证据不可直接写。
 - 暂存编排与双轨提交（`q.stageEdit` / `q.stagedEdits`，`commit` ⊥ `reason` 正交）：同步调用 `q.stageEdit(path, { target, replace })` 或直接对同次查询所得原节点调用 `q.stageEdit(node, { replace | wrap:[前,后] | insertBefore | insertAfter | appendArg | appendParam })`，通过 `q.stagedEdits()` 查看暂存计数（上限 256 步）。规则明确时同时显式传入 `commit: true` 与非空 `reason`（可选 `todo`）经公共修改计划内核一步原子直写并返回批次号 `bN`；省略 `commit` 或传 `commit: false` 则始终只读预演（`scope="project"` 下签发 15 分钟一次性 `capsuleId` 与差分预览，确认后交由 `pf_edit_code` 提交）。
 - `scope="workspace"` 时在整个工作区根只读求值，返回路径相对工作区根；默认 `"project"` 在工程根内求值。
 ## 编辑
@@ -116,7 +118,7 @@ pf_resolve_edit(ticketId, pick)
 
 - 多步编辑使用 `edits` 数组，每项填写单步编辑字段（可附单步 `reason`），`projectId`、`path`、总体 `reason` 放在外层；`path=文件#符号`（或外层单独 `symbol`）可作为 `edits` 内各 `target` 步骤的默认符号窗口，项内显式 `symbol` 优先覆盖。
 - 所有步骤以编辑前同一原始快照定位，重叠区间自动拦截。`mode="atomic"` 默认全部成功才写，`mode="bestEffort"` 单文件跳过失败步骤。
-- `after=0` 插入开头；`expect` 校验原文并允许在 `±drift` 行内（默认 20，支持顶层、文件或步骤级设置）双向定位校正。
+- `after=0` 插入开头；整符号覆盖/删除按署名核对同工程同路径最近 16 笔及未入账漂移；冲突或历史不确定时重读，用完整 expect（非首行）、局部 target 或经核实的 expectedHash。锚点失配的最近写入仅供参考。`expect` 校验原文并允许在 `±drift` 行内（默认 20，支持顶层、文件或步骤级设置）双向定位校正。
 - 编辑的 `target` 可使用首行、独立一行 `...`、尾行的首尾锚定，也可直接粘贴带 `N | ` 的原文（自动剥除行号前缀并对齐缩进）；字面能匹配时优先字面匹配，空 `replace` 删除区间。
 - 符号编辑默认带前置注释，`range="body"` 保留原注释。`todo` 关联待办；`revertOnSyntaxError` 默认开启（`true`，豁免传 `false`；Lean 4 走纯 Rust 保守词法门禁），写后自动执行语法门禁、导入/导出符号契约对账、跨仓协议波及、导出变更波及与关联测试提示，以及 `.lean` 落盘后的常驻 `🔬 Lean 4 热态核验`（`PROVED` / `Try this` / 光标级 `⊢ Goal` 与同批上游阻断去级联）。
 - 多处匹配返回候选与 `ticketId`（30 分钟有效），调用 `pf_resolve_edit` 选择：`pick="2"`、`"1,3"`、`"all"` 或多步骤 `"2:1;5:3"`。
@@ -186,11 +188,16 @@ pf_eval_symbol(projectId, path, args?, kwargs?, setup?, timeoutMs?, symbol?, pic
 ## 可选 Bash
 
 ```text
-pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?)
+pf_bash(projectId, script, workdir?, timeoutMs?, maxBytes?, observe?, probe?, query?, experiment?, full?)
 ```
 
 - 仅在宿主与桥配置显式启用后可用，且面向可写工程，专司构建、测试和诊断。
-- 脚本以非交互方式在真实工作区环境运行；`workdir` 省略时为工程根（写盘不生成 Forge 回滚快照）。运行 `node --test`、`pytest`、`cargo test`、`lake build` / `lake env lean` 时自动附带 `[PASS]/[FAIL]/[FAKE_GREEN]` 真值回执（自动甄别 0 用例、全跳过或含 `sorry` 的假绿）及活体二进制漂移提示。
+- 工程根 node --test，显式列 1..16 个不同的 .js/.cjs/.mjs 测试文件，禁管道、通配与链接。observe=lib.js#fn（目标 .js/.cjs，建议 Node 24）；核验 CJS 直接调用，最多 128 处/64 文件。调用点命中、引用身份、函数入口及同步结局分开看；插桩可能影响栈与时序，缺证不等于零，触达不等于断言有效。 看 structuredContent.observation。
+- probe：须 observe。同步 JS 函数文本，收有界副本，只回非敏感短标签，如 ({phase,argc})=>phase+":"+argc。留意 partial、跳过与探针错误。
+- 值选点：同一 node --test 契约，observe 改传 JSON 文本 {target,version,points:[[start,end]],window?:{before,after,keys,limit}}。从 q.unit(target,{readSites:true}) 取 version 和 1..16 个函数内 JS/CJS/MJS 值节点的原始 UTF-8 区间，危险位置拒绝。sites.count/truthy 只计正常产值；零不能区分短路/抛错。probe 可用 ({id,result})=>({key:id,label:!!result,trigger:h=>h.at(-1)?.label===false})。h 为同 worker 同类型键历史，键与标签只用非敏感短标量；每 worker 最多 1024 次副本，窗口默认 8/2/16/2，上限 32/16/64/4；核 traces 与 incomplete。
+- experiment：仅授权 script=#pf-experiment，禁混 observe/probe 或提交参数。JS 查询体用 q.stageEdit 暂存原 AST 节点，return {entry,files?:[{path,sha256}],args?:string[]}；入口须在候选或显式列出的依赖中。最多 32 文件、单件 2MiB、共 8MiB。预检后在独立副本直启 Node(.js/.cjs/.mjs)、隔离 Python(.py) 或单文件 rustc(.rs,2021)，不提交，不是 OS 沙箱。程序用 fd3（Rust 写 PF_RESULT_PATH 文件）交一个 UTF-8 JSON {complete:boolean,rows:[]} ≤64KiB、≤1024 行。分查 obs.phase/execution/copyAfter/measurement；reported 仅自报，partial/missing/invalid/limit 不代表零。实验 sites 为原变换位置，不是覆盖率。
+- query：须 observe 或 experiment。选点和实验可 await q.read(obs.sites[0]) 回查原位置，复制对象和测量行不获此权。同轮只读 JS 函数体，可用冻结 obs 和 q，不可暂存；如 return obs.status。analysis 与测试退出、观测状态分开判断。
+- 文本默认折叠可核对的 node --test 通过明细，full=true 不折叠本次采集内容，仍受 maxBytes 限制。脚本以非交互方式在真实工作区环境运行；`workdir` 省略时为工程根（写盘不生成 Forge 回滚快照）。运行 `node --test`、`pytest`、`cargo test`、`lake build` / `lake env lean` 时自动附带 `[PASS]/[FAIL]/[FAKE_GREEN]` 真值回执（自动甄别 0 用例、全跳过或含 `sorry` 的假绿）及活体二进制漂移提示。
 - 分别核验 `stdout`、`stderr`、退出码、超时和截断；遇非零退出或超时前先检查工程状态再决定是否重跑。
 ## 可选话题协作（TopicSponsor / TopicMemo）
 

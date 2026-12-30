@@ -41,6 +41,19 @@ async function fixture(t, files) {
     };
 }
 
+test('graph bridge: raw endpoints, duplicates and positional routes without preload execution',async t=>{
+    const files={'main.js':"// 🐳\r\nipcMain.handle('a',async(e,x)=>({ok:true}));",
+        'preload.js':"throw Error('never run'); contextBridge.exposeInMainWorld('api',{load:x=>ipcRenderer.invoke('a',x)})",
+        'page.js':"async function f(){const v=await window.api.load({a:1});return v.ok}",
+        'other.js':"ipcMain.handle('b',()=>1);ipcMain.handle('b',()=>2)"};
+    const f=await fixture(t,files);
+    const {value:[a,b]}=await f.query("const g=await q.graph();return [await g.bridge('a'),await g.bridge('b')]");
+    assert.deepEqual(a.issues,[]);assert.equal(a.routes[0].mapping,'positional');
+    const h=a.handlers[0];assert.equal(Buffer.from(files[h.path]).subarray(h.callback.start,h.callback.end).toString(),'async(e,x)=>({ok:true})');
+    assert.equal(h.params[1].name,'x');assert.match(h.version,/^[a-f0-9]{64}$/);
+    assert.ok(b.issues.includes('multiple-handlers'));
+});
+
 const input = `\uFEFFimport { run as f } from './planner.js';
 function compact(flag) {
     // 🐳 不能改 plan = f(0)
@@ -929,4 +942,597 @@ test('Query receipts: slice, file list, preview, diagnostics and bounded fallbac
     assert.equal(renderQuery(v, 'auto', {root:'files'}, 15), JSON.stringify(v));
     const cut = { _truncated:true, shownItems:0 };
     assert.equal(renderQuery(cut, 'auto', {root:'unit'}), JSON.stringify(cut));
+});
+
+
+test('Query: bounded locations for direct oversized callers only, preserving raw value and gaps', async t => {
+    const f = await fixture(t, {
+        'a.js': 'export function pick(x) { return x; }\n',
+        '鲸.js': "import { pick } from './a.js';\n" + 'pick(123);\n'.repeat(72),
+        'broken.js': Buffer.from([0xff, 0xfe, 0x0a]),
+    });
+    const get = "await q.unitCallers('a.js#pick', {snippet:1})";
+    const run = (code, format) => f.receipt('Query', { code, format });
+    const direct = `return ${get};`;
+    const raw = await run(direct, 'json');
+    assert.equal(raw.details.value._truncated, true);
+    assert.ok(raw.content[0].text.startsWith(JSON.stringify(raw.details.value)));
+    for (const format of ['auto', 'compact']) {
+        const r = await run(direct, format);
+        const text = r.content[0].text;
+        assert.deepEqual(r.details.value, raw.details.value);
+        assert.match(text, /72 个静态候选.*coverage=partial/);
+        assert.match(text, /鲸\.js @[a-f0-9]{64}/);
+        assert.match(text, /证据完整性缺口：.*skipped_files/);
+        assert.ok(Buffer.byteLength(text.split('[Query 机制摘要]')[0]) <= 16384);
+        const coords = [...text.matchAll(/^- (\d+):(\d+)–(\d+)$/gm)].map(m => m.slice(1).map(Number));
+        const facts = await run(`const r = ${get}; return r.calls.map(c => [c.line,c.start,c.end]);`, 'json');
+        assert.deepEqual(coords, facts.details.value);
+    }
+    for (const code of [`const r=${get}; r.calls=[]; return r;`, `const r=${get}; r.extra='custom'; return r;`,
+        `const r=${get}; r.files[0]=Object.freeze({...r.files[0],version:'custom'}); return r;`,
+        `const r=${get}; r.target.symbol='custom'; return r;`,
+        `const r=${get}; r.calls[0].target.toJSON=()=>({symbol:'custom'}); return r;`,
+        `const r=${get}; r.files.pop(); return r;`, `return { nested:${get} };`, `${get}; ${direct}`]) {
+        assert.doesNotMatch((await run(code)).content[0].text, /定位视图/);
+    }
+    const {callerLocations} = require('../VCPDistributedServer/Plugin/ProjectForge/queryReceipt');
+    assert.equal(callerLocations({files:[],target:{file:'a',symbol:'s'},totalCalls:1}, 128), null);
+});
+test('Query: oversize bound search restores only literal, unmodified read/search projections', async t => {
+    const src = Array.from({length:100}, (_,i) => `const sample${i} = 'payload-鲸-0123456789ABCDEF';\n`).join('');
+    const f = await fixture(t, {'鲸.js':src, 'big.js':'x'.repeat(16000)});
+    const run = (code, format) => f.receipt('Query', {code,format});
+    const decl = `const h=await q.search('sample',{glob:'鲸.js',context_lines:3,max_results:50});`;
+    const read = `await q.read('鲸.js:1-10')`;
+    const text = r => r.content[0].text;
+    const head = (await run(`return ${read}`,'json')).details.value;
+    for (const code of [decl+'return h;', decl+'return {hits:h, coverage:h.meta};',
+        decl+`return {head:${read},h,meta:h.meta};`, `const head=${read};${decl}return {h,head};`]) {
+        const ref = await run(code,'json');
+        assert.equal(ref.details.value._truncated,true);
+        assert.ok(text(ref).startsWith(JSON.stringify(ref.details.value)));
+        for (const format of ['auto','compact']) {
+            const res = await run(code, format);
+            assert.deepEqual(res.details.value,ref.details.value);
+            const s = text(res);
+            assert.match(s,/50 条 · coverage=partial.*hit_limit/);
+            assert.match(s,/证据完整性缺口/);
+            assert.equal((s.match(/^>\[/gm)||[]).length,50);
+            assert.ok(Buffer.byteLength(s.split('[Query 机制摘要]')[0])<=16384);
+            if (code.includes('q.read')) assert.ok(s.includes(head));
+            if (code.includes('h.meta')) assert.ok(s.includes(JSON.stringify(ref.details.value.meta || ref.details.value.coverage)));
+        }
+        assert.doesNotMatch(text(await run(code,'md')), /本次返回值已全部展开/);
+    }
+    for (const suffix of ['h.reverse();return {h};','h[49].text="edited";return {h};','return {h:h.slice(2)};',
+        'return {h, x:h};','return {h, x:h.meta, y:h.meta};', 'return {h, get head(){return "no"}};',
+        'return {h,toJSON(){return {h:h.slice(3)}}};', 'return {h, extra:await q.read("big.js")};',
+        `return {h,x:${read},y:${read}};`, 'return {h, ["extra"]:false};', 'return {h, ...{h:[]}};',
+        `q.stageEdit('鲸.js',{target:'sample0',replace:'sampleX'});return {h};`]) {
+        const r = await run(decl+suffix);
+        assert.ok(text(r).startsWith(JSON.stringify(r.details.value)),suffix);
+    }
+    assert.equal(f.read('鲸.js'),src);
+});
+
+test('Query: partial bound receipt retains every visible window and indexes only the missing suffix', async t => {
+    const lines = Array.from({length:25}, (_,i) => 'needle-' + i + '-' + 'x'.repeat(85)).join('\n');
+    const source = '鲸🐳 source\n'.repeat(820);
+    const f = await fixture(t, {'a.js':lines, '鲸.js':lines, 'src.txt':source});
+    const code = "const h=await q.search('needle',{glob:'*.js',context_lines:2,max_results:50});" +
+        "return {m:h.meta,src:await q.read('src.txt:1-820'),rows:h};";
+    const run = format => f.receipt('Query', {code,format});
+    const ref = await run('json');
+    const projected = ref.details.value;
+    assert.equal(projected._truncated,true);
+    const n = projected.rows.length;
+    assert.ok(n > 0 && n < 25);
+    assert.ok(ref.content[0].text.startsWith(JSON.stringify(projected)));
+    for (const format of ['auto','compact']) {
+        const res = await run(format);
+        assert.deepEqual(res.details.value,projected);
+        const text = res.content[0].text.split('\n\n[Query 机制摘要]')[0];
+        assert.ok(Buffer.byteLength(text) <= 16384);
+        assert.ok(text.includes('前 ' + n + '/50 条含正文'));
+        assert.doesNotMatch(text,/本次返回值已全部展开/);
+        assert.ok(text.includes(source.trimEnd()));
+        assert.ok(text.includes(JSON.stringify(projected.m)));
+        assert.ok(text.includes(projected.hint));
+        assert.equal((text.match(/^>\[/gm)||[]).length,n);
+        for (const hit of projected.rows) {
+            assert.ok(text.includes(' L' + hit.line + ' | ' + hit.text + '\n'));
+            for (const c of hit.context) assert.ok(text.includes(' L' + c.replace(': ',' | ') + '\n'));
+        }
+        const tail = JSON.parse(text.split('仅定位 [path, lines]：')[1].split('\n')[0]);
+        const ids = Array.from({length:25}, (_,i) => i+1);
+        assert.deepEqual(tail, [['a.js',ids.slice(n)],['鲸.js',ids]]);
+    }
+});
+
+test('Query: oversize direct reads retain all windows and paths; no pre-filter or staged leaks', async t => {
+    const dir = 'common-prefix-'.repeat(5) + '/';
+    const files = Object.fromEntries(Array.from({length:180}, (_,i) => [dir + i + '.js', 'ok();\n']));
+    files['鲸.js'] = Array.from({length:90}, (_,i) => `const sample${i} = 'payload-鲸-0123456789ABCDEF';\n`).join('');
+    const f = await fixture(t, files);
+    const run = (code, format) => f.receipt('Query', {code,format});
+    const search = `q.search('sample', {glob:'鲸.js',context_lines:3,max_results:50})`;
+    const text = r => r.content[0].text;
+    for (const [expr,n] of [[search,50],[`q.files('**/*.js')`,181]]) {
+        const code = `return await ${expr};`;
+        const ref = await run(code,'json');
+        assert.equal(ref.details.value._truncated,true, expr + ' bytes=' + Buffer.byteLength(JSON.stringify(ref.details.value)));
+        assert.ok(text(ref).startsWith(JSON.stringify(ref.details.value)));
+        for (const format of ['auto','compact']) {
+            const result = await run(code, format);
+            const s = text(result);
+            assert.deepEqual(result.details.value,ref.details.value);
+            assert.match(s,new RegExp(`${n} 条 · coverage=`));
+            assert.ok(Buffer.byteLength(s.split('[Query 机制摘要]')[0]) <= 16384);
+            if (expr === search) {
+                assert.match(s,/coverage=partial.*hit_limit/);
+                assert.match(s,/证据完整性缺口/);
+                assert.equal((s.match(/^>\[/gm) || []).length,50);
+                assert.match(s,/L53 \| const sample52/);
+            } else {
+                assert.match(s,/pathPrefix|columns=/);
+                assert.equal((s.match(/^\["/gm) || []).length,n);
+            }
+        }
+        assert.doesNotMatch(text(await run(code,'md')),/本次返回值已全部展开/);
+    }
+    for (const code of [
+        `const r=await ${search};r.pop();return r;`, `return (${search}).then(r=>r.reverse());`,
+        `return ${search}.then(r=>r.slice(0,48));`, `return {r:await ${search}};`,
+        `await q.files(); return ${search};`, `const r=await ${search};r[0].text='changed';return r;`,
+        `q.stageEdit('鲸.js',{target:'sample0',replace:'changed'});return ${search};`,
+    ]) {
+        const result = await run(code);
+        assert.doesNotMatch(text(result),/本次返回值已全部展开/);
+        assert.ok(text(result).startsWith(JSON.stringify(result.details.value)));
+    }
+    assert.equal(f.read('鲸.js'),files['鲸.js']);
+});
+
+test('unit controls: branch, predicate, throw and raise are original edit nodes across BOM/CRLF', async t => {
+    const files = {
+        'a.js': '\uFEFFfunction f(x) { /*鲸*/\r\n if (x) throw err();\r\n while(x) break;\r\n}\r\n',
+        'b.py': 'def f(x):\n if x: raise E\n',
+        'c.rs': 'fn f(x: bool) { if x { return; } }\n',
+    };
+    const f = await fixture(t, files);
+    const pick = `const u = await q.unit('a.js#f', {snippet:0});`;
+    await assert.rejects(() => f.query(pick + `q.stageEdit({...u.branches[0].condition}, {replace:'z'});`), /original q.unit node/);
+    const result = await f.query(pick + `
+        const py = await q.unit('b.py#f'), rs = await q.unit('c.rs#f');
+        const b = u.branches[0];
+        if (u.calls[0].branchId !== b.id || u.throws[0].branchId !== b.id || !Object.isFrozen(b.condition)) throw Error('identity');
+        q.stageEdit(b.condition,{replace:'!x'});
+        q.stageEdit(u.throws[0],{replace:'throw x;'});
+        q.stageEdit(u.branches[1],{wrap:['{','}']});
+        q.stageEdit(py.throws[0],{replace:'raise F'});
+        q.stageEdit(rs.branches[0].condition,{replace:'!x'});
+        return [b, b.condition, u.throws[0]].map(n => n.snippet.includes('throw err'));`);
+    assert.deepEqual(result.value, [true,true,true]);
+    assert.ok(result.capsule, result.capsuleError);
+    const done = await f.commit(result.capsule.capsuleId);
+    assert.equal(f.read('a.js'), files['a.js'].replace('(x) throw err()', '(!x) throw x').replace('while(x) break;', '{while(x) break;}'));
+    assert.equal(f.read('b.py'), files['b.py'].replace('raise E', 'raise F'));
+    assert.equal(f.read('c.rs'), files['c.rs'].replace('if x', 'if !x'));
+    await f.revert(done.batchId);
+    for (const [name, before] of Object.entries(files)) assert.equal(f.read(name), before);
+});
+
+test('navigation: raw slice stop -> param -> argument -> definition / target, edit and rollback', async t => {
+    const files = {
+        'defs.js':'\uFEFF// 鲸\r\nfunction present(k, v) {\r\n  return v.length;\r\n}\r\nmodule.exports = {present};\r\n',
+        'calls.js':"\uFEFFconst {present} = require('./defs');\r\npresent(1, /*🐳*/ 'two');\r\npresent(2);\r\npresent(...xs, 3);\r\n",
+    };
+    const f = await fixture(t, files);
+    const pre = `const s = await q.slice('defs.js:3',{prop:'length'}); const r = await q.unitCallers(s.stop);`;
+    const result = await f.query(pre + `
+        const x = r.links.find(l => l.call.line === 2);
+        const u = await q.unit(x.arg), a = await q.unit(x.call.target), b = await q.unitCallers(x.call.target);
+        const back = await q.unitCallers(u.param);
+        if (u.param !== u.def.params[1] || r.param.start !== s.stop.at.start || u.param.start !== r.param.start ||
+            r.param.end !== s.stop.at.end || x.arg !== x.call.args[1] || r.targetVersion !== s.versions[u.path] ||
+            s.presence !== 'unknown' || b.totalCalls !== back.links.length || u.version !== a.version || !Object.isFrozen(x.arg)) throw Error('wrong node');
+        q.stageEdit(x.arg,{replace:'[]'});
+        q.stageEdit(u.param,{replace:'v = []'});
+        return [r.meta.coverage, r.links.map(l=>[l.call.line,l.reason,!!l.arg]).sort(), u.param.name];`);
+    assert.deepEqual(result.value,['complete',[[2,null,true],[3,'omitted',false],[4,'spread',false]],'v']);
+    assert.ok(result.capsule, result.capsuleError);
+    const done = await f.commit(result.capsule.capsuleId);
+    assert.equal(f.read('calls.js'),files['calls.js'].replace("'two'",'[]'));
+    assert.equal(f.read('defs.js'),files['defs.js'].replace('k, v)', 'k, v = [])'));
+    await f.revert(done.batchId);
+    for (const [name, src] of Object.entries(files)) assert.equal(f.read(name),src);
+    await assert.rejects(f.query(pre+`return q.unit({...s.stop})`),/original parameter/);
+    await assert.rejects(f.query(pre+`return q.unit({...r.links[0].arg})`),/original parameter/);
+    await assert.rejects(f.query(pre+`const c=r.calls.find(c=>c.line===2); c.target.symbol='other'; return q.unit(c.args[1])`),/unverified argument target/);
+    await assert.rejects(f.query(pre+`return q.unitCallers({...r.param})`),/original parameter/);
+    await assert.rejects(f.query(`const s=await q.slice({entry:'defs.js',line:3,files:${JSON.stringify(files)}});return q.unitCallers(s.stop)`),/virtual/);
+    await assert.rejects(f.query(`return q.unit({path:'calls.js', file:'defs.js',symbol:'present'})`),/unambiguous/);
+});
+
+test('navigation: TS this is not positional, rest, spread, extras and unresolved bindings are not paired', async t => {
+    const f=await fixture(t,{'demo.ts':`function f(this: object, x: number, ...ys: number[]) {}\nf(1,2,3);\nf(...xs, 4);\nother(1);`});
+    const pre=`const u=await q.unit({path:'demo.ts',symbol:'f'}); const r=await q.unitCallers(u.def.params[1]);`;
+    const result=await f.query(pre+`
+        const c=r.calls.find(c=>c.line===2), d=r.calls.find(c=>c.line===3);
+        const x=await q.unit(c.args[0]), rest=await q.unit(c.args[2]), spread=await q.unit(d.args[1]);
+        return [x.param.name,rest.reason,spread.reason,r.links.find(l=>l.call===c).arg===c.args[0],
+            (await q.unitCallers(u.def.params[0])).links[0].reason,(await q.unitCallers(u.def.params[2])).links[0].reason];`);
+    assert.deepEqual(result.value,['x','rest','spread',true,'this','rest']);
+    await assert.rejects(f.query(`return q.unit((await q.unit('demo.ts')).calls.find(c=>c.callee==='other').args[0])`),/unverified/);
+});
+
+test('IPC slice: reject shadowed receivers, preserve Electron imports and unbound candidates',async t=>{
+    const handler="ipcMain.handle('a',(e,x)=>{return {ok:x.base}})";
+    const sender="async function page(){const r=await ipcRenderer.invoke('a',{base:12});return r.ok}";
+    for (const [main,page,valid] of [
+        [handler,sender,true],
+        ["const {app,ipcMain}=require('electron');"+handler,"const {ipcRenderer}=require('electron');"+sender,true],
+        ["import {ipcMain} from 'electron';"+handler,"import {ipcRenderer} from 'electron';"+sender,true],
+        [`function install(ipcMain){${handler}}`,sender,false],
+        [handler,sender.replace('page()','page(ipcRenderer)'),false],
+        ["const {ipcMain}=require('./other');"+handler,sender,false],
+        ["const ipcMain={handle(){}};"+handler,sender,false],
+        [handler,"const ipcRenderer=mock;"+sender,false],
+        ["const require=stub;const {ipcMain}=require('electron');"+handler,sender,false],
+        [handler,`try{}catch(ipcRenderer){${sender}}`,false],
+        [`if(enabled){var ipcMain=mock;} ${handler}`,sender,false],
+        [`switch(mode){case 1: const ipcMain=mock; ${handler}}`,sender,false],
+        ["const ipcMain=require('electron').ipcMain;"+handler,sender,true],
+    ]) {
+        const f=await fixture(t,{'main.js':main,'page.js':page});
+        const {value:r}=await f.query(`return q.slice('main.js:1',{prop:'base',bridges:true})`);
+        assert.equal(r.crossings?.length,valid?1:0,JSON.stringify({main,page,r}));
+        if (valid) assert.equal(r.source?.file,'page.js');
+        else { assert.equal(r.presence,'unknown'); assert.ok(r.bridgeGap?.reason); }
+        const {value:response}=await f.query(`return q.slice('page.js:1',{prop:'ok',bridges:true})`);
+        assert.equal(response.crossings?.length,valid?1:0,JSON.stringify({main,page,response}));
+    }
+});
+
+test('IPC slice: response guard, request slot, field impact and virtual isolation',async t=>{
+    const files={
+        'main.js':"\ufeff// 🐳\r\nipcMain.handle('a',async(e,x)=>{const n=x.base;if(n)return {ok:true};return {ok:false,error:'oops'};});",
+        'preload.js':"throw Error('never run');contextBridge.exposeInMainWorld('api',{load:x=>ipcRenderer.invoke('a',x)})",
+        'page.js':"async function f(){const v=await window.api.load({base:12});\nif(!v.ok)return v.error;\nreturn v.ok;}"};
+    const f=await fixture(t,files);
+    const run=async code=>(await f.query(code)).value;
+    const x=await run(`return q.slice('page.js:2',{prop:'error',bridges:true})`);
+    assert.equal(x.presence,'present',JSON.stringify(x));assert.equal(x.crossings[0].direction,'response');
+    assert.equal(x.source.file,'main.js');assert.equal(x.crossings[0].route.path,'preload.js');
+    const y=await run(`return q.slice({entry:'main.js',line:2,prop:'base',bridges:true})`);
+    assert.equal(y.source?.file,'page.js',JSON.stringify(y));assert.equal(y.crossings[0].argument,0);
+    assert.equal(Buffer.from(files['page.js']).subarray(y.source.start,y.source.end).toString(),'12');
+    const z=await run(`return (await q.graph()).bridge('a',{field:'error'})`);
+    assert.equal(z.impacts.length,1);assert.equal(z.impacts[0].linked,true);assert.equal(z.impacts[0].presence,'present');
+    const v=await run(`return q.slice({entry:'x.js',files:{'x.js':'r.error'},line:1,bridges:true})`);
+    assert.equal(v.bridgeGap.reason,'virtual-sources');
+    assert.equal((await run(`return q.slice('page.js:2',{prop:'error'})`)).crossings,undefined);
+});
+
+test('IPC slice: reject duplicate handlers, transform, spread and unselected request callers',async t=>{
+    const f=await fixture(t,{
+        'main.js':"ipcMain.handle('a',(e,x)=>x.base);\nipcMain.handle('b',()=>({ok:true}));ipcMain.handle('b',()=>({ok:false}));",
+        'preload.js':"contextBridge.exposeInMainWorld('api',{load:x=>ipcRenderer.invoke('a',{x})})",
+        'page.js':"async function f(){const a=await window.api.load(1);return a.ok;}\nasync function g(){const b=await ipcRenderer.invoke('b');return b.ok;}\nasync function h(xs){const c=await ipcRenderer.invoke('a',...xs);return c.ok;}\nipcRenderer.invoke('a',{base:42});"});
+    const run=async code=>(await f.query(code)).value;
+    for(const [line,reason] of [[1,'unsupported-mapping'],[2,'multiple-handlers'],[3,'spread-arguments']]) {
+        const x=await run(`return q.slice('page.js:${line}',{prop:'ok',bridges:true})`);
+        assert.equal(x.bridgeGap?.reason,reason,JSON.stringify(x));assert.deepEqual(x.crossings,[]);
+    }
+    const s=await run(`return q.slice('main.js:1',{bridges:true,prop:'base'})`);
+    assert.equal(s.bridgeGap?.reason,'multiple-callers',JSON.stringify(s));
+    const pre=`const c=(await (await q.graph()).bridge('a')).callers.find(x=>x.line===4);`;
+    const a=await run(pre+`return q.slice('main.js:1',{prop:'base',bridges:{caller:c}})`);
+    assert.equal(a.source?.file,'page.js',JSON.stringify(a));
+    const b=await run(pre+`c.version='bad';return q.slice('main.js:1',{prop:'base',bridges:{caller:c}})`);
+    assert.equal(b.bridgeGap.reason,'stale-or-unmatched-caller');
+});
+
+test('IPC slice: actual local observation within handler is not proof of IPC',async t=>{
+    const f=await fixture(t,{
+        'lib.js':"function stamp(x){return x;} module.exports={stamp};",
+        'main.js':"const {stamp}=require('./lib');ipcMain.handle('t',(e,x)=>{stamp(x);return {ok:true}});",
+        'page.js':"async function view(){const v=await ipcRenderer.invoke('t',123);return v.ok;}",
+        'sample.test.js':"require('node:test')('stub',t=>{globalThis.ipcMain={handle:(k,fn)=>fn(null,123)};t.after(()=>delete globalThis.ipcMain);require('./main')});"});
+    const id=(await f.receipt('Query',{code:'return true'})).details.projectId;
+    const r=await forge.processToolCall({command:'Bash',projectId:id,maid:'test',script:'node --test sample.test.js',observe:'lib.js#stamp',probe:'()=>true',
+        query:`const s=await q.slice('page.js:1',{prop:'ok',bridges:true});const o=s.crossings[0].observation;return [o.scope,o.sites,obs.sites[o.sites[0].index].samples]`},{allowBash:true});
+    assert.equal(r.details.exitCode,0,r.content[0].text);
+    assert.deepEqual(r.details.analysis,{ok:true,value:['lexical-only',[{role:'handler',index:0,loaded:true,count:1}],[{label:true,count:1}]]},r.content[0].text);
+});
+
+test('IPC slice: conflicting window exposures do not prove a request or return path',async t=>{
+    const f=await fixture(t,{'a.js':"contextBridge.exposeInMainWorld('custom',{read:x=>ipcRenderer.invoke('a',x)})",
+        'b.js':"contextBridge.exposeInMainWorld('custom',{read:x=>ipcRenderer.invoke('b',x)})",
+        'main.js':"ipcMain.handle('a',(e,o)=>({ok:o.base}))",
+        'page.js':"async function f(){const v=await window.custom.read({base:1});return v.ok;}"});
+    for(const [file,prop] of [['page','ok'],['main','base']]) {
+        const r=await f.receipt('Query',{code:`return q.slice('${file}.js:1',{prop:'${prop}',bridges:true})`});
+        assert.equal(r.details.value.bridgeGap?.reason,'ambiguous-route',JSON.stringify(r.details.value));
+        assert.match(r.content[0].text,/ambiguous-route/);
+    }
+});
+
+
+test('IPC slice: frozen preload + const receiver + defaulted slot; shadowed alias must not cross',async t=>{
+    const f=await fixture(t,{
+        'main.js':"ipcMain.handle('chart:delete',async(event, request = {})=>{const x=request.revision;return {ok:true}});",
+        'preload.js':"const chartAPI=Object.freeze({remove:request=>ipcRenderer.invoke('chart:delete',request)});contextBridge.exposeInMainWorld('chartAPI',chartAPI);",
+        'page.js':"(()=>{const api=window.chartAPI;\nasync function valid(){const r=await api.remove({revision:12});return r.ok;}\nasync function fake(api){const r=await api.remove({revision:33});return r.ok;}\nasync function uncertain(x){return api.remove(x)} })();"});
+    const run=async code=>(await f.query(code)).value;
+    const request=line=>run(`const edge=await (await q.graph()).bridge('chart:delete');const caller=edge.callers.find(c=>c.line===${line});return q.slice('main.js:1',{prop:'revision',bridges:{caller}})`);
+    const valid=await request(2);
+    assert.equal(valid.source?.file,'page.js',JSON.stringify(valid));
+    assert.equal(valid.crossings[0].argument,0);
+    assert.equal((await request(3)).bridgeGap?.reason,'bridge_binding');
+    assert.equal((await request(4)).bridgeGap?.reason,'default_param');
+    const r=await run(`return q.slice('page.js:2',{prop:'ok',bridges:true})`);
+    assert.equal(r.crossings?.[0]?.direction,'response',JSON.stringify(r));
+    const fake=await run(`return q.slice('page.js:3',{prop:'ok',bridges:true})`);
+    assert.deepEqual(fake.crossings,[]);
+});
+
+test('fusion I: path prototype, declaration and line selectors preserve precision',async t=>{
+    const f=await fixture(t,{'m.js':'function f(v){\n  return v.length;\n}\nf([]);\n'});
+    const r=await f.query(`const [file]=await q.files('m.js'), [decl]=await q.symbols({name:'f',exact:true}), [o]=await q.outline(file);
+        const [hit]=await q.search('v.length',{glob:'m.js',is_regex:false});
+        const u=await q.unit(decl), callers=await q.unitCallers(u.def), s=await q.slice(hit,{prop:'length'});
+        return [file.at(-1),(await q.unit(file)).path,(await q.unit({...decl})).def.name,(await q.unit(o)).def.name,
+          (await q.unitCallers(decl)).totalCalls,callers.totalCalls,await q.read(hit),await q.read([hit,o]),s.stop.reason,s.stop.at.line];`);
+    assert.deepEqual(r.value,['s','m.js','f','f',1,1,'  return v.length;',['  return v.length;','function f(v){\n  return v.length;\n}'],'parameter',1]);
+    await assert.rejects(f.query(`const [d]=await q.outline('m.js');return q.unit({...d,startLine:2})`),/declaration mismatch/);
+    await assert.rejects(f.query(`return q.unit({...((await q.unit('m.js#f')).def)})`),/original parameter/);
+});
+
+test('fusion II: original UTF8 nodes, bounded field reads, projection and evidence rebind',async t=>{
+    const src='\uFEFF// 🐳\r\nconst a={k:"鲸"}, b={k:2};\r\nfunction use(x){}\r\nuse(a.k); use(b.k); use({k:"茶"}); use(a.k+b.k);\r\n';
+    const f=await fixture(t,{'app.js':src});
+    const pre=`const r=await q.unitCallers('app.js#use');const [a,b,c,d]=r.calls.slice().sort((a,b)=>a.start-b.start).map(c=>c.args[0]);`;
+    const x=await f.query(pre+`
+        const s=await q.slice(b,{prop:'k'}),p=await q.slice(c,{project:'k'});
+        const u=await q.unit(s.consumer);
+        const text=await q.read([a,b,c,s.consumer,s.source,p.source,u.node]);
+        const miss=await q.slice(a,{prop:'bad'}),amb=await q.slice(d,{prop:'k'});
+        q.stageEdit(u.node,{replace:'a.k'});
+        return [text,miss.stop.reason,amb.stop.reason,(await q.slice(c,{project:'missing'})).presence];`);
+    assert.deepEqual(x.value,[['a.k','b.k','{k:"茶"}','b.k','2','"茶"','b.k'],'entry','ambiguous_entry','absent']);
+    const done=await f.commit(x.capsule.capsuleId);
+    assert.equal(f.read('app.js'),src.replace('use(b.k)','use(a.k)'));await f.revert(done.batchId);assert.equal(f.read('app.js'),src);
+    for (const code of ['q.read({...a})','q.slice({...b})','q.stageEdit((await q.slice(a)).consumer,{replace:"z"})','q.read(a,{start:1,end:2})','q.slice(a,{offset:3})'])
+        await assert.rejects(f.query(pre+'return '+code),/original|conflicting/);
+    await assert.rejects(f.query(`const s=await q.slice({entry:'v.js',files:{'v.js':'const a={k:2};a.k'},line:1});return q.read(s.source)`),/original/);
+    await assert.rejects(f.query(pre+`return q.slice({entry:'app.js',sourceSpan:{...a,path:'app.js',version:r.files[0].version}})`),/original/);
+});
+
+test('fusion II: one bridge call can also be a write value or condition',async t=>{
+    const invoke = "ipcRenderer.invoke('x')";
+    const src = `// 🐳\r\nfunction page(){const p=${invoke}; if(${invoke}) return p;}`;
+    const f=await fixture(t,{'page.js':src,'main.js':"ipcMain.handle('x',()=>({ok:1}))"});
+    const pre=`const edge=await (await q.graph()).bridge('x'); const [a,b]=edge.callers.sort((x,y)=>x.start-y.start);`;
+    await assert.rejects(f.query(pre+`q.stageEdit(a,{replace:'oops'})`),/original/);
+    const result=await f.query(pre+`
+        const x=await q.unit(a), y=await q.unit(b);
+        const text=await q.read([x.node,y.node]);
+        q.stageEdit(x.node,{replace:'other()'});
+        return [text,x.node.callee,y.node.callee,x.node.start===a.start,y.node.start===b.start];`);
+    assert.deepEqual(result.value,[[invoke,invoke],'ipcRenderer.invoke','ipcRenderer.invoke',true,true]);
+    const done=await f.commit(result.capsule.capsuleId);
+    assert.equal(f.read('page.js'),src.replace(invoke,'other()'));
+    await f.revert(done.batchId);
+    assert.equal(f.read('page.js'),src);
+});
+
+test('fusion II: bridge anchors are readable but not directly editable',async t=>{
+    const f=await fixture(t,{'page.js':"async function page(){const a=await ipcRenderer.invoke('x');return a.ok}",'main.js':"ipcMain.handle('x',()=>({ok:1}))"});
+    const pre=`const edge=await (await q.graph()).bridge('x');const c=edge.callers[0];`;
+    const x=await f.query(pre+`const u=await q.unit(c);const s=await q.slice('page.js:1',{prop:'ok',bridges:true});return q.read([u.node,edge.handlers[0].callback,s.crossings[0].call,s.source])`);
+    assert.deepEqual(x.value,["ipcRenderer.invoke('x')","()=>({ok:1})","ipcRenderer.invoke('x')",'1']);
+    await assert.rejects(f.query(pre+`q.stageEdit(c,{replace:'oops'})`),/original/);
+});
+
+test('fusion IV: opt-in lexical reads, reference candidates and innermost call branches',async t=>{
+    const f=await fixture(t,{'m.js':`\ufeff// 鲸\r\nfunction send(v){return v}\r\nfunction run(o,a,b){if(a){if(b)send(o.k);}\r\nsend(o.k); send(o.k); o.k=2;}`});
+    const run=async code=>(await f.query(code)).value;
+    const pre=`const u=await q.unit('m.js#run',{readSites:true}),b=u.bindings.find(b=>b.name==='o'),r=b.readSites[0];`;
+    assert.deepEqual(await run(pre+`return [b.reads,b.readSites.map(r=>r.member.writeTarget),await q.read([r,r.member]),(await q.unit('m.js#run')).readSitesIncluded??false]`),[[3,4,4,4],[false,false,false,true],['o','o.k'],false]);
+    await assert.rejects(run(pre+`q.stageEdit(r,{replace:'x'})`),/original/);
+    await assert.rejects(run(pre+`return q.read({...r})`),/original/);
+    await assert.rejects(run(`return q.unit('m.js',{readSites:1})`),/boolean/);
+    const res=await run(`const refs=await q.refs('send',{glob:'m.js'}),pick=line=>refs.usages.find(r=>r.line===line);
+        const first=(await q.unit(pick(3))).reference,second=(await q.unit(pick(4))).reference;
+        const c=(await q.unitCallers('m.js#send')).calls.find(c=>c.line===3),ctx=await q.unit(c);
+        return [first.reason,first.matches[0]?.call?.start===c.start,second.reason,second.matches.length,await q.read(ctx.node),await q.read(ctx.branchChain.map(b=>b.condition))]`);
+    assert.deepEqual(res.slice(0,5),[null,true,'multiple-reads',2,'send(o.k)']);
+    assert.deepEqual(res[5].map(s=>s.replace(/[()]/g,'')),['b','a']);
+});
+
+test('fusion IV: replay one original parameter stop per selected call, not a top-level projection',async t=>{
+    const f=await fixture(t,{'m.js':'\uFEFF// 鲸\r\nfunction take(v,w){ return v.config.name; }\r\nmodule.exports={take};',
+        'c.js':`const {take}=require('./m');\ntake({name:0, config:{name:'茶'}},0);\ntake({config:{}},0);\ntake();\ntake(...xs);`});
+    const pre=`const s=await q.slice('m.js:2',{prop:'name'}),r=await q.unitCallers(s.stop),at=line=>r.calls.find(c=>c.line===line);`;
+    const run=async code=>(await f.query(pre+code)).value;
+    assert.deepEqual(await run(`const x=await q.slice(s.stop,{caller:at(2)}),y=await q.slice(s.stop,{caller:at(3)});
+        return [s.stop.reason,x.evidence,await q.read([x.consumer,x.source]),x.presence,y.presence,y.caller.index];`),
+        ['parameter','static-selected-caller',['v.config.name',"'茶'"],'present','absent',0]);
+    for(const [expr,why] of [['{...at(2)}','original'],['at(4)','omitted'],['at(5)','spread']])
+        await assert.rejects(run(`return q.slice(s.stop,{caller:${expr}})`),new RegExp(why));
+    await assert.rejects(run(`return q.slice({...s.stop},{caller:at(2)})`),/original/);
+    await assert.rejects(run(`const u=await q.unit(s.stop),other=await q.unitCallers(u.def.params[1]);return q.slice(s.stop,{caller:other.calls[0]})`),/matching/);
+});
+
+test('fusion IV: direct consumers verify origins and never count writes, shadow or uncovered tail',async t=>{
+    const f=await fixture(t,{'m.js':`function run(){const v={k:1}, other={k:2};use(other.k);{const v={k:3};use(v.k);}${'use(v.k);'.repeat(9)}}\nfunction save(x){x.k=1; x.k++;delete x.k;use(x.k);}`});
+    const pre=`const u=await q.unit('m.js#run',{readSites:true}),b=u.bindings.find(b=>b.name==='v' && b.readSites.length===9),other=u.bindings.find(b=>b.name==='other');`;
+    const run=async code=>(await f.query(pre+code)).value;
+    assert.deepEqual(await run(`const from=(await q.slice(b.readSites[0].member)).source, x=await q.slice(b,{prop:'k',from}), y=await q.slice(other,{prop:'k',from});
+        const w=(await q.unit('m.js#save',{readSites:true})).bindings.find(b=>b.name==='x');
+        return [x.truncated,x.impacts.length,x.impacts.every(i=>i.linked&&i.sameSource),y.impacts[0].sameSource,(await q.slice(w,{prop:'k'})).impacts.length]`),[true,8,true,false,1]);
+    await assert.rejects(run(`return q.slice(b,{prop:'k',from:{...b.readSites[0]}})`),/original/);
+});
+
+test('fusion IV: an unknown receiver does not erase the verified consumer or cross callback boundaries',async t=>{
+    const f=await fixture(t,{'m.js':`function take(v){return v.length;}
+function run(value){if(value)take(value);
+if(value) [value].map(v=>take(v));}`});
+    const {value}=await f.query(`const u=await q.unit('m.js#take',{readSites:true}),b=u.bindings.find(b=>b.name==='v');
+        const [i]=(await q.slice(b,{prop:'length'})).impacts;
+        const rows=[];
+        for(const caller of (await q.unitCallers(i.stop)).calls){
+            const r=await q.slice(i.stop,{caller});
+            rows.push([caller.line,(await q.unit(caller)).branchChain.length,r.presence,r.field,await q.read(r.consumer),r.source,r.stop.reason]);
+        }
+        return [i.linked,i.sameSource,i.presence,rows.sort((a,b)=>a[0]-b[0])];`);
+    assert.deepEqual(value,[true,null,'unknown',[[2,1,'unknown','length','v.length',null,'parameter'],[3,0,'unknown','length','v.length',null,'parameter']]]);
+});
+
+test('fusion IV: mixed-version host cannot silently drop readSites or a selected caller',async t=>{
+    const f=await fixture(t,{'m.js':'function take(v){return v.k}\ntake({k:1});'});
+    const mod=require('../VCPDistributedServer/Plugin/ProjectForge/queryPrimitives');
+    const create=mod.createPrimitives;
+    t.mock.method(mod,'createPrimitives',async opts=>{
+        const host=await create(opts);
+        return {...host,dispose:host.dispose,unit:target=>host.unit(target),
+            slice:(target,opts)=>target?.sourceSpan?.caller ? host.slice('m.js:1',{prop:'k'}) : host.slice(target,opts)};
+    });
+    await assert.rejects(f.query(`return q.unit('m.js#take',{readSites:true})`),/host ignored readSites/);
+    await assert.rejects(f.query(`const s=await q.slice('m.js:1',{prop:'k'}),r=await q.unitCallers(s.stop);
+        return q.slice(s.stop,{caller:r.calls[0]})`),/host did not confirm selected caller/);
+});
+
+test('slice V: pick exact read from ambiguous line and AST, never choose nearest or discard invalid slot',async t=>{
+    const f=await fixture(t,{'a.js':`\ufeff// 鲸\r\nconst a={k:1},b={k:2};\r\nuse('鲸',a.k,b.k);\r\nuse(${Array(17).fill('a.k').join(',')});`});
+    const run=async c=>(await f.query(c)).value;
+    const pre=`const s=await q.slice('a.js:3','k'),c=s.stop.candidates;`;
+    assert.deepEqual(await run(pre+`const u=await q.unit('a.js'),n=await q.slice(u.calls.find(x=>x.line===3));
+        const m=await q.slice('a.js:4');return [s.stop.reason,s.stop.truncated,await q.read(c),await q.read((await q.slice(c[1])).source),await q.read((await q.slice(n.stop.candidates[0])).source),m.stop.candidates.length,m.stop.truncated];`),['ambiguous_entry',false,['a.k','b.k'],'2','1',16,true]);
+    assert.deepEqual(await run(`return [(await q.slice('a.js:3',{col:999})).stop.reason,(await q.slice('a.js:3',{col:1,prop:'k'})).stop.reason,(await q.slice('a.js:3',{col:11,prop:'no'})).stop.reason]`),['column_range','column_mismatch','entry']);
+    for(const o of [{offset:-1},{line:1.5},{budget:0},{line:1,offset:0},{col:1},{prop:42},{files:{'../x.js':'x'}}]) await assert.rejects(run(`return q.slice({entry:'a.js',...${JSON.stringify(o)}})`),/invalid|conflicting|nonempty/);
+    await assert.rejects(run(pre+`return q.slice({...c[0]})`),/original/);
+    await assert.rejects(run(pre+`q.stageEdit(c[0],{replace:'0'})`),/original/);
+});
+
+function declarationFiles() {
+    const files={};
+    for(const file of ['define','registry','expose']) {
+        const p=`preloads/core/${file}.js`;
+        files[p]=fs.readFileSync(path.resolve(__dirname,'..',p),'utf8');
+    }
+    files['preloads/api/x.js']="const {invoke}=require('../core/define');module.exports={roles:['chat'],api:{pick:invoke('pick','id','options'),other:invoke('other','o').roles('utility')}};";
+    return files;
+}
+
+test('slice V: declared forwarding requires verified helper, role and non-test or explicit caller',async t=>{
+    const files={...declarationFiles(),'main.js':"ipcMain.handle('pick',(event,id,o)=>({ok:o.k}));",'tests/check.js':"async function f(){const v=await window.chatAPI.pick(0,{k:7});return v.ok;}"};
+    const f=await fixture(t,files),run=async code=>(await f.query(code)).value;
+    const pre=`const edge=await (await q.graph()).bridge('pick'),c=edge.callers[0];`;
+    assert.deepEqual(await run(pre+`const s=await q.slice('main.js:1',{prop:'k',bridges:true});return [s.bridgeGap?.reason,c?.test,c?.mapping,c?.route.support?.length]`),['test-only-caller',true,'declared-positional',3]);
+    const v=await run(pre+`const a=await q.slice('main.js:1',{prop:'k',bridges:{caller:c}}),b=await q.slice('tests/check.js:1',{prop:'ok',bridges:true});return [a.bridgeGap?.reason||null,a.source&&await q.read(a.source),a.crossings[0]?.argument,b.bridgeGap?.reason||null,b.presence];`);
+    assert.deepEqual(v,[null,'7',1,null,'present']);
+    const registry='preloads/core/registry.js';
+    f.external(registry,files[registry].replace('entry.allowedRoles || definition.roles',"['utility']"));
+    assert.equal(await run(pre+`return (await q.slice('main.js:1',{prop:'k',bridges:{caller:c}})).bridgeGap.reason`),'unsupported-mapping');
+    f.external(registry,files[registry]);
+    for(const [file,original,changed] of [
+        ['expose','compatApi[name] = fn;', 'roleApi[name] = (...a)=>fn(a[0]);'],
+        ['expose','const [name, { entry, roles }]','const [other, { entry, roles }]'],
+        ['expose','roleApi[name] = fn;', 'roleApi[name] = fn.bind(null,0);'],
+        ['registry','cachedRegistries.set(cacheKey, registry);','registry.clear();'],
+        ['define','this.allowedRoles = null;',"this.allowedRoles = ['desktop'];"],
+    ]) {
+        const path=`preloads/core/${file}.js`,text=files[path].replace(original,changed);
+        assert.notEqual(text,files[path]);f.external(path,text);
+        assert.equal(await run(pre+`return (await q.slice('main.js:1',{prop:'k',bridges:{caller:c}})).bridgeGap.reason`),'unsupported-mapping',changed);
+        f.external(path,files[path]);
+    }
+    const d='preloads/core/define.js';f.external(d,files[d].replace('args[index]','args[0]'));
+    assert.equal(await run(pre+`return (await q.slice('main.js:1',{prop:'k',bridges:{caller:c}})).bridgeGap.reason`),'unsupported-mapping');
+});
+
+test('slice V: fixed permutations and conditional method keep a branch obligation',async t=>{
+    const f=await fixture(t,{'main.js':"ipcMain.handle('p',(e,x,y)=>x.k);",'preload.js':"contextBridge.exposeInMainWorld('api',{pick:(a,b)=>ipcRenderer.invoke('p',b,a)})",'page.js':"function f(cond){return window.api[cond?'pick':'other']({k:1},{k:2})}"});
+    const v=(await f.query(`const c=(await (await q.graph()).bridge('p')).callers[0];if(!c)return null;const a=await q.slice('main.js:1',{prop:'k',bridges:true}),b=await q.slice('main.js:1',{prop:'k',bridges:{caller:c}});return [a.bridgeGap?.reason,b.crossings[0]?.argument,b.source&&await q.read(b.source),await q.read(c.when[0]),c.when[0].truth,b.bridgeGap?.reason||null]`)).value;
+    assert.deepEqual(v,['conditional-caller',1,'2','cond',true,null]);
+});
+
+
+test('slice V: fixed prefix and final rest retain argument provenance',async t=>{
+    const f=await fixture(t,{'main.js':"ipcMain.handle('p',(e,x,y)=>y.k)",
+        'preload.js':"contextBridge.exposeInMainWorld('api',{save:(unused,x,...rest)=>ipcRenderer.invoke('p',x,...rest)})",
+        'page.js':"window.api.save(0,1,{k:5})"});
+    const v=await f.query(`const s=await q.slice('main.js:1',{prop:'k',bridges:true});return [s.bridgeGap?.reason||null,s.crossings[0]?.argument,s.source&&await q.read(s.source),s.trace.some(x=>x[0]==='forward-rest')]`);
+    assert.deepEqual(v.value,[null,2,'5',true]);
+});
+
+test('slice V: duplicate worlds require a selected window hypothesis and current load site',async t=>{
+    const f=await fixture(t,{'main.js':`ipcMain.handle('p',(e,o)=>o.k);
+        const w=new BrowserWindow({webPreferences:{preload:path.join(__dirname,'one.js')}});w.loadFile(path.join(__dirname,'index.html'));`,
+        'index.html':'<script src="page.js"></script>', 'page.js':'window.api.pick({k:77});',
+        'one.js':"contextBridge.exposeInMainWorld('api',{pick:o=>ipcRenderer.invoke('p',o)})",
+        'two.js':"contextBridge.exposeInMainWorld('api',{pick:o=>ipcRenderer.invoke('q',o)})"});
+    const v=await f.query(`const c=(await(await q.graph()).bridge('p')).callers[0];const get=bridges=>q.slice('main.js:1',{prop:'k',bridges});const a=await get(true),b=await get({caller:c});if(!c.window)return [c.pages,c.mapping];const text=await q.read(c.window.load);c.window.load.version='x';return [a.bridgeGap.reason,b.crossings[0]?.scope,b.source&&await q.read(b.source),text.startsWith('w.loadFile'),(await get({caller:c})).bridgeGap.reason]`);
+    assert.deepEqual(v.value,['ambiguous-route','selected-window-candidate','77',true,'ambiguous-route']);
+});
+
+
+test('slice V: selected conditional forwarding candidates stay separate from IPC proof',async t=>{
+    const adapter=`export function create(api){
+        const method=k=>api[k].bind(api);
+        const dispatch=(k,...args)=>method(k)(...args);
+        return Object.freeze({save(type,id,options){return dispatch(type==='group'?'other':'pick',id,options)}});
+    }`;
+    const files={...declarationFiles(), 'adapter.js':adapter,
+        'main.js':"ipcMain.handle('pick',(e,id,o)=>o.k)",
+        'index.js':`import { create as make } from './adapter.js';import { install } from './business.js';
+            const api=window.chatAPI || window.fallback;const repo=make(api);const service=install({repo});`,
+        'business.js':`export function install({repo}){return flag=>repo.save('user',42,flag?{k:3}:undefined)}`};
+    const f=await fixture(t,files);
+    const code=`const s=await q.slice('main.js:1',{prop:'k',bridges:{forwards:true}}),c=s.bridgeGap.forwards.candidates[0];
+        if(!c)return s.bridgeGap.reason;
+        const [a,b]=c.argument.branches,yes=await q.slice(a.value,{project:'k'}),no=await q.slice(b.value,{project:'k'});
+        const g=await (await q.graph()).bridge('pick',{forwards:true});
+        return [s.presence,s.crossings.length,c.index,c.when.map(v=>v.truth),await q.read([...c.when,a.when,b.value,yes.source]),no.field,no.presence,await q.read(g.forwards.candidates[0].chain[4])];`;
+    assert.deepEqual((await f.query(code)).value,['unknown',0,2,[true,false],['window.chatAPI',"type==='group'",'flag','undefined','3'],'k','unknown','api[k].bind(api)']);
+    const receipt=await f.receipt('Query',{code:`return q.slice('main.js:1',{prop:'k',bridges:{forwards:true}})`,format:'md'});
+    assert.match(receipt.content[0].text,/conditional-forward/);
+    for(const change of [adapter.replace('bind(api)','bind(other)'),adapter.replace('method(k)(...args)','(args.reverse(),method(k)(...args))'),adapter.replace('...args);','...args.map(f));')]){
+        f.external('adapter.js',change);
+        assert.equal((await f.query(code)).value,'missing-caller');
+    }
+});
+
+
+test('slice V: old indexer cannot confirm a reordered mapping with bridgeUsed alone',async()=>{
+    const {createBridgeReader}=require('../VCPDistributedServer/Plugin/ProjectForge/queryBridge');
+    const files={'main.js':"ipcMain.handle('p',(e,x,y)=>x.k)",'pre.js':"contextBridge.exposeInMainWorld('api',{pick:(a,b)=>ipcRenderer.invoke('p',b,a)})",'page.js':'window.api.pick(0,1)'};
+    const g={files:new Map([['main.js',{}],['pre.js',{exposes:[{name:'api',keys:['pick']}]}],['page.js',{globalsUsed:[{name:'api'}]}]]),registers:new Map([['p',[{path:'main.js',method:'handle',line:1}]]]),directCalls:new Map([['p',[{path:'pre.js',method:'invoke',line:1}]]]),membership:new Map(),bridgeRefs:new Map(),pushes:new Map(),apisByChannel:new Map(),apisByName:new Map(),pages:new Map(),dynamic:[],stats:{},decls:{apis:[]}};
+    const reader=createBridgeReader({graph:async()=>g,read:async p=>Buffer.from(files[p])});
+    const h=(await reader.bridge('p')).handlers[0];
+    const s=await reader.follow({coordinates:'raw-utf8',bridgeUsed:false,stop:{reason:'parameter',at:{file:h.path,...h.params[1]}},versions:{[h.path]:h.version}}, {},true,async()=>({bridgeUsed:true}));
+    assert.equal(s.bridgeGap.reason,'unsupported-indexer');
+});
+
+test('solve fusion: core returns original unit, caller, slice and graph anchors without granting writes',
+    {skip:process.env.PROJECTFORGE_Z3_BINARY?false:'requires trusted Z3'},async t=>{
+    const f=await fixture(t,{'page.js':"async function page(){const a=await ipcRenderer.invoke('x');return a.ok}",
+        'main.js':"ipcMain.handle('x',()=>({ok:1}))",'m.js':"function use(v){return v.n}\nfunction run(ok){if(ok)use({n:2});}"});
+    const pre=`const edge=await (await q.graph()).bridge('x'), c=edge.callers[0];
+        const s=await q.slice('page.js:1',{prop:'ok',bridges:true});
+        const p=await q.slice('m.js:1',{prop:'n'}), call=(await q.unitCallers(p.stop)).calls[0];
+        const cond=(await q.unit(call)).branchChain[0].condition;`;
+    const r=await f.query(pre+`const v=Number(await q.read(s.source));
+        const b=await q.solve({vars:{x:'Int'},constraints:[{expr:['=', 'x',v],at:s.source},true],
+            cases:[[{expr:['>', 'x',v],at:c}],[{expr:true,at:call},{expr:['<=','x',2],at:cond}]],core:true,timeoutMs:1000});
+        const [a,d]=b.results, resumed=await q.slice(p.stop,{caller:d.evidence[1].at});
+        return [a.core,await q.read(a.evidence.map(e=>e.at)),a.evidence[1].at===c,d.evidence[1].at===call,
+            resumed.evidence,d.evidence.map(e=>e.index),await q.read(d.evidence[2].at),JSON.stringify(b).includes('evidence'),q.stagedEdits().count];`);
+    assert.deepEqual(r.value,[[0,2],['1',"ipcRenderer.invoke('x')"],true,true,'static-selected-caller',[0,2,3],'ok',false,0]);
+    await assert.rejects(f.query(pre+`return q.solve({vars:{},constraints:[{expr:true,at:{...c}}]})`),/original registered/);
+    await assert.rejects(f.query(pre+`const a=await q.solve({vars:{},constraints:[{expr:true,at:c}],timeoutMs:1000});
+        q.stageEdit(a.evidence[0].at,{replace:'oops'})`),/original/);
 });

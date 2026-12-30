@@ -110,7 +110,7 @@ const tools = [
         ...projectFilter,
     }, ['workspace', 'query'], true),
     tool('GetProject', '读取工程、待办与最近脉络。', {
-        ...project, timeline: positive,
+        ...project, timeline: positive, full: { ...boolean, description: '显示已存验收报告原文，不改变 timeline。' },
     }, ['projectId'], true),
     tool('UpdateTodos', '更新待办；列表为序号；seq配title/note。', {
         ...project, add: list, done: sequences, doing: sequences, pending: sequences,
@@ -118,6 +118,7 @@ const tools = [
     }, ['projectId']),
     tool('SubmitReport', '提交验收结论及遗留问题。', {
         ...project, conclusion: nonempty, issues: text, status: enumeration('review', 'accepted', 'active'),
+        full: { ...boolean, description: '默认只回凭据，true 返回报告全文；存档始终完整。' },
     }, ['projectId', 'conclusion']),
     tool('DeleteProjects', '软删工程记录，不改磁盘。', { projectIds: list }, ['projectIds']),
     tool('RestoreProjects', '恢复软删工程。', { projectIds: list }, ['projectIds']),
@@ -142,13 +143,17 @@ const tools = [
         limit: { ...positive, maximum: 500 }, budgetMs: { ...positive, maximum: 30000 },
         maxPerFile: { ...positive, maximum: 50 }, scope,
     }, ['projectId', 'name'], true),
-    tool('Query', '在可信工程内组合查询与结构重构（12查询原语：q.files/search/read/outline/symbols/refs/graph/history/diff + q.unit/unitCallers/slice 及 .meta 覆盖率三态；暂存原语：q.stageEdit/stagedEdits）。format 支持 auto(默认)/md/json/compact；默认或 commit=false 只读预演（若调用 q.stageEdit 则预检签发 capsuleId 供 pf_edit_code 提交）；显式传 commit=true 与非空 reason 可一步原子直写。', {
+    tool('Query', '在可信工程内组合查询与结构重构（13查询原语：q.files/search/read/outline/symbols/refs/graph/history/diff + q.unit/unitCallers/slice + q.solve({vars,constraints,timeoutMs?,cases?,core?,minimize?|maximize?}) 布尔与线性整数前缀约束含 ite；cases 分组增量，core 返回冲突索引，单目标整数优化；{expr,at} 挂原始节点供同轮 evidence 回查，仅判断给定模型，unknown 不排除候选；部分查询提供 .meta 覆盖率三态；暂存原语：q.stageEdit/stagedEdits）。format 支持 auto(默认)/md/json/compact；默认或 commit=false 只读预演（若调用 q.stageEdit 则预检签发 capsuleId 供 pf_edit_code 提交）；显式传 commit=true 与非空 reason 可一步原子直写。', {
         ...project, code: nonempty, timeoutMs: { ...positive, maximum: 30000 }, scope,
         format: enumeration('auto', 'md', 'json', 'compact'),
         commit: boolean, reason: nonempty, todo, ...operation,
     }, ['projectId', 'code'], true),
     tool('Bash', '在可信可写工程中运行非交互 Bash，用于构建、测试和诊断（测试运行自动附带 PASS/FAIL/FAKE_GREEN 真值收据）。workdir 是起点，不是沙箱；脚本可写盘或联网，不生成 Forge 回滚快照。', {
         ...project, script: nonempty, workdir: nonempty,
+        full: { ...boolean, description: '不折叠本次 node --test 通过明细；不解除 maxBytes。' },
+        probe: { ...nonempty, description: "须 observe。同步 JS 函数文本，收有界副本，函数模式只回非敏感短标签，选点模式可回 {key,label,trigger}，如 ({phase,argc})=>phase+\":\"+argc。留意 partial、跳过与探针错误。" }, query: { ...nonempty, description: "须 observe 或 experiment。同轮只读 JS 函数体，可用冻结 obs 和 q，不可暂存；如 return obs.status。analysis 与测试退出、观测状态分开判断。" },
+        observe: { ...nonempty, description: '工程根 node --test，显式列 1..16 个不同的 .js/.cjs/.mjs 测试文件，禁管道、通配与链接。observe=lib.js#fn（目标 .js/.cjs，建议 Node 24）；核验 CJS 直接调用，最多 128 处/64 文件。调用点命中、引用身份、函数入口及同步结局分开看；插桩可能影响栈与时序，缺证不等于零，触达不等于断言有效。或传 JSON 文本 {target,version,points:[[start,end]],window?}，JS/CJS/MJS 函数内 1..16 个原始 UTF-8 字节区间，统计正常产值。' },
+        experiment: { ...nonempty, description: '仅 script=#pf-experiment。JS 查询体用 q.stageEdit 原节点并 return {entry,files?:[{path,sha256}],args?:string[]}；独立副本直启 Node/Python 或 rustc 单文件，不提交。fd3（Rust: PF_RESULT_PATH 文件）回 JSON {complete,rows}；验退出和测量状态，非沙箱。' },
         timeoutMs: positive, maxBytes: { ...positive, maximum: 1024 * 1024 },
     }, ['projectId', 'script']),
     tool('Trace', 'JS/Electron 增量链路地图；target 为 ipc:/api:/global:/page:/file:；traceMode 支持 registry-assisted(默认) 或 static(纯静态AST)。', {
@@ -219,6 +224,7 @@ const tools = [
 ];
 
 const fieldDependencies = {
+    pf_bash: { probe: ['observe'] },
     pf_update_todos: { title: ['seq'], note: ['seq'] },
     pf_read_code: { symbol: ['path'] },
     pf_search_history: { todo: ['projectId'] },
@@ -243,6 +249,15 @@ function validateDraftEditsArray(toolName, draftEdits) {
 }
 
 const customValidators = {
+    pf_bash(args) {
+        const trial = hasOwnArg(args, 'experiment');
+        if (trial !== (args.script === '#pf-experiment') || (trial && (hasAnyArg(args, ['observe','probe']) || (args.workdir !== undefined && args.workdir !== '.')))) {
+            throw new Error('Invalid arguments for pf_bash: experiment requires script=#pf-experiment at root without observe/probe');
+        }
+        if (hasOwnArg(args, 'query') && !trial && !hasOwnArg(args, 'observe')) {
+            throw new Error('Invalid arguments for pf_bash: /query requires observe or experiment');
+        }
+    },
     pf_search_projects(args) {
         if (typeof args.workspace === 'string' && /^all$/i.test(args.workspace)) {
             throw new Error('Invalid arguments for pf_search_projects: /workspace must NOT be "all"');
