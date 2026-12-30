@@ -4,6 +4,12 @@
 
 const fs = require('fs-extra');
 const path = require('path');
+const { replaceFile } = require('../modules/utils/atomicReplace');
+
+// Rust readers do not participate in the JS group queue. Publish only complete JSON.
+function writeGroupConfig(configPath, config) {
+    return replaceFile(configPath, JSON.stringify(config, null, 2) + '\n');
+}
 const {
     DEFAULT_JEV_MODE_SETTINGS,
     normalizeJevModeSettings
@@ -278,7 +284,7 @@ async function createAgentGroup(groupName, initialConfig = {}) {
             id: groupId,
             name: groupName
         });
-        await fs.writeJson(path.join(groupDir, 'config.json'), configToSave, { spaces: 2 });
+        await writeGroupConfig(path.join(groupDir, 'config.json'), configToSave);
 
         const defaultTopicHistoryDir = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', configToSave.topics[0].id);
         await fs.ensureDir(defaultTopicHistoryDir);
@@ -451,7 +457,7 @@ async function saveAgentGroupConfigUnlocked(groupId, configData) {
             return { success: false, error: `不支持的群聊模式: ${newConfigData.mode}` };
         }
 
-        await fs.writeJson(configPath, newConfigData, { spaces: 2 });
+        await writeGroupConfig(configPath, newConfigData);
         console.log(`[GroupChat] AgentGroup ${groupId} 配置已保存。`);
 
         if (newConfigData.avatar) {
@@ -552,7 +558,7 @@ async function saveAgentGroupAvatarUnlocked(groupId, avatarData) {
         }
         config.avatar = newAvatarFileName; // 保存文件名
         // avatarCalculatedColor 通常由前端计算后通过 saveAgentGroupConfig 保存，这里不直接修改
-        await fs.writeJson(configPath, config, { spaces: 2 });
+        await writeGroupConfig(configPath, config);
 
         console.log(`[GroupChat] AgentGroup ${groupId} 头像已保存: ${newAvatarPath}`);
         return { success: true, avatarFileName: newAvatarFileName, avatarUrl: `file://${newAvatarPath}?t=${Date.now()}` };

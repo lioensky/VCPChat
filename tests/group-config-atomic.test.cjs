@@ -1,0 +1,48 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const group = require('../Groupmodules/groupchat');
+
+test('group config readers see only committed snapshots, including on rename failure', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'group-atomic-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    group.initializePaths({ APP_DATA_ROOT_IN_PROJECT: root, USER_DATA_DIR: path.join(root, 'users') });
+    const rename = fs.rename;
+    const snapshots = [];
+    let fail = false;
+    t.mock.method(fs, 'rename', async (src, dst) => {
+        if (path.basename(dst) !== 'config.json') return rename(src, dst);
+        assert.equal(path.dirname(src), path.dirname(dst));
+        if (!snapshots.length) await assert.rejects(fs.readFile(dst), { code: 'ENOENT' });
+        else assert.equal(await fs.readFile(dst, 'utf8'), snapshots.at(-1));
+        const bytes = await fs.readFile(src, 'utf8');
+        JSON.parse(bytes);
+        if (fail) throw new Error('injected rename failure');
+        await rename(src, dst);
+        snapshots.push(bytes);
+    });
+    const created = await group.createAgentGroup('original');
+    assert.ok(created.success, created.error);
+    assert.equal(snapshots.length, 1);
+    const { id } = created.agentGroup;
+    const dir = path.join(root, 'AgentGroups', id);
+    const read = () => fs.readFile(path.join(dir, 'config.json'), 'utf8');
+    const name = '新'.repeat(4096);
+    const saved = await group.saveAgentGroupConfig(id, { name });
+    assert.ok(saved.success, saved.error);
+    assert.equal(snapshots.length, 2);
+    assert.equal(JSON.parse(await read()).name, name);
+    const avatar = await group.saveAgentGroupAvatar(id, { name: 'a.png', type: 'image/png', buffer: Buffer.from([1]) });
+    assert.ok(avatar.success, avatar.error);
+    assert.equal(snapshots.length, 3);
+    assert.equal(JSON.parse(await read()).avatar, 'avatar.png');
+    fail = true;
+    const rejected = await group.saveAgentGroupConfig(id, { name: 'discard' });
+    assert.equal(rejected.success, false);
+    assert.match(rejected.error, /injected rename failure/);
+    assert.equal(await read(), snapshots.at(-1));
+    assert.deepEqual((await fs.readdir(dir)).filter(x => x.endsWith('.tmp')), []);
+});
