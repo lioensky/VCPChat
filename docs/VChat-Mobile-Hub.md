@@ -32,7 +32,7 @@
 
 ## CDS Schema v5 与水位引擎
 
-中枢读写与增量出口构建在 `rust_chat_data_service/src/{storage.rs, hub_feed.rs, search.rs, protocol.rs, core/}` 之上；旧同步模块（`VCPDistributedServer/Plugin/VCPMobileSync/`、`rust_chat_data_service/src/{sync,sync_wire}.rs` 及 `/v3/sync/*`）已彻底退役删除。
+中枢读写与增量出口构建在 `rust_chat_data_service/src/{storage/, hub_feed/, search.rs, protocol.rs, core/}` 之上；旧同步模块（`VCPDistributedServer/Plugin/VCPMobileSync/`、`rust_chat_data_service/src/{sync,sync_wire}.rs` 及 `/v3/sync/*`）已彻底退役删除。
 
 ### 能力握手与版本解耦
 
@@ -142,7 +142,7 @@
 
 ## 内部接口（CDS 回环 `/v1/hub/*` 与 `/v1/chat/*`，服务令牌）
 
-以下 `/v1/hub/*` 路由注册在 `rust_chat_data_service/src/hub_feed.rs`，与 `core/mod.rs` 的 `/v1/chat/*` 共同绑定本机回环（开启 `TCP_NODELAY`）并要求 CDS 服务令牌（`Authorization: Bearer <authToken>`，`/v1/chat/view` 使用 `viewToken`）：
+以下 `/v1/hub/*` 路由注册在 `rust_chat_data_service/src/hub_feed/`，与 `core/mod.rs` 的 `/v1/chat/*` 共同绑定本机回环（开启 `TCP_NODELAY`）并要求 CDS 服务令牌（`Authorization: Bearer <authToken>`，`/v1/chat/view` 使用 `viewToken`）：
 
 | 路由 | 语义与关键约束 |
 |---|---|

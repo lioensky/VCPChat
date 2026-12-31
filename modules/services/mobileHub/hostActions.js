@@ -192,19 +192,34 @@ function createHostActionHandler({
             },
         };
     }
-    function emitToMain(channel, payload) {
-        try {
-            const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
-            if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
-                win.webContents.send(channel, payload);
-            }
-        } catch (error) {
-            logger.warn?.(`[MobileHubHost] Failed to emit ${channel}:`, error?.message || error);
+    function getLiveMainWebContents() {
+        const win = typeof getMainWindow === 'function' ? getMainWindow() : null;
+        if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+            return win.webContents;
         }
+        return null;
     }
 
     function emitItemsChanged(detail) {
-        emitToMain('items-changed', detail);
+        try {
+            const webContents = getLiveMainWebContents();
+            if (webContents) {
+                webContents.send('items-changed', detail);
+            }
+        } catch (error) {
+            logger.warn?.('[MobileHubHost] Failed to emit items-changed:', error?.message || error);
+        }
+    }
+
+    function emitReloadAgentSettings(agentId) {
+        try {
+            const webContents = getLiveMainWebContents();
+            if (webContents) {
+                webContents.send('reload-agent-settings', { agentId });
+            }
+        } catch (error) {
+            logger.warn?.('[MobileHubHost] Failed to emit reload-agent-settings:', error?.message || error);
+        }
     }
 
     async function agentConfigExists(agentId) {
@@ -314,7 +329,7 @@ function createHostActionHandler({
                 throw hostError(500, 'update_agent_failed', res?.error || '更新 Agent 配置失败');
             }
             emitItemsChanged({ action: 'updated', ownerType: 'agent', ownerId });
-            emitToMain('reload-agent-settings', { agentId: ownerId });
+            emitReloadAgentSettings(ownerId);
             return { ok: true };
         }
 
@@ -432,7 +447,7 @@ function createHostActionHandler({
                     throw hostError(500, 'save_avatar_failed', res?.error || '保存 Agent 头像失败');
                 }
                 emitItemsChanged({ action: 'avatar-updated', ownerType: 'agent', ownerId });
-                emitToMain('reload-agent-settings', { agentId: ownerId });
+                emitReloadAgentSettings(ownerId);
             } else {
                 const existing = await groupChat.getAgentGroupConfig(ownerId).catch(() => null);
                 if (!existing) {
