@@ -4,6 +4,7 @@
 
 const fs = require('fs-extra');
 const path = require('path');
+const { validateSegment } = require('../modules/services/historyMutationQueue');
 const { replaceFile } = require('../modules/utils/atomicReplace');
 
 // Rust readers do not participate in the JS group queue. Publish only complete JSON.
@@ -227,21 +228,24 @@ function normalizeGroupModeSettings(config = {}) {
  * @param {object} initialConfig - 可选的初始配置
  * @returns {Promise<object>} - 包含成功状态和群组信息的对象
  */
-async function createAgentGroup(groupName, initialConfig = {}) {
+async function createAgentGroup(groupName, initialConfig = {}, options = {}) {
     if (!mainAppPaths.AGENT_GROUPS_DIR) {
         return { success: false, error: 'GroupChat module paths not initialized.' };
     }
     try {
         const now = Date.now();
+        const explicitGroupId = typeof options?.groupId === 'string' && options.groupId.trim()
+            ? validateSegment(options.groupId.trim())
+            : null;
         const rawSanitized = String(groupName || '').replace(/[^a-zA-Z0-9_-]/g, '_');
         const hasAlnum = /[a-zA-Z0-9]/.test(rawSanitized);
-        const groupId = hasAlnum
+        const groupId = explicitGroupId || (hasAlnum
             ? `_Group_${rawSanitized.replace(/^_+|_+$/g, '')}_${now}`
-            : `_Group_${now}`; // 统一可读前缀，避免纯中文名坍缩为连续下划线
+            : `_Group_${now}`); // 统一可读前缀，避免纯中文名坍缩为连续下划线
         const groupDir = path.join(mainAppPaths.AGENT_GROUPS_DIR, groupId);
 
         if (await fs.pathExists(groupDir)) {
-            return { success: false, error: 'AgentGroup 文件夹已存在（ID冲突）。' };
+            return { success: false, code: 'GROUP_EXISTS', error: 'AgentGroup 文件夹已存在（ID冲突）。' };
         }
         await fs.ensureDir(groupDir);
 
@@ -274,21 +278,33 @@ async function createAgentGroup(groupName, initialConfig = {}) {
             topics: [{ id: `group_topic_${Date.now()}`, name: "主要群聊", createdAt: Date.now() }]
         };
 
+        const rawInitial = initialConfig && typeof initialConfig === 'object' ? { ...initialConfig } : {};
+        delete rawInitial.conversationOverrides;
         const configToSave = normalizeGroupModeSettings({
             ...defaultConfig,
-            ...initialConfig,
+            ...rawInitial,
             modeSettings: {
                 ...defaultConfig.modeSettings,
-                ...(initialConfig.modeSettings || {})
+                ...(rawInitial.modeSettings || {})
             },
             id: groupId,
             name: groupName
         });
+        if (!Array.isArray(configToSave.topics) || configToSave.topics.length === 0) {
+            configToSave.topics = defaultConfig.topics;
+        }
         await writeGroupConfig(path.join(groupDir, 'config.json'), configToSave);
 
-        const defaultTopicHistoryDir = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', configToSave.topics[0].id);
-        await fs.ensureDir(defaultTopicHistoryDir);
-        await fs.writeJson(path.join(defaultTopicHistoryDir, 'history.json'), [], { spaces: 2 });
+        for (const topic of configToSave.topics) {
+            const topicId = topic?.id;
+            if (!topicId) continue;
+            const topicHistoryDir = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', topicId);
+            await fs.ensureDir(topicHistoryDir);
+            const historyFilePath = path.join(topicHistoryDir, 'history.json');
+            if (!await fs.pathExists(historyFilePath)) {
+                await fs.writeJson(historyFilePath, [], { spaces: 2 });
+            }
+        }
 
         console.log(`[GroupChat] AgentGroup created: ${groupName} (ID: ${groupId})`);
         return { success: true, agentGroup: configToSave };
@@ -596,16 +612,41 @@ async function getGroupTopics(groupId, searchTerm = '') {
     return topics;
 }
 
-function createNewTopicForGroup(groupId, topicName) {
-    return runGroupConfigOperation(groupId, () => createNewTopicForGroupUnlocked(groupId, topicName));
+function createNewTopicForGroup(groupId, topicName, options = {}) {
+    return runGroupConfigOperation(groupId, () => createNewTopicForGroupUnlocked(groupId, topicName, options));
 }
-async function createNewTopicForGroupUnlocked(groupId, topicName) {
+async function createNewTopicForGroupUnlocked(groupId, topicName, options = {}) {
     let groupConfig = await getAgentGroupConfig(groupId);
-    if (!groupConfig) return { success: false, error: `Group ${groupId} not found.` };
+    if (!groupConfig) return { success: false, code: 'GROUP_NOT_FOUND', error: `Group ${groupId} not found.` };
 
     if (!Array.isArray(groupConfig.topics)) groupConfig.topics = [];
 
-    const newTopicId = `group_topic_${Date.now()}`;
+    let explicitTopicId = null;
+    if (options && typeof options === 'object' && typeof options.topicId === 'string' && options.topicId.trim()) {
+        try {
+            explicitTopicId = validateSegment(options.topicId.trim());
+        } catch {
+            return { success: false, code: 'INVALID_TOPIC_ID', error: '无效的话题 ID。' };
+        }
+        if (explicitTopicId.startsWith('sidechat_')) {
+            return { success: false, code: 'INVALID_TOPIC_ID', error: '不允许创建 sidechat_ 前缀的普通话题。' };
+        }
+        const existingTopic = groupConfig.topics.find(topic => topic && topic.id === explicitTopicId);
+        if (existingTopic) {
+            return {
+                success: true,
+                topicId: existingTopic.id,
+                topicName: existingTopic.name,
+                topics: groupConfig.topics,
+                created: false,
+            };
+        }
+        if (Array.isArray(groupConfig.archivedTopics) && groupConfig.archivedTopics.some(topic => topic && topic.id === explicitTopicId)) {
+            return { success: false, code: 'TOPIC_ARCHIVED', error: '该话题已归档。' };
+        }
+    }
+
+    const newTopicId = explicitTopicId || `group_topic_${Date.now()}`;
     const newTopic = { id: newTopicId, name: topicName || `新话题 ${groupConfig.topics.length + 1}`, createdAt: Date.now() };
     groupConfig.topics.unshift(newTopic);
 
@@ -615,37 +656,56 @@ async function createNewTopicForGroupUnlocked(groupId, topicName) {
 
     const topicHistoryDir = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', newTopicId);
     await fs.ensureDir(topicHistoryDir);
-    await fs.writeJson(path.join(topicHistoryDir, 'history.json'), [], { spaces: 2 });
+    const historyFilePath = path.join(topicHistoryDir, 'history.json');
+    if (!await fs.pathExists(historyFilePath)) {
+        await fs.writeJson(historyFilePath, [], { spaces: 2 });
+    }
 
-    return { success: true, topicId: newTopicId, topicName: newTopic.name, topics: result.agentGroup.topics };
+    return { success: true, topicId: newTopicId, topicName: newTopic.name, topics: result.agentGroup.topics, created: true };
 }
 
-function deleteGroupTopic(groupId, topicIdToDelete) {
-    return runGroupConfigOperation(groupId, () => deleteGroupTopicUnlocked(groupId, topicIdToDelete));
+function deleteGroupTopic(groupId, topicIdToDelete, options = {}) {
+    return runGroupConfigOperation(groupId, () => deleteGroupTopicUnlocked(groupId, topicIdToDelete, options));
 }
-async function deleteGroupTopicUnlocked(groupId, topicIdToDelete) {
+async function deleteGroupTopicUnlocked(groupId, topicIdToDelete, options = {}) {
     let groupConfig = await getAgentGroupConfig(groupId);
     if (!groupConfig || !Array.isArray(groupConfig.topics)) {
-        return { success: false, error: `Group ${groupId} or its topics not found.` };
+        return { success: false, code: 'GROUP_NOT_FOUND', error: `Group ${groupId} or its topics not found.` };
     }
 
-    const initialTopicCount = groupConfig.topics.length;
+    const targetTopic = groupConfig.topics.find(topic => topic && topic.id === topicIdToDelete);
+    if (!targetTopic) {
+        return { success: false, code: 'TOPIC_NOT_FOUND', error: `Topic ID ${topicIdToDelete} not found in group ${groupId}.` };
+    }
+    if (targetTopic.marker?.deleteProtected === true) {
+        return {
+            success: false,
+            code: 'TOPIC_DELETE_PROTECTED',
+            error: `话题 "${targetTopic.name || topicIdToDelete}" 已开启防误删保护，请先解除保护后再删除。`,
+        };
+    }
+
     groupConfig.topics = groupConfig.topics.filter(topic => topic.id !== topicIdToDelete);
 
-    if (groupConfig.topics.length === initialTopicCount && initialTopicCount > 0) { // 确保真的有话题被删，且不是因为原本就空
-        return { success: false, error: `Topic ID ${topicIdToDelete} not found in group ${groupId}.` };
-    }
-
+    let replacementTopicId = null;
     if (groupConfig.topics.length === 0) {
         const defaultTopic = { id: `group_topic_${Date.now()}`, name: "主要群聊", createdAt: Date.now() };
+        replacementTopicId = defaultTopic.id;
         groupConfig.topics.push(defaultTopic);
         const defaultTopicHistoryDir = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', defaultTopic.id);
         await fs.ensureDir(defaultTopicHistoryDir);
-        await fs.writeJson(path.join(defaultTopicHistoryDir, 'history.json'), [], { spaces: 2 });
+        const historyPath = path.join(defaultTopicHistoryDir, 'history.json');
+        if (!await fs.pathExists(historyPath)) {
+            await fs.writeJson(historyPath, [], { spaces: 2 });
+        }
     }
 
     const result = await saveAgentGroupConfigUnlocked(groupId, { topics: groupConfig.topics });
     if (!result.success) return { success: false, error: result.error };
+
+    if (typeof options?.beforeRemoveDir === 'function') {
+        await options.beforeRemoveDir(topicIdToDelete);
+    }
 
     const topicDataDir = path.join(mainAppPaths.USER_DATA_DIR, groupId, 'topics', topicIdToDelete);
     const removeHistory = () => fs.remove(topicDataDir);
@@ -657,7 +717,11 @@ async function deleteGroupTopicUnlocked(groupId, topicIdToDelete) {
         await removeHistory();
     }
 
-    return { success: true, remainingTopics: result.agentGroup.topics };
+    return {
+        success: true,
+        remainingTopics: result.agentGroup.topics,
+        ...(replacementTopicId ? { fallbackTopicId: replacementTopicId } : {}),
+    };
 }
 
 async function regenerateGroupTopicTitle(groupId, topicId) {

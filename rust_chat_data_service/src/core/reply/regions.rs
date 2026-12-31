@@ -44,7 +44,11 @@ pub struct Range {
 
 impl Range {
     fn shift(self, by: usize) -> Self {
-        Range { start: self.start + by, end: self.end + by, ..self }
+        Range {
+            start: self.start + by,
+            end: self.end + by,
+            ..self
+        }
     }
     fn has(&self, at: usize) -> bool {
         (self.start..self.end).contains(&at)
@@ -54,7 +58,9 @@ impl Range {
 pub fn find(text: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     let mut at = from;
     while at + needle.len() <= text.len() {
-        at += text[at..=text.len() - needle.len()].iter().position(|&c| c == needle[0])?;
+        at += text[at..=text.len() - needle.len()]
+            .iter()
+            .position(|&c| c == needle[0])?;
         if text[at..].starts_with(needle) {
             return Some(at);
         }
@@ -84,11 +90,17 @@ fn run(text: &[u16], at: usize, c: u16) -> usize {
 }
 
 fn line_start(text: &[u16], at: usize) -> usize {
-    text[..at].iter().rposition(|&c| c == LF).map_or(0, |i| i + 1)
+    text[..at]
+        .iter()
+        .rposition(|&c| c == LF)
+        .map_or(0, |i| i + 1)
 }
 
 fn line_end(text: &[u16], at: usize) -> usize {
-    text[at..].iter().position(|&c| c == LF).map_or(text.len(), |i| at + i)
+    text[at..]
+        .iter()
+        .position(|&c| c == LF)
+        .map_or(text.len(), |i| at + i)
 }
 
 // ---- 原子批次与旧式回执 ----
@@ -98,7 +110,11 @@ fn batches(text: &[u16]) -> Vec<Range> {
     let mut from = 0;
     while let Some(start) = find(text, &BATCH_START, from) {
         let id = start + BATCH_START.len();
-        let id_end = id + text[id..].iter().take_while(|&&c| c != 93 && c != CR && c != LF).count();
+        let id_end = id
+            + text[id..]
+                .iter()
+                .take_while(|&&c| c != 93 && c != CR && c != LF)
+                .count();
         if id_end == id || !text[id_end..].starts_with(&MARKER_CLOSE) {
             from = start + 1;
             continue;
@@ -106,7 +122,11 @@ fn batches(text: &[u16]) -> Vec<Range> {
         let token = [&BATCH_END[..], &text[id..id_end], &MARKER_CLOSE].concat();
         let close = find(text, &token, id_end + MARKER_CLOSE.len());
         from = close.map_or(text.len(), |at| at + token.len());
-        out.push(Range { start, end: from, closed: close.is_some() });
+        out.push(Range {
+            start,
+            end: from,
+            closed: close.is_some(),
+        });
         if close.is_none() {
             break;
         }
@@ -127,7 +147,9 @@ fn is_line_leading(text: &[u16], at: usize) -> bool {
             }
         } else if let Some(tail) = rest.strip_prefix(&ROLE_PREFIX[..]) {
             let tail = tail.strip_prefix(&ROLE_END_PREFIX[..]).unwrap_or(tail);
-            let Some(tail) = tail.strip_prefix(&ROLE_DIVIDE[..]) else { return false };
+            let Some(tail) = tail.strip_prefix(&ROLE_DIVIDE[..]) else {
+                return false;
+            };
             let name = tail.iter().take_while(|c| matches!(c, 65..=90)).count();
             match tail[name..].strip_prefix(&MARKER_CLOSE[..]) {
                 Some(tail) if name > 0 => tail,
@@ -154,7 +176,10 @@ fn next_result_end(text: &[u16], mut from: usize) -> Option<usize> {
     loop {
         let at = find(text, &RESULT_END, from)?;
         from = at + RESULT_END.len();
-        if matches!(text.get(skip_blank(text, from)), None | Some(&LF) | Some(&CR)) {
+        if matches!(
+            text.get(skip_blank(text, from)),
+            None | Some(&LF) | Some(&CR)
+        ) {
             return Some(at);
         }
     }
@@ -189,7 +214,14 @@ fn legacy_results(text: &[u16], offset: usize, out: &mut Vec<Range>) {
     while let Some(start) = next_result_start(text, cursor) {
         let end = result_end(text, start);
         cursor = end.unwrap_or(text.len());
-        out.push(Range { start, end: cursor, closed: end.is_some() }.shift(offset));
+        out.push(
+            Range {
+                start,
+                end: cursor,
+                closed: end.is_some(),
+            }
+            .shift(offset),
+        );
         if end.is_none() {
             break;
         }
@@ -211,8 +243,11 @@ fn data_ranges(text: &[u16]) -> Vec<Range> {
 
 // ---- Markdown 代码域 ----
 
-static EMOTICONS: LazyLock<Vec<JsStr>> =
-    LazyLock::new(|| ["(`・ω・´)ゞ", "(・`ω´・)", "(`・ω・´)", "(`･ω･´)"].map(u).to_vec());
+static EMOTICONS: LazyLock<Vec<JsStr>> = LazyLock::new(|| {
+    ["(`・ω・´)ゞ", "(・`ω´・)", "(`・ω・´)", "(`･ω･´)"]
+        .map(u)
+        .to_vec()
+});
 
 fn is_emoticon(text: &[u16], at: usize) -> bool {
     EMOTICONS.iter().any(|face| {
@@ -232,7 +267,12 @@ fn opens_fence(text: &[u16], at: usize, marker: u16, length: usize) -> bool {
 fn fence_close(text: &[u16], mut line: usize, marker: u16, opening: usize) -> Option<usize> {
     loop {
         let end = line_end(text, line);
-        let at = line + text[line..end].iter().take(3).take_while(|&&c| is_blank(c)).count();
+        let at = line
+            + text[line..end]
+                .iter()
+                .take(3)
+                .take_while(|&&c| is_blank(c))
+                .count();
         let length = run(text, at, marker);
         if length >= opening {
             let trailing = skip_blank(text, at + length);
@@ -249,15 +289,21 @@ fn fence_close(text: &[u16], mut line: usize, marker: u16, opening: usize) -> Op
 
 /// `/\r?\n[ \t]*\r?\n/`
 fn has_blank_line(text: &[u16]) -> bool {
-    text.iter().enumerate().filter(|(_, &c)| c == LF).any(|(i, _)| {
-        let at = skip_blank(text, i + 1);
-        text[at..].starts_with(&[LF]) || text[at..].starts_with(&[CR, LF])
-    })
+    text.iter()
+        .enumerate()
+        .filter(|(_, &c)| c == LF)
+        .any(|(i, _)| {
+            let at = skip_blank(text, i + 1);
+            text[at..].starts_with(&[LF]) || text[at..].starts_with(&[CR, LF])
+        })
 }
 
 fn inline_close(text: &[u16], mut from: usize, opening: usize) -> Option<usize> {
     loop {
-        let tick = text[from..].iter().position(|&c| c == TICK).map(|i| from + i);
+        let tick = text[from..]
+            .iter()
+            .position(|&c| c == TICK)
+            .map(|i| from + i);
         if has_blank_line(&text[from..tick.unwrap_or(text.len())]) {
             return None;
         }
@@ -285,12 +331,26 @@ fn code_domains(text: &[u16]) -> Vec<Code> {
             let content = (line_end(text, at + length) + 1).min(text.len());
             let close = fence_close(text, content, marker, length);
             let end = close.unwrap_or(text.len());
-            out.push(Code { range: Range { start: at, end, closed: close.is_some() }, fence: true });
+            out.push(Code {
+                range: Range {
+                    start: at,
+                    end,
+                    closed: close.is_some(),
+                },
+                fence: true,
+            });
             at = end;
         } else if marker == TICK && !(length == 1 && is_emoticon(text, at)) {
             let end = inline_close(text, at + length, length);
             if let Some(end) = end {
-                out.push(Code { range: Range { start: at, end, closed: true }, fence: false });
+                out.push(Code {
+                    range: Range {
+                        start: at,
+                        end,
+                        closed: true,
+                    },
+                    fence: false,
+                });
             }
             at = end.unwrap_or(at + length);
         } else {
@@ -324,14 +384,27 @@ fn request_end(text: &[u16], from: usize) -> Option<Range> {
     let mut at = from;
     loop {
         at += text[at..].iter().position(|&c| c == 91)?;
-        let left = text[floor..at].iter().rev().take(4).take_while(|&&c| c == 60).count();
+        let left = text[floor..at]
+            .iter()
+            .rev()
+            .take(4)
+            .take_while(|&&c| c == 60)
+            .count();
         let tail = at + REQUEST_END.len();
         if left >= 2 && starts_with_ci(&text[at..], &REQUEST_END) {
-            let right = text[tail..].iter().take(4).take_while(|&&c| c == 62).count();
+            let right = text[tail..]
+                .iter()
+                .take(4)
+                .take_while(|&&c| c == 62)
+                .count();
             if right >= 2 {
                 let (start, end) = (at - left, tail + right);
                 if !wrapped_in_ticks(text, start, end) {
-                    return Some(Range { start, end, closed: true });
+                    return Some(Range {
+                        start,
+                        end,
+                        closed: true,
+                    });
                 }
                 floor = end;
                 at = end;
@@ -351,7 +424,9 @@ struct Field {
 /// `名称 : 「始」`，名称不含空白、逗号、冒号和括号。
 fn field_at(text: &[u16], from: usize, declaration: usize) -> Option<Field> {
     let in_name = |&&c: &&u16| {
-        !is_ws(c) && ![b',', b':', b'{', b'}'].map(u16::from).contains(&c) && !['：', '「', '」'].map(|c| c as u16).contains(&c)
+        !is_ws(c)
+            && ![b',', b':', b'{', b'}'].map(u16::from).contains(&c)
+            && !['：', '「', '」'].map(|c| c as u16).contains(&c)
     };
     let name = skip_blank(text, from);
     let name_end = name + text[name..].iter().take_while(in_name).count();
@@ -364,7 +439,11 @@ fn field_at(text: &[u16], from: usize, declaration: usize) -> Option<Field> {
     if !brace && !text[marker..].starts_with(&FIELD_OPEN) {
         return None;
     }
-    let (open, close) = if brace { ("{末", "}") } else { ("「末", "」") };
+    let (open, close) = if brace {
+        ("{末", "}")
+    } else {
+        ("「末", "」")
+    };
     let mut at = marker + 2;
     let escape = starts_with_ci(&text[at..], &ESCAPE);
     if escape {
@@ -414,14 +493,25 @@ fn scan_request(text: &[u16], mut cursor: usize) -> Option<usize> {
 /// 已闭合的请求与回执一样是硬边界：参数里没配对的围栏或反引号到请求结束为止，
 /// 不能把后面的回执或请求变成“代码”。规则同 `toolRequestScanner.collectToolProtocolDomains`。
 fn protocol_domains(text: &[u16], data: &[Range]) -> Option<(Vec<Range>, Vec<Code>)> {
-    let masked = text.iter().any(|&c| c == TICK || c == TILDE).then(|| mask(text, data));
+    let masked = text
+        .iter()
+        .any(|&c| c == TICK || c == TILDE)
+        .then(|| mask(text, data));
     let scan = |from: usize, to: usize| -> Vec<Code> {
-        let Some(masked) = masked.as_ref().filter(|_| from < to) else { return Vec::new() };
+        let Some(masked) = masked.as_ref().filter(|_| from < to) else {
+            return Vec::new();
+        };
         // 保留所在行的缩进长度，请求结束符后面同一行的反引号串不会被当成围栏。
         let line = line_start(text, from);
         let mut source = vec![32; from - line];
         source.extend_from_slice(&masked[from..to]);
-        code_domains(&source).into_iter().map(|code| Code { range: code.range.shift(line), ..code }).collect()
+        code_domains(&source)
+            .into_iter()
+            .map(|code| Code {
+                range: code.range.shift(line),
+                ..code
+            })
+            .collect()
     };
     let (mut requests, mut codes) = (Vec::new(), Vec::new());
     let mut pending = scan(0, text.len());
@@ -431,15 +521,21 @@ fn protocol_domains(text: &[u16], data: &[Range]) -> Option<(Vec<Range>, Vec<Cod
         while data.get(range_at).is_some_and(|range| range.end <= start) {
             range_at += 1;
         }
-        while pending.get(code_at).is_some_and(|code| code.range.end <= start) {
+        while pending
+            .get(code_at)
+            .is_some_and(|code| code.range.end <= start)
+        {
             code_at += 1;
         }
-        let code = pending.get(code_at).filter(|code| code.range.start < content);
+        let code = pending
+            .get(code_at)
+            .filter(|code| code.range.start < content);
         let end_of_line = line_end(text, start);
         // 跨行的行内代码多半是聊天正文里不成对的反引号，不能遮住真实请求；
         // 请求是否只是字面量，读完它所在的那一行就定了。
         let is_literal = |code: &Code| {
-            code.range.has(start) && (code.fence || !text[code.range.start..code.range.end].contains(&LF))
+            code.range.has(start)
+                && (code.fence || !text[code.range.start..code.range.end].contains(&LF))
         };
         let literal = code.is_some_and(|code| {
             if !code.fence && code.range.end > end_of_line {
@@ -448,19 +544,29 @@ fn protocol_domains(text: &[u16], data: &[Range]) -> Option<(Vec<Range>, Vec<Cod
                 is_literal(code)
             }
         });
-        if literal || wrapped_in_ticks(text, start, content) || data.get(range_at).is_some_and(|range| range.has(start)) {
+        if literal
+            || wrapped_in_ticks(text, start, content)
+            || data.get(range_at).is_some_and(|range| range.has(start))
+        {
             cursor = content;
             continue;
         }
         let end = scan_request(text, content)?;
-        requests.push(Range { start, end, closed: true });
+        requests.push(Range {
+            start,
+            end,
+            closed: true,
+        });
         if code.is_some_and(|code| code.range.start < start) {
             codes.extend(scan(from, start));
             pending.drain(..code_at);
         } else {
             codes.extend(pending.drain(..code_at));
         }
-        if pending.iter().any(|code| code.range.start < end && code.range.end > end) {
+        if pending
+            .iter()
+            .any(|code| code.range.start < end && code.range.end > end)
+        {
             pending = scan(end, text.len());
         } else {
             pending.retain(|code| code.range.start >= end);
@@ -479,9 +585,17 @@ pub fn tool_return_boundary(text: &[u16]) -> usize {
     if data.is_empty() {
         return 0;
     }
-    let Some((requests, codes)) = protocol_domains(text, &data) else { return 0 };
-    let literal = |at: usize| codes.iter().any(|c| c.range.has(at)) || requests.iter().any(|r| r.has(at));
-    let Some(last) = data.iter().rev().find(|range| !literal(range.start)).filter(|range| range.closed) else {
+    let Some((requests, codes)) = protocol_domains(text, &data) else {
+        return 0;
+    };
+    let literal =
+        |at: usize| codes.iter().any(|c| c.range.has(at)) || requests.iter().any(|r| r.has(at));
+    let Some(last) = data
+        .iter()
+        .rev()
+        .find(|range| !literal(range.start))
+        .filter(|range| range.closed)
+    else {
         return 0;
     };
     if text[last.start..].starts_with(&RESULT_START) {

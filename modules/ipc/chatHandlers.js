@@ -8,8 +8,9 @@ const {
     rememberAttachmentDirectory
 } = require('../services/attachmentDialogState');
 const topicTitleManager = require('../../Groupmodules/topicTitleManager');
+const groupChat = require('../../Groupmodules/groupchat');
 const { clearTrajectoryOf } = require('../modelTrajectory');
-const { HistoryMutationQueue, conversationKey } = require('../services/historyMutationQueue');
+const { HistoryMutationQueue, conversationKey, validateSegment } = require('../services/historyMutationQueue');
 const workspaceHandlers = require('./workspaceHandlers');
 const { removeSideChatChildrenOfParent } = require('./sideChatHandlers');
 const { describeChatRequestError, readChatHttpError, chatResponseError } = require('../chatRequestError');
@@ -258,6 +259,7 @@ async function processLocalPathAttachment({
  * @param {function} context.startSelectionListener - Function to start the selection listener.
  */
 let ipcHandlersRegistered = false;
+let chatActionsInstance = null;
 const INTERRUPT_TIMEOUT_MS = 5000;
 
 function initialize(mainWindow, context) {
@@ -276,7 +278,7 @@ function initialize(mainWindow, context) {
 
 
     if (ipcHandlersRegistered) {
-        return;
+        return chatActionsInstance;
     }
 
     ipcMain.handle('composer-drafts:take', async () => {
@@ -596,49 +598,124 @@ function initialize(mainWindow, context) {
         }
     });
 
-    ipcMain.handle('create-new-topic-for-agent', async (event, agentId, topicName, isBranch = false) => {
+    async function createAgentTopic(agentId, topicName, options = false) {
         try {
-            const newTopicId = `topic_${Date.now()}`;
-            const timestamp = Date.now();
-
-            if (agentConfigManager) {
-                // 先读取当前配置以确定话题命名序号
-                const currentConfig = await agentConfigManager.readAgentConfig(agentId, { allowDefault: true });
-                if (currentConfig.topics && !Array.isArray(currentConfig.topics)) {
-                    return { error: `配置文件已损坏: 'topics' 字段不是一个数组。` };
+            const opts = (options && typeof options === 'object') ? options : { isBranch: Boolean(options) };
+            let explicitTopicId = null;
+            if (typeof opts.topicId === 'string' && opts.topicId.trim()) {
+                try {
+                    explicitTopicId = validateSegment(opts.topicId.trim());
+                } catch {
+                    return { success: false, code: 'INVALID_TOPIC_ID', error: '无效的话题 ID。' };
                 }
-                const existingTopics = currentConfig.topics || [];
+                if (explicitTopicId.startsWith('sidechat_')) {
+                    return { success: false, code: 'INVALID_TOPIC_ID', error: '不允许创建 sidechat_ 前缀的普通话题。' };
+                }
+            }
+            const timestamp = Date.now();
+            const creatorSource = typeof opts.creatorSource === 'string' && opts.creatorSource.trim()
+                ? opts.creatorSource.trim()
+                : 'ui';
 
-                const newTopic = {
-                    id: newTopicId,
-                    name: topicName || `新话题 ${existingTopics.length + 1}`,
-                    createdAt: timestamp,
-                    unread: false,
-                    creatorSource: "ui"
-                };
-
-                const update = await agentConfigManager.updateAgentConfig(agentId, existingConfig => ({
-                    ...existingConfig,
-                    topics: [newTopic, ...(existingConfig.topics || [])]
-                }), { afterWrite: async () => {
-                    const topicHistoryDir = path.join(USER_DATA_DIR, agentId, 'topics', newTopicId);
-                    await fs.ensureDir(topicHistoryDir);
-                    await fs.writeJson(path.join(topicHistoryDir, 'history.json'), [], { spaces: 2 });
-                } });
-                const updatedConfig = update.config;
-
-                return { success: true, topicId: newTopicId, topicName: newTopic.name, topics: updatedConfig.topics };
-            } else {
+            if (!agentConfigManager) {
                 console.error(`AgentConfigManager not available, cannot safely create topic for agent ${agentId}`);
                 return { error: 'AgentConfigManager 未初始化，无法安全创建话题。' };
             }
+
+            if (explicitTopicId) {
+                return await agentConfigManager.runAgentOperation(agentId, async () => {
+                    const { configPath } = agentConfigManager.getAgentPaths(agentId);
+                    if (!await fs.pathExists(configPath)) {
+                        throw new Error('AGENT_DELETED');
+                    }
+                    const existingConfig = await agentConfigManager.readAgentConfig(agentId);
+                    if (existingConfig.topics && !Array.isArray(existingConfig.topics)) {
+                        return { error: `配置文件已损坏: 'topics' 字段不是一个数组。` };
+                    }
+                    const existingTopics = existingConfig.topics || [];
+                    const existing = existingTopics.find(t => t && t.id === explicitTopicId);
+                    if (existing) {
+                        return {
+                            success: true,
+                            topicId: existing.id,
+                            topicName: existing.name,
+                            topics: existingTopics,
+                            created: false,
+                        };
+                    }
+                    if (Array.isArray(existingConfig.archivedTopics)
+                        && existingConfig.archivedTopics.some(t => t && t.id === explicitTopicId)) {
+                        return { success: false, code: 'TOPIC_ARCHIVED', error: '该话题已归档。' };
+                    }
+                    const newTopic = {
+                        id: explicitTopicId,
+                        name: topicName || `新话题 ${existingTopics.length + 1}`,
+                        createdAt: timestamp,
+                        unread: false,
+                        creatorSource,
+                    };
+                    const updatedConfig = {
+                        ...existingConfig,
+                        topics: [newTopic, ...existingTopics],
+                    };
+                    await agentConfigManager.writeAgentConfig(agentId, updatedConfig, { requireExisting: true });
+                    const topicHistoryDir = path.join(USER_DATA_DIR, agentId, 'topics', explicitTopicId);
+                    await fs.ensureDir(topicHistoryDir);
+                    const historyPath = path.join(topicHistoryDir, 'history.json');
+                    if (!await fs.pathExists(historyPath)) {
+                        await fs.writeJson(historyPath, [], { spaces: 2 });
+                    }
+                    return {
+                        success: true,
+                        topicId: explicitTopicId,
+                        topicName: newTopic.name,
+                        topics: updatedConfig.topics,
+                        created: true,
+                    };
+                });
+            }
+
+            const newTopicId = `topic_${timestamp}`;
+            // 先读取当前配置以确定话题命名序号
+            const currentConfig = await agentConfigManager.readAgentConfig(agentId, { allowDefault: true });
+            if (currentConfig.topics && !Array.isArray(currentConfig.topics)) {
+                return { error: `配置文件已损坏: 'topics' 字段不是一个数组。` };
+            }
+            const existingTopics = currentConfig.topics || [];
+
+            const newTopic = {
+                id: newTopicId,
+                name: topicName || `新话题 ${existingTopics.length + 1}`,
+                createdAt: timestamp,
+                unread: false,
+                creatorSource,
+            };
+
+            const update = await agentConfigManager.updateAgentConfig(agentId, existingConfig => ({
+                ...existingConfig,
+                topics: [newTopic, ...(existingConfig.topics || [])]
+            }), { afterWrite: async () => {
+                const topicHistoryDir = path.join(USER_DATA_DIR, agentId, 'topics', newTopicId);
+                await fs.ensureDir(topicHistoryDir);
+                const historyPath = path.join(topicHistoryDir, 'history.json');
+                if (!await fs.pathExists(historyPath)) {
+                    await fs.writeJson(historyPath, [], { spaces: 2 });
+                }
+            } });
+            const updatedConfig = update.config;
+
+            return { success: true, topicId: newTopicId, topicName: newTopic.name, topics: updatedConfig.topics, created: true };
         } catch (error) {
             console.error(`为Agent ${agentId} 创建新话题失败:`, error);
             return { error: error.message };
         }
-    });
+    }
 
-    ipcMain.handle('delete-topic', async (event, agentId, topicIdToDelete) => {
+    ipcMain.handle('create-new-topic-for-agent', async (event, agentId, topicName, isBranch = false) => (
+        createAgentTopic(agentId, topicName, isBranch)
+    ));
+
+    async function deleteAgentTopic(agentId, topicIdToDelete) {
         try {
             if (agentConfigManager) {
                 // 先读取当前配置进行验证
@@ -648,7 +725,7 @@ function initialize(mainWindow, context) {
                 }
                 const targetTopic = currentConfig.topics.find(t => t.id === topicIdToDelete);
                 if (!targetTopic) {
-                    return { error: `未找到要删除的话题 ID: ${topicIdToDelete}` };
+                    return { code: 'TOPIC_NOT_FOUND', error: `未找到要删除的话题 ID: ${topicIdToDelete}` };
                 }
                 if (targetTopic.marker?.deleteProtected === true) {
                     return {
@@ -723,7 +800,11 @@ function initialize(mainWindow, context) {
                 })
                     .catch(err => console.warn('[delete-topic] Failed to remove side chats:', err));
 
-                return { success: true, remainingTopics };
+                return {
+                    success: true,
+                    remainingTopics,
+                    ...(replacementCreated ? { fallbackTopicId: replacementTopicId } : {}),
+                };
             } else {
                 console.error(`AgentConfigManager not available, cannot safely delete topic for agent ${agentId}`);
                 return { error: 'AgentConfigManager 未初始化，无法安全删除话题。' };
@@ -736,7 +817,11 @@ function initialize(mainWindow, context) {
                 error: error.message
             };
         }
-    });
+    }
+
+    ipcMain.handle('delete-topic', async (event, agentId, topicIdToDelete) => (
+        deleteAgentTopic(agentId, topicIdToDelete)
+    ));
 
     ipcMain.handle('handle-file-paste', async (event, agentId, topicId, fileData) => {
         if (!topicId) return { error: "处理文件粘贴失败: topicId 未提供。" };
@@ -1247,7 +1332,7 @@ function initialize(mainWindow, context) {
     });
 
     // Part A: 设置话题未读状态
-    ipcMain.handle('set-topic-unread', async (event, agentId, topicId, unread, source = 'manual') => {
+    async function setAgentTopicUnread(agentId, topicId, unread, source = 'manual') {
         try {
             if (!agentId || !topicId || typeof unread !== 'boolean') {
                 return { success: false, error: '缺少有效的 agentId、topicId 或 unread 参数。' };
@@ -1280,7 +1365,7 @@ function initialize(mainWindow, context) {
                 });
 
                 if (!found) {
-                    throw new Error(`未找到话题 ${topicId}`);
+                    throw Object.assign(new Error(`未找到话题 ${topicId}`), { code: 'TOPIC_NOT_FOUND' });
                 }
 
                 return { ...existingConfig, topics };
@@ -1293,9 +1378,17 @@ function initialize(mainWindow, context) {
             };
         } catch (error) {
             console.error('[setTopicUnread] Error:', error);
-            return { success: false, error: error.message };
+            return {
+                success: false,
+                ...(error?.code ? { code: error.code } : {}),
+                error: error.message
+            };
         }
-    });
+    }
+
+    ipcMain.handle('set-topic-unread', async (event, agentId, topicId, unread, source = 'manual') => (
+        setAgentTopicUnread(agentId, topicId, unread, source)
+    ));
 
     const topicMarkerStore = createTopicMarkerStore({
         settingsPath: path.join(APP_DATA_ROOT_IN_PROJECT, 'topic-marker-settings.json')
@@ -1323,6 +1416,322 @@ function initialize(mainWindow, context) {
             return { success: false, error: error.message };
         }
     });
+
+    async function setAgentTopicDeleteProtected(agentId, topicId, deleteProtected) {
+        try {
+            if (!agentId || !topicId || typeof deleteProtected !== 'boolean') {
+                return { success: false, error: '缺少有效的 agentId、topicId 或 deleteProtected 参数。' };
+            }
+            if (!agentConfigManager) {
+                return { success: false, error: 'AgentConfigManager 未初始化，无法安全更新防删保护。' };
+            }
+
+            let savedMarker = null;
+            let savedTopics = null;
+            await agentConfigManager.updateAgentConfig(agentId, existingConfig => {
+                if (!Array.isArray(existingConfig.topics)) {
+                    throw new Error('配置文件损坏或缺少话题列表');
+                }
+                let found = false;
+                const topics = existingConfig.topics.map(topic => {
+                    if (topic.id !== topicId) return topic;
+                    found = true;
+                    const updatedTopic = { ...topic };
+                    const nextMarker = normalizeTopicMarker({
+                        ...(topic.marker || {}),
+                        deleteProtected,
+                        updatedAt: Date.now(),
+                    });
+                    if (nextMarker) {
+                        updatedTopic.marker = nextMarker;
+                    } else {
+                        delete updatedTopic.marker;
+                    }
+                    savedMarker = nextMarker;
+                    return updatedTopic;
+                });
+                if (!found) {
+                    throw Object.assign(new Error(`未找到话题 ${topicId}`), { code: 'TOPIC_NOT_FOUND' });
+                }
+                savedTopics = topics;
+                return { ...existingConfig, topics };
+            });
+
+            return {
+                success: true,
+                marker: savedMarker,
+                topics: savedTopics,
+            };
+        } catch (error) {
+            console.error('[setAgentTopicDeleteProtected] Error:', error);
+            return {
+                success: false,
+                ...(error?.code ? { code: error.code } : {}),
+                error: error.message,
+            };
+        }
+    }
+
+    async function patchAgentTopic(agentId, topicId, patch = {}) {
+        const isSafeSegment = value => typeof value === 'string'
+            && value.trim().length > 0
+            && value !== '.'
+            && value !== '..'
+            && !/[\\/\0]/.test(value);
+        if (!isSafeSegment(agentId) || !isSafeSegment(topicId)) {
+            return { success: false, code: 'INVALID_PARAMS', error: '无效的 agentId 或 topicId。' };
+        }
+        if (!agentConfigManager) {
+            return { success: false, error: 'AgentConfigManager 未初始化，无法安全更新话题。' };
+        }
+
+        let trimmedTitle = null;
+        if (patch.title !== undefined) {
+            const cleaned = typeof patch.title === 'string'
+                ? Array.from(
+                    patch.title
+                        .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g, ' ')
+                        .replace(/\s+/g, ' ')
+                        .trim()
+                ).slice(0, 200).join('')
+                : '';
+            if (!cleaned) {
+                return { success: false, code: 'INVALID_TITLE', error: '话题标题不能为空。' };
+            }
+            trimmedTitle = cleaned;
+        }
+        if (patch.unread !== undefined && typeof patch.unread !== 'boolean') {
+            return { success: false, code: 'INVALID_PARAMS', error: 'unread 必须为布尔值。' };
+        }
+        if (patch.deleteProtected !== undefined && typeof patch.deleteProtected !== 'boolean') {
+            return { success: false, code: 'INVALID_PARAMS', error: 'deleteProtected 必须为布尔值。' };
+        }
+
+        const hasMutation = trimmedTitle !== null
+            || typeof patch.unread === 'boolean'
+            || typeof patch.deleteProtected === 'boolean';
+
+        try {
+            return await agentConfigManager.runAgentOperation(agentId, async () => {
+                const { configPath } = agentConfigManager.getAgentPaths(agentId);
+                if (!await fs.pathExists(configPath)) {
+                    throw new Error('AGENT_DELETED');
+                }
+                const existingConfig = await agentConfigManager.readAgentConfig(agentId);
+                if (!Array.isArray(existingConfig.topics)) {
+                    throw new Error('配置文件损坏或缺少话题列表');
+                }
+                const index = existingConfig.topics.findIndex(t => t && t.id === topicId);
+                if (index === -1) {
+                    return { success: false, code: 'TOPIC_NOT_FOUND', error: `未找到话题 ${topicId}` };
+                }
+                if (!hasMutation) {
+                    return { success: true, topic: existingConfig.topics[index], topics: existingConfig.topics };
+                }
+                const nextTopic = { ...existingConfig.topics[index] };
+                if (trimmedTitle !== null) {
+                    nextTopic.name = trimmedTitle;
+                }
+                if (typeof patch.unread === 'boolean') {
+                    nextTopic.unread = patch.unread;
+                    if (patch.unread) {
+                        nextTopic.unreadSource = 'manual';
+                    } else {
+                        delete nextTopic.unreadSource;
+                    }
+                }
+                if (typeof patch.deleteProtected === 'boolean') {
+                    const nextMarker = normalizeTopicMarker({
+                        ...(nextTopic.marker || {}),
+                        deleteProtected: patch.deleteProtected,
+                        updatedAt: Date.now(),
+                    });
+                    if (nextMarker) {
+                        nextTopic.marker = nextMarker;
+                    } else {
+                        delete nextTopic.marker;
+                    }
+                }
+                const nextTopics = existingConfig.topics.map((t, i) => (i === index ? nextTopic : t));
+                await agentConfigManager.writeAgentConfig(
+                    agentId,
+                    { ...existingConfig, topics: nextTopics },
+                    { requireExisting: true }
+                );
+                return { success: true, topic: nextTopic, topics: nextTopics };
+            });
+        } catch (error) {
+            const errorMessage = error?.code === 'ENOENT' ? 'AGENT_DELETED' : error.message;
+            console.error('[patchAgentTopic] Error:', error);
+            return {
+                success: false,
+                ...(error?.code ? { code: error.code } : {}),
+                error: errorMessage,
+            };
+        }
+    }
+
+    const branchQueues = new Map();
+    function runBranchSerialized(key, operation) {
+        const previous = branchQueues.get(key) || Promise.resolve();
+        const current = previous.catch(() => {}).then(operation);
+        branchQueues.set(key, current);
+        const cleanup = () => {
+            if (branchQueues.get(key) === current) branchQueues.delete(key);
+        };
+        current.then(cleanup, cleanup);
+        return current;
+    }
+
+    async function branchTopic({ ownerType, ownerId, sourceTopicId, upToMsgId, newTopicId, title } = {}) {
+        if (ownerType !== 'agent' && ownerType !== 'group') {
+            return { success: false, status: 400, code: 'invalid_owner_type', error: '无效的 ownerType。' };
+        }
+        try {
+            validateSegment(ownerId);
+            validateSegment(sourceTopicId);
+            validateSegment(newTopicId);
+        } catch {
+            return { success: false, status: 400, code: 'invalid_params', error: '无效的实体或话题 ID。' };
+        }
+        if (sourceTopicId.startsWith('sidechat_') || newTopicId.startsWith('sidechat_')) {
+            return { success: false, status: 400, code: 'invalid_topic_id', error: '不支持对 sidechat_ 子话题执行分支。' };
+        }
+        if (typeof upToMsgId !== 'string' || !upToMsgId.trim()) {
+            return { success: false, status: 400, code: 'invalid_params', error: '缺少有效的 upToMsgId。' };
+        }
+
+        const norm = v => (process.platform === 'win32' ? v.toLowerCase() : v);
+        const lockKey = `${ownerType}:${norm(ownerId)}:${norm(newTopicId)}`;
+        return runBranchSerialized(lockKey, () => branchTopicUnlocked({
+            ownerType, ownerId, sourceTopicId, upToMsgId, newTopicId, title,
+        }));
+    }
+
+    async function branchTopicUnlocked({ ownerType, ownerId, sourceTopicId, upToMsgId, newTopicId, title }) {
+
+        let ownerConfig;
+        if (ownerType === 'agent') {
+            const configPath = path.join(AGENT_DIR, ownerId, 'config.json');
+            if (!await fs.pathExists(configPath)) {
+                return { success: false, status: 404, code: 'owner_not_found', error: `Agent ${ownerId} 不存在。` };
+            }
+            ownerConfig = agentConfigManager
+                ? await agentConfigManager.readAgentConfig(ownerId)
+                : await fs.readJson(configPath);
+        } else {
+            ownerConfig = await groupChat.getAgentGroupConfig(ownerId);
+            if (!ownerConfig) {
+                return { success: false, status: 404, code: 'owner_not_found', error: `群组 ${ownerId} 不存在。` };
+            }
+            if (ownerConfig.mode === 'game') {
+                return { success: false, status: 409, code: 'game_group_forbidden', error: '游戏群不支持分支操作。' };
+            }
+        }
+
+        const topics = Array.isArray(ownerConfig?.topics) ? ownerConfig.topics : [];
+        const archivedTopics = Array.isArray(ownerConfig?.archivedTopics) ? ownerConfig.archivedTopics : [];
+
+        // 幂等：若 newTopicId 已存在，直接返回当前消息数
+        if (topics.some(t => t && t.id === newTopicId)) {
+            const existingHistory = await historyMutationQueue.read({
+                itemId: ownerId,
+                itemType: ownerType,
+                topicId: newTopicId,
+            }).catch(() => []);
+            return {
+                success: true,
+                topicId: newTopicId,
+                msgCount: Array.isArray(existingHistory) ? existingHistory.length : 0,
+                created: false,
+                topics,
+            };
+        }
+        if (archivedTopics.some(t => t && t.id === newTopicId)) {
+            return { success: false, status: 409, code: 'topic_archived', error: `目标话题 ${newTopicId} 已归档。` };
+        }
+
+        const sourceTopic = topics.find(t => t && t.id === sourceTopicId);
+        if (!sourceTopic) {
+            return { success: false, status: 404, code: 'topic_not_found', error: `未找到源话题 ${sourceTopicId}。` };
+        }
+
+        const sourceHistory = await historyMutationQueue.read({
+            itemId: ownerId,
+            itemType: ownerType,
+            topicId: sourceTopicId,
+        });
+        const msgIndex = Array.isArray(sourceHistory)
+            ? sourceHistory.findIndex(msg => msg && msg.id === upToMsgId)
+            : -1;
+        if (msgIndex === -1) {
+            return { success: false, status: 404, code: 'message_not_found', error: `源话题中未找到消息 ${upToMsgId}。` };
+        }
+
+        const slicedHistory = sourceHistory.slice(0, msgIndex + 1);
+        const branchTitle = (typeof title === 'string' && title.trim())
+            ? title.trim()
+            : `${sourceTopic.name || '未命名话题'} (分支)`;
+
+        const createResult = ownerType === 'agent'
+            ? await createAgentTopic(ownerId, branchTitle, { isBranch: true, topicId: newTopicId, creatorSource: 'mobile' })
+            : await groupChat.createNewTopicForGroup(ownerId, branchTitle, { topicId: newTopicId });
+
+        if (!createResult?.success) {
+            if (createResult?.code === 'TOPIC_ARCHIVED') {
+                return { success: false, status: 409, code: 'topic_archived', error: createResult.error };
+            }
+            return { success: false, status: 500, code: 'create_branch_topic_failed', error: createResult?.error || '创建分支话题失败。' };
+        }
+
+        // 并发竞态下若已被其他请求创建，直接返回现有消息数
+        if (createResult.created === false) {
+            const existingHistory = await historyMutationQueue.read({
+                itemId: ownerId,
+                itemType: ownerType,
+                topicId: newTopicId,
+            }).catch(() => []);
+            return {
+                success: true,
+                topicId: newTopicId,
+                msgCount: Array.isArray(existingHistory) ? existingHistory.length : 0,
+                created: false,
+                title: createResult.topicName || branchTitle,
+                topics: createResult.topics,
+            };
+        }
+
+        try {
+            await historyMutationQueue.replace(
+                { itemId: ownerId, itemType: ownerType, topicId: newTopicId },
+                slicedHistory,
+                { requireExisting: true, expectedHistory: [] }
+            );
+        } catch (writeError) {
+            // 写盘失败时回滚删掉新建的空分支话题
+            try {
+                if (ownerType === 'agent') {
+                    await deleteAgentTopic(ownerId, newTopicId);
+                } else {
+                    await groupChat.deleteGroupTopic(ownerId, newTopicId);
+                }
+            } catch (rollbackErr) {
+                console.warn('[branchTopic] Failed to rollback empty branch topic:', rollbackErr);
+            }
+            const status = writeError?.code === 'HISTORY_CONFLICT' ? 409 : 500;
+            const code = writeError?.code === 'HISTORY_CONFLICT' ? 'history_conflict' : 'branch_history_write_failed';
+            return { success: false, status, code, error: writeError?.message || '写入分支历史失败。' };
+        }
+
+        return {
+            success: true,
+            topicId: newTopicId,
+            msgCount: slicedHistory.length,
+            created: true,
+            title: branchTitle,
+            topics: createResult.topics,
+        };
+    }
 
     ipcMain.handle('save-agent-topic-marker', async (_event, agentId, topicId, rawMarker) => {
         try {
@@ -1374,6 +1783,16 @@ function initialize(mainWindow, context) {
     ));
 
     ipcHandlersRegistered = true;
+    chatActionsInstance = {
+        saveAgentTopicTitle,
+        createAgentTopic,
+        deleteAgentTopic,
+        setAgentTopicUnread,
+        setAgentTopicDeleteProtected,
+        patchAgentTopic,
+        branchTopic,
+    };
+    return chatActionsInstance;
 }
 
 async function updateAgentTopicGuests(agentConfigManager, hostAgentId, topicId, allowedGuests, { merge = false } = {}) {
@@ -1415,5 +1834,6 @@ async function updateAgentTopicGuests(agentConfigManager, hostAgentId, topicId, 
 
 module.exports = {
     initialize,
+    getChatActions: () => chatActionsInstance,
     updateAgentTopicGuests,
 };

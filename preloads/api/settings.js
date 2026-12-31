@@ -12,6 +12,8 @@ module.exports = {
         saveSettings: invoke('save-settings', 'settings'),
         onSettingsExternalUpdated: on('settings-external-updated').roles('chat'),
         loadWebindexModels: invoke('load-webindex-models').roles('chat'),
+        getMobileHubStatus: invoke('mobile-hub:get-status').roles('chat'),
+        onMobileHubStatusChanged: on('mobile-hub:status-changed').roles('chat'),
 
         saveUserAvatar: invoke('save-user-avatar', 'avatarData'),
         saveAvatarColor: invoke('save-avatar-color', 'data'),

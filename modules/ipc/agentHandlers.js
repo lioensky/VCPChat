@@ -9,6 +9,7 @@ const { resolvePortraitDisplayPath, forgetPortraitDisplayImages } = require('../
 const { hostHooks } = require('../hostHooks');
 const { getGroupchatCast } = require('../services/groupchatCast');
 const { optimizePortraitBuffer, withPortraitLock, migratePortraitsUnlocked } = require('../services/portraitOptimizer');
+const { validateSegment } = require('../services/historyMutationQueue');
 
 let AGENT_DIR_CACHE; // Cache the agent directory path
 let USER_DATA_DIR_CACHE; // Cache the user data directory path
@@ -16,6 +17,7 @@ let AVATAR_IMAGE_DIR; // Centralized avatar storage directory
 let agentConfigManagerInstance; // Cache the agentConfigManager instance
 let cachedAgents = null; // Memory cache for full agent list
 let cachedMetadata = null; // Memory cache for lightweight metadata list
+let agentActionsInstance = null;
 const AVATAR_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
 
 function invalidateCaches() {
@@ -197,7 +199,7 @@ async function getAgentConfigById(agentId) {
  * @param {object} context.settingsManager - The AppSettingsManager instance.
  */
 function initialize(context) {
-    const { AGENT_DIR, USER_DATA_DIR, SETTINGS_FILE, USER_AVATAR_FILE, settingsManager, agentConfigManager } = context;
+    const { AGENT_DIR, USER_DATA_DIR, SETTINGS_FILE, USER_AVATAR_FILE, settingsManager, agentConfigManager, chatCore = null } = context;
     AGENT_DIR_CACHE = AGENT_DIR; // Cache the directory path
     USER_DATA_DIR_CACHE = USER_DATA_DIR; // Cache the user data directory path
     agentConfigManagerInstance = agentConfigManager; // Cache the manager instance
@@ -432,14 +434,14 @@ function initialize(context) {
         }
     });
 
-    ipcMain.handle('save-agent-config', async (event, agentId, config) => {
+    async function updateAgent(agentId, config) {
         try {
             const agentDir = path.join(AGENT_DIR, agentId);
             if (!await fs.pathExists(path.join(agentDir, 'config.json'))) throw new Error('AGENT_DELETED');
             const regexPath = path.join(agentDir, 'regex_rules.json');
 
             // Handle stripRegexes separately if the property exists in the incoming config
-            if (config.hasOwnProperty('stripRegexes')) {
+            if (Object.prototype.hasOwnProperty.call(config, 'stripRegexes')) {
                 let stripRegexes = config.stripRegexes;
                 if (Array.isArray(stripRegexes) && stripRegexes.length > 0) {
                     // 终极修复：在保存到JSON之前，手动“解毒”正则表达式字符串。
@@ -470,7 +472,7 @@ function initialize(context) {
 
             if (agentConfigManager) {
                 // 使用AgentConfigManager进行安全的配置更新
-                const result = await agentConfigManager.updateAgentConfig(agentId, existingConfig => ({
+                await agentConfigManager.updateAgentConfig(agentId, existingConfig => ({
                     ...existingConfig,
                     ...configToSave
                 }));
@@ -485,12 +487,16 @@ function initialize(context) {
             console.error(`保存Agent ${agentId} 配置失败:`, error);
             return { error: error.message };
         }
-    });
+    }
 
-    ipcMain.handle('save-avatar', async (event, agentId, avatarData) => {
+    ipcMain.handle('save-agent-config', async (event, agentId, config) => updateAgent(agentId, config));
+
+    async function saveAgentAvatar(agentId, avatarData, { pauseSelectionListener = false } = {}) {
         if (!agentConfigManager?.runAgentOperation) return { error: 'Agent对象队列不可用' };
         return agentConfigManager.runAgentOperation(agentId, async () => {
-        const listenerWasActive = context.getSelectionListenerStatus();
+        const listenerWasActive = pauseSelectionListener && typeof context.getSelectionListenerStatus === 'function'
+            ? context.getSelectionListenerStatus()
+            : false;
         if (listenerWasActive) context.stopSelectionListener();
         try {
             if (!avatarData || !avatarData.name || !avatarData.type || !avatarData.buffer) {
@@ -573,22 +579,28 @@ function initialize(context) {
             if (listenerWasActive) context.startSelectionListener();
         }
         });
-    });
+    }
 
-    ipcMain.handle('create-agent', async (event, agentName, initialConfig = null) => {
+    ipcMain.handle('save-avatar', async (event, agentId, avatarData) => (
+        saveAgentAvatar(agentId, avatarData, { pauseSelectionListener: true })
+    ));
+
+    async function createAgent(agentName, initialConfig = null, options = {}) {
         try {
             const now = Date.now();
+            const explicitAgentId = typeof options?.agentId === 'string' && options.agentId.trim()
+                ? validateSegment(options.agentId.trim())
+                : null;
             const rawSanitized = String(agentName || '').replace(/[^a-zA-Z0-9_-]/g, '_');
             const hasAlnum = /[a-zA-Z0-9]/.test(rawSanitized);
-            const agentId = hasAlnum
+            const agentId = explicitAgentId || (hasAlnum
                 ? `_Agent_${rawSanitized.replace(/^_+|_+$/g, '')}_${now}`
-                : `_Agent_${now}_${now + 1}`;
+                : `_Agent_${now}_${now + 1}`);
             const agentDir = path.join(AGENT_DIR, agentId);
 
             if (await fs.pathExists(agentDir)) {
-                return { error: 'Agent文件夹已存在（ID冲突）。' };
+                return { error: 'Agent文件夹已存在（ID冲突）。', code: 'AGENT_EXISTS' };
             }
-            await fs.ensureDir(agentDir);
 
             const defaultConfig = {
                 name: agentName,
@@ -602,12 +614,31 @@ function initialize(context) {
                 useThemeColorsInChat: true
             };
             const configOverrides = initialConfig && typeof initialConfig === 'object'
-                ? initialConfig
+                ? { ...initialConfig }
                 : {};
+            delete configOverrides.conversationOverrides;
             const configToSave = { ...defaultConfig, ...configOverrides, name: agentName };
             if (!configToSave.topics || !Array.isArray(configToSave.topics) || configToSave.topics.length === 0) {
                 configToSave.topics = [{ id: "default", name: "主要对话", createdAt: Date.now() }];
+            } else {
+                const validatedTopics = [];
+                for (const topic of configToSave.topics) {
+                    if (!topic || typeof topic !== 'object' || Array.isArray(topic)) {
+                        return { error: '无效的话题配置项。', code: 'INVALID_TOPIC_ID' };
+                    }
+                    const rawTopicId = typeof topic.id === 'string' ? topic.id.trim() : '';
+                    let safeTopicId;
+                    try {
+                        safeTopicId = validateSegment(rawTopicId);
+                    } catch {
+                        return { error: `无效的话题 ID: ${rawTopicId}`, code: 'INVALID_TOPIC_ID' };
+                    }
+                    validatedTopics.push({ ...topic, id: safeTopicId });
+                }
+                configToSave.topics = validatedTopics;
             }
+
+            await fs.ensureDir(agentDir);
 
             if (agentConfigManager) {
                 await agentConfigManager.writeAgentConfig(agentId, configToSave);
@@ -617,9 +648,9 @@ function initialize(context) {
                 return { error: 'AgentConfigManager 未初始化，无法安全创建 Agent 配置。' };
             }
 
-            if (configToSave.topics && configToSave.topics.length > 0) {
-                const firstTopicId = configToSave.topics[0].id || "default";
-                const topicHistoryDir = path.join(USER_DATA_DIR, agentId, 'topics', firstTopicId);
+            for (const topic of configToSave.topics) {
+                const topicId = topic.id;
+                const topicHistoryDir = path.join(USER_DATA_DIR, agentId, 'topics', topicId);
                 await fs.ensureDir(topicHistoryDir);
                 const historyFilePath = path.join(topicHistoryDir, 'history.json');
                 if (!await fs.pathExists(historyFilePath)) {
@@ -633,15 +664,41 @@ function initialize(context) {
             console.error('创建Agent失败:', error);
             return { error: error.message };
         }
-    });
+    }
 
-    ipcMain.handle('delete-agent', async (event, agentId) => {
+    ipcMain.handle('create-agent', async (event, agentName, initialConfig = null) => createAgent(agentName, initialConfig));
+
+    async function deleteAgent(agentId) {
         if (!agentConfigManager?.runAgentOperation) return { error: 'Agent对象队列不可用' };
         if (!context.historyMutationQueue?.runOwner) return { error: '历史删除屏障不可用' };
         return agentConfigManager.runAgentOperation(agentId, async () => {
         try {
             const agentDir = path.join(AGENT_DIR, agentId);
             const userDataAgentDir = path.join(USER_DATA_DIR, agentId);
+            // 丢弃聊天核心里该助手名下各话题的在途回复、排队与待退回消息
+            if (chatCore?.discard) {
+                const topicIds = new Set();
+                const configPath = path.join(agentDir, 'config.json');
+                if (await fs.pathExists(configPath)) {
+                    const doomed = await fs.readJson(configPath).catch(() => null);
+                    for (const topic of doomed?.topics || []) {
+                        if (typeof topic?.id === 'string' && topic.id) topicIds.add(topic.id);
+                    }
+                }
+                const topicsDir = path.join(userDataAgentDir, 'topics');
+                if (await fs.pathExists(topicsDir)) {
+                    const entries = await fs.readdir(topicsDir, { withFileTypes: true }).catch(() => []);
+                    for (const entry of entries) {
+                        if (entry.isDirectory() && entry.name.startsWith('sidechat_')) topicIds.add(entry.name);
+                    }
+                }
+                for (const topicId of topicIds) {
+                    const discarded = await chatCore.discard({ ownerType: 'agent', ownerId: agentId, topicId }).catch(() => null);
+                    if (discarded && !discarded.success && discarded.code !== 'CORE_UNAVAILABLE') {
+                        console.warn('[delete-agent] 聊天核心未能丢弃该话题的事务:', discarded.error);
+                    }
+                }
+            }
             // 先让心情不再写、等正在写的 mood.json 写完，否则删目录时可能撞上写入
             await getAgentMoodStore()?.forget(agentId);
             // 记着这个助手的功能（例如开着的窗口）先收尾
@@ -661,10 +718,14 @@ function initialize(context) {
             return { error: error.message };
         }
         });
-    });
+    }
 
-    ipcMain.handle('save-user-avatar', async (event, avatarData) => {
-        const listenerWasActive = context.getSelectionListenerStatus();
+    ipcMain.handle('delete-agent', async (event, agentId) => deleteAgent(agentId));
+
+    async function saveUserAvatar(avatarData, { pauseSelectionListener = false } = {}) {
+        const listenerWasActive = pauseSelectionListener && typeof context.getSelectionListenerStatus === 'function'
+            ? context.getSelectionListenerStatus()
+            : false;
         if (listenerWasActive) context.stopSelectionListener();
         try {
             if (!avatarData || !avatarData.buffer) {
@@ -680,13 +741,27 @@ function initialize(context) {
         } finally {
             if (listenerWasActive) context.startSelectionListener();
         }
-    });
+    }
+
+    ipcMain.handle('save-user-avatar', async (event, avatarData) => (
+        saveUserAvatar(avatarData, { pauseSelectionListener: true })
+    ));
 
     ipcMain.handle('get-all-items', async () => {
         const agents = await getAgentsInternal(context);
         const groups = await getGroupsInternal(context);
         return { success: true, items: [...agents, ...groups] };
     });
+
+    agentActionsInstance = {
+        createAgent,
+        updateAgent,
+        deleteAgent,
+        saveAgentAvatar,
+        saveUserAvatar,
+        invalidateCaches,
+    };
+    return agentActionsInstance;
 }
 
 async function getAgentsInternal({ AGENT_DIR }) {
@@ -762,8 +837,26 @@ function getAgentConfigManager() {
     return agentConfigManagerInstance;
 }
 
+function getAgentActions() {
+    return agentActionsInstance;
+}
+
 module.exports = {
     initialize,
+    invalidateCaches,
+    getAgentActions,
+    createAgent: (...args) => agentActionsInstance
+        ? agentActionsInstance.createAgent(...args)
+        : Promise.resolve({ error: 'Agent handlers not initialized.' }),
+    updateAgent: (...args) => agentActionsInstance
+        ? agentActionsInstance.updateAgent(...args)
+        : Promise.resolve({ error: 'Agent handlers not initialized.' }),
+    deleteAgent: (...args) => agentActionsInstance
+        ? agentActionsInstance.deleteAgent(...args)
+        : Promise.resolve({ error: 'Agent handlers not initialized.' }),
+    saveAgentAvatar: (...args) => agentActionsInstance
+        ? agentActionsInstance.saveAgentAvatar(...args)
+        : Promise.resolve({ error: 'Agent handlers not initialized.' }),
     getAgentConfigById,
     getAgentConfigManager,
     getAgentsInternal,

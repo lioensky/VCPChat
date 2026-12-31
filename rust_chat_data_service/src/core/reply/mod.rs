@@ -13,10 +13,10 @@ mod usage;
 pub(super) use fc::Drafts;
 use fc::{write_calls, CallAssembler, Piece};
 use js::{get, parse, trim, u, write_str, JsStr, Value};
-use segments::{Segment, Session};
-use sse::{data_of, LineReader};
 pub use meter::usage_json;
 pub use relay::Boundary;
+use segments::{Segment, Session};
+use sse::{data_of, LineReader};
 pub use usage::Usage;
 
 /// 单行上限；超过即失败，不无界堆积。
@@ -24,7 +24,11 @@ const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 /// 非流式响应的上限。
 const MAX_WHOLE_BYTES: usize = 64 * 1024 * 1024;
 /// 一条流式回复收到的字节总数的上限：单行有上限，行数没有，正文、思考与调用参数都随它一直涨。
-const MAX_STREAM_BYTES: usize = if cfg!(test) { 16 * 1024 * 1024 } else { 64 * 1024 * 1024 };
+const MAX_STREAM_BYTES: usize = if cfg!(test) {
+    16 * 1024 * 1024
+} else {
+    64 * 1024 * 1024
+};
 const CUT_SHORT: &str = "连接在回复结束前关闭";
 
 #[derive(Debug, PartialEq)]
@@ -36,9 +40,16 @@ pub enum Event {
     /// 仅当前预览包；None 为上游显式清除，正式调用自行接管。
     Draft(Option<Value>),
     /// 最近一次请求的用量；`at` 是报告时这条回复已有正文的长度（UTF-16 单元）。
-    Usage { input: f64, output: f64, at: usize },
+    Usage {
+        input: f64,
+        output: f64,
+        at: usize,
+    },
     /// 单轮完整用量（供主进程轨迹保序消费，不面向窗口）。
-    RoundUsage { round: usize, usage: Usage },
+    RoundUsage {
+        round: usize,
+        usage: Usage,
+    },
     /// 这次请求的输入来源明细（JSON 对象）；None 表示这次请求没有明细。
     InputAudit(Option<String>),
     /// 后端的上下文存档已生效（JSON 对象）。在它之前报告的用量随之作废。
@@ -91,7 +102,11 @@ impl Reply {
     pub fn read(&mut self, bytes: &[u8], out: &mut Vec<Event>) -> Result<(), String> {
         if let Some(body) = &mut self.whole {
             body.extend_from_slice(bytes);
-            return if body.len() > MAX_WHOLE_BYTES { Err("响应超过 64 MiB".into()) } else { Ok(()) };
+            return if body.len() > MAX_WHOLE_BYTES {
+                Err("响应超过 64 MiB".into())
+            } else {
+                Ok(())
+            };
         }
         self.received += bytes.len();
         if self.received > MAX_STREAM_BYTES {
@@ -139,8 +154,13 @@ impl Reply {
             _ => return Err("响应不是有效的 JSON".into()),
         };
 
-        let Value::Obj(fields) = &mut response else { unreachable!("checked above") };
-        let choices = fields.iter_mut().find(|(key, _)| js::eq(key, "choices")).map(|(_, choices)| choices);
+        let Value::Obj(fields) = &mut response else {
+            unreachable!("checked above")
+        };
+        let choices = fields
+            .iter_mut()
+            .find(|(key, _)| js::eq(key, "choices"))
+            .map(|(_, choices)| choices);
         if let Some(Value::Arr(choices)) = choices {
             if let Some(Value::Obj(choice)) = choices.first_mut() {
                 for (key, _) in choice.iter_mut().filter(|(key, _)| js::eq(key, "message")) {
@@ -155,7 +175,9 @@ impl Reply {
 
     fn drain(&mut self, end: bool, out: &mut Vec<Event>) -> Result<(), String> {
         while !self.done {
-            let Some((line, _)) = self.lines.next(end) else { break };
+            let Some((line, _)) = self.lines.next(end) else {
+                break;
+            };
             match data_of(&line) {
                 Some("[DONE]") => self.done = true,
                 Some(data) => self.accept(data, out)?,
@@ -192,8 +214,11 @@ impl Reply {
         // stop / [DONE] 只说明传输结束，不覆盖服务端明确声明的失败。
         if let Some(error) = incomplete(chunk) {
             let first = chunk.get("choices").and_then(Value::first);
-            self.server_warning = get(get(first, "delta"), "content").and_then(Value::as_str)
-                .is_some_and(|s| trim(s).starts_with(&u("> [!WARNING]")) && self.session.text.ends_with(s));
+            self.server_warning = get(get(first, "delta"), "content")
+                .and_then(Value::as_str)
+                .is_some_and(|s| {
+                    trim(s).starts_with(&u("> [!WARNING]")) && self.session.text.ends_with(s)
+                });
             self.reported = true;
             return Err(error);
         }
@@ -202,7 +227,12 @@ impl Reply {
 
     fn absorb_payload(&mut self, chunk: &Value, out: &mut Vec<Event>) -> Result<(), String> {
         self.usage.observe(chunk);
-        let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|text| !text.is_empty()).map(String::from_utf16_lossy);
+        let text = |value: Option<&Value>| {
+            value
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(String::from_utf16_lossy)
+        };
         if let Some(model) = text(chunk.get("model")) {
             self.model = Some(model);
         }
@@ -213,7 +243,10 @@ impl Reply {
             } else if preview.get("parts").and_then(Value::as_arr).is_some() {
                 out.push(Event::Draft(Some(preview.clone())));
             }
-            if chunk.get("choices").is_none() && chunk.get("usage").is_none() && chunk.get("vcp_checkpoint").is_none() {
+            if chunk.get("choices").is_none()
+                && chunk.get("usage").is_none()
+                && chunk.get("vcp_checkpoint").is_none()
+            {
                 return Ok(());
             }
         }
@@ -229,7 +262,10 @@ impl Reply {
         }
         let delta = get(first, "delta");
         let reasoning = get(delta, "reasoning_content").or_else(|| get(delta, "reasoning"));
-        if let Some(text) = reasoning.and_then(Value::as_str).filter(|text| !text.is_empty()) {
+        if let Some(text) = reasoning
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+        {
             push_text(out, text, true);
         }
         let pushed = match self.native.push(chunk) {
@@ -275,7 +311,8 @@ impl Reply {
 
     /// 加上正在生成的内容后，上下文是否已到上限。
     pub fn over_budget(&self) -> bool {
-        self.relay.over_budget(self.native.pending(), self.meter.input())
+        self.relay
+            .over_budget(self.native.pending(), self.meter.input())
     }
 
     /// 新出现的工具返回处：可以在此中止并接续。每处只报告一次。
@@ -283,7 +320,11 @@ impl Reply {
         if self.native.has_pending() {
             return None;
         }
-        self.relay.scan(&self.session.text, self.session.awaiting_receipt(), self.session.receipt_end)
+        self.relay.scan(
+            &self.session.text,
+            self.session.awaiting_receipt(),
+            self.session.receipt_end,
+        )
     }
 
     /// 正在等待工具执行；期间没有数据属于正常。
@@ -297,7 +338,10 @@ impl Reply {
 
     /// 回复结束后交给主进程的事实：`"usage":…,"lastUsage":…,"finishReason":…,"model":…,"pressure":…`，没有的省略。
     pub fn write_facts(&self, out: &mut String) {
-        for (key, usage) in [("usage", self.usage.first()), ("lastUsage", self.usage.last())] {
+        for (key, usage) in [
+            ("usage", self.usage.first()),
+            ("lastUsage", self.usage.last()),
+        ] {
             if let Some(usage) = usage {
                 out.push_str(&format!(",\"{key}\":"));
                 usage.write(out);
@@ -329,7 +373,9 @@ impl Reply {
         let mut tail = None;
         match outcome {
             Outcome::Cancelled if blank && !segmented => content = u("用户已中止消息"),
-            Outcome::Failed(error) if blank && !segmented => content = u(&format!("[系统错误] {error}")),
+            Outcome::Failed(error) if blank && !segmented => {
+                content = u(&format!("[系统错误] {error}"))
+            }
             // 工具预算告警正文已由服务器给出，不再把整段告警重复拼进中断说明。
             Outcome::Failed(_) if self.server_warning => {}
             Outcome::Failed(error) => {
@@ -342,16 +388,26 @@ impl Reply {
             _ => {}
         }
         out.push_str("\"content\":");
-        let prefix = speaker.map(|name| u(&format!("[{name}的发言]")))
+        let prefix = speaker
+            .map(|name| u(&format!("[{name}的发言]")))
             .filter(|p| !blank && !content.starts_with(p))
-            .map(|mut p| { p.extend(u(":\n")); p });
-        if let Some(p) = &prefix { content.splice(..0, p.iter().copied()); }
+            .map(|mut p| {
+                p.extend(u(":\n"));
+                p
+            });
+        if let Some(p) = &prefix {
+            content.splice(..0, p.iter().copied());
+        }
         write_str(out, &content);
         if !segmented {
             return;
         }
         out.push_str(",\"assistantSegments\":[");
-        let whole = [Segment::Content { start: 0, end: whole_text.len(), receipt: false }];
+        let whole = [Segment::Content {
+            start: 0,
+            end: whole_text.len(),
+            receipt: false,
+        }];
         let segments: &[Segment] = match &self.session.segments {
             Some(segments) => segments,
             None if self.session.text.is_empty() => &[],
@@ -403,7 +459,9 @@ fn whole(text: &[u16]) -> &[u16] {
 
 fn push_text(out: &mut Vec<Event>, text: &[u16], reasoning: bool) {
     match (out.last_mut(), reasoning) {
-        (Some(Event::Text(last)), false) | (Some(Event::Reasoning(last)), true) => last.extend_from_slice(text),
+        (Some(Event::Text(last)), false) | (Some(Event::Reasoning(last)), true) => {
+            last.extend_from_slice(text)
+        }
         (_, false) => out.push(Event::Text(text.to_vec())),
         (_, true) => out.push(Event::Reasoning(text.to_vec())),
     }
@@ -415,18 +473,35 @@ fn incomplete(chunk: &Value) -> Option<String> {
     if !tool_limit && !chunk.get("vcp_incomplete").is_some_and(Value::truthy) {
         return None;
     }
-    let detail = |value: Option<&Value>| value.and_then(Value::as_str).map(trim).filter(|s| !s.is_empty())
-        .map(|s| String::from_utf16_lossy(&s[..s.len().min(240)]).split_whitespace().collect::<Vec<_>>().join(" "));
+    let detail = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                String::from_utf16_lossy(&s[..s.len().min(240)])
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+    };
     if tool_limit {
         let first = chunk.get("choices").and_then(Value::first);
         let hint = detail(get(get(first, "delta"), "content"));
-        return Some(hint.map(|s| s.trim_start_matches("> [!WARNING] > ").to_owned())
-            .filter(|s| !s.is_empty()).unwrap_or_else(|| "工具循环超过上下文上限".into()));
+        return Some(
+            hint.map(|s| s.trim_start_matches("> [!WARNING] > ").to_owned())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "工具循环超过上下文上限".into()),
+        );
     }
-    let mut error = detail(chunk.get("vcp_incomplete_reason")).unwrap_or_else(|| "本轮回复不完整".into());
+    let mut error =
+        detail(chunk.get("vcp_incomplete_reason")).unwrap_or_else(|| "本轮回复不完整".into());
     let status = chunk.get("upstream_status");
-    if let Some(code) = status.and_then(Value::as_num).or_else(|| detail(status)?.parse().ok())
-        .filter(|n| n.fract() == 0.0 && (100.0..=599.0).contains(n)) {
+    if let Some(code) = status
+        .and_then(Value::as_num)
+        .or_else(|| detail(status)?.parse().ok())
+        .filter(|n| n.fract() == 0.0 && (100.0..=599.0).contains(n))
+    {
         error.push_str(&format!("（HTTP {code}）"));
     }
     Some(error)
@@ -437,15 +512,25 @@ fn refusal(chunk: &Value) -> Option<String> {
     let budget = get(chunk.get("vcp_context_budget"), "stage").and_then(Value::as_str);
     if budget.is_some_and(|stage| js::eq(stage, "outbound")) {
         let first = chunk.get("choices").and_then(Value::first);
-        let text = js::nullish(get(get(first, "delta"), "content"), get(get(first, "message"), "content"))
-            .and_then(Value::as_str)
-            .map(String::from_utf16_lossy)
-            .unwrap_or_default();
+        let text = js::nullish(
+            get(get(first, "delta"), "content"),
+            get(get(first, "message"), "content"),
+        )
+        .and_then(Value::as_str)
+        .map(String::from_utf16_lossy)
+        .unwrap_or_default();
         let text = text.trim();
         let text = text.strip_prefix("[ERROR]").unwrap_or(text).trim();
-        return Some(if text.is_empty() { "请求超过上下文上限，未发送给模型。".into() } else { text.into() });
+        return Some(if text.is_empty() {
+            "请求超过上下文上限，未发送给模型。".into()
+        } else {
+            text.into()
+        });
     }
-    chunk.get("error").is_some_and(Value::truthy).then(|| describe_error(Some(chunk), None))
+    chunk
+        .get("error")
+        .is_some_and(Value::truthy)
+        .then(|| describe_error(Some(chunk), None))
 }
 
 /// 规则与 `describeChatRequestError` 相同。
@@ -461,13 +546,24 @@ pub fn describe_error(payload: Option<&Value>, http_status: Option<u16>) -> Stri
         .filter(|status| (400..=599).contains(status))
         .or_else(|| number(get(nested, "status")))
         .or_else(|| number(get(payload, "status")));
-    let detail = [get(nested, "message"), get(payload, "message"), nested, payload]
-        .into_iter()
-        .filter_map(|value| value.and_then(Value::as_str))
-        .map(String::from_utf16_lossy)
-        .find(|text| !text.trim().is_empty() && text.trim() != "[object Object]")
-        .unwrap_or_else(|| "服务端未提供错误说明".into());
-    let message: String = detail.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect();
+    let detail = [
+        get(nested, "message"),
+        get(payload, "message"),
+        nested,
+        payload,
+    ]
+    .into_iter()
+    .filter_map(|value| value.and_then(Value::as_str))
+    .map(String::from_utf16_lossy)
+    .find(|text| !text.trim().is_empty() && text.trim() != "[object Object]")
+    .unwrap_or_else(|| "服务端未提供错误说明".into());
+    let message: String = detail
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(240)
+        .collect();
     match status {
         Some(status) => format!("HTTP {status}：{message}"),
         None => message,

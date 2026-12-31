@@ -11,12 +11,14 @@ use std::time::Duration;
 use tokio::{sync::oneshot, time::Instant};
 use uuid::Uuid;
 
-use super::{check_body, Answer, Budget, Owner, Prepared, PreparedRequest, COMPRESS_WAIT, PREPARE_WAIT};
+use super::{
+    check_body, Answer, Budget, Owner, Prepared, PreparedRequest, COMPRESS_WAIT, PREPARE_WAIT,
+};
 use crate::{
     core::{
         context::{
             wire::{needs_json, parse_json, Pending, Plan, Ready, Step},
-            Options, Request,
+            Options, Request, SurfaceCompaction,
         },
         reply::js::Value,
     },
@@ -55,7 +57,12 @@ impl Owner {
             question: reply.entry.answers.clone().zip(self.asked_at),
             replaces: reply.replaced.clone(),
         };
-        self.shared.views.open(&reply.id, &self.record.topic, reply.speaker.as_deref(), origin);
+        self.shared.views.open(
+            &reply.id,
+            &self.record.topic,
+            reply.speaker.as_deref(),
+            origin,
+        );
         let request = Request {
             owner_id: self.record.topic.owner_id.clone(),
             topic_id: self.record.topic.topic_id.clone(),
@@ -66,9 +73,18 @@ impl Owner {
             prompt: reply.entry.prompt.clone(),
             // 这些消息还在历史里，请求发出时才移除：组装时当它们不存在。
             replaces: reply.replaced.clone(),
-            options: reply.entry.options.as_ref().and_then(|options| parse_json(options.get()).ok()).map(|options| Options::parse(&options)).unwrap_or_default(),
+            options: reply
+                .entry
+                .options
+                .as_ref()
+                .and_then(|options| parse_json(options.get()).ok())
+                .map(|options| Options::parse(&options))
+                .unwrap_or_default(),
         };
-        let instruction = reply.invite.as_ref().and_then(|invite| invite.instruction.clone());
+        let instruction = reply
+            .invite
+            .as_ref()
+            .and_then(|invite| invite.instruction.clone());
         self.assembly = Some(Pending::new(Plan {
             request,
             compress: reply.entry.compress,
@@ -81,7 +97,11 @@ impl Owner {
 
     /// 开始下一步，在另一个线程上；结果经 [`Owner::built`] 回来。
     fn assemble(&mut self, waiter: Option<Answer<()>>) {
-        let Some(pending) = self.assembly.take().filter(|pending| pending.id == self.reply_id()) else {
+        let Some(pending) = self
+            .assembly
+            .take()
+            .filter(|pending| pending.id == self.reply_id())
+        else {
             answer(waiter);
             return;
         };
@@ -89,12 +109,18 @@ impl Owner {
         let (done, result) = oneshot::channel();
         let shared = self.shared.clone();
         // 线程起不来或中途出了意外：`done` 被丢下，按组装失败处理，只是这条请求发不出去。
-        let _ = std::thread::Builder::new().name("chat-core-assemble".into()).spawn(move || {
-            let step = shared.wire.step(&pending);
-            let _ = done.send((pending, step));
-        });
+        let _ = std::thread::Builder::new()
+            .name("chat-core-assemble".into())
+            .spawn(move || {
+                let step = shared.wire.step(&pending);
+                let _ = done.send((pending, step));
+            });
         self.prepare_until = Some(Instant::now() + BUILD_WAIT);
-        self.building = Some(Build { result, waiter, stale: false });
+        self.building = Some(Build {
+            result,
+            waiter,
+            stale: false,
+        });
     }
 
     /// 这条回复不再组装：进度作废。还在另一个线程上做的那一步随它做完，结果没人要。
@@ -105,7 +131,9 @@ impl Owner {
 
     /// 一步做完了：发出、等材料、等压缩，或失败。
     pub(super) async fn built(&mut self, built: Option<(Pending, Step)>) {
-        let Some(Build { waiter, stale, .. }) = self.building.take() else { return };
+        let Some(Build { waiter, stale, .. }) = self.building.take() else {
+            return;
+        };
         self.prepare_until = None;
         let Some((mut pending, step)) = built else {
             self.requeue("请求组装失败".into());
@@ -124,7 +152,10 @@ impl Owner {
             Step::Send(ready) => self.dispatch(&id, ready).await,
             Step::Materials(needs) => {
                 let ask = format!("ask_{}", Uuid::new_v4().simple());
-                let json = format!("{{\"topic\":{topic},\"id\":{quoted},\"ask\":\"{ask}\",\"needs\":{}}}", needs_json(&needs));
+                let json = format!(
+                    "{{\"topic\":{topic},\"id\":{quoted},\"ask\":\"{ask}\",\"needs\":{}}}",
+                    needs_json(&needs)
+                );
                 self.shared.views.ask_materials(&id, json);
                 (pending.asked, pending.ask) = (needs, ask);
                 self.prepare_until = Some(Instant::now() + PREPARE_WAIT);
@@ -155,7 +186,14 @@ impl Owner {
 
     /// 组装好的请求照 `prepared` 的规矩核对后发出。
     async fn dispatch(&mut self, id: &str, ready: Ready) {
-        let Ready { body, transport, name, prefix_estimate, budget, author } = ready;
+        let Ready {
+            body,
+            transport,
+            name,
+            prefix_estimate,
+            budget,
+            author,
+        } = ready;
         let stream = match transport.validate().and_then(|()| check_body(&body, id)) {
             Ok(stream) => stream,
             Err(error) => {
@@ -164,11 +202,18 @@ impl Owner {
                 return;
             }
         };
-        let quote = |text: &Option<String>| serde_json::to_string(text).unwrap_or_else(|_| "null".into());
+        let quote =
+            |text: &Option<String>| serde_json::to_string(text).unwrap_or_else(|_| "null".into());
         // 群聊带上作者：主进程的调用记录与挂钩功能要知道这一条是哪位成员说的。
-        let author_json = author.as_ref().and_then(|author| serde_json::to_string(author).ok());
+        let author_json = author
+            .as_ref()
+            .and_then(|author| serde_json::to_string(author).ok());
         let sent = match author_json {
-            Some(author) => format!("{{\"name\":{},\"author\":{author},\"body\":{}}}", quote(&name), body.get()),
+            Some(author) => format!(
+                "{{\"name\":{},\"author\":{author},\"body\":{}}}",
+                quote(&name),
+                body.get()
+            ),
             None => format!("{{\"name\":{},\"body\":{}}}", quote(&name), body.get()),
         };
         let request = PreparedRequest {
@@ -189,10 +234,18 @@ impl Owner {
     /// 迟到或重复的答复是给早先那一次的，照样收下、不理会，主进程不必分辨。
     pub(super) async fn materials(&mut self, given: MaterialsAnswer, reply: Answer<()>) {
         let id = self.reply_id();
-        let waiting = self.live.is_none() && self.unsaved.is_none() && !id.is_empty() && id == given.id;
-        let ours = |pending: &&mut Pending| waiting && pending.id == id && !pending.asked.is_empty() && pending.ask == given.ask;
-        let Some(pending) = self.assembly.as_mut().filter(ours) else { return answer(Some(reply)) };
-        let texts = super::attachment_text::answered_texts(&pending.asked, given.materials.as_deref().filter(|_| given.error.is_none()));
+        let waiting =
+            self.live.is_none() && self.unsaved.is_none() && !id.is_empty() && id == given.id;
+        let ours = |pending: &&mut Pending| {
+            waiting && pending.id == id && !pending.asked.is_empty() && pending.ask == given.ask
+        };
+        let Some(pending) = self.assembly.as_mut().filter(ours) else {
+            return answer(Some(reply));
+        };
+        let texts = super::attachment_text::answered_texts(
+            &pending.asked,
+            given.materials.as_deref().filter(|_| given.error.is_none()),
+        );
         let filled = match (given.materials, given.error) {
             (Some(materials), None) => pending.answer(&materials),
             (_, error) => Err(error.unwrap_or_else(|| "主进程没有给出材料".into())),
@@ -214,24 +267,53 @@ impl Owner {
 
     /// 窗口对 `kind: "compact"` 的答复：压缩做完了，或做不了。JEV 群对 `kind: "plan"` 的答复也从这里进来。
     pub(super) async fn compacted(&mut self, prepared: Prepared, reply: Answer<()>) {
-        if self.record.round.as_ref().is_some_and(|round| round.deciding.as_deref() == Some(prepared.id.as_str())) {
+        if self
+            .record
+            .round
+            .as_ref()
+            .is_some_and(|round| round.deciding.as_deref() == Some(prepared.id.as_str()))
+        {
             let result = self.planned(prepared).await;
             self.project();
             let _ = reply.send(result);
             return;
         }
         let stale = || ServiceError::Conflict("这条回复不再需要请求".into());
-        let current = self.live.is_none() && self.unsaved.is_none() && self.reply_id() == prepared.id && !prepared.id.is_empty();
-        let Some(pending) = self.assembly.as_mut().filter(|pending| current && pending.id == prepared.id && pending.compacting) else {
+        let current = self.live.is_none()
+            && self.unsaved.is_none()
+            && self.reply_id() == prepared.id
+            && !prepared.id.is_empty();
+        let Some(pending) = self
+            .assembly
+            .as_mut()
+            .filter(|pending| current && pending.id == prepared.id && pending.compacting)
+        else {
             let _ = reply.send(Err(stale()));
             return;
         };
-        match (prepared.compacted, prepared.error, prepared.request) {
-            (Some(true), None, None) => {
+        match (prepared.compacted, prepared.error) {
+            (Some(true), None) => {
                 pending.compacted();
                 self.assemble(Some(reply));
             }
-            (_, error, _) => {
+            (_, error) => {
+                let skip_if_no_window = pending
+                    .plan
+                    .request
+                    .options
+                    .surface
+                    .as_ref()
+                    .is_some_and(|surface| surface.compaction == SurfaceCompaction::SkipIfNoWindow);
+                if skip_if_no_window && is_compaction_unavailable(error.as_deref()) {
+                    tracing::info!(
+                        reply_id = %prepared.id,
+                        error = ?error,
+                        "skipping context compaction for surface turn: desktop window/compaction unavailable"
+                    );
+                    pending.skip_compaction();
+                    self.assemble(Some(reply));
+                    return;
+                }
                 self.requeue(error.unwrap_or_else(|| "上下文压缩没有完成".into()));
                 let result = self.persist().await;
                 self.project();
@@ -242,7 +324,11 @@ impl Owner {
 
     /// 等别人答复、或组装的一步超时的原因，给用户看。
     pub(super) fn timeout_reason(&self) -> String {
-        match self.assembly.as_ref().filter(|pending| pending.id == self.reply_id()) {
+        match self
+            .assembly
+            .as_ref()
+            .filter(|pending| pending.id == self.reply_id())
+        {
             Some(pending) if pending.compacting => "上下文压缩超时".into(),
             Some(_) => "请求组装超时：主进程没有给出所需的材料".into(),
             None => "请求组装超时".into(),
@@ -255,4 +341,17 @@ fn answer(waiter: Option<Answer<()>>) {
     if let Some(waiter) = waiter {
         let _ = waiter.send(Ok(()));
     }
+}
+
+fn is_compaction_unavailable(error: Option<&str>) -> bool {
+    let Some(error) = error else { return false };
+    let lower = error.to_ascii_lowercase();
+    error.contains("没有可用的窗口")
+        || error.contains("当前窗口无法压缩")
+        || error.contains("无可用窗口")
+        || lower.contains("no window")
+        || lower.contains("no_window")
+        || lower.contains("window unavailable")
+        || lower.contains("compaction unavailable")
+        || lower.contains("compaction_unavailable")
 }

@@ -45,7 +45,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      # 和 mobile_sync 打包任务一样：先装依赖不跑原生脚本，再按 Electron 的 ABI 重编原生模块，
+      # 先装依赖不跑原生脚本，再按 Electron 的 ABI 重编原生模块：
       # 按 Node ABI 编出来的原生模块（better-sqlite3 等）在 Electron 里加载不了
       - name: Install package graph without native lifecycle scripts
         env:

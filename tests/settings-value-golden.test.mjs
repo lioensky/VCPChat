@@ -260,7 +260,7 @@ function fillFormRandomly(form, rng) {
     const inputs = form.querySelectorAll('input, textarea, select');
     for (const control of inputs) {
         // The new fields are covered separately; preserve the historical seed sequence.
-        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'enableInputOptimization', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference', 'enableDesktopTaskNotification'].includes(control.id)) continue;
+        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'enableInputOptimization', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference', 'enableDesktopTaskNotification', 'mobileHubEnabled', 'mobileHubBindHost', 'mobileHubPort', 'mobileHubToken'].includes(control.id)) continue;
         const type = control.type;
         if (type === 'file' || type === 'button' || type === 'submit' || control.disabled) continue;
         if (type === 'checkbox') {
@@ -328,7 +328,7 @@ function historicalPayload(payload) {
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
-    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt', 'enableDesktopTaskNotification']) {
+    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt', 'enableDesktopTaskNotification', 'mobileHubEnabled', 'mobileHubBindHost', 'mobileHubPort', 'mobileHubToken']) {
         delete historical[key];
     }
     return historical;
@@ -610,5 +610,44 @@ test('后台单聊桌面通知开关默认为 false 并按开关值保存', () =
     applySettings(sections, freshForm, { enableDesktopTaskNotification: false });
     assert.equal(freshControl.checked, false);
     assert.equal(collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) }).enableDesktopTaskNotification, false);
+    freshDom.window.close();
+});
+
+test('VCP Mobile 中枢设置支持开关、地址与端口归一化且不暴露令牌输入', () => {
+    const sections = schemaSurfaceSections().filter(section => section.key === 'server-connection');
+    const freshDom = new JSDOM('<!doctype html><html><body></body></html>');
+    const freshForm = freshDom.window.document.createElement('form');
+    freshForm.replaceChildren(...renderSchemaSection(sections[0], freshDom.window.document));
+
+    const collect = () => collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) });
+    const defaults = collect();
+    assert.equal(defaults.mobileHubEnabled, false);
+    assert.equal(defaults.mobileHubBindHost, '0.0.0.0');
+    assert.equal(defaults.mobileHubPort, 5976);
+    assert.equal(defaults.mobileHubToken, undefined);
+    assert.equal(freshForm.querySelector('#mobileHubToken'), null);
+
+    applySettings(sections, freshForm, {
+        mobileHubEnabled: true,
+        mobileHubBindHost: '  127.0.0.1  ',
+        mobileHubPort: 6123,
+    });
+    const updated = collect();
+    assert.equal(updated.mobileHubEnabled, true);
+    assert.equal(updated.mobileHubBindHost, '127.0.0.1');
+    assert.equal(updated.mobileHubPort, 6123);
+    assert.equal(updated.mobileHubToken, undefined);
+
+    freshForm.querySelector('#mobileHubBindHost').value = '   ';
+    freshForm.querySelector('#mobileHubPort').value = '99999';
+    const clamped = collect();
+    assert.equal(clamped.mobileHubBindHost, '0.0.0.0');
+    assert.equal(clamped.mobileHubPort, 65535);
+
+    freshForm.querySelector('#mobileHubPort').value = '0';
+    assert.equal(collect().mobileHubPort, 1);
+
+    freshForm.querySelector('#mobileHubPort').value = 'abc';
+    assert.equal(collect().mobileHubPort, 5976);
     freshDom.window.close();
 });

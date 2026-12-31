@@ -38,7 +38,7 @@ function fixture(options = {}) {
                         return true;
                     };
                     child.ready = fields => child.stdout.write(`${JSON.stringify({
-                        type: 'ready', protocolVersion: 3, schemaVersion: 3,
+                        type: 'ready', protocolVersion: 3, schemaVersion: 5,
                         port: 12345, authToken: 'test-only', viewToken: 'view-only', instanceId: 'fixture',
                         capabilities: CAPABILITIES, ...fields
                     })}\n`);
@@ -131,18 +131,18 @@ test('运行中退出后自行恢复，现状依次为 就绪 → 重新启动 �
 test('程序版本不符：停下并写明原因，不循环；重试后可恢复', async t => {
     let mismatch = true;
     const f = fixture({
-        onSpawn: child => queueMicrotask(() => child.ready(mismatch ? { schemaVersion: 2 } : {})),
+        onSpawn: child => queueMicrotask(() => child.ready(mismatch ? { protocolVersion: 2 } : {})),
     });
     t.after(() => f.cleanup());
-    await assert.rejects(f.lifecycle.start(), { code: 'SCHEMA_MISMATCH' });
+    await assert.rejects(f.lifecycle.start(), { code: 'PROTOCOL_MISMATCH' });
     await delay(40);
     assert.equal(f.children.length, 1);
     assert.equal(f.lifecycle.restartTimer, null);
     assert.equal(f.lifecycle.state.status, 'blocked');
-    assert.equal(f.lifecycle.state.code, 'SCHEMA_MISMATCH');
+    assert.equal(f.lifecycle.state.code, 'PROTOCOL_MISMATCH');
     assert.match(f.lifecycle.state.message, /版本不一致/);
     // 停着的时候 start() 立即给出原因，不再起进程
-    await assert.rejects(f.lifecycle.start(), { code: 'SCHEMA_MISMATCH' });
+    await assert.rejects(f.lifecycle.start(), { code: 'PROTOCOL_MISMATCH' });
     assert.equal(f.children.length, 1);
 
     mismatch = false;

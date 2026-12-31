@@ -15,8 +15,8 @@ use serde_json::value::RawValue;
 use super::estimate::{assembled_tokens, estimate, measure_history, message_tokens};
 use super::jsx::{is, is_true, number_of, number_text, obj, str_of, text, write_value};
 use super::{
-    assemble, build, group, inputs, select, temporary_prompt, validate, AppendRule, Assembly, Failure, Inputs, Materials, Need, Needs,
-    Request, Runtime,
+    assemble, build, group, inputs, select, temporary_prompt, validate, AppendRule, Assembly,
+    Failure, Inputs, Materials, Need, Needs, Request, Runtime, SurfaceCompaction,
 };
 use crate::core::reply::js::{parse, u, write_str, JsStr, Value};
 use crate::core::topic::Author;
@@ -53,7 +53,9 @@ pub enum Step {
     /// 向主进程要这些材料，拿到后再来。
     Materials(Needs),
     /// 请窗口把历史压缩到这条消息为止（None 为全部），做完再来。
-    Compact { through: Option<String> },
+    Compact {
+        through: Option<String>,
+    },
     /// 发不出去，原因给用户看。
     Fail(String),
 }
@@ -74,6 +76,8 @@ pub struct Pending {
     pub compacting: bool,
     /// 这条回复已经压缩过一次。
     pub compacted: bool,
+    /// `SurfaceCompaction::SkipIfNoWindow` 降级：主窗不可用，本轮跳过压缩直接发请求。
+    pub skip_compaction: bool,
 }
 
 impl Pending {
@@ -88,6 +92,7 @@ impl Pending {
             answered: Needs::new(),
             compacting: false,
             compacted: false,
+            skip_compaction: false,
         }
     }
 
@@ -95,6 +100,12 @@ impl Pending {
     pub fn compacted(&mut self) {
         (self.compacting, self.compacted) = (false, true);
         (self.materials, self.answered) = (Materials::default(), Needs::new());
+    }
+
+    /// 主窗不可用时降级跳过压缩，保留已取材料继续组装。
+    pub fn skip_compaction(&mut self) {
+        self.compacting = false;
+        self.skip_compaction = true;
     }
 
     /// 主进程的答复，与 `asked` 按下标一一对应。
@@ -112,17 +123,30 @@ impl Pending {
 }
 
 fn fill(materials: &mut Materials, need: Need, answer: &Value) {
-    let text_or = |key: &str, fallback: &JsStr| str_of(answer.get(key)).map_or_else(|| fallback.clone(), <[u16]>::to_vec);
+    let text_or = |key: &str, fallback: &JsStr| {
+        str_of(answer.get(key)).map_or_else(|| fallback.clone(), <[u16]>::to_vec)
+    };
     match need {
         // 读不到的附件为 null：跳过它，同今天窗口一侧。
         Need::AttachmentFrames { source } => {
-            let frames = answer.get("frames").and_then(Value::as_arr).map(<[Value]>::to_vec);
+            let frames = answer
+                .get("frames")
+                .and_then(Value::as_arr)
+                .map(<[Value]>::to_vec);
             materials.attachment_frames.push((source, frames));
         }
-        Need::AttachmentText { source, .. } => materials.attachment_texts.push((source, answer.clone())),
+        Need::AttachmentText { source, .. } => {
+            materials.attachment_texts.push((source, answer.clone()))
+        }
         Need::LiveReference { key, .. } => {
-            let missing = obj(vec![("status", text("missing")), ("text", Value::Null), ("resolvedPath", Value::Null)]);
-            materials.live_references.push((key, answer.get("snapshot").cloned().unwrap_or(missing)));
+            let missing = obj(vec![
+                ("status", text("missing")),
+                ("text", Value::Null),
+                ("resolvedPath", Value::Null),
+            ]);
+            materials
+                .live_references
+                .push((key, answer.get("snapshot").cloned().unwrap_or(missing)));
         }
         Need::Workspace { text } => {
             let expanded = text_or("expanded", &text);
@@ -132,9 +156,14 @@ fn fill(materials: &mut Materials, need: Need, answer: &Value) {
             let closed = obj(vec![("error", text("Canvas window is not open."))]);
             materials.canvas = Some(answer.get("canvas").cloned().unwrap_or(closed));
         }
-        Need::Sanitize { text, keep_thought_chains } => {
+        Need::Sanitize {
+            text,
+            keep_thought_chains,
+        } => {
             let markdown = text_or("markdown", &text);
-            materials.sanitized.push((text, keep_thought_chains, markdown));
+            materials
+                .sanitized
+                .push((text, keep_thought_chains, markdown));
         }
     }
 }
@@ -172,7 +201,10 @@ pub fn needs_json(needs: &[Need]) -> String {
                 field(&mut out, "text", text);
             }
             Need::Canvas => out.push_str("{\"kind\":\"canvas\""),
-            Need::Sanitize { text, keep_thought_chains } => {
+            Need::Sanitize {
+                text,
+                keep_thought_chains,
+            } => {
                 out.push_str("{\"kind\":\"sanitize\"");
                 field(&mut out, "text", text);
                 out.push_str(&format!(",\"keepThoughtChains\":{keep_thought_chains}"));
@@ -202,13 +234,23 @@ pub struct Wire {
 
 impl Wire {
     pub fn new(app_data: PathBuf, user_data: PathBuf) -> Self {
-        Self { app_data, user_data, pushed: Mutex::default() }
+        Self {
+            app_data,
+            user_data,
+            pushed: Mutex::default(),
+        }
     }
 
     /// 数据目录的写法：主进程推来的那一种（它写进历史的路径都以此开头），还没推过时用核心自己的。
     pub fn user_data_root(&self) -> String {
         let pushed = self.pushed.lock();
-        str_of(pushed.state.as_ref().and_then(|state| state.get("userDataRoot"))).map_or_else(|| plain_path(&self.user_data), String::from_utf16_lossy)
+        str_of(
+            pushed
+                .state
+                .as_ref()
+                .and_then(|state| state.get("userDataRoot")),
+        )
+        .map_or_else(|| plain_path(&self.user_data), String::from_utf16_lossy)
     }
 
     /// 整份替换。不是对象的不收。
@@ -216,9 +258,23 @@ impl Wire {
         if !matches!(state, Value::Obj(_)) {
             return Err("运行态须为 JSON 对象".into());
         }
-        let pair = |item: &Value| Some((item.as_arr()?.first()?.as_num()?, item.as_arr()?.get(1)?.as_num()?));
-        let offsets = state.get("utcOffsets").and_then(Value::as_arr).unwrap_or_default().iter().filter_map(pair).collect();
-        *self.pushed.lock() = Pushed { state: Some(state), offsets: Arc::new(offsets) };
+        let pair = |item: &Value| {
+            Some((
+                item.as_arr()?.first()?.as_num()?,
+                item.as_arr()?.get(1)?.as_num()?,
+            ))
+        };
+        let offsets = state
+            .get("utcOffsets")
+            .and_then(Value::as_arr)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(pair)
+            .collect();
+        *self.pushed.lock() = Pushed {
+            state: Some(state),
+            offsets: Arc::new(offsets),
+        };
         Ok(())
     }
 
@@ -226,26 +282,47 @@ impl Wire {
         let pushed = self.pushed.lock();
         let state = pushed.state.as_ref();
         let keyed = |field: &str, key: &str| match state.and_then(|state| state.get(field)) {
-            Some(Value::Obj(entries)) => entries.iter().find(|(k, _)| crate::core::reply::js::eq(k, key)).map(|(_, v)| v.clone()),
+            Some(Value::Obj(entries)) => entries
+                .iter()
+                .find(|(k, _)| crate::core::reply::js::eq(k, key))
+                .map(|(_, v)| v.clone()),
             _ => None,
         };
         let rule = |item: &Value| {
-            let unless = item.get("unless").filter(|unless| unless.truthy()).and_then(|unless| {
-                let part = |key: &str| str_of(unless.get(key)).map(String::from_utf16_lossy);
-                Some((part("source")?, part("flags").unwrap_or_default()))
-            });
-            Some(AppendRule { text: str_of(item.get("text"))?.to_vec(), unless })
+            let unless = item
+                .get("unless")
+                .filter(|unless| unless.truthy())
+                .and_then(|unless| {
+                    let part = |key: &str| str_of(unless.get(key)).map(String::from_utf16_lossy);
+                    Some((part("source")?, part("flags").unwrap_or_default()))
+                });
+            Some(AppendRule {
+                text: str_of(item.get("text"))?.to_vec(),
+                unless,
+            })
         };
-        let append = (!guest).then(|| keyed("systemAppend", &request.owner_id)).flatten();
+        let append = (!guest)
+            .then(|| keyed("systemAppend", &request.owner_id))
+            .flatten();
         let offsets = pushed.offsets.clone();
         Runtime {
             // 主进程还没推过（没有任何窗口与主进程连着）时用核心自己的数据目录：两边是同一个位置。
             user_data_root: str_of(state.and_then(|state| state.get("userDataRoot")))
                 .map_or_else(|| u(&plain_path(&self.user_data)), <[u16]>::to_vec),
-            song: state.and_then(|state| state.get("music")).and_then(|music| music.get("song")).filter(|song| song.truthy()).cloned(),
+            song: state
+                .and_then(|state| state.get("music"))
+                .and_then(|music| music.get("song"))
+                .filter(|song| song.truthy())
+                .cloned(),
             // 追加段落按下面的规则在组装时定；提交方给的追加文字是提示词的一段，不在这里。
             system_append: None,
-            append_rules: append.as_ref().and_then(Value::as_arr).unwrap_or_default().iter().filter_map(rule).collect(),
+            append_rules: append
+                .as_ref()
+                .and_then(Value::as_arr)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(rule)
+                .collect(),
             project_home: keyed("projectHome", &request.topic_id),
             utc_offset_minutes: Arc::new(move |time| offset_at(&offsets, time)),
         }
@@ -265,29 +342,61 @@ impl Wire {
             return fail(failure);
         }
         if let Some(speaker) = &plan.speaker {
-            if let Err(error) = inputs::use_guest(&self.app_data, &mut inputs, speaker) { return fail(error); }
+            if let Err(error) = inputs::use_guest(&self.app_data, &mut inputs, speaker) {
+                return fail(error);
+            }
         }
         let runtime = self.runtime(&plan.request, plan.guest);
-        let preflight_tokens = match fit(&inputs, &runtime, pending) {
-            Ok(Fit::Fits(tokens)) => tokens,
-            Ok(Fit::Missing(needs)) => return self.ask(pending, needs),
-            Ok(Fit::Compact { through }) => return Step::Compact { through },
-            Err(reason) => return Step::Fail(reason),
+        let skip_compaction = pending.skip_compaction
+            || plan
+                .request
+                .options
+                .surface
+                .as_ref()
+                .is_some_and(|surface| surface.compaction == SurfaceCompaction::Disabled);
+        let preflight_tokens = if skip_compaction {
+            None
+        } else {
+            match fit(&inputs, &runtime, pending) {
+                Ok(Fit::Fits(tokens)) => tokens,
+                Ok(Fit::Missing(needs)) => return self.ask(pending, needs),
+                Ok(Fit::Compact { through }) => return Step::Compact { through },
+                Err(reason) => return Step::Fail(reason),
+            }
         };
         match build(&inputs, &runtime, &pending.materials) {
             Ok(built) => {
                 let estimate = (!plan.guest).then(|| estimate(&inputs));
-                let body = String::from_utf8(built.body).ok().and_then(|body| RawValue::from_string(body).ok());
-                let Some(body) = body else { return Step::Fail("请求体序列化失败".into()) };
+                let body = String::from_utf8(built.body)
+                    .ok()
+                    .and_then(|body| RawValue::from_string(body).ok());
+                let Some(body) = body else {
+                    return Step::Fail("请求体序列化失败".into());
+                };
+                let budget = if skip_compaction {
+                    None
+                } else {
+                    estimate
+                        .as_ref()
+                        .and_then(|e| e.budget.as_ref())
+                        .map(|budget| {
+                            relay_budget(
+                                preflight_tokens.unwrap_or(budget.base),
+                                budget.limit,
+                                pending.compacted,
+                            )
+                        })
+                };
                 Step::Send(Ready {
                     body,
                     transport: built.transport,
                     name: built.name,
                     prefix_estimate: estimate.as_ref().map(|e| e.prefix_estimate),
-                    budget: estimate.and_then(|e| e.budget).map(|budget| {
-                        relay_budget(preflight_tokens.unwrap_or(budget.base), budget.limit, pending.compacted)
-                    }),
-                    author: inputs.guest.as_ref().map(|guest| self.guest_author(&inputs, &guest.agent_id)),
+                    budget,
+                    author: inputs
+                        .guest
+                        .as_ref()
+                        .map(|guest| self.guest_author(&inputs, &guest.agent_id)),
                 })
             }
             Err(Failure::Missing(needs)) => self.ask(pending, needs),
@@ -298,14 +407,32 @@ impl Wire {
     fn guest_author(&self, inputs: &Inputs, speaker: &str) -> Author {
         let agents_root = {
             let pushed = self.pushed.lock();
-            str_of(pushed.state.as_ref().and_then(|state| state.get("agentsRoot")))
-                .map_or_else(|| u(&plain_path(&self.app_data.join("Agents"))), <[u16]>::to_vec)
+            str_of(
+                pushed
+                    .state
+                    .as_ref()
+                    .and_then(|state| state.get("agentsRoot")),
+            )
+            .map_or_else(
+                || u(&plain_path(&self.app_data.join("Agents"))),
+                <[u16]>::to_vec,
+            )
         };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_millis() as f64);
-        let avatar_url = inputs.guest.as_ref().and_then(|guest| guest.avatar.as_ref()).and_then(|(file, modified)| {
-            let path = group::join(&agents_root, &[speaker, file]);
-            Some(format!("{}?v={}", group::file_url(&path)?, modified.unwrap_or(now).round()))
-        });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_millis() as f64);
+        let avatar_url = inputs
+            .guest
+            .as_ref()
+            .and_then(|guest| guest.avatar.as_ref())
+            .and_then(|(file, modified)| {
+                let path = group::join(&agents_root, &[speaker, file]);
+                Some(format!(
+                    "{}?v={}",
+                    group::file_url(&path)?,
+                    modified.unwrap_or(now).round()
+                ))
+            });
         let model = str_of(inputs.speaker_config().get("model"))
             .map(crate::core::reply::js::trim)
             .filter(|model| !model.is_empty())
@@ -314,7 +441,8 @@ impl Wire {
         Author {
             agent_id: speaker.to_owned(),
             avatar_url,
-            avatar_color: str_of(inputs.speaker_config().get("avatarCalculatedColor")).map(String::from_utf16_lossy),
+            avatar_color: str_of(inputs.speaker_config().get("avatarCalculatedColor"))
+                .map(String::from_utf16_lossy),
             model: Some(model),
             model_source: Some("agent".to_owned()),
         }
@@ -331,6 +459,7 @@ impl Wire {
             answers: request.answers.clone(),
             prompt: request.prompt.clone(),
             instruction: pending.plan.instruction.clone(),
+            surface: request.options.surface.clone(),
         };
         let loaded = match group::load(&self.app_data, turn) {
             Ok(loaded) => loaded,
@@ -339,9 +468,12 @@ impl Wire {
         // 主进程还没推过时用核心自己的目录：两边是同一个位置。
         let pushed_root = |key: &str, own: &Path| {
             let pushed = self.pushed.lock();
-            str_of(pushed.state.as_ref().and_then(|state| state.get(key))).map_or_else(|| u(&plain_path(own)), <[u16]>::to_vec)
+            str_of(pushed.state.as_ref().and_then(|state| state.get(key)))
+                .map_or_else(|| u(&plain_path(own)), <[u16]>::to_vec)
         };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |since| since.as_millis() as f64);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_millis() as f64);
         let scene = group::Scene {
             user_data_root: pushed_root("userDataRoot", &self.user_data),
             agents_root: pushed_root("agentsRoot", &self.app_data.join("Agents")),
@@ -350,9 +482,20 @@ impl Wire {
         };
         match group::build(&loaded, &scene, &pending.materials) {
             Ok(built) => {
-                let body = String::from_utf8(built.body).ok().and_then(|body| RawValue::from_string(body).ok());
-                let Some(body) = body else { return Step::Fail("请求体序列化失败".into()) };
-                Step::Send(Ready { body, transport: built.transport, name: built.name, prefix_estimate: None, budget: None, author: Some(built.author) })
+                let body = String::from_utf8(built.body)
+                    .ok()
+                    .and_then(|body| RawValue::from_string(body).ok());
+                let Some(body) = body else {
+                    return Step::Fail("请求体序列化失败".into());
+                };
+                Step::Send(Ready {
+                    body,
+                    transport: built.transport,
+                    name: built.name,
+                    prefix_estimate: None,
+                    budget: None,
+                    author: Some(built.author),
+                })
             }
             Err(Failure::Missing(needs)) => self.ask(pending, needs),
             Err(failure) => fail(failure),
@@ -384,7 +527,9 @@ fn plain_path(path: &Path) -> String {
 /// 某一时刻的偏移：起始不晚于它的最后一项；早于第一项的用第一项，表为空时按 UTC。
 fn offset_at(table: &[(f64, f64)], time: f64) -> i32 {
     let at = table.partition_point(|(from, _)| *from <= time);
-    table.get(at.saturating_sub(1)).map_or(0, |(_, minutes)| *minutes as i32)
+    table
+        .get(at.saturating_sub(1))
+        .map_or(0, |(_, minutes)| *minutes as i32)
 }
 
 // ---- 上下文预算 ----
@@ -394,7 +539,14 @@ const COMPACT_RATIO: f64 = 0.85;
 fn relay_budget(base: f64, limit: f64, compacted: bool) -> (f64, f64) {
     // 没有可压缩的历史，或刚压缩过：不能在入场时就再次预约同一条软线。
     let soft = limit * COMPACT_RATIO;
-    (base, if !compacted && base < soft { soft } else { limit })
+    (
+        base,
+        if !compacted && base < soft {
+            soft
+        } else {
+            limit
+        },
+    )
 }
 
 enum Fit {
@@ -414,21 +566,45 @@ fn fit(inputs: &Inputs, runtime: &Runtime, pending: &Pending) -> Result<Fit, Str
         return Ok(Fit::Fits(None));
     }
     // 要回应的用户消息已在历史里：它留在快照之后原样发出，不并入摘要。
-    let through = stored.then(|| earlier.last().and_then(|last| str_of(last.get("id"))).map(String::from_utf16_lossy)).flatten();
+    let through = stored
+        .then(|| {
+            earlier
+                .last()
+                .and_then(|last| str_of(last.get("id")))
+                .map(String::from_utf16_lossy)
+        })
+        .flatten();
     if !pending.compacted && pending.plan.compress {
         return Ok(Fit::Compact { through });
     }
-    Ok(match preflight(inputs, runtime, &pending.materials, &readable, pending.compacted)? {
-        Preflight::Fits(tokens) => Fit::Fits(tokens),
-        Preflight::Missing(needs) => Fit::Missing(needs),
-        Preflight::Compact => Fit::Compact { through },
-    })
+    Ok(
+        match preflight(
+            inputs,
+            runtime,
+            &pending.materials,
+            &readable,
+            pending.compacted,
+        )? {
+            Preflight::Fits(tokens) => Fit::Fits(tokens),
+            Preflight::Missing(needs) => Fit::Missing(needs),
+            Preflight::Compact => Fit::Compact { through },
+        },
+    )
 }
 
 /// 最后一条是已入场的用户消息（不是快照）时，它是“这一轮的提问”，其余是“此前的历史”。
 fn split(readable: &[Value]) -> (bool, &[Value]) {
-    let stored = readable.last().is_some_and(|last| is(last.get("role"), "user") && !select::is_checkpoint(last));
-    (stored, if stored { &readable[..readable.len() - 1] } else { readable })
+    let stored = readable
+        .last()
+        .is_some_and(|last| is(last.get("role"), "user") && !select::is_checkpoint(last));
+    (
+        stored,
+        if stored {
+            &readable[..readable.len() - 1]
+        } else {
+            readable
+        },
+    )
 }
 
 enum Preflight {
@@ -439,7 +615,13 @@ enum Preflight {
 
 /// `preflightContextSend`：估的是组装出来的文字（不含附件帧）；服务端另加的部分只能从上游报回的用量得知，
 /// 所以两个数取大的。
-fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable: &[Value], after: bool) -> Result<Preflight, String> {
+fn preflight(
+    inputs: &Inputs,
+    runtime: &Runtime,
+    materials: &Materials,
+    readable: &[Value],
+    after: bool,
+) -> Result<Preflight, String> {
     let config = &inputs.config;
     let limit = number_of(config.get("contextTokenLimit"));
     if !(limit.is_finite() && limit > 0.0) {
@@ -451,32 +633,54 @@ fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable
     } else {
         // 没有入场的提问：这一轮发的是临时提示。
         let prompt = temporary_prompt(&inputs.request).unwrap_or_default();
-        obj(vec![("id", text(&format!("{}_prompt", inputs.request.id))), ("role", text("user")), ("content", Value::Str(prompt))])
+        obj(vec![
+            ("id", text(&format!("{}_prompt", inputs.request.id))),
+            ("role", text("user")),
+            ("content", Value::Str(prompt)),
+        ])
     };
     let current = str_of(pending.get("id")).map(String::from_utf16_lossy);
     let mut needs = Needs::new();
     let tokens_of = |history: Vec<Value>, needs: &mut Needs| {
-        let assembly = Assembly { readable: history, current: current.as_deref(), temporary: None, frames: false };
+        let assembly = Assembly {
+            readable: history,
+            current: current.as_deref(),
+            temporary: None,
+            frames: false,
+        };
         let (messages, _) = assemble(inputs, &assembly, runtime, materials, needs);
         messages.iter().map(assembled_tokens).sum::<u64>() as f64
     };
     // 父话题快照（辅助对话）也进请求，算在估算里；它不属于这个话题，压缩动不了它。
     let extra = inputs.extra.len();
-    let all: Vec<Value> = inputs.extra.iter().chain(earlier).cloned().chain([pending.clone()]).collect();
+    let all: Vec<Value> = inputs
+        .extra
+        .iter()
+        .chain(earlier)
+        .cloned()
+        .chain([pending.clone()])
+        .collect();
     let estimated = tokens_of(all.clone(), &mut needs);
     // 设了条数窗口时只发一部分历史，按整个话题锚定的用量不适用。
-    let measured = (!select::windowed(config)).then(|| measure_history(&all, config)).filter(|measured| measured.anchored);
+    let measured = (!select::windowed(config))
+        .then(|| measure_history(&all, config))
+        .filter(|measured| measured.anchored);
     let tokens = estimated.max(measured.as_ref().map_or(0.0, |measured| measured.total));
     if needs.is_empty() && tokens < limit * COMPACT_RATIO {
         return Ok(Preflight::Fits(Some(tokens)));
     }
     let retained = select::window(select::effective(&all), config);
     let own = all[extra..all.len() - 1].as_ptr_range();
-    let can_compact = !after && retained.iter().any(|message| own.contains(&std::ptr::from_ref(*message)) && !select::is_checkpoint(message));
+    let can_compact = !after
+        && retained.iter().any(|message| {
+            own.contains(&std::ptr::from_ref(*message)) && !select::is_checkpoint(message)
+        });
     let minimum = can_compact.then(|| {
         // 这一轮自己都放不下时，不必白花一次压缩请求。
         let alone = tokens_of(vec![pending.clone()], &mut needs);
-        alone.max(measured.as_ref().map_or(0.0, |measured| measured.fixed + message_tokens(&pending) as f64))
+        alone.max(measured.as_ref().map_or(0.0, |measured| {
+            measured.fixed + message_tokens(&pending) as f64
+        }))
     });
     if !needs.is_empty() {
         return Ok(Preflight::Missing(super::unique(needs)));
@@ -486,11 +690,21 @@ fn preflight(inputs: &Inputs, runtime: &Runtime, materials: &Materials, readable
         if minimum <= limit {
             return Ok(Preflight::Compact);
         }
-        return Err(format!("本轮内容（含展开附件）与提示词估算 {} token，超过上限 {limit_text}；{hint}", number_text(minimum)));
+        return Err(format!(
+            "本轮内容（含展开附件）与提示词估算 {} token，超过上限 {limit_text}；{hint}",
+            number_text(minimum)
+        ));
     }
     if tokens > limit {
-        let subject = if after { "压缩后的请求" } else { "当前请求（含展开附件）" };
-        return Err(format!("{subject}估算 {} token，超过上限 {limit_text}；{hint}", number_text(tokens)));
+        let subject = if after {
+            "压缩后的请求"
+        } else {
+            "当前请求（含展开附件）"
+        };
+        return Err(format!(
+            "{subject}估算 {} token，超过上限 {limit_text}；{hint}",
+            number_text(tokens)
+        ));
     }
     Ok(Preflight::Fits(Some(tokens)))
 }
@@ -507,19 +721,43 @@ mod tests {
     #[test]
     fn the_offset_is_the_last_entry_that_started() {
         let table = [(0.0, 480.0), (1000.0, 540.0), (2000.0, 480.0)];
-        assert_eq!([offset_at(&table, -5.0), offset_at(&table, 0.0), offset_at(&table, 999.0)], [480, 480, 480]);
-        assert_eq!([offset_at(&table, 1000.0), offset_at(&table, 1999.0), offset_at(&table, 9e15)], [540, 540, 480]);
+        assert_eq!(
+            [
+                offset_at(&table, -5.0),
+                offset_at(&table, 0.0),
+                offset_at(&table, 999.0)
+            ],
+            [480, 480, 480]
+        );
+        assert_eq!(
+            [
+                offset_at(&table, 1000.0),
+                offset_at(&table, 1999.0),
+                offset_at(&table, 9e15)
+            ],
+            [540, 540, 480]
+        );
         assert_eq!(offset_at(&[], 5.0), 0);
     }
 
     #[test]
     fn needs_are_written_as_the_host_expects() {
         let needs = vec![
-            Need::AttachmentFrames { source: u("file:///a.png") },
-            Need::LiveReference { key: u("D:\\书.md"), attachment: obj(vec![("name", text("书.md"))]) },
-            Need::Workspace { text: u("{{VCPChatWorkSpace}}") },
+            Need::AttachmentFrames {
+                source: u("file:///a.png"),
+            },
+            Need::LiveReference {
+                key: u("D:\\书.md"),
+                attachment: obj(vec![("name", text("书.md"))]),
+            },
+            Need::Workspace {
+                text: u("{{VCPChatWorkSpace}}"),
+            },
             Need::Canvas,
-            Need::Sanitize { text: u("<b>x</b>"), keep_thought_chains: false },
+            Need::Sanitize {
+                text: u("<b>x</b>"),
+                keep_thought_chains: false,
+            },
         ];
         let json: serde_json::Value = serde_json::from_str(&needs_json(&needs)).unwrap();
         assert_eq!(
@@ -554,8 +792,14 @@ mod tests {
             instruction: None,
         };
         let mut pending = Pending::new(plan);
-        pending.asked = vec![Need::AttachmentFrames { source: u("s") }, Need::Workspace { text: u("w") }, Need::Canvas];
-        let answers = parse_json(r#"[{"frames":null},{"expanded":"树"},{"canvas":{"content":"c"}}]"#).unwrap();
+        pending.asked = vec![
+            Need::AttachmentFrames { source: u("s") },
+            Need::Workspace { text: u("w") },
+            Need::Canvas,
+        ];
+        let answers =
+            parse_json(r#"[{"frames":null},{"expanded":"树"},{"canvas":{"content":"c"}}]"#)
+                .unwrap();
         pending.answer(answers.as_arr().unwrap()).unwrap();
         assert_eq!(pending.materials.attachment_frames, vec![(u("s"), None)]);
         assert_eq!(pending.materials.workspace, vec![(u("w"), u("树"))]);
@@ -567,7 +811,10 @@ mod tests {
 
 #[test]
 fn relay_soft_threshold_only_on_fresh_crossing() {
-    assert_eq!(relay_budget(236753.0, 300000.0, false), (236753.0, 255000.0));
+    assert_eq!(
+        relay_budget(236753.0, 300000.0, false),
+        (236753.0, 255000.0)
+    );
     for (base, after) in [(254999.0, true), (255000.0, false), (275000.0, true)] {
         assert_eq!(relay_budget(base, 300000.0, after), (base, 300000.0));
     }

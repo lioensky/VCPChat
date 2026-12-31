@@ -381,7 +381,36 @@ async function saveGlobalSettings(deps, settingsForm) {
                 effectiveNewSettings.appearanceProfile,
                 { uiMode: 'next', source: 'settings-save' }
             ) || effectiveNewSettings.appearanceProfile;
-            const committedSettings = { ...activeBaseSettings, ...effectiveNewSettings };
+            const persistedSettings = result?.settings && typeof result.settings === 'object'
+                ? result.settings
+                : null;
+            const committedSettings = persistedSettings
+                ? {
+                    ...activeBaseSettings,
+                    ...effectiveNewSettings,
+                    ...persistedSettings,
+                    ...(activeBaseSettings?.userAvatarUrl !== undefined && !('userAvatarUrl' in persistedSettings)
+                        ? { userAvatarUrl: activeBaseSettings.userAvatarUrl }
+                        : {}),
+                    ...(effectiveNewSettings.appearanceProfile !== undefined
+                        ? { appearanceProfile: effectiveNewSettings.appearanceProfile }
+                        : {}),
+                }
+                : { ...activeBaseSettings, ...effectiveNewSettings };
+            if (persistedSettings && settingsForm) {
+                for (const id of ['mobileHubBindHost', 'mobileHubPort', 'mobileHubToken']) {
+                    const nextValue = persistedSettings[id];
+                    if (nextValue === undefined || nextValue === null) continue;
+                    const control = settingsForm.querySelector?.(`#${id}`) || document.getElementById(id);
+                    if (!control) continue;
+                    const nextText = String(nextValue);
+                    const isFocused = document.activeElement === control;
+                    if (!isFocused && control.value !== nextText) {
+                        control.value = nextText;
+                        control.dispatchEvent(new CustomEvent('vcp-uiux-sync'));
+                    }
+                }
+            }
             refs.globalSettings.set?.(committedSettings);
             window.dispatchEvent(new CustomEvent('global-settings-updated', {
                 detail: {

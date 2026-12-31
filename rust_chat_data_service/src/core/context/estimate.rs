@@ -5,7 +5,7 @@
 
 use super::content::strip_hidden_window;
 use super::jsx::{is, is_true, number_of, starts_ci, string_of, text_of, truthy, write_value};
-use super::{select, Inputs};
+use super::{select, Inputs, SurfaceCompaction};
 use crate::core::reply::js::{trim, u, Value};
 
 const CHAR_DIVISOR: u64 = 3;
@@ -28,22 +28,71 @@ pub fn estimate(inputs: &Inputs) -> Estimate {
     // 将被换掉的消息不在这次请求里，也不算进锚点。
     let history = super::readable(inputs);
     let messages = select::effective(&history);
-    let estimates: Vec<u64> = messages.iter().map(|message| message_tokens(message)).collect();
+    let estimates: Vec<u64> = messages
+        .iter()
+        .map(|message| message_tokens(message))
+        .collect();
     let prefix_estimate = estimates.iter().sum();
-    Estimate { prefix_estimate, budget: budget(&inputs.settings, &inputs.config, &messages, &estimates) }
+    let disabled = inputs
+        .request
+        .options
+        .surface
+        .as_ref()
+        .is_some_and(|surface| surface.compaction == SurfaceCompaction::Disabled);
+    let prompt_override = inputs
+        .request
+        .options
+        .surface
+        .as_ref()
+        .and_then(|surface| surface.system_prompt.as_deref());
+    let limit_override = inputs
+        .request
+        .options
+        .surface
+        .as_ref()
+        .and_then(|surface| surface.model_params.as_ref())
+        .and_then(|mp| mp.context_token_limit);
+    let budget = if disabled {
+        None
+    } else {
+        budget(
+            &inputs.settings,
+            &inputs.config,
+            prompt_override,
+            limit_override,
+            &messages,
+            &estimates,
+        )
+    };
+    Estimate {
+        prefix_estimate,
+        budget,
+    }
 }
 
 /// 只有开了压缩、设了上限、且不可压缩的部分还没超限时才有。
-fn budget(settings: &Value, config: &Value, messages: &[&Value], estimates: &[u64]) -> Option<Budget> {
+fn budget(
+    settings: &Value,
+    config: &Value,
+    prompt_override: Option<&[u16]>,
+    limit_override: Option<f64>,
+    messages: &[&Value],
+    estimates: &[u64],
+) -> Option<Budget> {
     if !is_true(settings.get("enableContextCompaction")) {
         return None;
     }
-    let limit = number_of(config.get("contextTokenLimit"));
+    let limit = limit_override.unwrap_or_else(|| number_of(config.get("contextTokenLimit")));
     if !(limit > 0.0 && limit.is_finite()) {
         return None;
     }
-    let prompt = config.get("systemPrompt").filter(|prompt| prompt.truthy());
-    let prompt = prompt.map_or(0, |prompt| text_tokens(&string_of(Some(prompt))));
+    let prompt = match prompt_override {
+        Some(prompt) => text_tokens(prompt),
+        None => {
+            let prompt = config.get("systemPrompt").filter(|prompt| prompt.truthy());
+            prompt.map_or(0, |prompt| text_tokens(&string_of(Some(prompt))))
+        }
+    };
     let (base, fixed) = measure(messages, estimates, prompt as f64);
     (fixed < limit).then_some(Budget { base, limit })
 }
@@ -57,11 +106,18 @@ pub struct Measured {
 
 pub fn measure_history(history: &[Value], config: &Value) -> Measured {
     let messages = select::effective(history);
-    let estimates: Vec<u64> = messages.iter().map(|message| message_tokens(message)).collect();
+    let estimates: Vec<u64> = messages
+        .iter()
+        .map(|message| message_tokens(message))
+        .collect();
     let prompt = config.get("systemPrompt").filter(|prompt| prompt.truthy());
     let prompt = prompt.map_or(0, |prompt| text_tokens(&string_of(Some(prompt))));
     let (total, fixed) = measure(&messages, &estimates, prompt as f64);
-    Measured { total, fixed, anchored: messages.iter().any(|message| usage(message).is_some()) }
+    Measured {
+        total,
+        fixed,
+        anchored: messages.iter().any(|message| usage(message).is_some()),
+    }
 }
 
 /// 组装好的一条消息按 `estimateMessageTokens` 估：只算文字与工具调用，图片段已被滤掉。
@@ -85,7 +141,10 @@ pub fn assembled_tokens(message: &super::body::Message) -> u64 {
 
 /// 汉字按 2 个字符、其余按 1 个计（长度按 UTF-16），再除以 3 向上取整。
 pub fn text_tokens(text: &[u16]) -> u64 {
-    let chinese = text.iter().filter(|unit| (0x4e00..=0x9fff).contains(*unit)).count();
+    let chinese = text
+        .iter()
+        .filter(|unit| (0x4e00..=0x9fff).contains(*unit))
+        .count();
     ((chinese + text.len()) as u64).div_ceil(CHAR_DIVISOR)
 }
 
@@ -135,26 +194,45 @@ pub fn message_tokens(message: &Value) -> u64 {
     if !body.is_empty() && !select::is_checkpoint(message) {
         body = strip_hidden_window(&body);
     }
-    let checkpoint = message.get("contextCompaction").and_then(|state| state.get("checkpoint"));
-    if let Some(checkpoint) = checkpoint.filter(|v| v.truthy() && (body.is_empty() || !select::is_checkpoint(message))) {
+    let checkpoint = message
+        .get("contextCompaction")
+        .and_then(|state| state.get("checkpoint"));
+    if let Some(checkpoint) =
+        checkpoint.filter(|v| v.truthy() && (body.is_empty() || !select::is_checkpoint(message)))
+    {
         body.extend(string_of(Some(checkpoint)));
     }
 
     let mut calls = call_tokens(message.get("tool_calls"));
     if !matches!(message.get("tool_calls"), Some(Value::Arr(_))) {
-        let segments = message.get("assistantSegments").and_then(Value::as_arr).unwrap_or_default();
-        calls += segments.iter().map(|segment| call_tokens(segment.get("tool_calls"))).sum::<u64>();
+        let segments = message
+            .get("assistantSegments")
+            .and_then(Value::as_arr)
+            .unwrap_or_default();
+        calls += segments
+            .iter()
+            .map(|segment| call_tokens(segment.get("tool_calls")))
+            .sum::<u64>();
     }
 
-    let attachments = message.get("attachments").and_then(Value::as_arr).unwrap_or_default();
+    let attachments = message
+        .get("attachments")
+        .and_then(Value::as_arr)
+        .unwrap_or_default();
     let mut visible = false;
     for attachment in attachments {
-        let data = attachment.get("_fileManagerData").filter(|v| v.truthy()).unwrap_or(attachment);
+        let data = attachment
+            .get("_fileManagerData")
+            .filter(|v| v.truthy())
+            .unwrap_or(attachment);
         if is_true(attachment.get("hiddenInContext")) || is_true(data.get("hiddenInContext")) {
             continue;
         }
         visible = true;
-        for value in [attachment.get("name").filter(|v| v.truthy()), either(Some(data), Some(attachment), "extractedText")] {
+        for value in [
+            attachment.get("name").filter(|v| v.truthy()),
+            either(Some(data), Some(attachment), "extractedText"),
+        ] {
             if let Some(value) = value {
                 body.extend(string_of(Some(value)));
             }
@@ -169,7 +247,12 @@ pub fn message_tokens(message: &Value) -> u64 {
             }
         }
     }
-    if trim(&body).is_empty() && images == 0 && !attachments.is_empty() && !visible && is(message.get("role"), "user") {
+    if trim(&body).is_empty()
+        && images == 0
+        && !attachments.is_empty()
+        && !visible
+        && is(message.get("role"), "user")
+    {
         body = u(ATTACHMENTS_HIDDEN);
     }
     text_tokens(&body) + calls + images * IMAGE_TOKENS
@@ -186,7 +269,12 @@ fn usage(message: &Value) -> Option<Usage> {
         return None;
     }
     let usage = message.get("contextUsage").filter(|v| truthy(Some(v)))?;
-    let finite = |key: &str| usage.get(key).and_then(Value::as_num).filter(|n| n.is_finite());
+    let finite = |key: &str| {
+        usage
+            .get(key)
+            .and_then(Value::as_num)
+            .filter(|n| n.is_finite())
+    };
     Some(Usage {
         input: finite("inputTokens").filter(|&n| n > 0.0)?,
         prefix: finite("prefixEstimate").filter(|&n| n >= 0.0),
@@ -196,7 +284,12 @@ fn usage(message: &Value) -> Option<Usage> {
 /// `measureContextTokens` 的 `(total, fixed)`；`prompt` 是系统提示词的估算。
 fn measure(messages: &[&Value], estimates: &[u64], prompt: f64) -> (f64, f64) {
     let sum = |list: &[u64]| list.iter().sum::<u64>() as f64;
-    let Some((index, anchor)) = messages.iter().enumerate().rev().find_map(|(i, m)| Some((i, usage(m)?))) else {
+    let Some((index, anchor)) = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, m)| Some((i, usage(m)?)))
+    else {
         return (prompt + sum(estimates), prompt);
     };
     let covered_now = sum(&estimates[..index]);
@@ -210,7 +303,9 @@ fn measure(messages: &[&Value], estimates: &[u64], prompt: f64) -> (f64, f64) {
     // 保住能证实的固定开销（当前提示词，或更早一个未缩水的锚点），只按比例缩消息部分。
     let mut prior = 0.0;
     for i in (0..index).rev() {
-        let Some(earlier) = usage(messages[i]) else { continue };
+        let Some(earlier) = usage(messages[i]) else {
+            continue;
+        };
         let earlier_covered = earlier.prefix.unwrap_or_else(|| sum(&estimates[..i]));
         if earlier.input >= earlier_covered {
             let candidate = earlier.input - earlier_covered;
@@ -240,13 +335,17 @@ mod tests {
     use crate::core::reply::js::parse;
 
     fn json(path: &Path) -> Value {
-        let source = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let source = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         parse(&u(&source)).unwrap_or_else(|error| panic!("{}: {error:?}", path.display()))
     }
 
     fn budget_of(value: Option<&Value>) -> Option<Budget> {
         let number = |key: &str| value?.get(key)?.as_num();
-        value.map(|_| Budget { base: number("base").unwrap(), limit: number("limit").unwrap() })
+        value.map(|_| Budget {
+            base: number("base").unwrap(),
+            limit: number("limit").unwrap(),
+        })
     }
 
     fn expected(value: &Value) -> Estimate {
@@ -258,9 +357,13 @@ mod tests {
 
     #[test]
     fn estimates_match_the_recorded_fixtures() {
-        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/core-request/fixtures");
+        let fixtures =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/core-request/fixtures");
         let (mut checked, mut budgets, mut failed) = (0, 0, Vec::new());
-        for entry in std::fs::read_dir(&fixtures).expect("找不到夹具目录").filter_map(Result::ok) {
+        for entry in std::fs::read_dir(&fixtures)
+            .expect("找不到夹具目录")
+            .filter_map(Result::ok)
+        {
             let dir = entry.path();
             if !dir.join("fixture.json").is_file() {
                 continue;
@@ -271,8 +374,13 @@ mod tests {
                 continue;
             }
             let fixture = json(&dir.join("fixture.json"));
-            let topic = fixture.get("request").and_then(|request| request.get("topic")).unwrap();
-            let id = |key: &str| String::from_utf16_lossy(topic.get(key).and_then(Value::as_str).unwrap());
+            let topic = fixture
+                .get("request")
+                .and_then(|request| request.get("topic"))
+                .unwrap();
+            let id = |key: &str| {
+                String::from_utf16_lossy(topic.get(key).and_then(Value::as_str).unwrap())
+            };
             let request = Request {
                 owner_id: id("ownerId"),
                 topic_id: id("topicId"),
@@ -289,18 +397,27 @@ mod tests {
             checked += 1;
             budgets += usize::from(expected.budget.is_some());
             if actual != expected {
-                failed.push(format!("{}: 期望 {expected:?}，实际 {actual:?}", entry.file_name().to_string_lossy()));
+                failed.push(format!(
+                    "{}: 期望 {expected:?}，实际 {actual:?}",
+                    entry.file_name().to_string_lossy()
+                ));
             }
         }
         println!("估算核对 {checked} 份夹具，其中带 budget 的 {budgets} 份");
         assert!(checked >= 32, "夹具不全：只找到 {checked} 份");
-        assert!(failed.is_empty(), "估算与 JS 不一致：\n{}", failed.join("\n"));
+        assert!(
+            failed.is_empty(),
+            "估算与 JS 不一致：\n{}",
+            failed.join("\n")
+        );
     }
 
     /// 夹具没有覆盖到的分支（用量锚点、缩放、附件、工具调用等）；期望值由 JS 原函数算出。
     #[test]
     fn estimates_match_the_js_cases() {
-        let cases = json(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/core/context/estimate.cases.json"));
+        let cases = json(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/core/context/estimate.cases.json"),
+        );
         let mut failed = Vec::new();
         for (index, case) in cases.as_arr().unwrap().iter().enumerate() {
             let inputs = Inputs {
@@ -326,10 +443,23 @@ mod tests {
             };
             let (actual, expected) = (estimate(&inputs), expected(case.get("expected").unwrap()));
             if actual != expected {
-                let name = String::from_utf16_lossy(case.get("name").and_then(Value::as_str).unwrap());
-                failed.push(format!("#{index} {name}: 期望 {expected:?}，实际 {actual:?}"));
+                let name =
+                    String::from_utf16_lossy(case.get("name").and_then(Value::as_str).unwrap());
+                failed.push(format!(
+                    "#{index} {name}: 期望 {expected:?}，实际 {actual:?}"
+                ));
             }
         }
-        assert!(failed.is_empty(), "{} 例与 JS 不一致：\n{}", failed.len(), failed.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
+        assert!(
+            failed.is_empty(),
+            "{} 例与 JS 不一致：\n{}",
+            failed.len(),
+            failed
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
     }
 }

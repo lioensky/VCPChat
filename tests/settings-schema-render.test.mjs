@@ -133,9 +133,19 @@ test('user-identity：专属组件与业务锚点齐备', () => {
 
 test('server-connection：卡片结构与动态容器锚点', () => {
     const { form } = renderIntoForm(serverConnectionSection);
-    for (const id of ['vcpConnectionCardBody', 'networkNotesCardBody', 'networkNotesPathsContainer', 'addNetworkPathBtn']) {
+    for (const id of [
+        'vcpConnectionCardBody', 'mobileHubCardBody', 'networkNotesCardBody',
+        'mobileHubEnabled', 'mobileHubBindHost', 'mobileHubPort',
+        'mobileHubStatusRow', 'mobileHubRuntimeStatus', 'mobileHubSuggestedUrl',
+        'copyMobileHubUrlBtn', 'refreshMobileHubStatusBtn',
+        'networkNotesPathsContainer', 'addNetworkPathBtn',
+    ]) {
         assert.ok(form.querySelector(`#${id}`), `missing #${id}`);
     }
+    assert.equal(form.querySelector('#mobileHubToken'), null);
+    assert.equal(form.querySelector('#toggleMobileHubTokenVisibilityBtn'), null);
+    assert.equal(form.querySelector('#copyMobileHubTokenBtn'), null);
+    assert.equal(form.querySelector('#regenerateMobileHubTokenBtn'), null);
     const toggle = form.querySelector('.vcp-settings-card-toggle');
     assert.equal(toggle.getAttribute('aria-controls'), 'vcpConnectionCardBody');
     assert.equal(toggle.getAttribute('aria-expanded'), 'true');
@@ -144,8 +154,65 @@ test('server-connection：卡片结构与动态容器锚点', () => {
     assert.ok(form.querySelector('#vcpServerUrl').required);
     assert.equal(form.querySelector('#vcpApiKey').getAttribute('type'), 'password');
     assert.equal(form.querySelector('#vcpToolKey').getAttribute('type'), 'password');
+    assert.equal(form.querySelector('#mobileHubPort').value, '5976');
     assert.equal(form.querySelector('#addNetworkPathBtn').getAttribute('data-vcp-style'), '6');
     assert.ok(form.querySelector('#addNetworkPathBtn').classList.contains('vcp-settings-card-add-row'));
+});
+
+test('server-connection：VCP Mobile 中枢状态栏水合、局域网地址推导与刷新', async () => {
+    const localDom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://localhost/' });
+    const localDoc = localDom.window.document;
+    let statusCalls = 0;
+    let hubState = {
+        success: true,
+        status: {
+            enabled: true,
+            cdsReady: true,
+            host: '0.0.0.0',
+            port: 5976,
+            state: { status: 'ready', code: null, attempt: 0, retryAt: null },
+        },
+        lanAddresses: ['192.168.1.42'],
+    };
+    localDom.window.chatAPI = {
+        getMobileHubStatus: async () => {
+            statusCalls += 1;
+            return hubState;
+        },
+    };
+    const form = localDoc.createElement('form');
+    const host = localDoc.createElement('div');
+    host.id = 'section-server-connection';
+    host.className = 'settings-section';
+    form.append(host);
+    localDoc.body.append(form);
+
+    host.replaceChildren(...renderSchemaSection(serverConnectionSection, localDoc));
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.equal(statusCalls, 1);
+    assert.equal(form.querySelector('#mobileHubRuntimeStatus').textContent, '运行中 · 0.0.0.0:5976 · CDS 已就绪');
+    assert.equal(form.querySelector('#mobileHubSuggestedUrl').textContent, 'http://192.168.1.42:5976');
+    assert.equal(form.querySelector('.vcp-mobile-hub-status-dot').dataset.tone, 'ready');
+
+    hubState = {
+        success: true,
+        status: {
+            enabled: false,
+            cdsReady: false,
+            host: '127.0.0.1',
+            port: 6000,
+            state: { status: 'stopped', code: null, attempt: 0, retryAt: null },
+        },
+        lanAddresses: ['192.168.1.42'],
+    };
+    form.querySelector('#refreshMobileHubStatusBtn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(statusCalls, 2);
+    assert.equal(form.querySelector('#mobileHubRuntimeStatus').textContent, '已停用');
+    assert.equal(form.querySelector('#mobileHubSuggestedUrl').textContent, 'http://127.0.0.1:6000');
+
+    localDom.window.close();
 });
 
 test('jev-service：全局服务配置控件、默认值与敏感字段形态', () => {
@@ -612,7 +679,7 @@ test('步进器行直出结构 + 激活行为绑定（M5-c pass2：stepper 投�
 
 test('输入原语包裹直出结构（M5-c pass3：uiux-inputs 退役）', () => {
     const server = renderIntoForm(serverConnectionSection).form;
-    for (const id of ['vcpServerUrl', 'vcpApiKey', 'vcpLogUrl', 'fileKey', 'vcpLogKey']) {
+    for (const id of ['vcpServerUrl', 'vcpApiKey', 'vcpLogUrl', 'fileKey', 'vcpLogKey', 'mobileHubBindHost', 'mobileHubPort']) {
         const input = server.querySelector(`#${id}`);
         const wrap = input.closest('span.vcp-uiux-input-wrap');
         assert.ok(wrap, `#${id} 应被 Input 原语 wrap 直出包裹`);

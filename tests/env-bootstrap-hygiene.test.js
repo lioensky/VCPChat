@@ -45,7 +45,6 @@ test('repository hygiene: git index tracks *.example templates instead of local 
         'VCPDistributedServer/Plugin/ScreenPilot/capture_strategy.json',
         'VCPDistributedServer/Plugin/ScreenPilot/screenshots/probe.png',
         'VCPDistributedServer/Plugin/BladeGame/game_state.json',
-        'VCPDistributedServer/Plugin/VCPMobileSync/logs/sync/probe.log',
         'audio_engine/AppData/audio_settings.json',
     ];
     for (const candidate of ignoredTargets) {

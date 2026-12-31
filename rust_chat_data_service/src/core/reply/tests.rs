@@ -3,7 +3,9 @@ use super::{Event, Outcome, Reply};
 fn run(chunks: &[&str]) -> (Reply, Vec<Event>) {
     let (mut reply, mut out) = (Reply::default(), vec![]);
     for chunk in chunks {
-        reply.read(format!("data: {chunk}\n\n").as_bytes(), &mut out).unwrap();
+        reply
+            .read(format!("data: {chunk}\n\n").as_bytes(), &mut out)
+            .unwrap();
     }
     (reply, out)
 }
@@ -34,7 +36,8 @@ fn text_split_inside_a_character_is_whole() {
 #[test]
 fn native_calls_become_segments_and_replace_their_draft() {
     let call = r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
-    let draft = r#"{"choices":[],"vcp_fc_preview":{"parts":[{"index":0,"name":"f","arguments":"{"}]}}"#;
+    let draft =
+        r#"{"choices":[],"vcp_fc_preview":{"parts":[{"index":0,"name":"f","arguments":"{"}]}}"#;
     let (reply, out) = run(&[&text("前"), draft, call, &text("后")]);
     assert!(matches!(&out[1], Event::Draft(Some(_))));
     assert!(matches!(&out[2], Event::Calls(_)));
@@ -46,7 +49,8 @@ fn native_calls_become_segments_and_replace_their_draft() {
 
 #[test]
 fn an_unfinished_draft_is_kept_as_interrupted() {
-    let draft = r#"{"choices":[],"vcp_fc_preview":{"parts":[{"index":0,"name":"f","arguments":"{"}]}}"#;
+    let draft =
+        r#"{"choices":[],"vcp_fc_preview":{"parts":[{"index":0,"name":"f","arguments":"{"}]}}"#;
     let (reply, _) = run(&[draft]);
     let saved = content(&reply, Outcome::Cancelled);
     assert_eq!(saved["assistantSegments"][0]["status"], "interrupted");
@@ -56,16 +60,28 @@ fn an_unfinished_draft_is_kept_as_interrupted() {
 fn failures_keep_what_arrived() {
     let (reply, _) = run(&[&text("已有")]);
     let saved = content(&reply, Outcome::Failed("连接断开"));
-    assert!(saved["content"].as_str().unwrap().starts_with("已有\n\n> [!WARNING]"));
+    assert!(saved["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("已有\n\n> [!WARNING]"));
     let (empty, _) = run(&[]);
-    assert_eq!(content(&empty, Outcome::Failed("连接断开"))["content"], "[系统错误] 连接断开");
-    assert_eq!(content(&empty, Outcome::Cancelled)["content"], "用户已中止消息");
+    assert_eq!(
+        content(&empty, Outcome::Failed("连接断开"))["content"],
+        "[系统错误] 连接断开"
+    );
+    assert_eq!(
+        content(&empty, Outcome::Cancelled)["content"],
+        "用户已中止消息"
+    );
 }
 
 #[test]
 fn errors_inside_the_stream_end_it() {
     let mut reply = Reply::default();
-    let error = reply.read(b"data: {\"error\":{\"message\":\"no\",\"status\":429}}\n", &mut vec![]);
+    let error = reply.read(
+        b"data: {\"error\":{\"message\":\"no\",\"status\":429}}\n",
+        &mut vec![],
+    );
     assert_eq!(error, Err("HTTP 429：no".into()));
     let budget = r#"data: {"vcp_context_budget":{"stage":"outbound"},"choices":[{"delta":{"content":"[ERROR] 太长"}}]}"#;
     let error = Reply::default().read(format!("{budget}\n").as_bytes(), &mut vec![]);
@@ -99,17 +115,25 @@ fn a_smaller_total_means_another_round_has_begun() {
     assert_eq!((first.output, first.total), (Some(3.0), 20.0));
     let mut facts = String::new();
     reply.write_facts(&mut facts);
-    assert!(facts.contains(r#""lastUsage":{"inputTokens":10,"outputTokens":9,"totalTokens":30}"#), "{facts}");
+    assert!(
+        facts.contains(r#""lastUsage":{"inputTokens":10,"outputTokens":9,"totalTokens":30}"#),
+        "{facts}"
+    );
 }
 
 #[test]
 fn a_last_frame_without_input_keeps_the_first_input() {
     let (reply, _) = run(&[
-        &usage(r#""prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4}"#),
+        &usage(
+            r#""prompt_tokens":10,"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":4}"#,
+        ),
         &usage(r#""prompt_tokens":0,"completion_tokens":5,"total_tokens":5"#),
     ]);
     let first = reply.usage().unwrap();
-    assert_eq!((first.input, first.output, first.total, first.cached), (Some(10.0), Some(5.0), 15.0, Some(4.0)));
+    assert_eq!(
+        (first.input, first.output, first.total, first.cached),
+        (Some(10.0), Some(5.0), 15.0, Some(4.0))
+    );
 }
 
 #[test]
@@ -128,7 +152,9 @@ fn a_response_that_is_not_a_stream_is_read_whole() {
 
     let mut refused = Reply::default();
     refused.expect_whole();
-    refused.read(br#"{"error":{"message":"no","status":429}}"#, &mut out).unwrap();
+    refused
+        .read(br#"{"error":{"message":"no","status":429}}"#, &mut out)
+        .unwrap();
     assert_eq!(refused.end(&mut out), Err("HTTP 429：no".into()));
     let mut broken = Reply::default();
     broken.expect_whole();
@@ -154,9 +180,12 @@ fn facts(reply: &Reply) -> serde_json::Value {
 #[test]
 fn the_meter_follows_the_latest_request_and_its_input_audit() {
     let audit = r#"{"items":[{"kind":"system","count":1,"chars":40,"tokensEstimate":12,"secret":"x"},{"kind":"tool","source":"消息 3","round":1,"name":"Search-1","chars":9,"tokensEstimate":4},{"kind":"tool","source":"随便写","name":"坏 名字"},{"kind":"nope"}],"truncated":true}"#;
-    let first = format!(r#"{{"choices":[{{"index":0,"delta":{{"content":"好"}},"finish_reason":"tool_calls"}}],"usage":{{"prompt_tokens":100,"completion_tokens":7}},"vcp_input_audit":{audit}}}"#);
+    let first = format!(
+        r#"{{"choices":[{{"index":0,"delta":{{"content":"好"}},"finish_reason":"tool_calls"}}],"usage":{{"prompt_tokens":100,"completion_tokens":7}},"vcp_input_audit":{audit}}}"#
+    );
     let tail = r#"{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":9}}"#;
-    let guess = r#"{"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":1,"estimated":true}}"#;
+    let guess =
+        r#"{"choices":[],"usage":{"prompt_tokens":500,"completion_tokens":1,"estimated":true}}"#;
     let second = r#"{"choices":[],"usage":{"input_tokens":260,"output_tokens":3}}"#;
     let (reply, out) = run(&[&text("前文"), &first, tail, guess, &text("第二轮"), second]);
     let kept = r#"{"items":[{"kind":"system","count":1,"chars":40,"tokensEstimate":12},{"kind":"tool","round":1,"chars":9,"tokensEstimate":4,"source":"消息 3","name":"Search-1"},{"kind":"tool"}],"truncated":true}"#;
@@ -165,7 +194,10 @@ fn the_meter_follows_the_latest_request_and_its_input_audit() {
         [format!("audit {kept}"), "usage 100+7@3".into(), "usage 100+9@3".into(), "audit -".into(), "usage 260+3@6".into()],
         "同一片里的正文算在报告之前；只带输出的尾帧并入同一次请求；估算的不算；换了一次请求就不再沿用上一次的明细"
     );
-    assert_eq!(facts(&reply)["pressure"], serde_json::json!({ "usage": { "inputTokens": 260, "outputTokens": 3 } }));
+    assert_eq!(
+        facts(&reply)["pressure"],
+        serde_json::json!({ "usage": { "inputTokens": 260, "outputTokens": 3 } })
+    );
 }
 
 #[test]
@@ -176,11 +208,21 @@ fn a_checkpoint_notice_voids_the_usage_before_it_and_is_told_once() {
     let (reply, out) = run(&[usage, notice, notice, broken]);
     let kept = r#"{"tokensBefore":9000,"tokensAfter":3000,"triggerTokens":8000,"tokenParts":{"system":1000,"archive":500,"retained":1200,"tail":300}}"#;
     assert_eq!(meter(&out)[2..], [format!("checkpoint {kept}")]);
-    assert_eq!(facts(&reply)["pressure"], serde_json::json!({ "checkpoint": serde_json::from_str::<serde_json::Value>(kept).unwrap() }));
+    assert_eq!(
+        facts(&reply)["pressure"],
+        serde_json::json!({ "checkpoint": serde_json::from_str::<serde_json::Value>(kept).unwrap() })
+    );
     // 存档之后同样的输入量也是另一次请求：明细不沿用。
-    let (reply, out) = run(&[usage, notice, r#"{"choices":[],"usage":{"prompt_tokens":100}}"#]);
+    let (reply, out) = run(&[
+        usage,
+        notice,
+        r#"{"choices":[],"usage":{"prompt_tokens":100}}"#,
+    ]);
     assert_eq!(meter(&out)[3..], ["usage 100+0@0"]);
-    assert!(facts(&reply)["pressure"].get("inputAudit").is_none() && facts(&reply)["pressure"]["checkpoint"]["tokensAfter"] == 3000);
+    assert!(
+        facts(&reply)["pressure"].get("inputAudit").is_none()
+            && facts(&reply)["pressure"]["checkpoint"]["tokensAfter"] == 3000
+    );
 }
 
 /// 连接关闭时怎样才算说完：`[DONE]`，或最后一帧带着结束原因。
@@ -193,19 +235,54 @@ fn a_stream_is_finished_only_by_a_terminal_frame() {
     let ended = |stream: String| {
         let (mut reply, mut out) = (Reply::default(), vec![]);
         reply.read(stream.as_bytes(), &mut out).unwrap();
-        (reply.end(&mut out), content(&reply, Outcome::Completed)["content"].clone())
+        (
+            reply.end(&mut out),
+            content(&reply, Outcome::Completed)["content"].clone(),
+        )
     };
     let cut = Err("连接在回复结束前关闭".to_owned());
     // 什么标记都没有；停在半行上；中间一轮的结束原因之后又有内容。
     assert_eq!(ended(line(&text("一半"))), (cut.clone(), "一半".into()));
-    assert_eq!(ended(format!("{}data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"丢", line(&text("一半")))), (cut.clone(), "一半".into()));
-    assert_eq!(ended(format!("{}{}{}", line(&text("查")), line(tools), line(&text("结果")))), (cut.clone(), "查结果".into()));
+    assert_eq!(
+        ended(format!(
+            "{}data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"丢",
+            line(&text("一半"))
+        )),
+        (cut.clone(), "一半".into())
+    );
+    assert_eq!(
+        ended(format!(
+            "{}{}{}",
+            line(&text("查")),
+            line(tools),
+            line(&text("结果"))
+        )),
+        (cut.clone(), "查结果".into())
+    );
     // 结束原因之后又是半行：也不算。
-    assert_eq!(ended(format!("{}{}data: {{\"choi", line(&text("好")), line(stop))).0, cut);
+    assert_eq!(
+        ended(format!("{}{}data: {{\"choi", line(&text("好")), line(stop))).0,
+        cut
+    );
     // 算说完的：`[DONE]`（哪怕没有换行）；最后一帧带结束原因，其后只有用量、注释或空行。
-    assert_eq!(ended(format!("{}data: [DONE]", line(&text("好")))).0, Ok(()));
-    assert_eq!(ended(format!("{}{}", line(&text("好")), line(stop))).0, Ok(()));
-    assert_eq!(ended(format!("{}{}{}: vcp-keepalive\n\n", line(&text("好")), line(stop), line(usage))).0, Ok(()));
+    assert_eq!(
+        ended(format!("{}data: [DONE]", line(&text("好")))).0,
+        Ok(())
+    );
+    assert_eq!(
+        ended(format!("{}{}", line(&text("好")), line(stop))).0,
+        Ok(())
+    );
+    assert_eq!(
+        ended(format!(
+            "{}{}{}: vcp-keepalive\n\n",
+            line(&text("好")),
+            line(stop),
+            line(usage)
+        ))
+        .0,
+        Ok(())
+    );
     // 声明不流式、后端却按流返回的，同样要有结束标记。
     let whole = |stream: String| {
         let (mut reply, mut out) = (Reply::default(), vec![]);
@@ -214,7 +291,10 @@ fn a_stream_is_finished_only_by_a_terminal_frame() {
         reply.end(&mut out)
     };
     assert_eq!(whole(line(&text("一半"))), cut);
-    assert_eq!(whole(format!("{}data: [DONE]\n\n", line(&text("好")))), Ok(()));
+    assert_eq!(
+        whole(format!("{}data: [DONE]\n\n", line(&text("好")))),
+        Ok(())
+    );
 }
 
 /// 行数没有上限，但一条回复收到的字节总数有。
@@ -246,7 +326,13 @@ fn multi_round_emits_ordered_round_usage_while_first_round_stays_pinned() {
     let rounds: Vec<_> = out
         .iter()
         .filter_map(|event| match event {
-            Event::RoundUsage { round, usage } => Some((*round, usage.input, usage.output, usage.cached, usage.reasoning)),
+            Event::RoundUsage { round, usage } => Some((
+                *round,
+                usage.input,
+                usage.output,
+                usage.cached,
+                usage.reasoning,
+            )),
             _ => None,
         })
         .collect();
@@ -279,7 +365,13 @@ fn round_usage_preserves_positive_details_and_scans_split_non_fenced_batches() {
     let rounds: Vec<_> = out
         .iter()
         .filter_map(|event| match event {
-            Event::RoundUsage { round, usage } => Some((*round, usage.input, usage.output, usage.cached, usage.reasoning)),
+            Event::RoundUsage { round, usage } => Some((
+                *round,
+                usage.input,
+                usage.output,
+                usage.cached,
+                usage.reasoning,
+            )),
             _ => None,
         })
         .collect();
@@ -311,7 +403,11 @@ fn round_usage_ignores_unclosed_fence_inside_hosted_batch_and_inline_triple_back
         .collect();
     assert_eq!(
         rounds,
-        vec![(0, Some(1000.0), Some(20.0)), (1, Some(1000.0), Some(30.0)), (2, Some(1000.0), Some(40.0))]
+        vec![
+            (0, Some(1000.0), Some(20.0)),
+            (1, Some(1000.0), Some(30.0)),
+            (2, Some(1000.0), Some(40.0))
+        ]
     );
 }
 
@@ -323,13 +419,24 @@ fn tool_limit_without_flag_preserves_last_frame_before_failure() {
         "choices":[{"delta":{"content":"工具超限"},"finish_reason":"stop"}]
     });
     let (mut reply, mut events) = run(&[&text("前文")]);
-    let error = reply.read(format!("data: {frame}\n\ndata: [DONE]\n\n").as_bytes(), &mut events).unwrap_err();
+    let error = reply
+        .read(
+            format!("data: {frame}\n\ndata: [DONE]\n\n").as_bytes(),
+            &mut events,
+        )
+        .unwrap_err();
     assert_eq!(error, "工具超限");
     assert!(events.iter().any(|e| matches!(e, Event::RoundUsage { .. })));
-    assert!(events.iter().any(|e| matches!(e, Event::InputAudit(Some(_)))));
-    assert!(content(&reply, Outcome::Failed(&error))["content"].as_str().unwrap().starts_with("前文工具超限"));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::InputAudit(Some(_)))));
+    assert!(content(&reply, Outcome::Failed(&error))["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("前文工具超限"));
     let (mut tail, mut out) = run(&[]);
-    tail.read(b"data: {\"vcp_incomplete\":true}", &mut out).unwrap();
+    tail.read(b"data: {\"vcp_incomplete\":true}", &mut out)
+        .unwrap();
     assert_eq!(tail.end(&mut out).unwrap_err(), "本轮回复不完整");
     assert!(tail.reported_error());
 }
@@ -338,8 +445,17 @@ fn tool_limit_without_flag_preserves_last_frame_before_failure() {
 fn real_round_usage_is_a_floor_not_an_increment() {
     let (mut reply, mut out) = run(&[]);
     reply.set_budget(60.0, 85.0);
-    for (usage, expected) in [(r#"{"prompt_tokens":70}"#, false), (r#"{"prompt_tokens":100,"estimated":true}"#, false), (r#"{"prompt_tokens":85}"#, true)] {
-        reply.read(format!("data: {{\"usage\":{usage}}}\n\n").as_bytes(), &mut out).unwrap();
+    for (usage, expected) in [
+        (r#"{"prompt_tokens":70}"#, false),
+        (r#"{"prompt_tokens":100,"estimated":true}"#, false),
+        (r#"{"prompt_tokens":85}"#, true),
+    ] {
+        reply
+            .read(
+                format!("data: {{\"usage\":{usage}}}\n\n").as_bytes(),
+                &mut out,
+            )
+            .unwrap();
         assert_eq!(reply.over_budget(), expected);
     }
 }

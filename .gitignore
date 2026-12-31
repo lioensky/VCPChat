@@ -35,6 +35,7 @@ VCPDistributedServer/Plugin/*/.env
 **/target/
 **/Cargo.lock
 !rust_chat_data_service/Cargo.lock
+!rust_mobile_hub/Cargo.lock
 !apps/bootstrap-installer/src-tauri/Cargo.lock
 !rust_voice_input_engine/Cargo.lock
 !rust_visibility/Cargo.lock
@@ -47,6 +48,12 @@ modules/services/chatDataService/bin/**
 !modules/services/chatDataService/bin/README.md
 !modules/services/chatDataService/bin/win32-x64/
 !modules/services/chatDataService/bin/win32-x64/vcp_chat_data_service.exe
+
+# VCP Mobile Hub native runtime binaries：仅跟踪 win32-x64 bootstrap 运行时（与 VCP-CDS 同策略），其他平台产物本地生成
+modules/services/mobileHub/bin/**
+!modules/services/mobileHub/bin/README.md
+!modules/services/mobileHub/bin/win32-x64/
+!modules/services/mobileHub/bin/win32-x64/vcp_mobile_hub.exe
 audio_engine/bin/**
 
 # ProjectForge AST 索引器：仅跟踪 win32-x64 bootstrap 运行时（与 VCP-CDS 同策略），其他平台产物本地生成
@@ -113,7 +120,6 @@ coverage.xml
 VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.*.json
 !VCPDistributedServer/Plugin/ProjectForge/mcpbridge/config.example.json
 VCPDistributedServer/Plugin/VirusTotalAnalyzer/VTAnalyzer.log
-VCPDistributedServer/Plugin/VCPMobileSync/logs/
 VCPDistributedServer/Plugin/ScreenPilot/capture_strategy.json
 VCPDistributedServer/Plugin/ScreenPilot/screenshots/
 VCPDistributedServer/Plugin/BladeGame/game_state.json

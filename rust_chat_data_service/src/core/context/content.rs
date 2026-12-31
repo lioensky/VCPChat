@@ -2,8 +2,8 @@
 //! 对应 `chatContextPipeline.js` 的 `buildDefaultMessageContent`、`toolResultRegions.js` 与 `contextSanitizer.js`。
 
 use super::jsx::{
-    blank, collapse_newlines, find, is, is_line_end, is_true, merge, obj, rfind, spread, starts, starts_ci, string_of, text,
-    text_of, truthy, ws, LF,
+    blank, collapse_newlines, find, is, is_line_end, is_true, merge, obj, rfind, spread, starts,
+    starts_ci, string_of, text, text_of, truthy, ws, LF,
 };
 use super::{Materials, Need, Needs};
 use crate::core::reply::js::{u, JsStr, Value};
@@ -20,9 +20,14 @@ fn text_part(value: JsStr) -> Value {
 /// `normalizeContentParts`
 pub fn parts_of(content: Option<&Value>) -> Vec<Value> {
     match content {
-        Some(Value::Arr(parts)) => parts.iter().map(|part| Value::Obj(spread(Some(part)))).collect(),
+        Some(Value::Arr(parts)) => parts
+            .iter()
+            .map(|part| Value::Obj(spread(Some(part))))
+            .collect(),
         Some(object @ Value::Obj(_)) if object.get("text").and_then(Value::as_str).is_some() => {
-            vec![text_part(object.get("text").and_then(Value::as_str).unwrap().to_vec())]
+            vec![text_part(
+                object.get("text").and_then(Value::as_str).unwrap().to_vec(),
+            )]
         }
         other => vec![text_part(text_of(other))],
     }
@@ -60,7 +65,11 @@ pub fn batches(source: &[u16]) -> Vec<Batch> {
     let mut from = 0;
     while let Some(start) = find(source, &open, from) {
         let id = start + open.len();
-        let id_end = id + source[id..].iter().take_while(|&&c| c != 93 && c != 13 && c != LF).count();
+        let id_end = id
+            + source[id..]
+                .iter()
+                .take_while(|&&c| c != 93 && c != 13 && c != LF)
+                .count();
         if id_end == id || !source[id_end..].starts_with(&tail) {
             from = start + 1;
             continue;
@@ -69,7 +78,13 @@ pub fn batches(source: &[u16]) -> Vec<Batch> {
         let token = [&close[..], &source[id..id_end], &tail].concat();
         let found = find(source, &token, content_start);
         let end = found.map_or(source.len(), |at| at + token.len());
-        out.push(Batch { start, end, content_start, content_end: found.unwrap_or(source.len()), closed: found.is_some() });
+        out.push(Batch {
+            start,
+            end,
+            content_start,
+            content_end: found.unwrap_or(source.len()),
+            closed: found.is_some(),
+        });
         from = end;
         if found.is_none() {
             break;
@@ -80,7 +95,10 @@ pub fn batches(source: &[u16]) -> Vec<Batch> {
 
 /// 行首到标记之间只有空白、思维链占位符或角色分隔标记。
 fn line_leading(source: &[u16], at: usize) -> bool {
-    let line = source[..at].iter().rposition(|&c| c == LF).map_or(0, |i| i + 1);
+    let line = source[..at]
+        .iter()
+        .rposition(|&c| c == LF)
+        .map_or(0, |i| i + 1);
     let mut rest = &source[line..at];
     let eat = |rest: &'_ [u16], literal: &str| starts(rest, literal).then(|| literal.len());
     while let Some(&c) = rest.first() {
@@ -95,8 +113,14 @@ fn line_leading(source: &[u16], at: usize) -> bool {
             rest = &tail[digits + 3..];
         } else if let Some(size) = eat(rest, "<<<[") {
             let tail = &rest[size..];
-            let tail = if starts(tail, "END_") { &tail[4..] } else { tail };
-            let Some(size) = eat(tail, "ROLE_DIVIDE_") else { return false };
+            let tail = if starts(tail, "END_") {
+                &tail[4..]
+            } else {
+                tail
+            };
+            let Some(size) = eat(tail, "ROLE_DIVIDE_") else {
+                return false;
+            };
             let tail = &tail[size..];
             let name = tail.iter().take_while(|c| (65..=90).contains(*c)).count();
             if name == 0 || !starts(&tail[name..], "]>>>") {
@@ -126,7 +150,11 @@ fn next_end(source: &[u16], mut from: usize) -> Option<usize> {
     loop {
         let at = find(source, &marker, from)?;
         from = at + marker.len();
-        let after = from + source[from..].iter().take_while(|&&c| c == 32 || c == 9).count();
+        let after = from
+            + source[from..]
+                .iter()
+                .take_while(|&&c| c == 32 || c == 9)
+                .count();
         if matches!(source.get(after), None | Some(&10) | Some(&13)) {
             return Some(at);
         }
@@ -172,7 +200,8 @@ fn closed_results(source: &[u16]) -> Vec<(usize, usize)> {
                 }
                 None => {
                     // 后端批次是硬边界：载荷里不配对的旧标记收到最后一个结束标记为止。
-                    if let Some(last) = rfind(part, &close).filter(|&last| recover && last >= start) {
+                    if let Some(last) = rfind(part, &close).filter(|&last| recover && last >= start)
+                    {
                         out.push((start + offset, last + close.len() + offset));
                     }
                     break;
@@ -183,7 +212,11 @@ fn closed_results(source: &[u16]) -> Vec<(usize, usize)> {
     let mut cursor = 0;
     for batch in batches(source) {
         append(&source[cursor..batch.start], cursor, false);
-        append(&source[batch.content_start..batch.content_end], batch.content_start, batch.closed);
+        append(
+            &source[batch.content_start..batch.content_end],
+            batch.content_start,
+            batch.closed,
+        );
         cursor = batch.end;
     }
     append(&source[cursor..], cursor, false);
@@ -194,31 +227,43 @@ fn closed_results(source: &[u16]) -> Vec<(usize, usize)> {
 fn hidden(raw: &[u16]) -> bool {
     let head = &raw[u(RESULT_START).len().min(raw.len())..];
     let head = &head[head.iter().take_while(|&&c| ws(c)).count()..];
-    if ["[hidden]", "<!--hidden-->", "(hidden)"].iter().any(|mark| starts_ci(head, mark)) {
+    if ["[hidden]", "<!--hidden-->", "(hidden)"]
+        .iter()
+        .any(|mark| starts_ci(head, mark))
+    {
         return true;
     }
     let first = &raw[..raw.len().min(300)];
-    (0..first.len()).filter(|&at| at == 0 || is_line_end(first[at - 1])).any(|at| {
-        let skip = |from: usize| from + first[from..].iter().take_while(|&&c| c == 32 || c == 9).count();
-        let dash = skip(at);
-        if first.get(dash) != Some(&45) {
-            return false;
-        }
-        let key = skip(dash + 1);
-        let Some(size) = ["注入上下文", "上下文注入", "上下文状态", "context"]
-            .iter()
-            .find(|name| starts_ci(&first[key..], name))
-            .map(|name| name.encode_utf16().count())
-        else {
-            return false;
-        };
-        if first.get(key + size) != Some(&58) {
-            return false;
-        }
-        let value = key + size + 1;
-        let value = value + first[value..].iter().take_while(|&&c| ws(c)).count();
-        ["隐藏", "hidden", "false", "否"].iter().any(|word| starts_ci(&first[value..], word))
-    })
+    (0..first.len())
+        .filter(|&at| at == 0 || is_line_end(first[at - 1]))
+        .any(|at| {
+            let skip = |from: usize| {
+                from + first[from..]
+                    .iter()
+                    .take_while(|&&c| c == 32 || c == 9)
+                    .count()
+            };
+            let dash = skip(at);
+            if first.get(dash) != Some(&45) {
+                return false;
+            }
+            let key = skip(dash + 1);
+            let Some(size) = ["注入上下文", "上下文注入", "上下文状态", "context"]
+                .iter()
+                .find(|name| starts_ci(&first[key..], name))
+                .map(|name| name.encode_utf16().count())
+            else {
+                return false;
+            };
+            if first.get(key + size) != Some(&58) {
+                return false;
+            }
+            let value = key + size + 1;
+            let value = value + first[value..].iter().take_while(|&&c| ws(c)).count();
+            ["隐藏", "hidden", "false", "否"]
+                .iter()
+                .any(|word| starts_ci(&first[value..], word))
+        })
 }
 
 /// 窗口一侧的实现（`toolResultRegions.js` 的 `stripHiddenToolResults`）。
@@ -226,7 +271,10 @@ pub fn strip_hidden_window(source: &[u16]) -> JsStr {
     if find(source, &u(RESULT_START), 0).is_none() {
         return source.to_vec();
     }
-    let ranges: Vec<_> = closed_results(source).into_iter().filter(|&(start, end)| hidden(&source[start..end])).collect();
+    let ranges: Vec<_> = closed_results(source)
+        .into_iter()
+        .filter(|&(start, end)| hidden(&source[start..end]))
+        .collect();
     if ranges.is_empty() {
         return source.to_vec();
     }
@@ -275,7 +323,13 @@ pub fn strip_hidden_main(source: &[u16]) -> JsStr {
             cursor = start + open.len();
             continue;
         };
-        out.extend_from_slice(&source[cursor..if hidden(&source[start..end]) { start } else { end }]);
+        out.extend_from_slice(
+            &source[cursor..if hidden(&source[start..end]) {
+                start
+            } else {
+                end
+            }],
+        );
         cursor = end;
     }
     collapse_newlines(&out)
@@ -284,7 +338,10 @@ pub fn strip_hidden_main(source: &[u16]) -> JsStr {
 // ---- 思维链（`contextSanitizer.js` 的 `stripThoughtChains`） ----
 
 fn blanks(source: &[u16], at: usize) -> usize {
-    at + source[at..].iter().take_while(|&&c| c == 32 || c == 9).count()
+    at + source[at..]
+        .iter()
+        .take_while(|&&c| c == 32 || c == 9)
+        .count()
 }
 
 /// `\r?\n`
@@ -322,7 +379,10 @@ fn chain_open(source: &[u16], at: usize) -> Option<usize> {
 }
 
 fn chain_close(source: &[u16], at: usize) -> Option<usize> {
-    line_tail(source, eat(source, blanks(source, at), "[--- 元思考链结束 ---]")?)
+    line_tail(
+        source,
+        eat(source, blanks(source, at), "[--- 元思考链结束 ---]")?,
+    )
 }
 
 fn tag(source: &[u16], at: usize, closing: bool) -> Option<usize> {
@@ -331,9 +391,9 @@ fn tag(source: &[u16], at: usize, closing: bool) -> Option<usize> {
         return None;
     }
     at += 1 + usize::from(closing);
-    let name = ["thinking", "think", "thoughts", "thought"].iter().find(|name| {
-        starts_ci(&source[at..], name) && source.get(at + name.len()) == Some(&62)
-    })?;
+    let name = ["thinking", "think", "thoughts", "thought"]
+        .iter()
+        .find(|name| starts_ci(&source[at..], name) && source.get(at + name.len()) == Some(&62))?;
     Some(at + name.len() + 1)
 }
 
@@ -357,16 +417,21 @@ fn strip_blocks(
     // 没有结尾的开头不必每次都扫到文末：记下从哪里起已经确认没有结尾了。
     let mut barren = usize::MAX;
     while at < source.len() {
-        let end = (line_start(at)).then(|| open(source, at)).flatten().and_then(|body| {
-            if body >= barren {
-                return None;
-            }
-            let found = (body..=source.len()).filter(|&q| line_start(q)).find_map(|q| close(source, q));
-            if found.is_none() {
-                barren = body;
-            }
-            found
-        });
+        let end = (line_start(at))
+            .then(|| open(source, at))
+            .flatten()
+            .and_then(|body| {
+                if body >= barren {
+                    return None;
+                }
+                let found = (body..=source.len())
+                    .filter(|&q| line_start(q))
+                    .find_map(|q| close(source, q));
+                if found.is_none() {
+                    barren = body;
+                }
+                found
+            });
         match end {
             Some(end) => {
                 out.extend_from_slice(&source[cursor..at]);
@@ -381,13 +446,21 @@ fn strip_blocks(
 }
 
 pub fn strip_thought_chains(source: &[u16]) -> JsStr {
-    strip_blocks(&strip_blocks(source, chain_open, chain_close), tag_open, tag_close)
+    strip_blocks(
+        &strip_blocks(source, chain_open, chain_close),
+        tag_open,
+        tag_close,
+    )
 }
 
 // ---- 附件 ----
 
 fn or<'a>(candidates: &[Option<&'a Value>]) -> Option<&'a Value> {
-    candidates.iter().copied().flatten().find(|value| value.truthy())
+    candidates
+        .iter()
+        .copied()
+        .flatten()
+        .find(|value| value.truthy())
 }
 
 fn live_reference(attachment: &Value, data: &Value) -> bool {
@@ -397,7 +470,10 @@ fn live_reference(attachment: &Value, data: &Value) -> bool {
 pub(super) fn origin(data: &Value) -> JsStr {
     let reference = data.get("workspaceRef");
     if is(data.get("liveSource"), "workspace") || truthy(reference) {
-        let (alias, path) = (reference.and_then(|r| r.get("alias")), reference.and_then(|r| r.get("relPath")));
+        let (alias, path) = (
+            reference.and_then(|r| r.get("alias")),
+            reference.and_then(|r| r.get("relPath")),
+        );
         let mut out = u("工作区");
         if truthy(alias) && truthy(path) {
             out.extend(u(" "));
@@ -407,7 +483,11 @@ pub(super) fn origin(data: &Value) -> JsStr {
         }
         return out;
     }
-    u(if is(data.get("liveSource"), "external") { "外部源文件引用" } else { "笔记区实时文件" })
+    u(if is(data.get("liveSource"), "external") {
+        "外部源文件引用"
+    } else {
+        "笔记区实时文件"
+    })
 }
 
 /// `describeLiveReference`
@@ -424,7 +504,8 @@ pub(super) fn live_label(data: &Value) -> JsStr {
 }
 
 fn mime(attachment: &Value, data: &Value) -> JsStr {
-    or(&[attachment.get("type"), data.get("type")]).map_or_else(|| u("application/octet-stream"), |v| string_of(Some(v)))
+    or(&[attachment.get("type"), data.get("type")])
+        .map_or_else(|| u("application/octet-stream"), |v| string_of(Some(v)))
 }
 
 fn join(pieces: &[&[u16]]) -> JsStr {
@@ -433,9 +514,16 @@ fn join(pieces: &[&[u16]]) -> JsStr {
 
 /// `appendAttachmentContext`
 fn describe(body: &[u16], attachment: &Value, data: &Value, snapshot: Option<&Value>) -> JsStr {
-    let path = or(&[attachment.get("src"), attachment.get("internalPath"), data.get("internalPath"), attachment.get("name"), data.get("name")])
+    let path = or(&[
+        attachment.get("src"),
+        attachment.get("internalPath"),
+        data.get("internalPath"),
+        attachment.get("name"),
+        data.get("name"),
+    ])
+    .map_or_else(|| u("未知文件"), |v| string_of(Some(v)));
+    let name = or(&[attachment.get("name"), data.get("name")])
         .map_or_else(|| u("未知文件"), |v| string_of(Some(v)));
-    let name = or(&[attachment.get("name"), data.get("name")]).map_or_else(|| u("未知文件"), |v| string_of(Some(v)));
     let frames = or(&[data.get("imageFrames"), attachment.get("imageFrames")]);
     let fallback = or(&[data.get("extractedText"), attachment.get("extractedText")]);
     let fallback_text = fallback.map(|v| string_of(Some(v))).unwrap_or_default();
@@ -449,39 +537,92 @@ fn describe(body: &[u16], attachment: &Value, data: &Value, snapshot: Option<&Va
     if live_reference(attachment, data) {
         let binary = is_true(data.get("binarySkipped"));
         let oversize = is_true(data.get("oversizePathOnly"));
-        let status = snapshot.and_then(|s| s.get("status")).filter(|s| s.truthy());
+        let status = snapshot
+            .and_then(|s| s.get("status"))
+            .filter(|s| s.truthy());
         let origin = origin(data);
         let is_status = |name: &str| match status {
             Some(status) => is(Some(status), name),
             None => match name {
                 "binary_skipped" => truthy(data.get("binarySkipped")),
-                "oversize_path_only" => !truthy(data.get("binarySkipped")) && truthy(data.get("oversizePathOnly")),
+                "oversize_path_only" => {
+                    !truthy(data.get("binarySkipped")) && truthy(data.get("oversizePathOnly"))
+                }
                 _ => false,
             },
         };
         if is_status("binary_skipped") || binary {
-            return join(&[&head, &u(" ("), &origin, &u(" · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]")]);
+            return join(&[
+                &head,
+                &u(" ("),
+                &origin,
+                &u(" · 二进制文件数据已拦截未内联，可按需通过工具读取该路径)]"),
+            ]);
         }
         if is_status("oversize_path_only") || oversize {
-            return join(&[&head, &u(" ("), &origin, &u(" · 超大文件未内联全文，可按需通过工具分片读取该路径)]")]);
+            return join(&[
+                &head,
+                &u(" ("),
+                &origin,
+                &u(" · 超大文件未内联全文，可按需通过工具分片读取该路径)]"),
+            ]);
         }
         if is_status("missing") {
             if truthy(fallback) {
-                return join(&[&head, &u(" ("), &origin, &u(" · 源文件当前未在原路径找到，以下为附加时的历史快照)]\n"), &fallback_text, &close]);
+                return join(&[
+                    &head,
+                    &u(" ("),
+                    &origin,
+                    &u(" · 源文件当前未在原路径找到，以下为附加时的历史快照)]\n"),
+                    &fallback_text,
+                    &close,
+                ]);
             }
-            return join(&[&head, &u(" ("), &origin, &u(" · 源文件当前未在原路径找到，无可用文本快照)]")]);
+            return join(&[
+                &head,
+                &u(" ("),
+                &origin,
+                &u(" · 源文件当前未在原路径找到，无可用文本快照)]"),
+            ]);
         }
-        return join(&[&head, &u(" ("), &live_label(data), &u(")]\n"), &extracted, &close]);
+        return join(&[
+            &head,
+            &u(" ("),
+            &live_label(data),
+            &u(")]\n"),
+            &extracted,
+            &close,
+        ]);
     }
 
-    if let Some(frames) = frames.and_then(Value::as_arr).filter(|frames| !frames.is_empty()) {
-        let total = data.get("pdfMeta").and_then(|meta| meta.get("totalPages")).filter(|v| v.truthy());
+    if let Some(frames) = frames
+        .and_then(Value::as_arr)
+        .filter(|frames| !frames.is_empty())
+    {
+        let total = data
+            .get("pdfMeta")
+            .and_then(|meta| meta.get("totalPages"))
+            .filter(|v| v.truthy());
         let count = u(&frames.len().to_string());
         let hint = match total {
-            Some(total) => join(&[&u("(扫描版/图像型PDF，已内联 "), &count, &u(" 页高清多模态图像/共 "), &string_of(Some(total)), &u(" 页)")]),
-            None => join(&[&u("(扫描版/图像型PDF，已提供 "), &count, &u(" 页多模态图像)")]),
+            Some(total) => join(&[
+                &u("(扫描版/图像型PDF，已内联 "),
+                &count,
+                &u(" 页高清多模态图像/共 "),
+                &string_of(Some(total)),
+                &u(" 页)"),
+            ]),
+            None => join(&[
+                &u("(扫描版/图像型PDF，已提供 "),
+                &count,
+                &u(" 页多模态图像)"),
+            ]),
         };
-        let summary = if extracted.is_empty() { Vec::new() } else { join(&[&u("\n"), &extracted]) };
+        let summary = if extracted.is_empty() {
+            Vec::new()
+        } else {
+            join(&[&u("\n"), &extracted])
+        };
         return join(&[&head, &u(" "), &hint, &u("]"), &summary]);
     }
     if !extracted.is_empty() {
@@ -489,7 +630,12 @@ fn describe(body: &[u16], attachment: &Value, data: &Value, snapshot: Option<&Va
     }
     // 取过正文而没取到：照实写明，不留一行没有内容的路径。
     if let Some(reason) = data.get("extractionError").filter(|reason| reason.truthy()) {
-        return join(&[&head, &u(" (正文提取失败："), &string_of(Some(reason)), &u(")]")]);
+        return join(&[
+            &head,
+            &u(" (正文提取失败："),
+            &string_of(Some(reason)),
+            &u(")]"),
+        ]);
     }
     if starts(&mime(attachment, data), "image/") {
         return join(&[body, &u("\n\n[附加图片: "), &path, &u("]")]);
@@ -498,7 +644,12 @@ fn describe(body: &[u16], attachment: &Value, data: &Value, snapshot: Option<&Va
 }
 
 /// 实时引用此刻的状态（`refreshLiveReferenceSnapshot`）：要读文件的那一种向主进程取材。
-fn live_snapshot(attachment: &Value, data: &Value, materials: &Materials, needs: &mut Needs) -> Option<Value> {
+fn live_snapshot(
+    attachment: &Value,
+    data: &Value,
+    materials: &Materials,
+    needs: &mut Needs,
+) -> Option<Value> {
     if !live_reference(attachment, data) {
         return None;
     }
@@ -511,12 +662,20 @@ fn live_snapshot(attachment: &Value, data: &Value, materials: &Materials, needs:
     }
     let mut reference = data.clone();
     super::jsx::set(&mut reference, "isLiveReference", Value::Bool(true));
-    let key = or(&[reference.get("sourcePath"), reference.get("internalPath"), reference.get("src")]).map(|v| string_of(Some(v)));
+    let key = or(&[
+        reference.get("sourcePath"),
+        reference.get("internalPath"),
+        reference.get("src"),
+    ])
+    .map(|v| string_of(Some(v)));
     let key = key.unwrap_or_default();
     match materials.live_references.iter().find(|(k, _)| *k == key) {
         Some((_, snapshot)) => Some(snapshot.clone()),
         None => {
-            needs.push(Need::LiveReference { key, attachment: reference });
+            needs.push(Need::LiveReference {
+                key,
+                attachment: reference,
+            });
             None
         }
     }
@@ -528,23 +687,37 @@ pub fn text_source(attachment: &Value, data: &Value) -> Option<(JsStr, JsStr)> {
     if live_reference(attachment, data) || truthy(data.get("textExtractedAt")) {
         return None;
     }
-    if or(&[data.get("imageFrames"), attachment.get("imageFrames")]).and_then(Value::as_arr).is_some_and(|frames| !frames.is_empty()) {
+    if or(&[data.get("imageFrames"), attachment.get("imageFrames")])
+        .and_then(Value::as_arr)
+        .is_some_and(|frames| !frames.is_empty())
+    {
         return None;
     }
     let stored = or(&[data.get("extractedText"), attachment.get("extractedText")]);
     if stored.is_some_and(|text| !string_of(Some(text)).contains(&0xFFFD)) {
         return None;
     }
-    let source = string_of(Some(or(&[attachment.get("src"), attachment.get("internalPath"), data.get("internalPath")])?));
+    let source = string_of(Some(or(&[
+        attachment.get("src"),
+        attachment.get("internalPath"),
+        data.get("internalPath"),
+    ])?));
     let kind = mime(attachment, data);
-    let wanted = crate::core::attachments::desktop_extracts_text(&String::from_utf16_lossy(&source), &String::from_utf16_lossy(&kind));
+    let wanted = crate::core::attachments::desktop_extracts_text(
+        &String::from_utf16_lossy(&source),
+        &String::from_utf16_lossy(&kind),
+    );
     wanted.then_some((source, kind))
 }
 
 /// 主进程取到的正文并进附件：字段同 `storeFile` 写的那几项，另记下取过的时间与没取到的原因。
 pub fn apply_text(data: &mut Value, answer: &Value, at: f64) {
-    let text = answer.get("text").filter(|text| text.as_str().is_some() && text.truthy());
-    let frames = answer.get("imageFrames").filter(|frames| frames.as_arr().is_some_and(|frames| !frames.is_empty()));
+    let text = answer
+        .get("text")
+        .filter(|text| text.as_str().is_some() && text.truthy());
+    let frames = answer
+        .get("imageFrames")
+        .filter(|frames| frames.as_arr().is_some_and(|frames| !frames.is_empty()));
     if let Some(text) = text {
         super::jsx::set(data, "extractedText", text.clone());
     }
@@ -556,7 +729,10 @@ pub fn apply_text(data: &mut Value, answer: &Value, at: f64) {
     }
     // 重取没成而原来有一份（乱码）的，留着那一份，不换成一句“失败”。
     if text.is_none() && frames.is_none() && !truthy(data.get("extractedText")) {
-        let reason = answer.get("error").filter(|reason| reason.truthy()).map_or_else(|| u("未能取出正文"), |reason| string_of(Some(reason)));
+        let reason = answer
+            .get("error")
+            .filter(|reason| reason.truthy())
+            .map_or_else(|| u("未能取出正文"), |reason| string_of(Some(reason)));
         super::jsx::set(data, "extractionError", Value::Str(reason));
     }
     super::jsx::set(data, "textExtractedAt", Value::Num(at));
@@ -564,15 +740,36 @@ pub fn apply_text(data: &mut Value, answer: &Value, at: f64) {
 
 /// 把取到的正文写进一条消息的附件里（有 `_fileManagerData` 的写在它里面）。有改动时返回 true。
 pub fn keep_texts(message: &mut Value, texts: &[(JsStr, Value)], at: f64) -> bool {
-    let Value::Obj(fields) = message else { return false };
-    let Some((_, Value::Arr(attachments))) = fields.iter_mut().find(|(key, _)| crate::core::reply::js::eq(key, "attachments")) else { return false };
+    let Value::Obj(fields) = message else {
+        return false;
+    };
+    let Some((_, Value::Arr(attachments))) = fields
+        .iter_mut()
+        .find(|(key, _)| crate::core::reply::js::eq(key, "attachments"))
+    else {
+        return false;
+    };
     let mut changed = false;
-    for attachment in attachments.iter_mut().filter(|attachment| !is_true(attachment.get("hiddenInContext"))) {
-        let data = merge(spread(Some(attachment)), spread(attachment.get("_fileManagerData")));
-        let Some((source, _)) = text_source(attachment, &data) else { continue };
-        let Some((_, answer)) = texts.iter().find(|(key, _)| *key == source) else { continue };
-        let Value::Obj(own) = attachment else { continue };
-        match own.iter_mut().find(|(key, value)| crate::core::reply::js::eq(key, "_fileManagerData") && matches!(value, Value::Obj(_))) {
+    for attachment in attachments
+        .iter_mut()
+        .filter(|attachment| !is_true(attachment.get("hiddenInContext")))
+    {
+        let data = merge(
+            spread(Some(attachment)),
+            spread(attachment.get("_fileManagerData")),
+        );
+        let Some((source, _)) = text_source(attachment, &data) else {
+            continue;
+        };
+        let Some((_, answer)) = texts.iter().find(|(key, _)| *key == source) else {
+            continue;
+        };
+        let Value::Obj(own) = attachment else {
+            continue;
+        };
+        match own.iter_mut().find(|(key, value)| {
+            crate::core::reply::js::eq(key, "_fileManagerData") && matches!(value, Value::Obj(_))
+        }) {
             Some((_, inner)) => apply_text(inner, answer, at),
             None => apply_text(attachment, answer, at),
         }
@@ -582,9 +779,17 @@ pub fn keep_texts(message: &mut Value, texts: &[(JsStr, Value)], at: f64) -> boo
 }
 
 /// 可内联的图片、音频、视频帧（`readAttachmentFrames`）。
-fn frames(attachment: &Value, data: &Value, materials: &Materials, needs: &mut Needs) -> Option<(JsStr, Vec<Value>)> {
+fn frames(
+    attachment: &Value,
+    data: &Value,
+    materials: &Materials,
+    needs: &mut Needs,
+) -> Option<(JsStr, Vec<Value>)> {
     let embedded = or(&[data.get("imageFrames"), attachment.get("imageFrames")]);
-    if let Some(frames) = embedded.and_then(Value::as_arr).filter(|frames| !frames.is_empty()) {
+    if let Some(frames) = embedded
+        .and_then(Value::as_arr)
+        .filter(|frames| !frames.is_empty())
+    {
         return Some((u("image/jpeg"), frames.to_vec()));
     }
     let kind = mime(attachment, data);
@@ -592,8 +797,16 @@ fn frames(attachment: &Value, data: &Value, materials: &Materials, needs: &mut N
     if !image && !starts(&kind, "audio/") && !starts(&kind, "video/") {
         return None;
     }
-    let source = string_of(Some(or(&[attachment.get("src"), attachment.get("internalPath"), data.get("internalPath")])?));
-    match materials.attachment_frames.iter().find(|(key, _)| *key == source) {
+    let source = string_of(Some(or(&[
+        attachment.get("src"),
+        attachment.get("internalPath"),
+        data.get("internalPath"),
+    ])?));
+    match materials
+        .attachment_frames
+        .iter()
+        .find(|(key, _)| *key == source)
+    {
         Some((_, frames)) => Some((if image { u("image/jpeg") } else { kind }, frames.clone()?)),
         None => {
             needs.push(Need::AttachmentFrames { source });
@@ -603,20 +816,44 @@ fn frames(attachment: &Value, data: &Value, materials: &Materials, needs: &mut N
 }
 
 /// `buildDefaultMessageContent`
-pub fn default_parts(message: &Value, with_frames: bool, materials: &Materials, needs: &mut Needs) -> Vec<Value> {
+pub fn default_parts(
+    message: &Value,
+    with_frames: bool,
+    materials: &Materials,
+    needs: &mut Needs,
+) -> Vec<Value> {
     let original = parts_of(message.get("content"));
-    let texts: Vec<JsStr> = original.iter().filter(|part| is_text(part)).map(|part| text_of(part.get("text"))).collect();
+    let texts: Vec<JsStr> = original
+        .iter()
+        .filter(|part| is_text(part))
+        .map(|part| text_of(part.get("text")))
+        .collect();
     let mut body = strip_hidden_window(&texts.join(&LF));
     let mut media: Vec<Value> = original.into_iter().filter(|part| !is_text(part)).collect();
-    let attachments = message.get("attachments").and_then(Value::as_arr).unwrap_or_default();
+    let attachments = message
+        .get("attachments")
+        .and_then(Value::as_arr)
+        .unwrap_or_default();
     let is_hidden = |attachment: &Value| is_true(attachment.get("hiddenInContext"));
-    for attachment in attachments.iter().filter(|attachment| !is_hidden(attachment)) {
-        let mut data = merge(spread(Some(attachment)), spread(attachment.get("_fileManagerData")));
+    for attachment in attachments
+        .iter()
+        .filter(|attachment| !is_hidden(attachment))
+    {
+        let mut data = merge(
+            spread(Some(attachment)),
+            spread(attachment.get("_fileManagerData")),
+        );
         if let Some((source, kind)) = text_source(attachment, &data) {
-            match materials.attachment_texts.iter().find(|(key, _)| *key == source) {
+            match materials
+                .attachment_texts
+                .iter()
+                .find(|(key, _)| *key == source)
+            {
                 Some((_, answer)) => apply_text(&mut data, answer, 0.0),
                 None => {
-                    let name = or(&[attachment.get("name"), data.get("name")]).map(|name| string_of(Some(name))).unwrap_or_default();
+                    let name = or(&[attachment.get("name"), data.get("name")])
+                        .map(|name| string_of(Some(name)))
+                        .unwrap_or_default();
                     needs.push(Need::AttachmentText { source, kind, name });
                 }
             }
@@ -626,10 +863,15 @@ pub fn default_parts(message: &Value, with_frames: bool, materials: &Materials, 
         if !with_frames {
             continue;
         }
-        let Some((kind, frames)) = frames(attachment, &data, materials, needs) else { continue };
+        let Some((kind, frames)) = frames(attachment, &data, materials, needs) else {
+            continue;
+        };
         for frame in &frames {
             let url = join(&[&u("data:"), &kind, &u(";base64,"), &string_of(Some(frame))]);
-            media.push(obj(vec![("type", text("image_url")), ("image_url", obj(vec![("url", Value::Str(url))]))]));
+            media.push(obj(vec![
+                ("type", text("image_url")),
+                ("image_url", obj(vec![("url", Value::Str(url))])),
+            ]));
         }
     }
     let mut parts = Vec::new();
@@ -661,17 +903,29 @@ mod tests {
     fn thought_chains_need_their_own_lines() {
         let strip = |text: &str| s(&strip_thought_chains(&u(text)));
         assert_eq!(strip("a\n<think>\nx\n</think>\nb"), "a\nb");
-        assert_eq!(strip("行内 <think>x</think> 保留"), "行内 <think>x</think> 保留");
+        assert_eq!(
+            strip("行内 <think>x</think> 保留"),
+            "行内 <think>x</think> 保留"
+        );
         assert_eq!(strip("<THINKING>\nx\n</thought>"), "");
-        assert_eq!(strip("[--- VCP元思考链: \"题\" ---]\nx\n[--- 元思考链结束 ---]\r\n后"), "后");
+        assert_eq!(
+            strip("[--- VCP元思考链: \"题\" ---]\nx\n[--- 元思考链结束 ---]\r\n后"),
+            "后"
+        );
         assert_eq!(strip("<think>\n没有结尾"), "<think>\n没有结尾");
-        assert_eq!(strip("  [--- VCP元思考链 ---]  \r\nx\r\n[--- 元思考链结束 ---]"), "");
+        assert_eq!(
+            strip("  [--- VCP元思考链 ---]  \r\nx\r\n[--- 元思考链结束 ---]"),
+            ""
+        );
     }
 
     #[test]
     fn hidden_blocks_differ_between_the_two_sides() {
         let block = "[[VCP调用结果信息汇总: [HIDDEN]\n- x\nVCP调用结果结束]]";
-        assert_eq!(s(&strip_hidden_window(&u(&format!("a\n\n{block}\n\nb")))), "a\n\nb");
+        assert_eq!(
+            s(&strip_hidden_window(&u(&format!("a\n\n{block}\n\nb")))),
+            "a\n\nb"
+        );
         // 不在行首的块：窗口一侧不认，主进程一侧照剥。
         let inline = format!("正文 {block} 后");
         assert_eq!(s(&strip_hidden_window(&u(&inline))), inline);

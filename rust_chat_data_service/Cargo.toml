@@ -6,7 +6,6 @@ description = "VCP Central Chat Data Service"
 license = "CC-BY-NC-SA-4.0"
 
 [dependencies]
-ammonia = "4"
 anyhow = "1"
 axum = "0.8"
 base64 = "0.22"
@@ -36,6 +35,7 @@ tower-http = { version = "0.6", features = ["limit", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+vcp_hub_contract = { path = "../rust_hub_contract" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }
@@ -48,5 +48,4 @@ tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 strip = true

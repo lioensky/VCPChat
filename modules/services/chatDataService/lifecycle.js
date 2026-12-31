@@ -9,7 +9,6 @@ const EventEmitter = require('events');
 const { ChatDataServiceClient, ChatDataServiceError } = require('./client');
 
 const PROTOCOL_VERSION = 3;
-const SCHEMA_VERSION = 3;
 // 本应用要用到的聊天核心能力；核心在就绪握手的 capabilities 里列出它会的（rust_chat_data_service/src/core/mod.rs）。
 // 少一项就不算就绪：协议号相同的旧程序会收下命令却不照做（比如不认 stop 的 round，迟到的停止就停错一轮）。
 const REQUIRED_CAPABILITIES = Object.freeze([
@@ -30,7 +29,7 @@ function describeState(status, code) {
     if (code === 'CORE_INCOMPATIBLE') {
         return '聊天核心程序缺少本应用需要的功能（版本过旧），无法启动。请重新构建或更新聊天核心程序，然后重试。';
     }
-    if (code === 'PROTOCOL_MISMATCH' || code === 'SCHEMA_MISMATCH' || code === 'CDS_ARCHIVE_UNSUPPORTED') {
+    if (code === 'PROTOCOL_MISMATCH' || code === 'CDS_ARCHIVE_UNSUPPORTED') {
         return '聊天核心程序与本应用的版本不一致，无法启动。请重新构建或更新聊天核心程序，然后重试。';
     }
     if (code === 'BINARY_NOT_FOUND') return '未找到聊天核心程序，无法启动。请重新构建或重新安装，然后重试。';
@@ -393,12 +392,6 @@ function validateHandshake(handshake) {
             { code: 'PROTOCOL_MISMATCH', retryable: false }
         );
     }
-    if (handshake.schemaVersion !== SCHEMA_VERSION) {
-        throw new ChatDataServiceError(
-            `VCP-CDS schema mismatch: expected ${SCHEMA_VERSION}, received ${handshake.schemaVersion}.`,
-            { code: 'SCHEMA_MISMATCH', retryable: false }
-        );
-    }
     if (!Number.isInteger(handshake.port) || !handshake.authToken || !handshake.instanceId) {
         throw new ChatDataServiceError('VCP-CDS handshake is incomplete.', {
             code: 'INVALID_HANDSHAKE'
@@ -467,7 +460,6 @@ function resolveDefaultBinaryPath(platform = process.platform, architecture = pr
 module.exports = {
     ChatDataServiceLifecycle,
     PROTOCOL_VERSION,
-    SCHEMA_VERSION,
     REQUIRED_CAPABILITIES,
     validateHandshake,
     describeState,

@@ -7,6 +7,7 @@ const { pathToFileURL } = require('url');
 const groupChat = require('../../Groupmodules/groupchat');
 const { HistoryMutationQueue } = require('../services/historyMutationQueue');
 const { clearTrajectoryOf, clearTrajectoriesOfOwner } = require('../modelTrajectory');
+const { normalizeTopicMarker } = require('../services/topicMarkerStore');
 
 /**
  * Initializes group chat related IPC handlers.
@@ -19,6 +20,7 @@ const { clearTrajectoryOf, clearTrajectoriesOfOwner } = require('../modelTraject
  * @param {function} context.startSelectionListener - Function to start the selection listener.
  */
 let ipcHandlersRegistered = false;
+let groupActionsInstance = null;
 const AVATAR_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp'];
 
 async function findAvatarUrl(agentDir, cacheBust = false) {
@@ -44,13 +46,14 @@ function initialize(mainWindow, context) {
         getSelectionListenerStatus,
         stopSelectionListener,
         startSelectionListener,
+        getMainWindow = null,
         historyMutationQueue = new HistoryMutationQueue({ userDataDir: USER_DATA_DIR }),
         gameService = null,
         chatCore = null
     } = context;
 
     if (ipcHandlersRegistered) {
-        return;
+        return groupActionsInstance;
     }
 
     // Helper function to get agent config, needed by multiple handlers
@@ -67,8 +70,9 @@ function initialize(mainWindow, context) {
     };
 
     const notifyGroupTopicUpdated = payload => {
-        if (mainWindow && mainWindow.webContents && !mainWindow.webContents.isDestroyed()) {
-            mainWindow.webContents.send('vcp-group-topic-updated', payload);
+        const win = typeof getMainWindow === 'function' ? getMainWindow() : mainWindow;
+        if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+            win.webContents.send('vcp-group-topic-updated', payload);
         }
     };
 
@@ -156,9 +160,116 @@ function initialize(mainWindow, context) {
         });
     }
 
+    // --- Shared Group Chat Operations (reused by IPC and MobileHubFacade) ---
+    const createGroup = (groupName, initialConfig, options) => (
+        groupChat.createAgentGroup(groupName, initialConfig, options)
+    );
+
+    const updateGroup = (groupId, configData) => (
+        groupChat.saveAgentGroupConfig(groupId, configData)
+    );
+
+    const deleteGroup = async (groupId) => {
+        const doomed = await groupChat.getAgentGroupConfig(groupId).catch(() => null);
+        for (const topic of doomed?.topics || []) await discardCoreTopic(groupId, topic.id);
+        const result = await groupChat.deleteAgentGroup(groupId);
+        if (result?.success) await clearTrajectoriesOfOwner({ groupId });
+        return result;
+    };
+
+    const saveGroupAvatar = async (groupId, avatarData, { pauseSelectionListener = false } = {}) => {
+        const listenerWasActive = pauseSelectionListener && typeof getSelectionListenerStatus === 'function'
+            ? getSelectionListenerStatus()
+            : false;
+        if (listenerWasActive) {
+            stopSelectionListener();
+            console.log('[Main] Temporarily stopped selection listener for group avatar dialog.');
+        }
+        try {
+            return await groupChat.saveAgentGroupAvatar(groupId, avatarData);
+        } finally {
+            if (listenerWasActive) {
+                startSelectionListener();
+                console.log('[Main] Restarted selection listener after group avatar dialog.');
+            }
+        }
+    };
+
+    const createGroupTopic = (groupId, topicName, options) => (
+        groupChat.createNewTopicForGroup(groupId, topicName, options)
+    );
+
+    const deleteGroupTopic = async (groupId, topicId) => {
+        const result = await groupChat.deleteGroupTopic(groupId, topicId, {
+            beforeRemoveDir: () => discardCoreTopic(groupId, topicId),
+        });
+        if (result?.success) await clearTrajectoryOf({ groupId, topicId });
+        return result;
+    };
+
+    const saveGroupTopicTitle = (groupId, topicId, newTitle, options) => (
+        groupChat.saveGroupTopicTitle(groupId, topicId, newTitle, options)
+    );
+
+    const patchGroupTopic = async (groupId, topicId, patch = {}) => {
+        let trimmedTitle = null;
+        if (patch.title !== undefined) {
+            const cleaned = typeof patch.title === 'string'
+                ? Array.from(
+                    patch.title
+                        .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]+/g, ' ')
+                        .replace(/\s+/g, ' ')
+                        .trim()
+                ).slice(0, 200).join('')
+                : '';
+            if (!cleaned) {
+                return { success: false, code: 'INVALID_TITLE', error: '话题标题不能为空。' };
+            }
+            trimmedTitle = cleaned;
+        }
+        let updatedTopic = null;
+        let notFound = false;
+        const result = await groupChat.mutateGroupConfig(groupId, current => {
+            const topics = Array.isArray(current.topics) ? current.topics : [];
+            const index = topics.findIndex(t => t && t.id === topicId);
+            if (index === -1) {
+                notFound = true;
+                return current;
+            }
+            const nextTopic = { ...topics[index] };
+            if (trimmedTitle !== null) {
+                nextTopic.name = trimmedTitle;
+            }
+            if (typeof patch.unread === 'boolean') {
+                nextTopic.unread = patch.unread;
+                if (patch.unread) nextTopic.unreadSource = 'manual';
+                else delete nextTopic.unreadSource;
+            }
+            if (typeof patch.deleteProtected === 'boolean') {
+                const nextMarker = normalizeTopicMarker({
+                    ...(nextTopic.marker || {}),
+                    deleteProtected: patch.deleteProtected,
+                    updatedAt: Date.now(),
+                });
+                if (nextMarker) nextTopic.marker = nextMarker;
+                else delete nextTopic.marker;
+            }
+            updatedTopic = nextTopic;
+            const nextTopics = topics.map((t, i) => (i === index ? nextTopic : t));
+            return { ...current, topics: nextTopics };
+        });
+        if (notFound) {
+            return { success: false, code: 'TOPIC_NOT_FOUND', error: `未找到群组话题 ${topicId}。` };
+        }
+        if (!result?.success) {
+            return { success: false, error: result?.error || '更新群组话题失败。' };
+        }
+        return { success: true, topic: updatedTopic, topics: result.agentGroup?.topics || [] };
+    };
+
     // --- Group Chat IPC Handlers ---
     ipcMain.handle('create-agent-group', async (event, groupName, initialConfig) => {
-        return await groupChat.createAgentGroup(groupName, initialConfig);
+        return await createGroup(groupName, initialConfig);
     });
 
     ipcMain.handle('get-agent-groups', async () => {
@@ -170,32 +281,15 @@ function initialize(mainWindow, context) {
     });
 
     ipcMain.handle('save-agent-group-config', async (event, groupId, configData) => {
-        return await groupChat.saveAgentGroupConfig(groupId, configData);
+        return await updateGroup(groupId, configData);
     });
 
     ipcMain.handle('delete-agent-group', async (event, groupId) => {
-        const doomed = await groupChat.getAgentGroupConfig(groupId).catch(() => null);
-        for (const topic of doomed?.topics || []) await discardCoreTopic(groupId, topic.id);
-        const result = await groupChat.deleteAgentGroup(groupId);
-        if (result?.success) await clearTrajectoriesOfOwner({ groupId });
-        return result;
+        return await deleteGroup(groupId);
     });
 
     ipcMain.handle('save-agent-group-avatar', async (event, groupId, avatarData) => {
-        const listenerWasActive = getSelectionListenerStatus();
-        if (listenerWasActive) {
-            stopSelectionListener();
-            console.log('[Main] Temporarily stopped selection listener for group avatar dialog.');
-        }
-        try {
-            const result = await groupChat.saveAgentGroupAvatar(groupId, avatarData);
-            return result;
-        } finally {
-            if (listenerWasActive) {
-                startSelectionListener();
-                console.log('[Main] Restarted selection listener after group avatar dialog.');
-            }
-        }
+        return await saveGroupAvatar(groupId, avatarData, { pauseSelectionListener: true });
     });
 
     ipcMain.handle('get-group-topics', async (event, groupId, searchTerm) => {
@@ -203,18 +297,15 @@ function initialize(mainWindow, context) {
     });
 
     ipcMain.handle('create-new-topic-for-group', async (event, groupId, topicName) => {
-        return await groupChat.createNewTopicForGroup(groupId, topicName);
+        return await createGroupTopic(groupId, topicName);
     });
 
     ipcMain.handle('delete-group-topic', async (event, groupId, topicId) => {
-        await discardCoreTopic(groupId, topicId);
-        const result = await groupChat.deleteGroupTopic(groupId, topicId);
-        if (result?.success) await clearTrajectoryOf({ groupId, topicId });
-        return result;
+        return await deleteGroupTopic(groupId, topicId);
     });
 
     ipcMain.handle('save-group-topic-title', async (event, groupId, topicId, newTitle) => {
-        return await groupChat.saveGroupTopicTitle(groupId, topicId, newTitle);
+        return await saveGroupTopicTitle(groupId, topicId, newTitle);
     });
 
     ipcMain.handle('regenerate-group-topic-title', async (event, groupId, topicId) => {
@@ -254,8 +345,21 @@ function initialize(mainWindow, context) {
     });
 
     ipcHandlersRegistered = true;
+    groupActionsInstance = {
+        createGroup,
+        updateGroup,
+        deleteGroup,
+        saveGroupAvatar,
+        createGroupTopic,
+        deleteGroupTopic,
+        saveGroupTopicTitle,
+        patchGroupTopic,
+        notifyGroupTopicUpdated,
+    };
+    return groupActionsInstance;
 }
 
 module.exports = {
-    initialize
+    initialize,
+    getGroupActions: () => groupActionsInstance,
 };

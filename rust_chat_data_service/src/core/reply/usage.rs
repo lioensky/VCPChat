@@ -25,7 +25,10 @@ impl Usage {
             }
         }
         let _ = write!(out, "\"totalTokens\":{}", self.total);
-        for (key, value) in [("cachedInputTokens", self.cached), ("reasoningTokens", self.reasoning)] {
+        for (key, value) in [
+            ("cachedInputTokens", self.cached),
+            ("reasoningTokens", self.reasoning),
+        ] {
             if let Some(value) = value.filter(|value| *value > 0.0) {
                 let _ = write!(out, ",\"{key}\":{value}");
             }
@@ -46,7 +49,9 @@ pub struct FirstRound {
 impl FirstRound {
     /// 首轮用量；输入为零的不可用于上下文估算。
     pub fn usage(&self) -> Option<&Usage> {
-        self.usage.as_ref().filter(|usage| usage.input.is_some_and(|input| input > 0.0))
+        self.usage
+            .as_ref()
+            .filter(|usage| usage.input.is_some_and(|input| input > 0.0))
     }
 
     pub fn first(&self) -> Option<&Usage> {
@@ -55,14 +60,20 @@ impl FirstRound {
 
     /// 首轮之后又报告过的用量。
     pub fn last(&self) -> Option<&Usage> {
-        self.last.as_ref().filter(|last| self.usage.as_ref() != Some(last))
+        self.last
+            .as_ref()
+            .filter(|last| self.usage.as_ref() != Some(last))
     }
 
     pub fn observe(&mut self, chunk: &Value) {
         let choice = chunk.get("choices").and_then(Value::first);
         let delta = get(choice, "delta");
-        let generating = ["content", "reasoning_content", "reasoning"].iter().any(|key| get(delta, key).is_some_and(Value::truthy))
-            || get(delta, "tool_calls").and_then(Value::as_arr).is_some_and(|calls| !calls.is_empty());
+        let generating = ["content", "reasoning_content", "reasoning"]
+            .iter()
+            .any(|key| get(delta, key).is_some_and(Value::truthy))
+            || get(delta, "tool_calls")
+                .and_then(Value::as_arr)
+                .is_some_and(|calls| !calls.is_empty());
         if generating && self.finished && self.usage.is_some() {
             self.sealed = true;
         }
@@ -70,7 +81,11 @@ impl FirstRound {
             if !self.sealed {
                 self.merge(next.clone());
             }
-            self.last = if self.sealed { Some(next) } else { self.usage.clone() };
+            self.last = if self.sealed {
+                Some(next)
+            } else {
+                self.usage.clone()
+            };
         }
         if get(choice, "finish_reason").is_some_and(Value::truthy) {
             self.finished = true;
@@ -109,10 +124,14 @@ impl RoundTracker {
         let delta = get(choice, "delta");
         let content = get(delta, "content").and_then(Value::as_str);
         let has_text = content.is_some_and(|text| !text.is_empty());
-        let has_reasoning = ["reasoning_content", "reasoning"]
-            .iter()
-            .any(|key| get(delta, key).and_then(Value::as_str).is_some_and(|text| !text.is_empty()));
-        let has_tools = get(delta, "tool_calls").and_then(Value::as_arr).is_some_and(|calls| !calls.is_empty());
+        let has_reasoning = ["reasoning_content", "reasoning"].iter().any(|key| {
+            get(delta, key)
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+        });
+        let has_tools = get(delta, "tool_calls")
+            .and_then(Value::as_arr)
+            .is_some_and(|calls| !calls.is_empty());
         let has_generation = has_text || has_reasoning || has_tools;
 
         if (has_text || has_reasoning) && !has_tools && self.active_tools {
@@ -125,7 +144,8 @@ impl RoundTracker {
             self.round_closed = false;
         }
         // 文本协议工具循环没有原生 tool_calls 与中间 finish_reason，行首非围栏的工具结果批次起点直接标示新轮界线。
-        if content.is_some_and(|text| !text.is_empty() && self.detect_hosted_batch(text, full_text)) {
+        if content.is_some_and(|text| !text.is_empty() && self.detect_hosted_batch(text, full_text))
+        {
             self.active_tools = false;
             self.commit();
             self.round_closed = false;
@@ -198,7 +218,10 @@ fn scan_hosted_batches(text: &[u16]) -> (usize, bool) {
     let mut fence: Option<(u16, usize)> = None;
     let mut cursor = 0usize;
     while cursor <= text.len() {
-        let nl = text[cursor..].iter().position(|&c| c == LF).map(|i| cursor + i);
+        let nl = text[cursor..]
+            .iter()
+            .position(|&c| c == LF)
+            .map(|i| cursor + i);
         let line_end = nl.unwrap_or(text.len());
         let line = &text[cursor..line_end];
         let trimmed_end = line.strip_suffix(&[CR]).unwrap_or(line);
@@ -290,20 +313,33 @@ fn merge_pair(prev: &Usage, next: &Usage) -> Option<Usage> {
     if input_changed || output_decreased || total_decreased {
         return None;
     }
-    let input = if input_omitted { prev.input } else { next.input.or(prev.input) };
+    let input = if input_omitted {
+        prev.input
+    } else {
+        next.input.or(prev.input)
+    };
     let output = next.output.or(prev.output);
     let recomputed = input.unwrap_or(0.0) + output.unwrap_or(0.0);
     Some(Usage {
         input,
         output,
-        total: if input_omitted { next.total.max(recomputed) } else { next.total },
+        total: if input_omitted {
+            next.total.max(recomputed)
+        } else {
+            next.total
+        },
         cached: next.cached.or(prev.cached),
         reasoning: next.reasoning.or(prev.reasoning),
     })
 }
 
 fn read(usage: Option<&Value>) -> Option<Usage> {
-    let number = |value: Option<&Value>| value.and_then(Value::as_num).filter(|n| n.is_finite() && *n >= 0.0).map(f64::round);
+    let number = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_num)
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(f64::round)
+    };
     let count = |a: &str, b: &str| number(nullish(get(usage, a), get(usage, b)));
     let detail = |group: &str, key: &str| get(get(usage, group), key);
     if get(usage, "estimated") == Some(&Value::Bool(true)) {
@@ -323,7 +359,10 @@ fn read(usage: Option<&Value>) -> Option<Usage> {
     ]
     .into_iter()
     .fold(None, nullish);
-    let reasoning = nullish(detail("completion_tokens_details", "reasoning_tokens"), detail("output_tokens_details", "reasoning_tokens"));
+    let reasoning = nullish(
+        detail("completion_tokens_details", "reasoning_tokens"),
+        detail("output_tokens_details", "reasoning_tokens"),
+    );
     Some(Usage {
         input,
         output,

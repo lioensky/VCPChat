@@ -8,6 +8,10 @@ const { normalizePromptSettings } = require('../services/workspacePromptPlacehol
 const { replaceFile } = require('./atomicReplace');
 const { normalizeVcpServerUrl } = require('./vcpServerRoutes');
 
+function generateMobileHubToken() {
+    return crypto.randomBytes(32).toString('base64url');
+}
+
 class SettingsValidator {
     static validate(settings, defaultSettings) {
         const validated = { ...settings };
@@ -260,6 +264,33 @@ class SettingsValidator {
             hasIssues = true;
         }
 
+        const parsedMobileHubPort = Number(validated.mobileHubPort);
+        if (!Number.isInteger(parsedMobileHubPort) || parsedMobileHubPort < 1 || parsedMobileHubPort > 65535) {
+            validated.mobileHubPort = 5976;
+            hasIssues = true;
+        } else {
+            validated.mobileHubPort = parsedMobileHubPort;
+        }
+
+        if (typeof validated.mobileHubBindHost !== 'string' || !validated.mobileHubBindHost.trim()) {
+            validated.mobileHubBindHost = '0.0.0.0';
+            hasIssues = true;
+        } else {
+            validated.mobileHubBindHost = validated.mobileHubBindHost.trim();
+        }
+
+        if (typeof validated.mobileHubToken !== 'string') {
+            validated.mobileHubToken = '';
+            hasIssues = true;
+        } else {
+            validated.mobileHubToken = validated.mobileHubToken.trim();
+        }
+
+        if (validated.mobileHubEnabled === true && !validated.mobileHubToken) {
+            validated.mobileHubToken = generateMobileHubToken();
+            hasIssues = true;
+        }
+
         return { validated, hasIssues };
     }
 }
@@ -400,7 +431,10 @@ class SettingsManager extends EventEmitter {
             enableDistributedServer: true,
             ChatDataServiceNotifyEnabled: true,
             ChatDataServiceTantivyEnabled: true,
-            MobileSyncUseCentralIndex: true,
+            mobileHubEnabled: false,
+            mobileHubPort: 5976,
+            mobileHubBindHost: '0.0.0.0',
+            mobileHubToken: '',
             agentMusicControl: false,
             musicInfoInjectionEnabled: true,
             enableDistributedServerLogs: false,
@@ -665,6 +699,17 @@ class SettingsManager extends EventEmitter {
             this.queue.push({ updater, resolve, reject, options });
             this.processQueue();
         });
+    }
+
+    /**
+     * 当 mobileHubEnabled === true 且 mobileHubToken 为空时，经由 SettingsValidator
+     * 权威生成并持久化唯一令牌，避免其他模块重复生成。
+     */
+    async ensureMobileHubToken() {
+        const result = await this.updateSettings(current => current);
+        return typeof result?.settings?.mobileHubToken === 'string'
+            ? result.settings.mobileHubToken.trim()
+            : '';
     }
 
     async processQueue() {

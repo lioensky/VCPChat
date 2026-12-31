@@ -15,6 +15,7 @@ window.itemListManager = (() => {
     let activeUnreadCountsToken = 0;
     let navigationUnreadRequest = null;
     let unreadSnapshot = null;
+    let stopItemsChangedListener = null;
     const itemElements = new Map();
 
     const OPENHER_PERSONA_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
@@ -125,8 +126,54 @@ window.itemListManager = (() => {
             itemListUl.addEventListener('pointerdown', startBadgeDrag, { capture: true, signal: badgeEvents.signal });
         }
 
+        stopItemsChangedListener?.();
+        stopItemsChangedListener = null;
+        if (typeof electronAPI.onItemsChanged === 'function') {
+            stopItemsChangedListener = electronAPI.onItemsChanged(payload => {
+                void handleExternalItemsChanged(payload);
+            });
+        }
+
         ensureOpenHerPersonaAutoRefresh();
         console.log('[ItemListManager] Initialized successfully.');
+    }
+
+    async function handleExternalItemsChanged(payload = null) {
+        await loadItems();
+        const selected = currentSelectedItemRef?.get?.();
+        if (!selected || !selected.id || !selected.type) return;
+        const stillExists = loadedItemsCache.some(
+            item => item.id === selected.id && item.type === selected.type
+        );
+        if (!stillExists) {
+            const fallback = loadedItemsCache[0] || null;
+            if (fallback && typeof mainRendererFunctions?.selectItem === 'function') {
+                await mainRendererFunctions.selectItem(
+                    fallback.id,
+                    fallback.type,
+                    fallback.name,
+                    fallback.avatarUrl,
+                    fallback.config || fallback
+                );
+            } else if (typeof currentSelectedItemRef?.set === 'function') {
+                currentSelectedItemRef.set({ id: null, type: null, name: null, avatarUrl: null, config: null });
+            }
+            return;
+        }
+        if (payload && payload.ownerId === selected.id && payload.ownerType === selected.type
+            && (payload.action === 'updated' || payload.action === 'avatar-updated')) {
+            const updated = loadedItemsCache.find(
+                item => item.id === selected.id && item.type === selected.type
+            );
+            if (updated && typeof currentSelectedItemRef?.set === 'function') {
+                currentSelectedItemRef.set({
+                    ...selected,
+                    name: updated.name,
+                    avatarUrl: updated.avatarUrl,
+                    config: updated.config || updated,
+                });
+            }
+        }
     }
 
     /**

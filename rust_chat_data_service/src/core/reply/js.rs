@@ -125,7 +125,11 @@ struct Parser<'a> {
 }
 
 pub fn parse(source: &[u16]) -> Result<Value, ParseError> {
-    let mut p = Parser { s: source, i: 0, deep: false };
+    let mut p = Parser {
+        s: source,
+        i: 0,
+        deep: false,
+    };
     p.space();
     let value = p.value(0);
     p.space();
@@ -224,7 +228,9 @@ impl Parser<'_> {
         self.eat(b'"')?;
         let mut out = Vec::new();
         loop {
-            let run = self.s[self.i..].iter().position(|&c| c == 34 || c == 92 || c < 32)?;
+            let run = self.s[self.i..]
+                .iter()
+                .position(|&c| c == 34 || c == 92 || c < 32)?;
             out.extend_from_slice(&self.s[self.i..self.i + run]);
             self.i += run;
             let c = self.peek();
@@ -277,7 +283,10 @@ impl Parser<'_> {
             let _ = self.eat(b'+').or_else(|| self.eat(b'-'));
             self.digits()?;
         }
-        let text: String = self.s[start..self.i].iter().map(|&c| char::from(c as u8)).collect();
+        let text: String = self.s[start..self.i]
+            .iter()
+            .map(|&c| char::from(c as u8))
+            .collect();
         text.parse().ok().map(Value::Num)
     }
 }
@@ -286,7 +295,9 @@ fn array_index(key: &[u16]) -> Option<u32> {
     if key.is_empty() || key.len() > 10 || (key[0] == 48 && key.len() > 1) {
         return None;
     }
-    let n = key.iter().try_fold(0u64, |n, &c| matches!(c, 48..=57).then(|| n * 10 + u64::from(c - 48)))?;
+    let n = key.iter().try_fold(0u64, |n, &c| {
+        matches!(c, 48..=57).then(|| n * 10 + u64::from(c - 48))
+    })?;
     u32::try_from(n).ok().filter(|&n| n != u32::MAX)
 }
 
