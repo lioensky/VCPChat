@@ -35,6 +35,7 @@ VCPDistributedServer/Plugin/*/.env
 **/target/
 **/Cargo.lock
 !rust_chat_data_service/Cargo.lock
+!rust_mobile_hub/Cargo.lock
 !apps/bootstrap-installer/src-tauri/Cargo.lock
 !rust_voice_input_engine/Cargo.lock
 !rust_visibility/Cargo.lock
