@@ -58,7 +58,7 @@ class RustProjectStore {
         if (current === this._binaryStamp) return;
         this._reloading = (async () => {
             const old = this.client;
-            await old.close().catch(() => {});
+            await old.close();
             if (this.closed) return;
             this.client = new ProjectServiceClient({
                 dbPath: this.dbPath,
@@ -93,8 +93,8 @@ class RustProjectStore {
 
     async close({ closeClient = this.ownsClient } = {}) {
         if (this.closed) return;
-        this.closed = true;
         if (closeClient && typeof this.client.close === 'function') await this.client.close();
+        this.closed = true;
     }
 
     operationStatus(operationId) {

@@ -596,3 +596,20 @@ test('奥卡姆剃刀三项内部瘦身：单文件 .rs 进程内原生语法门
         await hotClient.stop();
     }
 });
+
+test('graph cache shares snapshot and invalidation across root aliases', async () => {
+    const root = fs.mkdtempSync(path.join(tmp, 'graph-real-'));
+    const alias = root + '-alias';
+    fs.symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    const cache = LG.createGraphCache();
+    const indexer = { facts: async () => ({ files: [], binaryFiles: [] }) };
+    const first = await cache.getGraph(root, { indexer });
+    assert.equal(cache.peek(alias)?.graph, first.graph);
+    assert.equal((await cache.getGraph(alias, { indexer })).cacheHit, true);
+    cache.invalidateFiles(alias, [path.join(alias, 'deleted.js')]);
+    assert.equal(cache.peek(root), null);
+    await cache.getGraph(alias, { indexer });
+    assert.ok(cache.peek(root));
+    cache.invalidateRoot(alias);
+    assert.equal(cache.peek(root), null);
+});

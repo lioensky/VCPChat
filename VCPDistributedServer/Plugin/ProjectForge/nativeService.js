@@ -15,6 +15,7 @@ const editCapsule = require('./editCapsule');
 const draftCalibration = require('./draftCalibration');
 const draftPatch = require('./draftPatch');
 const sessionBinding = require('./sessionBinding');
+const W = require('./workAwareness');
 const homeStore = require('./projectHomeStore');
 const nativeFiles = require('./nativeFiles');
 const LG = require('./linkGraph');
@@ -31,7 +32,7 @@ const TODO_ICON = { pending: '[ ]', doing: '[~]', done: '[x]', blocked: '[!]' };
 const KIND_LABEL = { edit: '编辑', create: '新建', remove: '删除', move: '移动', rollback: '回退', external: '外部修改' };
 const MUTATING_COMMANDS = new Set([
     'createproject', 'registerworktopic', 'updatehome', 'mountrepo', 'removemount', 'updatetodos', 'submitreport', 'deleteprojects', 'restoreprojects', 'purgeprojects',
-    'editcode', 'resolveedit', 'createfile', 'removefile', 'movefile', 'movecode', 'copycode', 'rollback',
+    'editcode', 'confirmedit', 'resolveedit', 'createfile', 'removefile', 'movefile', 'movecode', 'copycode', 'rollback',
 ]);
 
 function posInt(value, fallback) {
@@ -170,7 +171,10 @@ function swapQualifier(name) {
     return null;
 }
 function newOperationId() {
-    return `pf-${crypto.randomUUID()}`;
+    const id = 'pf-' + crypto.randomUUID();
+    const call = W.current();
+    if (call) (call.generated ||= new Set()).add(id);
+    return id;
 }
 
 // Find 结果的大小上限。压缩文件往往整个文件只有一行，原样返回会超出模型上下文。
@@ -180,7 +184,47 @@ const FIND_CLIP_SIDE = 200;
 const FIND_MAX_CHARS = 60000;
 const BUILD_ARTIFACT_RE = /(^|\/)(dist|build|out)\/|\.min\.(js|css|mjs)$|\.bundle\.js$|\.map$/i;
 
+
 function createNativeService(options = {}) {
+    const awareness = W.createWindow({ fileOf, readDisk: async abs => {
+        const { ctx } = W.current();
+        const real = await fsp.realpath(abs).catch(e => { if (e.code !== 'ENOENT') throw e; });
+        if (!real) return {exists:false,hash:null,buffer:null};
+        const root = await (ctx.realRoot ||= fsp.realpath(ctx.rootInfo.root));
+        if (!isPathInside(real,root)) throw new Error('交叉施工复核路径越界');
+        const stat = await fsp.stat(real);
+        if (stat && (!stat.isFile() || stat.size > runtime.maxEditSize)) throw new Error('交叉施工复核需要可编辑的普通文件');
+        return readDisk(real);
+    }, describe: async (projectId, rel, prior, disk) => {
+        let label = '外部或来源未确认';
+        try {
+            const rows = await store().searchNodes({projectId,filePattern:rel,limit:16});
+            const chain = [];
+            let version = disk.hash;
+            for (const row of rows) {
+                if (row.file_path !== rel) continue;
+                if (row.after_hash !== version) break;
+                chain.push((row.op === 'external' ? '外部' : row.maid || '未知施工方') + ' · b' + row.batch_id + ' · n' + row.id + ' · ' + row.created_at + ' · ' + String(row.effective_reason || '').slice(0,160));
+                version = row.before_hash;
+                if (version === prior) break;
+            }
+            if (chain.length) label = (version === prior ? '' : '更早变更来源未确认；') + chain.reverse().join('\n').slice(0,1400);
+            const diff = await nativeNodeDiff(prior,disk.hash,{maxLines:40,maxBytes:3000});
+            if (diff?.text) return label + '\n' + diff.text.slice(0,3000);
+        } catch { /* An external image might never have entered the ledger. */ }
+        if (!disk.exists) return label + ' · 文件已删除';
+        try {
+            const old = prior && await blobBuffer(prior);
+            if (old && old.length + disk.buffer.length <= 262144 && !old.includes(0) && !disk.buffer.includes(0)) {
+                const a = old.toString('utf8'), b = disk.buffer.toString('utf8');
+                let i = 0, end = 0;
+                while (i < a.length && a[i] === b[i]) i++;
+                while (end < Math.min(a.length,b.length)-i && a[a.length-1-end] === b[b.length-1-end]) end++;
+                return label + ' · 首尾差异区间（各最多 1000 字符）\n- ' + a.slice(i,a.length-end).slice(0,1000) + '\n+ ' + b.slice(i,b.length-end).slice(0,1000);
+            }
+        } catch { /* no historical blob */ }
+        return label + ' · 缺少可核实的完整差异，请用 ReadCode 核对当前文件';
+    }});
     const capsuleStore = editCapsule.createCapsuleStore();
     const sessionBindings = options.sessionBindings || sessionBinding.createSessionBindingStore();
     const runtime = {
@@ -207,12 +251,34 @@ function createNativeService(options = {}) {
     if (!runtime.resolver) throw new Error('createNativeService 需要 resolver（WorkspaceResolver）。');
 
     function store() { return runtime.store; }
-    function clientRequest(method, params = {}) {
+    async function clientRequest(method, params = {}) {
         const activeClient = runtime.store?.client || runtime.client;
         if (!activeClient || typeof activeClient.request !== 'function') {
             throw new Error(`${P} 原生服务 client 不可用，无法发送 ${method}。`);
         }
-        return activeClient.request(method, params);
+        const call = W.current();
+        if (!call || params.dryRun || !['edit.execute','edit.resolve','file.execute'].includes(method)) return activeClient.request(method, params);
+        const request = await awareness.guard(method, params, textResult);
+        call.evidence = { phase:'native_dispatch', outcome:'unknown', operationId:request.operationId };
+        let result;
+        try { result = await activeClient.request(method, request); }
+        catch (err) {
+            // Never attach a prior caller's receipt to a supplied/reused operationId.
+            if (call.generated?.has(request.operationId) && activeClient.ready &&
+                (err.code === 'OUTCOME_UNKNOWN' || /database is locked/i.test(err.message))) {
+                try {
+                    const status = await activeClient.request('operation.status',{operationId:request.operationId},{timeoutMs:1200});
+                    const saved = status?.result;
+                    if (status?.state === 'committed' && saved?.operationId === request.operationId && saved.batchId != null && saved.status === 'ok') {
+                        awareness.record(request, saved);
+                        call.evidence.phase = 'reconciled';
+                    } else if (['prepared','conflict'].includes(status?.state)) call.evidence.outcome = status.state;
+                } catch { /* Preserve the original failure and unknown outcome. */ }
+            }
+            throw err;
+        }
+        awareness.record(request, result);
+        return result;
     }
     function emitProjectChanged(payload = {}) {
         try { runtime.events.emit('changed', { timestamp: Date.now(), ...payload }); }
@@ -222,6 +288,8 @@ function createNativeService(options = {}) {
     async function projectOf(args, { write = false } = {}) {
         const id = A.str(args, 'projectId', 'project', 'id');
         if (!id) throw new Error(`${P} 缺少 projectId。可用 ListProjects 查询已有工程。`);
+        const call = W.current();
+        if (call && call.evidence.phase === 'dispatch') call.evidence = {phase:'project_resolve',outcome:'not_started'};
         const project = await store().getProject(id);
         if (!project) throw new Error(`${P} 工程 ${id} 不存在或已删除。可用 ListProjects 查询。`);
         const rootInfo = runtime.resolver.projectRoot(project);
@@ -230,7 +298,12 @@ function createNativeService(options = {}) {
         if (typeof store().listMounts === 'function') {
             try { mounts = await store().listMounts(project.id); } catch { mounts = []; }
         }
-        return { project, rootInfo, mounts };
+        const ctx = { project, rootInfo, mounts };
+        if (call && call.evidence.phase === 'project_resolve') {
+            call.ctx = ctx;
+            call.evidence = {phase:'planning',outcome:'unknown'};
+        }
+        return ctx;
     }
     function fileOf(ctx, input, { write = false } = {}) {
         const raw = typeof input === 'string' ? input.trim() : '';
@@ -512,6 +585,7 @@ function createNativeService(options = {}) {
                     });
                 }
             }
+            if (hits.length) awareness.observe(ctx.project.id,target.abs,disk.hash,true);
             hits.sort((a, b) => a.startLine - b.startLine || a.endLine - b.endLine);
             const outline = hits.length ? await outlineOf(target.rel, meta.text) : null;
             total += hits.length;
@@ -588,7 +662,8 @@ function createNativeService(options = {}) {
                 const label = t.displayPath || t.rel;
                 return { absPath: t.abs, displayPath: t.symbol ? `${label}#${t.symbol}` : label, lines: t.lines };
             }),
-            { withLineNumbers: showLine, maxFiles: runtime.readMaxFiles, maxTotalBytes: runtime.readMaxBytes, maxFileSize: runtime.maxEditSize * 4 },
+            { withLineNumbers: showLine, maxFiles: runtime.readMaxFiles, maxTotalBytes: runtime.readMaxBytes, maxFileSize: runtime.maxEditSize * 4,
+                onSourceBytes: (abs, buffer, partial) => awareness.observe(ctx.project.id,abs,crypto.createHash('sha256').update(buffer).digest('hex'),partial) },
         );
         const head = {
             type: 'text',
@@ -1802,7 +1877,7 @@ function createNativeService(options = {}) {
                 });
                 throw appendDraftHintToError(err, captured);
             }
-            if (existingDraftId) {
+            if (existingDraftId && W.current()?.evidence.operationId) {
                 capsuleStore.freezeDraft(existingDraftId, `CreateFile 原生请求已发出但返回异常：${err?.message || err}`);
             }
             throw err;
@@ -2040,7 +2115,7 @@ function createNativeService(options = {}) {
                 });
                 throw appendDraftHintToError(err, captured);
             }
-            if (existingDraftId) {
+            if (existingDraftId && W.current()?.evidence.operationId) {
                 capsuleStore.freezeDraft(existingDraftId, `EditCode 原生请求已发出但返回异常：${err?.message || err}`);
             }
             throw err;
@@ -2116,7 +2191,12 @@ function createNativeService(options = {}) {
         const resolvedProjectId = result.projectId || A.str(args, 'projectId');
         let projectRoot = null;
         if (resolvedProjectId) {
-            try { projectRoot = (await projectOf({ projectid: resolvedProjectId })).rootInfo.root; } catch { /* ignore */ }
+            try {
+                const ctx = await projectOf({ projectid: resolvedProjectId });
+                projectRoot = ctx.rootInfo.root;
+                W.current().ctx = ctx;
+                awareness.record({...request.params,projectId:resolvedProjectId},result);
+            } catch { /* keep the earlier receipt */ }
         }
         const diff = await committedDiff(result, resolvedProjectId);
         const rendered = nativeEdit.renderEditResult(result, {
@@ -2319,10 +2399,13 @@ function createNativeService(options = {}) {
         };
         let stagedPlan = null;
         let locations = null;
+        const origin = W.current();
         const value = await require('./queryRunner').runQuery({
             locationReceipt: format === 'auto' || format === 'compact',
             root: scoped.root, code: args.code, indexer: runtime.indexer,
             observation: observed?.receipt,
+            onSourceVersion: !observed && !isCommit && scoped.root === ctx.rootInfo.root
+                ? (abs,hash,partial) => awareness.observe(project.id,abs,hash,partial,origin) : undefined,
             graphCache: LG.defaultGraphCache,
             ledgerProvider,
             timeoutMs: args.timeoutms, limits: options.queryLimits, signal,
@@ -2444,6 +2527,7 @@ function createNativeService(options = {}) {
         }
         const run = cmd => runBash({ root: rootInfo.root, script: cmd,
             workdir: args.workdir, timeoutMs: args.timeoutms, maxBytes: args.maxbytes, executable: options.bashExecutable || undefined, signal });
+        W.current().evidence = {phase:'executor',outcome:'unknown'};
         const value = trial ? await require('./experiment').runExperiment({args,ctx,maid:maidOf(args,context),
             indexer:runtime.indexer,limits:options.queryLimits,signal,deps:planDeps,deadline}) :
             args.observe === undefined ? await run(script) : await require('./observeNode').runObserved({
@@ -2532,6 +2616,19 @@ function createNativeService(options = {}) {
         purgeprojects: purgeProjects,
         readcode: readCode,
         editcode: editCode,
+        async confirmedit(args, context) {
+            const ctx = await projectOf(args, {write:true});
+            const params = awareness.claim(A.str(args,'ticketId'), ctx.project.id);
+            const changedPaths = (params.files || [params]).map(f=>f.filePath);
+            const beforeSnap = captureBeforeWrite(ctx.rootInfo.root,changedPaths);
+            const result = await clientRequest('edit.execute',params);
+            const diff = await committedDiff(result,ctx.project.id);
+            const rendered = nativeEdit.renderEditResult(result,{...params,command:'ConfirmEdit',diff});
+            const final = await appendWriteImpact(rendered.result,mergeDiffDetails(rendered.details,diff),{
+                projectRoot:ctx.rootInfo.root,beforeSnap,changedPaths,sessionKey:context.sessionId || params.maid,
+            });
+            return textResult(final.text,final.details);
+        },
         resolveedit: resolveEdit,
         createfile: (args, context) => runFileCommand('CreateFile', args, context),
         removefile: (args, context) => runFileCommand('RemoveFile', args, context),
@@ -2547,7 +2644,7 @@ function createNativeService(options = {}) {
         trace: traceCmd,
         evalsymbol: evalSymbolCmd,
     };
-    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、RegisterWorkTopic、UpdateHome、MountRepo、RemoveMount、ListMounts、FederatedImpact、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
+    const COMMAND_NAMES = 'ListWorkspaces、CreateProject、ListProjects、SearchProjects、GetProject、RegisterWorkTopic、UpdateHome、MountRepo、RemoveMount、ListMounts、FederatedImpact、UpdateTodos、SubmitReport、DeleteProjects、RestoreProjects、PurgeProjects、ReadCode、EditCode、ConfirmEdit、ResolveEdit、CreateFile、RemoveFile、MoveFile、MoveCode、CopyCode、Rollback、SearchHistory、GetNodeDiff、Outline、FindSymbol、References、Trace、EvalSymbol、Query、Bash';
 
     function inferWriteCommandFromArgs(args) {
         if (!args || typeof args !== 'object') return null;
@@ -2563,7 +2660,10 @@ function createNativeService(options = {}) {
         return null;
     }
 
-    async function processToolCall(rawArgs = {}, executionContext = {}, signal) {
+    function processToolCall(rawArgs = {}, executionContext = {}, signal) {
+        return awareness.run(rawArgs || {},executionContext,() => dispatch(rawArgs,executionContext,signal));
+    }
+    async function dispatch(rawArgs, executionContext, signal) {
         if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) throw new Error(`${P} 无效的工具参数。`);
         const args = A.lowerKeys(rawArgs);
         let command = A.str(args, 'command', 'action').toLowerCase();
@@ -2592,6 +2692,8 @@ function createNativeService(options = {}) {
                 throw baseErr;
             }
         }
+        W.current().command = command;
+        W.current().capsule = Boolean(A.str(args,'capsuleId','capsule'));
         const result = await handler(args, executionContext, signal);
         if (MUTATING_COMMANDS.has(command) || result?.details?.committed === true) {
             const affectedIds = result?.details?.deleted || result?.details?.restored || result?.details?.purged || null;

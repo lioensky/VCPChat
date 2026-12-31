@@ -112,6 +112,7 @@ async function readFileRaw(filePath, options = {}) {
         text = await extractDocumentText(filePath, buffer);
     } else {
         encodingInfo = detectEncoding(buffer);
+        options.onSourceBytes?.(filePath,buffer,Boolean(lines));
         text = buffer.toString(encoding);
         if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
     }

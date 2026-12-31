@@ -171,6 +171,7 @@ const tools = [
         drift: natural,
         ...draftCalibrationFields,
     }, ['reason']),
+    tool('ConfirmEdit', '仅在核对交叉施工差异后确认 aw_ 票据，不重复提交原始正文。', {...project,ticketId:nonempty}, ['projectId','ticketId']),
     tool('ResolveEdit', '选择歧义票据；pick如2、1,3、all或2:1;5:3。', {
         ticketId: nonempty, pick: reference,
     }, ['ticketId', 'pick']),

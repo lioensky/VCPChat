@@ -62,6 +62,10 @@ class ProjectServiceClient {
                 windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
             });
             this.child = child;
+            this.childExited = new Promise(done => {
+                child.once('exit', done);
+                child.once('close', done); // spawn failure can omit exit
+            });
             let settled = false;
             let chunks = [];
             let bytes = 0;
@@ -233,7 +237,10 @@ class ProjectServiceClient {
     operationStatus(operationId) { return this.request('operation.status', { operationId }); }
 
     async close() {
-        if (this.closed) return;
+        if (this.closed) {
+            if (this.child?.pid && this.childExited) await this.childExited;
+            return;
+        }
         // Never kill an in-flight mutation merely to clear UI state.
         if (this.admitted) throw new ServiceError('RPC calls still pending', 'BUSY');
         if (!this.child) { this.closed = true; return; }

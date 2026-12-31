@@ -873,6 +873,13 @@ function projectGraph(graph, glob) {
         stats: { ...graph.stats, scanned: files.size + binaryModules.size, withFacts: files.size, binaryFiles: binaryModules.size, pages: pages.size } };
 }
 
+// Query uses realRoot; host calls may retain a Windows 8.3 or junction alias.
+// Canonicalize only the graph identity, never workspace permissions or display paths.
+function graphRoot(root) {
+    const abs = path.resolve(root);
+    try { return fs.realpathSync.native(abs); } catch { return abs; }
+}
+
 function createGraphCache({ maxRoots = 12 } = {}) {
     const entries = new Map();
     const indexerKeys = new WeakMap();
@@ -885,7 +892,7 @@ function createGraphCache({ maxRoots = 12 } = {}) {
     const dirsKey = dirs => Array.isArray(dirs) && dirs.length ? [...new Set(dirs)].sort() : null;
     const result = (graph, cacheHit, builtAt) => ({ graph, cacheHit, decls: graph.decls, builtAt });
     async function getGraph(root, { indexer, glob, ignoreDirs, maxAgeMs = 0, traceMode = 'static', allowPreloadExec = true } = {}) {
-        root = path.resolve(root);
+        root = graphRoot(root);
         if (typeof indexer?.facts !== 'function') throw new TypeError('Graph cache requires indexer.facts');
         if (!indexerKeys.has(indexer)) indexerKeys.set(indexer, ++nextIndexer);
         const dirs = dirsKey(ignoreDirs);
@@ -959,17 +966,24 @@ function createGraphCache({ maxRoots = 12 } = {}) {
     }
     function invalidateFiles(root, paths) {
         const base = path.resolve(root);
-        const absolute = pathList(paths).map(p => path.resolve(base, p)).filter(p => isPathInside(p, base));
+        const canonical = graphRoot(base);
+        // Rebase via the root: a deleted file no longer has a realpath.
+        const absolute = pathList(paths).map(p => path.resolve(base, p))
+            .map(p => isPathInside(p, base) ? path.resolve(canonical, path.relative(base, p)) : p)
+            .filter(p => isPathInside(p, canonical));
         for (const entry of entries.values()) {
             for (const p of absolute) if (p !== entry.root && isPathInside(p, entry.root)) entry.dirty.add(normalizedRel(path.relative(entry.root, p)));
         }
     }
     function invalidateRoot(root) {
-        const absolute = path.resolve(root);
+        const absolute = graphRoot(root);
         for (const [key, entry] of entries) if (entry.root === absolute) entries.delete(key);
     }
     function peek(root, { traceMode = 'static', ignoreDirs, strictIgnoreDirs = false, maxAgeMs = 0 } = {}) {
-        const absolute = path.resolve(root), dirs = JSON.stringify(dirsKey(ignoreDirs));
+        if (!entries.size) return null;
+        const resolved = path.resolve(root);
+        const absolute = [...entries.values()].some(e => e.root === resolved) ? resolved : graphRoot(resolved);
+        const dirs = JSON.stringify(dirsKey(ignoreDirs));
         for (const entry of [...entries.values()].reverse()) {
             if (entry.root !== absolute || entry.mode !== traceMode || entry.glob || !entry.graph || entry.pending || entry.dirty.size) continue;
             if ((strictIgnoreDirs || ignoreDirs) && JSON.stringify(dirsKey(entry.ignoreDirs)) !== dirs) continue;

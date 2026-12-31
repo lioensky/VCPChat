@@ -33,12 +33,14 @@ function enqueue(work) {
 }
 
 async function closeService(state) {
+    state.facade = null;
+    state.rootsKey = null;
     if (state.inFlightReads && state.inFlightReads.size) {
         await Promise.allSettled([...state.inFlightReads]);
     }
     state.indexer?.clearDelegate?.();
     if (state.store) {
-        await state.store.close();
+        await state.store.close({closeClient:true});
         state.store = null;
         state.client = null;
         state.facade = null;
@@ -133,10 +135,28 @@ async function ready(state) {
     await state.previousClosed;
     const roots = [...new Set(state.resolver.allowedRoots().map(root => path.resolve(root)))].sort();
     const rootsKey = JSON.stringify(roots);
-    if (state.facade && state.rootsKey === rootsKey) return state.facade;
+    if (state.facade && !state.store?.client?.closed && state.rootsKey === rootsKey) return state.facade;
     // Root changes are applied between host calls, never during an admitted edit.
     // Stop the sole owner before starting its replacement against the same DB.
     await closeService(state);
+    const candidate = { ...state, inFlightReads: new Set() };
+    try {
+        await startCandidate(candidate, roots, rootsKey);
+        if (state !== runtime) throw new Error('ProjectForge service closed');
+        for (const key of ['store','client','configPath','rootsKey','facade']) state[key] = candidate[key];
+        return state.facade;
+    } catch (error) {
+        try { await closeService(candidate); }
+        catch (cleanupError) {
+            state.store = candidate.store;
+            state.configPath = candidate.configPath;
+            throw new AggregateError([error, cleanupError], error.message + '; 启动清理失败: ' + cleanupError.message);
+        }
+        throw error;
+    }
+}
+
+async function startCandidate(state, roots, rootsKey) {
     if (roots.length) {
         await fs.mkdir(path.dirname(state.dbPath), { recursive: true });
         state.configPath = path.join(path.dirname(state.dbPath), `.service-${crypto.randomUUID()}.json`);
@@ -252,6 +272,11 @@ function waitForQuerySlot(state, externalSignal) {
 const detachedReads = new Set(['query', 'readcode', 'outline', 'findsymbol', 'trace', 'references']);
 const cancellableLaneCommands = new Set(['bash', 'evalsymbol']);
 function processToolCall(args = {}, executionContext = {}) {
+    return dispatchToolCall(args, executionContext).catch(error => {
+        throw require('./workAwareness').annotate(error, {phase:'host',outcome:'unknown'});
+    });
+}
+function dispatchToolCall(args = {}, executionContext = {}) {
     const state = ensureRuntime();
     const fields = A.lowerKeys(args);
     let command = A.str(fields, 'command', 'action').toLowerCase();
@@ -278,7 +303,9 @@ function processToolCall(args = {}, executionContext = {}) {
     const admit = async () => {
         if (externalSignal?.aborted) throw makeAbortError(externalSignal.reason);
         if (runtime !== state) throw new Error('ProjectForge service closed');
-        const facade = await ready(state);
+        const facade = await ready(state).catch(error => {
+            throw require('./workAwareness').annotate(error, {phase:'admission',outcome:'not_started'});
+        });
         if (externalSignal?.aborted) throw makeAbortError(externalSignal.reason);
         if (runtime !== state) throw new Error('ProjectForge service closed');
         return facade;
@@ -340,7 +367,8 @@ function processToolCall(args = {}, executionContext = {}) {
     }
 
     // 准入层前置解析：务必在进入 projectLane 之前拿到真实 projectId，避免并发直写脱锁竞态！
-    return (async () => {
+    // Serialize inference with startup/disposal. Never await a nested queue entry.
+    return enqueue(async () => {
         const facade = await admit();
         const autoNotes = [];
         let effectiveArgs = args;
@@ -366,7 +394,7 @@ function processToolCall(args = {}, executionContext = {}) {
                 capsuleEntry,
                 store: facade.runtime?.store || null,
                 resolver: facade.runtime?.resolver || null,
-            });
+            }).catch(error => { throw require('./workAwareness').annotate(error, {phase:'project_inference',outcome:'not_started'}); });
             if (fallback.resolved && fallback.projectId) {
                 effectiveId = fallback.projectId;
                 effectiveArgs = { ...effectiveArgs, projectId: fallback.projectId };
@@ -383,8 +411,8 @@ function processToolCall(args = {}, executionContext = {}) {
             }
         }
 
-        return dispatchResolved(effectiveArgs, effectiveCommand, effectiveId, autoNotes);
-    })();
+        return () => dispatchResolved(effectiveArgs, effectiveCommand, effectiveId, autoNotes);
+    }).then(next => typeof next === 'function' ? next() : next);
 }
 
 // 工作计划和同工程的其他写操作排在同一队列。
@@ -402,9 +430,10 @@ const gui = Object.fromEntries([
     'acceptProject', 'deleteProject', 'getNodeDiffSymbols', 'scanWriteImpact',
 ].map(name => [name, (...args) => {
     const state = ensureRuntime();
-    if (!MUTATING_GUI.has(name) && state.facade && state.rootsKey === currentRootsKey(state)) {
+    if (!MUTATING_GUI.has(name) && state.facade && !state.store?.client?.closed && state.rootsKey === currentRootsKey(state)) {
         if (!state.inFlightReads) state.inFlightReads = new Set();
-        const task = Promise.resolve().then(() => state.facade.gui[name](...args));
+        const facade = state.facade;
+        const task = Promise.resolve().then(() => facade.gui[name](...args));
         const settled = task.then(() => undefined, () => undefined);
         state.inFlightReads.add(settled);
         settled.then(() => state.inFlightReads.delete(settled));
@@ -444,7 +473,11 @@ async function topicHome(topicId) {
     if (!state || typeof topicId !== 'string' || !topicId || topicId === 'default') return null;
     try {
         // 原生服务已在运行时连同未完成待办一起读；否则只读首页文件，不为此启动服务。
-        if (state.facade) return await state.facade.gui.topicHome(topicId);
+        if (state.facade) {
+            const task = state.facade.gui.topicHome(topicId);
+            state.inFlightReads.add(task);
+            try { return await task; } finally { state.inFlightReads.delete(task); }
+        }
         const homes = require('./projectHomeStore');
         const main = homes.readMain(state.dbPath, topicId);
         const content = main ? homes.readHome(state.dbPath, main.projectId) : '';

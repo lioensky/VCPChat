@@ -25,6 +25,7 @@ const MAX_SESSIONS = 256;
 const MAX_PROJECTS_PER_SESSION = 16;
 
 const HIGH_RISK_COMMANDS = new Set([
+    'confirmedit',
     'bash',
     'removefile',
     'rollback',

@@ -85,7 +85,7 @@ function aliasConfigNear(dir, root, cache) {
         const candidate = path.join(dir, name);
         let json;
         try {
-            const real = fs.realpathSync(candidate);
+            const real = fs.realpathSync.native(candidate);
             if (!isPathInside(real, root)) continue;
             json = fs.readFileSync(real, 'utf8');
         } catch (error) {
@@ -167,11 +167,11 @@ async function findReferences(opts) {
         if (elapsed() >= budgetMs) { degraded = true; return false; }
         return true;
     };
-    const root = fs.realpathSync(opts.root);
+    const root = fs.realpathSync.native(opts.root);
     const requested = path.resolve(root, opts.path || '.');
     if (!isPathInside(requested, root)) throw new Error('Access denied: path is outside project root');
     let target;
-    try { target = fs.realpathSync(requested); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    try { target = fs.realpathSync.native(requested); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (target && !isPathInside(target, root)) throw new Error('Access denied: path is outside project root');
     if (target && !opts.fileFilter && typeof indexer?.references === 'function') {
         let native = null;

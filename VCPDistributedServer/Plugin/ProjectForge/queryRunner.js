@@ -812,6 +812,7 @@ function runQuery(options = {}) {
                 graphCache: options.graphCache,
                 ledgerProvider: options.ledgerProvider,
                 refsProvider: options.refsProvider,
+                onSourceVersion: options.onSourceVersion,
                 onWarning: recordWarning,
                 deadlineAt: Date.now() + effectiveLimits.timeoutMs,
             });

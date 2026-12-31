@@ -873,6 +873,17 @@ function searchCoverage(hits, diag, filesTruncated, known, truncated = false) {
 }
 
 async function createPrimitives(options = {}) {
+    const observeVersion = options.onSourceVersion && ((abs, hash, partial) =>
+        options.onSourceVersion(path.resolve(absRoot,path.relative(realRoot,abs)), hash, partial));
+    let observationBudget = 4 * 1024 * 1024;
+    async function observeSlice(abs, stat) {
+        if (!observeVersion || stat.size > Math.min(observationBudget,limits.maxFileBytes,512*1024)) return;
+        observationBudget -= stat.size;
+        const same = s => ['dev','ino','size','mtimeMs','ctimeMs'].every(k => stat[k] === s[k]);
+        const raw = await fs.readFile(abs);
+        if (!same(await fs.stat(abs))) throw Error('q.read: stale slice');
+        observeVersion(abs,crypto.createHash('sha256').update(raw).digest('hex'),true);
+    }
     const { root, indexer, signal, limits: rawLimits, cacheScan = false, onWarning, deadlineAt } = options || {};
     const emitWarning = (msg) => {
         if (typeof onWarning === 'function') onWarning(msg);
@@ -1788,6 +1799,7 @@ async function createPrimitives(options = {}) {
                 }
                 if (opts?.readSites !== undefined && typeof opts.readSites !== 'boolean') throw Error('q.unit: readSites must be boolean');
                 const raw = await readAstBytes('unit',file,{abs,rel});
+                observeVersion?.(abs,diskVersions.get(rel),true);
                 const deep = Boolean(opts && typeof opts === 'object' && opts.deep === true);
                 let table;
                 try {
@@ -2005,6 +2017,7 @@ async function createPrimitives(options = {}) {
                     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > bytes.length ||
                         diskVersions.get(resolved.rel) !== version || !require('node:buffer').isUtf8(bytes.subarray(start,end)))
                         throw Error('q.read: stale or invalid source span');
+                    observeVersion?.(resolved.abs,version,true);
                     reserveBytes('read',end-start);
                     return bytes.toString('utf8',start,end);
                 }
@@ -2025,7 +2038,9 @@ async function createPrimitives(options = {}) {
                         );
                     }
                     requireIndexer('read', 'outline');
-                    const text = await fs.readFile(abs, 'utf8');
+                    const source = await fs.readFile(abs);
+                    const text = source.toString('utf8');
+                    observeVersion?.(abs,crypto.createHash('sha256').update(source).digest('hex'),true);
                     const outline = await indexer.outline(text, abs);
                     if (!outline || !Array.isArray(outline.symbols)) {
                         throw new Error(`q.read: AST outline unavailable for "${filePath}"`);
@@ -2067,6 +2082,7 @@ async function createPrimitives(options = {}) {
                     const slice = mode === 'head'
                         ? await readLineRange(abs, filePath, 1, count, limits.maxFileBytes, signal, emitWarning)
                         : await readTailLines(abs, filePath, count, limits.maxFileBytes, signal, emitWarning);
+                    await observeSlice(abs,stat);
                     reserveBytes('read', slice.bytes);
                     return slice.text;
                 }
@@ -2083,6 +2099,7 @@ async function createPrimitives(options = {}) {
                     const stat = await fs.stat(abs);
                     if (!stat.isFile()) throw new Error(`q.read: "${filePath}" is not a regular file`);
                     const slice = await readLineRange(abs, filePath, startLine, endLine, limits.maxFileBytes, signal, emitWarning);
+                    await observeSlice(abs,stat);
                     reserveBytes('read', slice.bytes);
                     return slice.text;
                 }
@@ -2091,6 +2108,7 @@ async function createPrimitives(options = {}) {
                 const { abs, rel } = resolved;
                 if (snapshots.has(rel)) {
                     const raw = await readAstBytes('read',cleanTarget,resolved);
+                    observeVersion?.(abs,diskVersions.get(rel),false);
                     reserveBytes('read',raw.length);
                     return raw.toString('utf8');
                 }
@@ -2112,6 +2130,7 @@ async function createPrimitives(options = {}) {
                         `file "${cleanTarget}" changed and now exceeds ${limits.maxFileBytes} bytes`,
                     );
                 }
+                observeVersion?.(abs,crypto.createHash('sha256').update(buffer).digest('hex'),false);
                 return buffer.toString('utf8');
             };
 
