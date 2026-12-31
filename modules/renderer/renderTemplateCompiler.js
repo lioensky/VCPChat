@@ -1,6 +1,7 @@
 import { createContentPipeline, PIPELINE_MODES } from './contentPipeline.js';
 import { createContentRuntime } from '../chat/contentRuntime.js';
 import { createMermaidPlaceholderTransform } from '../chat/contentTransforms.js';
+import { transformSvgBlocks } from './svgBlocks.js';
 import { transformChartReferences } from '../chat/chartEmbedTransform.js';
 import { replaceToolRequestBlocks, readToolRequestField } from './toolRequestScanner.js';
 import { replaceMarkdownCodeDomains } from './markdownCodeDomainScanner.js';
@@ -1063,6 +1064,7 @@ function restoreRenderedToolResults(html, toolResultMap, firstOrdinal = 0, place
         },
         transformMermaidPlaceholders: text =>
             createMermaidPlaceholderTransform({ escapeHtml })(transformChartReferences(text)),
+        transformSvgBlocks,
         getToolResultRegex: () => TOOL_RESULT_REGEX,
         getToolRequestRegex: () => TOOL_REGEX,
         replaceToolRequestBlocks,

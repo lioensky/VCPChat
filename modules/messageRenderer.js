@@ -44,6 +44,7 @@ import {
 import { createToolPresentation } from './renderer/toolPresentation.js';
 
 import { createContentProcessor } from './renderer/contentProcessor.js';
+import { installSvgBlockActions } from './renderer/svgBlocks.js';
 import { createMessageContextMenu } from './renderer/messageContextMenu.js';
 import { readMessagePreviewText, retainMessagePreviewText } from './renderer/messagePreviewText.js';
 
@@ -1051,6 +1052,7 @@ function initializeMessageRenderer(refs) {
     // --- End Event Delegation ---
 
     contentProcessor.initializeContentProcessor(mainRendererReferences);
+    installSvgBlockActions(mainRendererReferences.chatMessagesDiv?.ownerDocument || globalThis.document);
 
     const wrappedProcessRenderedContent = (contentDiv) => {
         const globalSettings = mainRendererReferences.globalSettingsRef.get();
