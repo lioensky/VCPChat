@@ -174,13 +174,13 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) .vcp-tool-process-artifact {
 }
 
 /* 单行合并 / 整轮折叠：无框单行，一次调用一行；紧跟的同名结果收进请求行，展开后才显示。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) {
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) {
     --vcp-tool-call-color: var(--vcp-ui-text-3, var(--vcp-ui-text-secondary));
     --vcp-tool-call-hover: var(--vcp-ui-text-2, var(--vcp-ui-text-secondary));
 }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider { gap: 8px; margin: 4px 0; color: var(--vcp-tool-call-color); opacity: .75; font-size: calc(var(--vcp-ui-text-sm, 12px) - 1px); letter-spacing: 0; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-presented { margin: 2px 0; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle) {
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider { gap: 8px; margin: 4px 0; color: var(--vcp-tool-call-color); opacity: .75; font-size: calc(var(--vcp-ui-text-sm, 12px) - 1px); letter-spacing: 0; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-presented { margin: 2px 0; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle) {
     width: auto;
     max-width: 100%;
     min-height: 24px;
@@ -193,10 +193,10 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation=
     color: var(--vcp-tool-call-color);
     transition: color .1s;
 }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle):hover { background: transparent; color: var(--vcp-tool-call-hover); }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle .vcp-tool-row-title, .vcp-tool-process-title) { flex: none; color: inherit; white-space: nowrap; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-process-stats { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-toggle .vcp-tool-row-resource {
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle):hover { background: transparent; color: var(--vcp-tool-call-hover); }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle .vcp-tool-row-title, .vcp-tool-process-title) { flex: none; color: inherit; white-space: nowrap; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-process-stats { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-toggle .vcp-tool-row-resource {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -204,19 +204,19 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation=
     overflow-wrap: normal;
     font-size: inherit;
 }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-toggle .vcp-tool-row-state { flex: none; margin-left: 0; color: inherit; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-icon { display: inline-flex; flex: none; width: 16px; height: 16px; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-icon svg { width: 100%; height: 100%; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-diff { flex: none; font-family: var(--vcp-ui-font-mono, ui-monospace, Consolas, monospace); font-size: calc(var(--vcp-ui-text-sm, 12px) - 1px); }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle:hover, [aria-expanded="true"]) .vcp-tool-row-diff-add { color: var(--vcp-ui-success); }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle:hover, [aria-expanded="true"]) .vcp-tool-row-diff-del { color: var(--vcp-ui-danger, var(--vcp-ui-palette-red)); }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-toggle .vcp-tool-row-state { flex: none; margin-left: 0; color: inherit; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-icon { display: inline-flex; flex: none; width: 16px; height: 16px; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-icon svg { width: 100%; height: 100%; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-row-diff { flex: none; font-family: var(--vcp-ui-font-mono, ui-monospace, Consolas, monospace); font-size: calc(var(--vcp-ui-text-sm, 12px) - 1px); }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle:hover, [aria-expanded="true"]) .vcp-tool-row-diff-add { color: var(--vcp-ui-success); }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) :is(.vcp-tool-row-toggle:hover, [aria-expanded="true"]) .vcp-tool-row-diff-del { color: var(--vcp-ui-danger, var(--vcp-ui-palette-red)); }
 /* 并入请求行的结果：收起时不占位，展开后只留一个小标题“输出”。
  * 旧层给结果气泡写了 display:block 并加了强制优先级，这里只能藏标题、去掉外边距，正文由上面的收起规则隐藏。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-merged="true"]:not(.expanded) { margin: 0; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-merged="true"]:not(.expanded) > .vcp-tool-result-header { display: none; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-merged="true"] .vcp-tool-row-toggle { min-height: 20px; padding-left: 24px; font-size: var(--vcp-ui-text-sm, 12px); }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-merged="true"]:not(.expanded) { margin: 0; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-merged="true"]:not(.expanded) > .vcp-tool-result-header { display: none; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-merged="true"] .vcp-tool-row-toggle { min-height: 20px; padding-left: 24px; font-size: var(--vcp-ui-text-sm, 12px); }
 /* 展开正文：标题列对齐的一张卡片，限高滚动。下面几条（字段名小号、引号不着色、失败染色）分组和紧凑模式也用。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) .vcp-tool-presented.expanded > :is(.vcp-tool-details, .vcp-tool-result-collapsible-content, .vcp-tool-call-summary-content) {
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) .vcp-tool-presented.expanded > :is(.vcp-tool-details, .vcp-tool-result-collapsible-content, .vcp-tool-call-summary-content) {
     margin: 4px 0 6px 24px;
     padding: 8px 12px;
     max-height: 260px;
@@ -228,18 +228,18 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation=
     font-size: var(--vcp-ui-text-caption, 13px);
     line-height: 1.6;
 }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented .vcp-tool-result-details { padding: 0; gap: 8px; max-height: none; overflow: visible; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented .vcp-tool-result-item-key {
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented .vcp-tool-result-details { padding: 0; gap: 8px; max-height: none; overflow: visible; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented .vcp-tool-result-item-key {
     font-weight: 500;
     font-size: var(--vcp-ui-text-sm, 12px);
     color: var(--vcp-ui-text-3, var(--vcp-ui-text-secondary));
 }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented .vcp-tool-result-item-value { color: inherit; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented :is(.vcp-tool-result-markdown-content, .vcp-tool-result-raw-content) { max-height: none; margin: 0; padding: 0; overflow: visible; background: transparent; color: inherit; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented .vcp-tool-result-item-value { color: inherit; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented :is(.vcp-tool-result-markdown-content, .vcp-tool-result-raw-content) { max-height: none; margin: 0; padding: 0; overflow: visible; background: transparent; color: inherit; }
 /* 卡片里是原样输出，引号不再单独着色（JSON 里每个字符串都会被染色）。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented.expanded .highlighted-quote { color: inherit; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented > .vcp-tool-details pre { margin: 0; padding: 0; border: 0; background: transparent; max-height: none; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented.expanded[data-vcp-tool-state="failed"] > .vcp-tool-result-collapsible-content {
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented.expanded .highlighted-quote { color: inherit; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented > .vcp-tool-details pre { margin: 0; padding: 0; border: 0; background: transparent; max-height: none; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-tool-presented.expanded[data-vcp-tool-state="failed"] > .vcp-tool-result-collapsible-content {
     border-color: color-mix(in srgb, var(--vcp-ui-danger, var(--vcp-ui-palette-red)) 30%, transparent);
     background: color-mix(in srgb, var(--vcp-ui-danger, var(--vcp-ui-palette-red)) 6%, transparent);
     color: var(--vcp-ui-danger, var(--vcp-ui-palette-red));
@@ -251,12 +251,12 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation] .vc
     overflow-wrap: anywhere;
 }
 /* 角色分界：过程里只是一条细线和小字，不再用彩色胶囊。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider::before { width: 16px; flex-basis: 16px; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider .divider-text { padding: 0; border: 0; background: none; font-weight: 400; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider::before { width: 16px; flex-basis: 16px; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider .divider-text { padding: 0; border: 0; background: none; font-weight: 400; }
 /* 包着工具结果的那对分界只是结果的外壳，不是用户输入，不显示。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider[data-vcp-tool-wrapper="true"] { display: none; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"], [data-vcp-tool-presentation="grouped"], [data-vcp-tool-presentation="compact"]) .vcp-role-divider[data-vcp-tool-wrapper="true"] { display: none; }
 /* 等待结果时动作词的微光，只在回复生成中出现。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) .message-item.streaming :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-pending="true"] .vcp-tool-row-title {
+html[data-ui-mode="next"] :where(.vcp-ui-scope) .message-item.streaming :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-pending="true"] .vcp-tool-row-title {
     background: linear-gradient(90deg, var(--vcp-tool-call-color) 0%, var(--vcp-ui-text-primary) 50%, var(--vcp-tool-call-color) 100%);
     background-size: 200% 100%;
     -webkit-background-clip: text;
@@ -266,20 +266,25 @@ html[data-ui-mode="next"] :where(.vcp-ui-scope) .message-item.streaming :is([dat
 }
 @keyframes vcp-tool-call-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) {
-    html[data-ui-mode="next"] :where(.vcp-ui-scope) .message-item.streaming :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-pending="true"] .vcp-tool-row-title { animation: none; }
+    html[data-ui-mode="next"] :where(.vcp-ui-scope) .message-item.streaming :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"], [data-vcp-tool-presentation="process"]) [data-vcp-tool-pending="true"] .vcp-tool-row-title { animation: none; }
 }
 
 /* 单行合并：动作词加粗，箭头在行尾、悬停或展开时出现；问题状态用虚线下划线，悬停看报错。 */
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle) { font-size: var(--vcp-ui-text-body, 14px); }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] :is(.vcp-tool-row-toggle .vcp-tool-row-title, .vcp-tool-process-title) { font-weight: 500; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle) > .vcp-tool-row-chevron { order: 1; opacity: 0; transition: opacity .2s, transform .2s; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle):is(:hover, [aria-expanded="true"]) > .vcp-tool-row-chevron { opacity: 1; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] [data-vcp-tool-call-state] .vcp-tool-row-state { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] .vcp-tool-process[data-variant="inline"] { margin: 2px 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] .vcp-tool-process[data-variant="inline"] .vcp-tool-process-stats { margin-left: 0; font-size: inherit; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] .vcp-tool-process[data-variant="inline"] > .vcp-tool-process-body { margin: 4px 0 4px 8px; padding-left: 14px; border-left: 1px solid var(--vcp-ui-border); }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] .vcp-tool-process[data-variant="inline"] > .vcp-tool-process-body > .vcp-tool-presented { margin: 2px 0; border-top: 0; }
-html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="inline"] .vcp-tool-process[data-variant="inline"] > .vcp-tool-process-artifact { border-top: 0; padding: 4px 0 4px 22px; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle) { font-size: var(--vcp-ui-text-body, 14px); }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) :is(.vcp-tool-row-toggle .vcp-tool-row-title, .vcp-tool-process-title) { font-weight: 500; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle) > .vcp-tool-row-chevron { order: 1; opacity: 0; transition: opacity .2s, transform .2s; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) :is(.vcp-tool-row-toggle, .vcp-tool-process-toggle):is(:hover, [aria-expanded="true"]) > .vcp-tool-row-chevron { opacity: 1; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) [data-vcp-tool-call-state] .vcp-tool-row-state { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) .vcp-tool-process:is([data-variant="inline"], [data-variant="summary"]) { margin: 2px 0; border: 0; border-radius: 0; background: transparent; overflow: visible; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) .vcp-tool-process:is([data-variant="inline"], [data-variant="summary"]) .vcp-tool-process-stats { margin-left: 0; font-size: inherit; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) .vcp-tool-process:is([data-variant="inline"], [data-variant="summary"]) > .vcp-tool-process-body { margin: 4px 0 4px 8px; padding-left: 14px; border-left: 1px solid var(--vcp-ui-border); }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) .vcp-tool-process:is([data-variant="inline"], [data-variant="summary"]) > .vcp-tool-process-body > .vcp-tool-presented { margin: 2px 0; border-top: 0; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) :is([data-vcp-tool-presentation="inline"], [data-vcp-tool-presentation="summary"]) .vcp-tool-process:is([data-variant="inline"], [data-variant="summary"]) > .vcp-tool-process-artifact { border-top: 0; padding: 4px 0 4px 22px; }
+
+/* 合并摘要：摘要写不下时折行，不截断；箭头紧跟在文字后面。 */
+html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="summary"] .vcp-tool-process[data-variant="summary"] > .vcp-tool-process-toggle { text-align: left; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="summary"] .vcp-tool-process[data-variant="summary"] > .vcp-tool-process-toggle > .vcp-tool-process-title { flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="summary"] .vcp-tool-process[data-variant="summary"] > .vcp-tool-process-toggle > .vcp-tool-process-stats:empty { display: none; }
 
 /* 整轮折叠：图标悬停换成箭头，标题与摘要之间用小圆点分隔，失败时摘要显示红色报错首行。 */
 html[data-ui-mode="next"] :where(.vcp-ui-scope) [data-vcp-tool-presentation="process"] .vcp-tool-row-toggle { gap: 0; font-size: var(--vcp-ui-text-caption, 13px); }

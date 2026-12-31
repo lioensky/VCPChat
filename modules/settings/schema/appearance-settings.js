@@ -19,7 +19,7 @@ import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_
 const CHAT_BUBBLE_WIDE_WIDTH_DEFAULT = 92;
 const HOME_TAGLINE_DEFAULT = '语义级打穿 AI、UI/UX、APP 与人类想象力的边界';
 const APPEARANCE_PROFILE_SELECTS = [
-    { key: 'appearanceToolPresentation', profileKey: 'appearanceProfile.toolPresentation', languageRow: {title:'工具呈现',description:'保留原有卡片，或使用紧凑单行、分组折叠、单行合并与整轮折叠'}, options:[{value:'legacy',label:'原有卡片'},{value:'compact',label:'紧凑单行'},{value:'grouped',label:'分组折叠'},{value:'inline',label:'单行合并'},{value:'process',label:'整轮折叠'}] },
+    { key: 'appearanceToolPresentation', profileKey: 'appearanceProfile.toolPresentation', languageRow: {title:'工具呈现',description:'保留原有卡片，或使用紧凑单行、分组折叠、单行合并、合并摘要与整轮折叠'}, options:[{value:'legacy',label:'原有卡片'},{value:'compact',label:'紧凑单行'},{value:'grouped',label:'分组折叠'},{value:'inline',label:'单行合并'},{value:'summary',label:'合并摘要'},{value:'process',label:'整轮折叠'}] },
     { key: 'appearanceToolExpansion', profileKey: 'appearanceProfile.toolExpansion', languageRow: {title:'工具默认展开',description:'收起时仍显示状态，图片与媒体保留查看入口'}, options:[{value:'attention',label:'失败与待确认'},{value:'none',label:'全部收起'},{value:'all',label:'全部展开'}] },
     {
         key: 'appearanceDensity', profileKey: 'appearanceProfile.density',

@@ -18,7 +18,7 @@ const field = (id, type, label, options = {}) => Object.freeze({
 const toolStyleFields = kind => [
     field(`${kind}ToolPresentation`, 'select', '工具调用渲染样式', {
         name: 'toolPresentation',
-        options: [['inherit', '跟随全局'], ['legacy', '原有卡片'], ['compact', '紧凑单行'], ['grouped', '分组折叠'], ['inline', '单行合并'], ['process', '整轮折叠']],
+        options: [['inherit', '跟随全局'], ['legacy', '原有卡片'], ['compact', '紧凑单行'], ['grouped', '分组折叠'], ['inline', '单行合并'], ['summary', '合并摘要'], ['process', '整轮折叠']],
         tooltip: '仅覆盖此会话的工具呈现；群聊以群组设置为准，不使用成员的个人设置。'
     }),
     field(`${kind}ToolExpansion`, 'select', '工具默认展开', {

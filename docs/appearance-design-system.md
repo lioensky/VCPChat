@@ -43,7 +43,7 @@ appearanceProfile: {
   contentWidth: 'full' | 'centered',
 
   // 工具块默认呈现与展开策略
-  toolPresentation: 'legacy' | 'compact' | 'grouped' | 'inline' | 'process',
+  toolPresentation: 'legacy' | 'compact' | 'grouped' | 'inline' | 'summary' | 'process',
   toolExpansion: 'attention' | 'none' | 'all',
 
   // 全局与分域圆角

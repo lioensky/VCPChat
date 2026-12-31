@@ -67,7 +67,7 @@ test('Agent and Group style controls expose inheritance and all existing modes',
         const expansion = doc.getElementById(`${kind}ToolExpansion`);
         assert.equal(style.value, 'inherit');
         assert.equal(expansion.value, 'inherit');
-        assert.deepEqual([...style.options].map(o => o.value), ['inherit', 'legacy', 'compact', 'grouped', 'inline', 'process']);
+        assert.deepEqual([...style.options].map(o => o.value), ['inherit', 'legacy', 'compact', 'grouped', 'inline', 'summary', 'process']);
         assert.deepEqual([...expansion.options].map(o => o.value), ['inherit', 'attention', 'none', 'all']);
         assert.equal(schema.getSchemaField(kind, style.id).name, 'toolPresentation');
     }

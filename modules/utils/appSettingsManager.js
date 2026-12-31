@@ -159,7 +159,7 @@ class SettingsValidator {
         const appearanceDefaults = defaultSettings.appearanceProfile;
         const appearanceOptions = {
             density: new Set(['compact', 'comfortable', 'relaxed']),
-            toolPresentation: new Set(['legacy', 'compact', 'grouped', 'inline', 'process']),
+            toolPresentation: new Set(['legacy', 'compact', 'grouped', 'inline', 'summary', 'process']),
             toolExpansion: new Set(['attention', 'none', 'all']),
 
             radius: new Set(['square', 'small', 'medium', 'round', 'custom']),
