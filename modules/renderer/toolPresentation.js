@@ -1,7 +1,7 @@
 /** Presentation only: retain protocol nodes and exact result-delete metadata.
  * Old text transcripts have no reliable call IDs. Never pair requests/results
  * by name, or report protocol block counts as completed operation counts.
- * 例外：单行合并 / 整轮折叠只把紧跟在请求后面的同名结果在视觉上并到请求那一行，
+ * 例外：单行合并 / 合并摘要 / 整轮折叠只把紧跟在请求后面的同名结果在视觉上并到请求那一行，
  * 两个块仍各自保留键、状态、展开记录和删除入口，计数也只数请求行。
  */
 const BLOCKS = '[data-vcp-block-type="tool-use"], [data-vcp-block-type="jev-tool-use"], [data-vcp-block-type="tool-result"], [data-vcp-block-type="tool-call-summary"]';
@@ -19,6 +19,19 @@ const COMMAND_KINDS = {
 };
 // [动词, 进行中, 已完成]
 const KIND_WORDS = { read:['读取','正在读取','已读取'], search:['搜索','正在搜索','已搜索'], edit:['编辑','正在编辑','已编辑'], command:['执行','正在执行','已执行'], web:['浏览','正在浏览','已浏览'], media:['生成','正在生成','已生成'], plan:['更新计划','正在更新计划','已更新计划'] };
+// 合并摘要：各类别的计数写法和进行中的写法。
+const SUMMARY_WORDS = {
+    command: { done: n => (n > 1 ? `运行 ${n} 个命令` : '运行命令'), doing: '正在运行命令' },
+    read: { done: n => `读取 ${n} 个文件`, doing: '正在读取文件' },
+    search: { done: n => `搜索 ${n} 次`, doing: '正在搜索' },
+    edit: { done: n => `修改 ${n} 处`, doing: '正在修改文件' },
+    web: { done: n => `浏览 ${n} 次网页`, doing: '正在浏览网页' },
+    media: { done: n => `生成 ${n} 次`, doing: '正在生成' },
+    plan: { done: n => (n > 1 ? `更新 ${n} 次计划` : '更新计划'), doing: '正在更新计划' },
+    diary: { done: n => (n > 1 ? `写入 ${n} 篇日记` : '写入日记'), doing: '正在写入日记' },
+    delegate: { done: n => (n > 1 ? `委托 ${n} 次` : '委托'), doing: '正在委托' },
+};
+const SUMMARY_PROBLEMS = { failed: '失败', waiting: '待确认', stopped: '已停止' };
 const TARGET_FIELDS = ['powershell', 'text', 'keys', 'path', 'paths', 'filePath', 'file', 'glob', 'query', 'url', 'prompt'];
 const PROBLEM_LABELS = { failed: '执行失败', waiting: '待确认', stopped: '已停止', unknown: '状态未知' };
 const RESULT_TEXT_KEYS = ['返回内容', '内容', 'Result', '返回结果', 'output'];
@@ -119,7 +132,7 @@ function requestSummary(block, originalName) {
 /** Only the conversation owner (Agent or Group), never a group speaker, overrides tools. */
 export function resolveToolPresentationProfile(globalProfile = {}, config = {}) {
     const profile = { ...(globalProfile || {}) };
-    if (['legacy', 'compact', 'grouped', 'inline', 'process'].includes(config?.toolPresentation)) {
+    if (['legacy', 'compact', 'grouped', 'inline', 'summary', 'process'].includes(config?.toolPresentation)) {
         profile.toolPresentation = config.toolPresentation;
     }
     if (['attention', 'none', 'all'].includes(config?.toolExpansion)) {
@@ -149,7 +162,7 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
     const prefix = `vcp-tool-${hash(String(Date.now()) + String(Math.random()))}`;
     function profile(p = getProfile?.() || {}) {
         p = resolveToolPresentationProfile(p, getLocalConfig?.());
-        return { style: doc.documentElement.dataset.uiMode === 'next' && ['compact', 'grouped', 'inline', 'process'].includes(p.toolPresentation) ? p.toolPresentation : 'legacy', expansion: p.toolExpansion || 'attention' };
+        return { style: doc.documentElement.dataset.uiMode === 'next' && ['compact', 'grouped', 'inline', 'summary', 'process'].includes(p.toolPresentation) ? p.toolPresentation : 'legacy', expansion: p.toolExpansion || 'attention' };
     }
     function bucket(content) {
         const owner = content.closest('.message-item') || content;
@@ -525,7 +538,9 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
             }
         }
         blocks.forEach(block=>decorate(block, content, p, occurrences));
-        if (p.style === 'inline' || p.style === 'process') presentCalls(blocks, content, p.style);
+        // 合并摘要展开后的每次调用与单行合并同一种行。
+        if (p.style === 'inline' || p.style === 'summary' || p.style === 'process') presentCalls(blocks, content, p.style === 'summary' ? 'inline' : p.style);
+        if (p.style === 'summary') { new Set(blocks.map(n=>n.parentElement)).forEach(parent=>groupAdjacent(parent, content, p)); finishApply(content); return; }
         if (p.style === 'inline') { new Set(blocks.map(n=>n.parentElement)).forEach(parent=>groupFamilies(parent, content, p)); finishApply(content); return; }
         if (p.style === 'process') { foldTurn(content, blocks, p); finishApply(content); return; }
         if (p.style !== 'grouped') { finishApply(content); return; }
@@ -573,6 +588,71 @@ export function createToolPresentation({ root, getProfile, getLocalConfig }) {
         const files = calls.filter(m=>m.block.dataset.vcpToolKind === 'read').length;
         const stats = [files && `${files} 个文件`, calls.length - files && `${calls.length - files} 次搜索`].filter(Boolean).join('，');
         return { variant: 'inline', icon: 'explore', title: '查阅', stats: stats + failure };
+    }
+    // 合并摘要：相邻的工具块不分类别收成一行，例如“运行 3 个命令，搜索 1 次，共 6 次调用 · 1 次失败”；
+    // 展开后一次调用一行。正文、真分界和其他内容会打断归组；只有一次调用时保持单行，不加摘要。
+    function groupAdjacent(parent, content, p) {
+        let members = [];
+        const flush = () => {
+            const calls = members.map(n=>models.get(n)).filter(m=>m && !m.merged && m.kind !== 'tool-call-summary');
+            if (calls.length >= 2) makeGroup(parent, members, content, p, adjacentSummary(calls, content, p));
+            members = [];
+        };
+        for (const node of [...parent.childNodes]) {
+            if (models.has(node)) members.push(node);
+            else if (isBlank(node)) { if (members.length) members.push(node); }
+            else flush();
+        }
+        flush();
+    }
+    function adjacentSummary(calls, content, p) {
+        const counted = new Map();
+        for (const m of calls) {
+            const kind = summaryKind(m);
+            const key = SUMMARY_WORDS[kind] ? kind : `tool:${m.name}`;
+            const entry = counted.get(key) || { kind, name: m.name, calls: [] };
+            entry.calls.push(m);
+            counted.set(key, entry);
+        }
+        const phrase = ({ kind, name, calls: list }) => {
+            if (!SUMMARY_WORDS[kind]) return list.length > 1 ? `调用 ${list.length} 次 ${name}` : `调用 ${name}`;
+            // 同一个文件读两次只算一个文件，其他类别按次数算。
+            const amount = kind === 'read'
+                ? new Set(list.map(m => (m.kind === 'tool-result' ? '' : requestSummary(m.block, m.name).target) || m.key)).size
+                : list.length;
+            return SUMMARY_WORDS[kind].done(amount);
+        };
+        const entries = [...counted.values()];
+        const last = calls[calls.length - 1];
+        const running = !!content.closest('.message-item.streaming') && last.kind !== 'tool-result' && !last.partner;
+        let head;
+        if (running) {
+            const kind = summaryKind(last);
+            head = `${SUMMARY_WORDS[kind]?.doing || `正在调用 ${last.name}`}（第 ${calls.length} 次）`;
+        } else {
+            // 最多列两类，其余合成“共 N 次调用”；每一项仍在展开后的各行里。
+            head = entries.length > 2
+                ? `${entries.slice(0, 2).map(phrase).join('，')}，共 ${calls.length} 次调用`
+                : entries.map(phrase).join('，');
+        }
+        const problems = ['failed', 'waiting', 'stopped']
+            .map(s => [s, calls.filter(m => callStatus(m) === s).length])
+            .filter(([, n]) => n)
+            .map(([s, n]) => `${n} 次${SUMMARY_PROBLEMS[s]}`);
+        return {
+            variant: 'summary', keyPrefix: 'summary:', title: [head, ...problems].join(' · '), stats: '',
+            // 摘要默认收起；“全部展开”或有待确认的调用时打开。
+            expanded: p.expansion === 'all' || calls.some(m => callStatus(m) === 'waiting'),
+        };
+    }
+    // 摘要用的类别：沿用调用行的类别，未归类的工具再按插件名补认几种常见的。
+    function summaryKind(model) {
+        const kind = model.block.dataset.vcpToolKind || 'other';
+        if (kind !== 'other') return kind;
+        if (/PowerShell|ShellExecutor|PTYShell/i.test(model.name)) return 'command';
+        if (/^DailyNote/i.test(model.name)) return 'diary';
+        if (model.name === 'AgentAssistant') return 'delegate';
+        return kind;
     }
     // 整轮折叠：回复结束后，把第一个到最后一个工具块之间的过程（含中间正文）收成一行，最终回答留在外面。
     function foldTurn(content, blocks, p) {

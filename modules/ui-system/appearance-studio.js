@@ -142,7 +142,7 @@
         wallpaperScope: Object.freeze({ theme: '壁纸跟随主题', panel: '内容区壁纸', global: '全局壁纸' }),
         messageWidth: Object.freeze({ normal: '标准消息宽度', wide: '宽屏消息宽度' }),
         surface: Object.freeze({ solid: '纯色表面', translucent: '主题材质', custom: '自定义磨砂' }),
-        toolPresentation: Object.freeze({ legacy: '原有卡片', compact: '紧凑单行', grouped: '分组折叠', inline: '单行合并', process: '整轮折叠' }),
+        toolPresentation: Object.freeze({ legacy: '原有卡片', compact: '紧凑单行', grouped: '分组折叠', inline: '单行合并', summary: '合并摘要', process: '整轮折叠' }),
         toolExpansion: Object.freeze({ attention: '仅异常', none: '全收起', all: '全展开' }),
         presentation: Object.freeze({ bubble: '气泡', panel: '面板', immersive: '沉浸', messenger: '对话' }),
         themeMode: Object.freeze({ light: '浅色', dark: '深色', system: '跟随系统' })
@@ -502,6 +502,7 @@
         ['compact', '紧凑单行', '每次调用压成一行', '<b class="tm-row"><i></i><s></s><em></em></b><b class="tm-row"><i></i><s></s><em></em></b><b class="tm-row"><i></i><s></s><em></em></b>'],
         ['grouped', '分组折叠', '同批调用收进分组', '<b class="tm-group"><i></i><s></s><em></em></b><b class="tm-row tm-nest"><i></i><s></s></b><b class="tm-row tm-nest"><i></i><s></s></b>'],
         ['inline', '单行合并', '多次调用并排一行', '<b class="tm-chips"><u></u><u></u><u></u><u></u></b>'],
+        ['summary', '合并摘要', '相邻调用合成一行摘要', '<b class="tm-row"><s></s><em></em></b><b class="tm-row tm-nest"><i></i><s></s></b><b class="tm-row tm-nest"><i></i><s></s></b>'],
         ['process', '整轮折叠', '整轮工具只留一行', '<b class="tm-group"><i></i><s></s><em></em></b>']
     ]);
     const toolStyleCards = () => `

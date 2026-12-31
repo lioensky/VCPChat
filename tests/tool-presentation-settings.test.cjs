@@ -11,7 +11,7 @@ test('main-process validator retains tool modes on disk and across a new manager
   assert.equal(saved.appearanceProfile.toolPresentation,'grouped');assert.equal(saved.appearanceProfile.toolExpansion,'none');
   const restarted=new SettingsManager(file);
   const read=await restarted.readSettings();assert.equal(read.appearanceProfile.toolPresentation,'grouped');assert.equal(read.appearanceProfile.toolExpansion,'none');
-  for (const mode of ['inline','process']) {
+  for (const mode of ['inline','summary','process']) {
    await restarted.updateSettings({appearanceProfile:{...read.appearanceProfile,toolPresentation:mode}});
    assert.equal((await new SettingsManager(file).readSettings()).appearanceProfile.toolPresentation,mode);
   }
