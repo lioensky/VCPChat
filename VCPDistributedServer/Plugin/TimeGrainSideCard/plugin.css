@@ -666,7 +666,7 @@ html .vcp-timegrain-side-group .vcp-as-astro-stage {
 .vcp-as-drawer-foot {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
     gap: 6px;
     padding-top: 3px;
 }
@@ -694,6 +694,12 @@ html .vcp-timegrain-side-group .vcp-as-astro-stage {
     font-weight: 600;
 }
 
+.vcp-as-foot-btn.is-active {
+    border-color: color-mix(in srgb, var(--as-tone) 46%, var(--as-hairline));
+    background: color-mix(in srgb, var(--as-tone) 16%, transparent);
+    color: var(--as-accent-text);
+}
+
 /* Bottom Family Pulse Strip */
 .vcp-as-family-strip {
     display: flex;
@@ -703,6 +709,10 @@ html .vcp-timegrain-side-group .vcp-as-astro-stage {
     padding: 7px 10px 8px;
     border-top: 1px solid var(--as-hairline);
     background: color-mix(in srgb, var(--vcp-ui-text-primary, #f1f5f9) 2%, transparent);
+}
+
+.vcp-as-family-strip[hidden] {
+    display: none !important;
 }
 
 .vcp-as-chip {

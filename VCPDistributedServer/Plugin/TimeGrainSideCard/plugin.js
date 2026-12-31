@@ -21,6 +21,7 @@
 
     const EXPAND_KEY = 'vcpTimeGrainSideCard.expanded.v1';
     const LEGACY_EXPAND_KEY = 'vcpAgentSoulSideCard.expanded.v1';
+    const HIDE_FAMILY_KEY = 'vcpTimeGrainSideCard.hideFamilyList.v1';
     const DETAIL_TTL_MS = 12_000;
     const STALE_VISIBLE_MS = 20_000;
     const STREAM_DEBOUNCE_MS = 1_800;
@@ -1901,6 +1902,22 @@
         try { localStorage.setItem(EXPAND_KEY, next ? '1' : '0'); } catch { /* ignore */ }
     }
 
+    function readHideFamilyPref() {
+        try {
+            return localStorage.getItem(HIDE_FAMILY_KEY) === '1';
+        } catch {
+            return false;
+        }
+    }
+
+    function saveHideFamilyPref(next) {
+        try { localStorage.setItem(HIDE_FAMILY_KEY, next ? '1' : '0'); } catch { /* ignore */ }
+    }
+
+    function shouldHideFamilyStrip(hidePref, matchedAgentId) {
+        return Boolean(hidePref && matchedAgentId);
+    }
+
     function isSidePaneShown() {
         const pane = document.getElementById('vcpSidePane');
         if (!pane) return false;
@@ -1909,6 +1926,7 @@
 
     let disposed = false;
     let expanded = readExpandedPref();
+    let hideFamilyList = readHideFamilyPref();
     let loading = false;
     let lastFetchAt = 0;
     let serverOrigin = '';
@@ -1950,11 +1968,87 @@
     let miniEcgSignal = readCoreSignal([], 0);
     let miniEcgColor = '#f59e0b';
 
+    function normalizeAgentKey(value) {
+        return String(value ?? '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, '');
+    }
+
+    function extractParentheticalTokens(value) {
+        const text = String(value ?? '').normalize('NFKC');
+        const tokens = [];
+        const re = /\(([^()]*)\)/g;
+        let match;
+        while ((match = re.exec(text))) {
+            const token = normalizeAgentKey(match[1]);
+            if (token && !tokens.includes(token)) tokens.push(token);
+        }
+        return tokens;
+    }
+
+    function stripParentheticals(value) {
+        return normalizeAgentKey(String(value ?? '').normalize('NFKC').replace(/\([^()]*\)/g, ''));
+    }
+
+    function buildAgentNameLookup(agent) {
+        const values = [agent?.name, ...(Array.isArray(agent?.aliases) ? agent.aliases : [])]
+            .filter((v) => typeof v === 'string' && v.trim());
+        const full = new Set();
+        const bases = new Set();
+        const parens = new Set();
+        for (const value of values) {
+            const norm = normalizeAgentKey(value);
+            if (!norm) continue;
+            full.add(norm);
+            const base = stripParentheticals(value);
+            if (base) bases.add(base);
+            for (const token of extractParentheticalTokens(value)) parens.add(token);
+        }
+        return { full, bases, parens };
+    }
+
+    function findAgentByName(list, rawName) {
+        const query = String(rawName ?? '').trim();
+        if (!query || !Array.isArray(list) || list.length === 0) return '';
+        const exactId = list.find((a) => a?.name === query);
+        if (exactId) return exactId.name;
+        const exactAliasMatches = list.filter((a) => Array.isArray(a?.aliases) && a.aliases.includes(query));
+        if (exactAliasMatches.length === 1) return exactAliasMatches[0].name;
+        if (exactAliasMatches.length > 1) return '';
+
+        const lookups = list.map((agent) => ({ agent, keys: buildAgentNameLookup(agent) }));
+        const uniqueName = (matches) => (matches.length === 1 ? matches[0].agent.name : '');
+
+        const qFull = normalizeAgentKey(query);
+        if (qFull) {
+            const fullMatches = lookups.filter(({ keys }) => keys.full.has(qFull));
+            if (fullMatches.length > 0) return uniqueName(fullMatches);
+        }
+
+        const qBase = stripParentheticals(query);
+        if (qBase) {
+            const baseMatches = lookups.filter(({ keys }) => keys.bases.has(qBase));
+            if (baseMatches.length > 0) return uniqueName(baseMatches);
+        }
+
+        const qParens = extractParentheticalTokens(query);
+        if (qParens.length > 0) {
+            const parenMatches = lookups.filter(({ keys }) =>
+                qParens.some((token) => keys.full.has(token) || keys.parens.has(token) || keys.bases.has(token))
+            );
+            if (parenMatches.length > 0) return uniqueName(parenMatches);
+        }
+        return '';
+    }
+
     function resolveTargetName(list) {
-        const names = new Set(list.map((a) => a.name));
-        if (peekAgentName && names.has(peekAgentName)) return peekAgentName;
-        if (currentChatName && names.has(currentChatName)) return currentChatName;
-        return list[0]?.name || '';
+        if (peekAgentName) {
+            const peeked = findAgentByName(list, peekAgentName);
+            if (peeked) return peeked;
+        }
+        if (currentChatName) {
+            const current = findAgentByName(list, currentChatName);
+            if (current) return current;
+        }
+        return '';
     }
 
     function buildManagerUrl(agent, tab = 'mood') {
@@ -2082,7 +2176,7 @@
         if (!origin) { hideCard(); return; }
         serverOrigin = origin;
 
-        const targetHint = onlyTarget || resolveTargetName(agentsList) || currentChatName;
+        const targetHint = onlyTarget || resolveTargetName(agentsList);
         if (!force && targetHint && detailCache.has(targetHint)) {
             const cached = detailCache.get(targetHint);
             if (Date.now() - cached.at < DETAIL_TTL_MS && agentsList.length > 0) {
@@ -2104,18 +2198,22 @@
                     preferredPath = 'bearer';
                     agentsList = res.data.agents;
                     const resolved = resolveTargetName(agentsList);
+                    if (!resolved) {
+                        activeFocus = null;
+                        lastFetchAt = Date.now();
+                        renderCard();
+                        return;
+                    }
                     let rawFocus = null;
-                    if (res.data.focus && (!resolved || res.data.focus.agentId === resolved)) {
+                    if (res.data.focus && res.data.focus.agentId === resolved) {
                         rawFocus = res.data.focus;
-                    } else if (resolved) {
+                    } else {
                         const second = await fetchWithLegacyFallback(
                             `${origin}/v1/timegrain/status?agent=${encodeURIComponent(resolved)}`,
                             `${origin}/v1/agentsoul/status?agent=${encodeURIComponent(resolved)}`,
                             { Authorization: `Bearer ${apiKey}` },
                         );
                         if (second.ok && second.data?.focus) rawFocus = second.data.focus;
-                    } else {
-                        activeFocus = null;
                     }
 
                     if (rawFocus) {
@@ -2157,7 +2255,12 @@
             }
             agentsList = ovRes.data.agents;
             const resolved = resolveTargetName(agentsList);
-            if (!resolved) { activeFocus = null; hideCard(); return; }
+            if (!resolved) {
+                activeFocus = null;
+                lastFetchAt = Date.now();
+                renderCard();
+                return;
+            }
             const detRes = await fetchWithLegacyFallback(
                 `${origin}/admin_api/time-grain/agent/${encodeURIComponent(resolved)}`,
                 `${origin}/admin_api/agent-soul-v8/agent/${encodeURIComponent(resolved)}`,
@@ -2879,11 +2982,90 @@
 
         // 4. Footer launcher
         const foot = el('div', 'vcp-as-drawer-foot');
+        const hideListBtn = el('button', 'vcp-as-foot-btn', '关闭列表');
+        hideListBtn.type = 'button';
+        hideListBtn.setAttribute('aria-pressed', String(hideFamilyList));
+        hideListBtn.classList.toggle('is-active', hideFamilyList);
+        hideListBtn.title = hideFamilyList ? '点击显示下方成员列表' : '点击隐藏下方成员列表';
+        hideListBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            hideFamilyList = !hideFamilyList;
+            saveHideFamilyPref(hideFamilyList);
+            hideListBtn.setAttribute('aria-pressed', String(hideFamilyList));
+            hideListBtn.classList.toggle('is-active', hideFamilyList);
+            hideListBtn.title = hideFamilyList ? '点击显示下方成员列表' : '点击隐藏下方成员列表';
+            renderFamilyStrip(agentId);
+        });
         const extBtn = el('button', 'vcp-as-foot-btn is-primary', '打开完整管理端 ↗');
         extBtn.type = 'button';
         extBtn.addEventListener('click', () => openExternalManager(agentId, 'mood'));
-        foot.appendChild(extBtn);
+        foot.append(hideListBtn, extBtn);
         container.appendChild(foot);
+    }
+
+    function renderFamilyStrip(activeName) {
+        const strip = refs.familyStrip;
+        const matchedAgentId = findAgentByName(agentsList, currentChatName);
+        strip.replaceChildren();
+        if (agentsList.length <= 1 || shouldHideFamilyStrip(hideFamilyList, matchedAgentId)) {
+            strip.hidden = true;
+            return;
+        }
+        strip.hidden = false;
+        for (const member of agentsList) {
+            const chip = el('button', 'vcp-as-chip');
+            chip.type = 'button';
+            const mTone = TONE_COLORS[member.multimodal?.warmthHint] || TONE_COLORS.neutral;
+            chip.style.setProperty('--chip-tone', mTone);
+            chip.classList.toggle('is-active', member.name === activeName);
+            chip.classList.toggle('is-paused', Boolean(member.paused));
+            chip.title = `${member.name} · ${member.multimodal?.dominantMood || '平静'} · 惦记 ${member.openThreadsCount || 0}`;
+
+            const dot = el('span', 'vcp-as-chip-dot');
+            dot.style.background = mTone;
+            chip.append(dot, el('span', '', member.name));
+            if ((member.pendingPillsCount || 0) > 0) {
+                chip.appendChild(el('span', 'vcp-as-chip-count', `·${member.pendingPillsCount}`));
+            }
+            chip.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (member.name === matchedAgentId) peekAgentName = '';
+                else peekAgentName = member.name;
+                astroFocusId = null;
+                astroHoverId = null;
+                void refreshData({ force: false, onlyTarget: member.name });
+            });
+            strip.appendChild(chip);
+        }
+    }
+
+    function renderUnmatchedCard() {
+        stopMiniEcgLoop();
+        disposeSide3D();
+        refs.targetTag.classList.remove('is-peek');
+        refs.targetTag.textContent = '· 未匹配';
+        refs.targetTag.title = '当前聊天对象未匹配到「岁月有痕」成员';
+        refs.card.setAttribute('data-tone', 'neutral');
+        refs.card.classList.remove('is-paused');
+        refs.card.classList.toggle('is-expanded', expanded);
+        refs.summaryBtn.setAttribute('aria-expanded', String(expanded));
+        refs.moodTitle.textContent = '未匹配到当前成员';
+        refs.stageChip.textContent = '—';
+        refs.miniBadges.replaceChildren();
+        refs.whisper.textContent = agentsList.length > 1
+            ? '当前聊天的 Agent 未匹配到「岁月有痕」成员，可在下方切换查看。'
+            : '当前聊天的 Agent 未匹配到「岁月有痕」成员。';
+        refs.whisper.hidden = false;
+        try {
+            const canvas = refs.miniEcgCanvas;
+            if (canvas) {
+                const ctx = canvas.getContext('2d');
+                if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
+        } catch { /* ignore */ }
+        refs.drawerContent.replaceChildren();
+        refs.drawerContent.appendChild(el('div', 'vcp-as-empty-line', '当前聊天的 Agent 未匹配到「岁月有痕」成员'));
+        renderFamilyStrip('');
     }
 
     function renderCard() {
@@ -2894,7 +3076,15 @@
         groupEl.hidden = false;
 
         const targetName = resolveTargetName(agentsList);
-        const overviewRow = agentsList.find((a) => a.name === targetName) || agentsList[0];
+        if (!targetName) {
+            renderUnmatchedCard();
+            return;
+        }
+        const overviewRow = agentsList.find((a) => a.name === targetName);
+        if (!overviewRow) {
+            renderUnmatchedCard();
+            return;
+        }
         const focus = (activeFocus && activeFocus.agentId === targetName) ? activeFocus : {
             agentId: overviewRow.name,
             paused: overviewRow.paused,
@@ -2908,8 +3098,10 @@
             latestWork: null,
         };
 
-        const isPeeking = Boolean(peekAgentName && peekAgentName === focus.agentId && peekAgentName !== currentChatName);
-        const matchedChat = Boolean(currentChatName && currentChatName === focus.agentId);
+        const matchedAgentId = findAgentByName(agentsList, currentChatName);
+        const matchedChat = Boolean(matchedAgentId && matchedAgentId === focus.agentId);
+        const peekedAgentId = peekAgentName ? findAgentByName(agentsList, peekAgentName) : '';
+        const isPeeking = Boolean(peekedAgentId && peekedAgentId === focus.agentId && !matchedChat);
         refs.targetTag.classList.toggle('is-peek', isPeeking);
         if (isPeeking) {
             refs.targetTag.textContent = `预览 ${focus.agentId} ×`;
@@ -2983,38 +3175,7 @@
 
         syncMiniEcgLoop();
         renderDrawer(focus);
-
-        refs.familyStrip.replaceChildren();
-        if (agentsList.length > 1) {
-            refs.familyStrip.hidden = false;
-            for (const member of agentsList) {
-                const chip = el('button', 'vcp-as-chip');
-                chip.type = 'button';
-                const mTone = TONE_COLORS[member.multimodal?.warmthHint] || TONE_COLORS.neutral;
-                chip.style.setProperty('--chip-tone', mTone);
-                chip.classList.toggle('is-active', member.name === focus.agentId);
-                chip.classList.toggle('is-paused', Boolean(member.paused));
-                chip.title = `${member.name} · ${member.multimodal?.dominantMood || '平静'} · 惦记 ${member.openThreadsCount || 0}`;
-
-                const dot = el('span', 'vcp-as-chip-dot');
-                dot.style.background = mTone;
-                chip.append(dot, el('span', '', member.name));
-                if ((member.pendingPillsCount || 0) > 0) {
-                    chip.appendChild(el('span', 'vcp-as-chip-count', `·${member.pendingPillsCount}`));
-                }
-                chip.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    if (member.name === currentChatName) peekAgentName = '';
-                    else peekAgentName = member.name;
-                    astroFocusId = null;
-                    astroHoverId = null;
-                    void refreshData({ force: false, onlyTarget: member.name });
-                });
-                refs.familyStrip.appendChild(chip);
-            }
-        } else {
-            refs.familyStrip.hidden = true;
-        }
+        renderFamilyStrip(focus.agentId);
     }
 
     function scheduleRefresh(delayMs = STREAM_DEBOUNCE_MS, force = true) {
@@ -3037,7 +3198,7 @@
                 peekAgentName = '';
                 astroFocusId = null;
                 astroHoverId = null;
-                void refreshData({ force: false, onlyTarget: next });
+                void refreshData({ force: false });
             });
             headerObserver.observe(header, {
                 attributes: true,
