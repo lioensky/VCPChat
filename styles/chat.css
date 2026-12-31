@@ -1312,6 +1312,63 @@ body.light-theme .message-edit-controls button {
     box-shadow: 0 2px 8px rgba(0,0,0,0.2);
 }
 
+/* 用户消息的附件排在气泡上方，靠右对齐；1 张显示大图，2～3 张中图，4 张以上小图（modules/renderer/attachmentPeek.js）。
+   不加边框，只留外圈一层阴影；悬停小图时在上方显示清晰的大图，所以小图本身不再放大。 */
+.message-item.user .details-and-bubble-wrapper > .message-attachments--above {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    align-self: flex-end;
+    gap: 6px;
+    margin: 0;
+}
+.message-item.user .message-attachments--above > .message-attachment-wrapper {
+    display: flex;
+    justify-content: flex-end;
+    max-width: 100%;
+}
+.message-item.user .message-attachments--above img.message-attachment-image-thumbnail {
+    display: block;
+    width: auto;
+    height: 56px;
+    max-width: 112px;
+    max-height: none;
+    object-fit: cover;
+    margin: 0;
+    border: none;
+    box-shadow: var(--vcp-ui-shadow-sm, 0 1px 2px rgba(0, 0, 0, 0.24));
+    cursor: zoom-in;
+}
+.message-item.user .message-attachments--above img.message-attachment-image-thumbnail:hover {
+    transform: none;
+}
+.message-item.user .message-attachments--medium img.message-attachment-image-thumbnail {
+    height: 120px;
+    max-width: 200px;
+}
+.message-item.user .message-attachments--large img.message-attachment-image-thumbnail {
+    height: auto;
+    max-width: min(420px, 100%);
+    max-height: 300px;
+    object-fit: contain;
+}
+.message-item.user .details-and-bubble-wrapper > .md-content:empty {
+    display: none;
+}
+.vcp-attachment-peek {
+    position: fixed;
+    z-index: 3000;
+    pointer-events: none;
+}
+.vcp-attachment-peek img {
+    display: block;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 8px;
+    box-shadow: var(--vcp-ui-shadow-lg, 0 16px 48px rgba(0, 0, 0, 0.42));
+}
+
 /* 附件卡片拖拽调序（暂存区胶囊 & 已落盘消息块通用） */
 .attachment-preview-area.is-attachment-sorting,
 .message-attachments.is-attachment-sorting {

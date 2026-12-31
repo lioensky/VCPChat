@@ -9,7 +9,7 @@ import { createMessageScopedStyles } from './renderer/messageScopedStyles.js';
 import { createMessageAvatarPresenter } from './renderer/messageAvatarPresenter.js';
 import { createMessageContextVisibility } from './renderer/messageContextVisibility.js';
 import { registerMessageAttachmentDropZone } from './renderer/messageAttachmentDropZone.js';
-import { renderAttachments as mountAttachments, cleanupAttachmentResources } from './renderer/messageAttachmentRenderer.js';
+import { renderAttachments as mountAttachments, cleanupAttachmentResources, findAttachmentsContainer } from './renderer/messageAttachmentRenderer.js';
 import { enhanceAudioPlayers } from './renderer/audioPlayer.js';
 import { createPeleDiagramRenderer } from './renderer/peleDiagramRenderer.js';
 import { cleanupMermaidViewers } from './renderer/peleDiagramViewer.js';
@@ -615,6 +615,12 @@ function cleanupMessageDomResources(messageItem, messageId = null, cleanupOption
     if (!messageItem) return;
     release(() => summaryViewer?.cleanupForMessage?.(messageItem));
     const contentDiv = messageItem.querySelector('.md-content');
+    // 用户消息的附件区挂在气泡前面，不在正文节点里，整条消息释放时一并清理。
+    const aboveAttachments = contentDiv ? findAttachmentsContainer(contentDiv) : null;
+    if (aboveAttachments && aboveAttachments.parentNode !== contentDiv) {
+        release(() => cleanupAttachmentResources(aboveAttachments));
+        release(() => cleanupChatMedia(aboveAttachments));
+    }
     release(() => cleanupAnimationsInContent(contentDiv));
     if (!cleanupOptions.preserveShell) release(() => offscreenWindow?.unobserve(messageItem));
     releaseContentResources(contentDiv, '', messageItem);
@@ -1220,7 +1226,7 @@ async function renderPostProcessedHtml(contentDiv, rawHtml, options = {}) {
     }
 
     if (includeAttachments && message) {
-        const existingAttachments = contentDiv.querySelector('.message-attachments');
+        const existingAttachments = findAttachmentsContainer(contentDiv);
         if (existingAttachments) {
             cleanupAttachmentResources(existingAttachments);
             cleanupChatMedia(existingAttachments);
