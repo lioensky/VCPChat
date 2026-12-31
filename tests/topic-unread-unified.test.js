@@ -8,7 +8,6 @@ const path = require('node:path');
 const { JSDOM } = require('jsdom');
 
 const topicUnread = require('../modules/shared/topicUnread');
-const { applyAgentTopicDTO } = require('../VCPDistributedServer/Plugin/VCPMobileSync/dto/topic.dto');
 const { recordLine } = require('../modules/deskpet/idleChat');
 const AgentConfigManager = require('../modules/utils/agentConfigManager');
 const { HistoryMutationQueue } = require('../modules/services/historyMutationQueue');
@@ -68,7 +67,7 @@ test('topicUnread uses topic.unread === true as the single persistent authority 
     assert.equal(topicUnread.calculateTopicUnreadCount({ id: 't_leg', unread: true }, participatedHistory), 0);
 });
 
-test('TopicSponsor, MobileSync, and DeskPet idleChat stamp authoritative unreadSource metadata consistently', async (t) => {
+test('TopicSponsor and DeskPet idleChat stamp authoritative unreadSource metadata consistently', async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vcp-unread-unified-'));
     t.after(async () => { await fs.remove(root); });
 
@@ -117,37 +116,7 @@ test('TopicSponsor, MobileSync, and DeskPet idleChat stamp authoritative unreadS
     assert.equal(dispatched.topic.unread, true);
     assert.equal(dispatched.topic.unreadSource, 'plugin');
 
-    // 3. MobileSync applySyncedAgentTopics & applyAgentTopicDTO stamp 'sync' and clean up on false
-    await service.applySyncedAgentTopics('hana', [{
-        id: 't_init',
-        ownerId: 'hana',
-        name: '初始话题',
-        createdAt: 100,
-        locked: true,
-        unread: true,
-    }]);
-    cfg = await manager.readAgentConfig('hana');
-    assert.equal(cfg.topics.find(row => row.id === 't_init').unreadSource, 'sync');
-
-    await service.applySyncedAgentTopics('hana', [{
-        id: 't_init',
-        ownerId: 'hana',
-        name: '初始话题',
-        createdAt: 100,
-        locked: true,
-        unread: false,
-    }]);
-    cfg = await manager.readAgentConfig('hana');
-    assert.equal(cfg.topics.find(row => row.id === 't_init').unread, false);
-    assert.equal('unreadSource' in cfg.topics.find(row => row.id === 't_init'), false);
-
-    const dtoTarget = { id: 'dto_1', name: 'DTO', createdAt: 1, unread: false };
-    applyAgentTopicDTO(dtoTarget, { id: 'dto_1', name: 'DTO', createdAt: 1, unread: true });
-    assert.equal(dtoTarget.unreadSource, 'sync');
-    applyAgentTopicDTO(dtoTarget, { id: 'dto_1', name: 'DTO', createdAt: 1, unread: false });
-    assert.equal('unreadSource' in dtoTarget, false);
-
-    // 4. DeskPet idleChat stamps unreadSource: 'deskpet' on creation and reuse (preserving 'manual')
+    // 3. DeskPet idleChat stamps unreadSource: 'deskpet' on creation and reuse (preserving 'manual')
     const updateConfig = (agentId, updater) => manager.updateAgentConfig(agentId, existing => updater(existing).config);
     const idleTopicId = await recordLine({
         agent: { id: 'hana', name: 'HANNA' },

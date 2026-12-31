@@ -9,13 +9,11 @@ const { app, BrowserWindow, ipcMain } = require('electron');
 const { initializeTopicLibrary } = require('../../modules/ipc/topicLibraryHandlers');
 const { HistoryMutationQueue } = require('../../modules/services/historyMutationQueue');
 const { createTopicArchiveHost } = require('../../modules/services/topicArchiveHost');
-const { getArchiveFence } = require('../../VCPDistributedServer/Plugin/VCPMobileSync/sync/archiveFence');
+const { getArchiveFence } = require('../../modules/services/archiveFence');
 const AgentConfigManager = require('../../modules/utils/agentConfigManager');
-const { ChatDataServiceFacade } = require('../../modules/services/chatDataService');
 
 async function main() {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'vchat-topic-library-smoke-'));
-    let cds;
     try {
         app.setPath('userData', root);
         await app.whenReady();
@@ -30,14 +28,6 @@ async function main() {
         const history = historyQueue.getHistoryPath(scope.itemId, topicId);
         await fs.mkdir(path.dirname(history), { recursive: true });
         await fs.writeFile(history, JSON.stringify([{ role: 'assistant', id: 'm1', agentId: scope.itemId, content: 'Verified in a native window', timestamp: 1 }]));
-        if (process.env.VCPCHAT_ARCHIVE_TEST_CDS) {
-            cds = new ChatDataServiceFacade({ appDataPath: root, binaryPath: path.resolve(process.env.VCPCHAT_ARCHIVE_TEST_CDS),
-                requireTopicArchive: true, tantivyEnabled: false });
-            assert.ok(await cds.start());
-            assert.equal(cds.lifecycle.handshake.topicArchiveV1, true);
-            await cds.client.reconcile();
-            assert.equal((await cds.client.status()).messages, 1);
-        }
         const mainWindow = new BrowserWindow({ show: false });
         await mainWindow.loadURL('about:blank');
         const agentConfigManager = new AgentConfigManager(agentDir);
@@ -151,10 +141,6 @@ async function main() {
         await expect("document.getElementById('archive-result').textContent.includes('归档成功 1 项')");
         await assert.rejects(fs.stat(history), { code: 'ENOENT' });
         assert.equal(await fs.readFile(archivePath, 'utf8'), historyBytes);
-        if (cds) {
-            await cds.client.reconcile();
-            assert.equal((await cds.client.status()).messages, 1, 'archiving must not tombstone the indexed message');
-        }
         await run("const loc = document.getElementById('location'); loc.value = 'archive'; loc.dispatchEvent(new Event('change'));");
         await expect("document.querySelector('.card')?.textContent.includes('Verified in a native window')");
         await run("document.querySelector('.card').click(); document.getElementById('select-page').click()");
@@ -163,10 +149,6 @@ async function main() {
         await expect("document.getElementById('archive-result').textContent.includes('恢复成功 1 项')");
         assert.equal(await fs.readFile(history, 'utf8'), historyBytes);
         await assert.rejects(fs.stat(archivePath), { code: 'ENOENT' });
-        if (cds) {
-            await cds.client.reconcile();
-            assert.equal((await cds.client.status()).messages, 1, 'restore must retain the original live message');
-        }
         const locScript = `value => { const el = document.getElementById('location'); el.value = value; el.dispatchEvent(new Event('change')); }`;
         await run(`(() => { (${locScript})('active'); const size = document.getElementById('page-size'); size.value = '50'; size.dispatchEvent(new Event('change')); })()`);
         await expect("document.querySelector('[data-topic=t]') !== null");
@@ -191,15 +173,9 @@ async function main() {
         assert.deepEqual((await agentConfigManager.readAgentConfig(scope.itemId)).archivedTopics, []);
         await assert.rejects(fs.stat(targetChild), { code: 'ENOENT' });
         assert.ok((await fs.stat(unrelatedChild)).isDirectory());
-        if (cds) {
-            await cds.client.reconcile();
-            assert.equal((await cds.client.status()).messages, 0, 'permanent deletion removes live indexed messages');
-            process.stdout.write('Real CDS archive and purge reconciliation passed\n');
-        }
         process.stdout.write('Topic library native Electron smoke passed\n');
     } finally {
         for (const win of BrowserWindow.getAllWindows()) win.destroy();
-        await cds?.stop();
         await fs.rm(root, { recursive: true, force: true }).catch(() => {});
     }
 }

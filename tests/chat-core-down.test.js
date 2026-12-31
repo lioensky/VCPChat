@@ -120,7 +120,7 @@ test('核心不在运行时命令与视图以写明的原因失败；版本不�
     assert.deepEqual(await h.invoke('chat-core:command', 'submit', { topic }),
         { success: false, error: '聊天核心未运行，正在重新启动', code: 'CORE_UNAVAILABLE' });
     assert.deepEqual(await h.invoke('chat-core:view'), { success: false, error: '聊天核心未运行，正在重新启动' });
-    h.service.state = { status: 'blocked', code: 'SCHEMA_MISMATCH', message: '聊天核心程序与本应用的版本不一致，无法启动。请重新构建或更新聊天核心程序，然后重试。', attempt: 0, retryAt: null };
+    h.service.state = { status: 'blocked', code: 'PROTOCOL_MISMATCH', message: '聊天核心程序与本应用的版本不一致，无法启动。请重新构建或更新聊天核心程序，然后重试。', attempt: 0, retryAt: null };
     assert.match((await h.invoke('chat-core:command', 'submit', { topic })).error, /版本不一致/);
     assert.deepEqual(await h.invoke('chat-core:retry'), READY);
     assert.equal(h.service.retried, 1);
@@ -143,7 +143,7 @@ test('窗口一端：现状变化驱动说明行；不在运行时拦下发送�
     push(RESTARTING);
     assert.equal(status.sendRefusal(), '聊天核心未运行');
     assert.deepEqual(notices.at(-1), { text: '聊天核心未运行，正在重新启动' });
-    push({ status: 'blocked', code: 'SCHEMA_MISMATCH', message: '版本不一致', attempt: 0, retryAt: null });
+    push({ status: 'blocked', code: 'PROTOCOL_MISMATCH', message: '版本不一致', attempt: 0, retryAt: null });
     assert.deepEqual(notices.at(-1), { text: '版本不一致', action: '重试' });
     await status.retry();
     assert.equal(status.sendRefusal(), null);
