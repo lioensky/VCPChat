@@ -1,0 +1,8 @@
+const lab=require('./lab'),assert=require('node:assert/strict');
+(async()=>{let b;try{
+ let count=0;const messages=[{id:'a',role:'assistant',content:'WebLab 专用测试话题',timestamp:Date.now()}];
+ const url=await lab.initialize({config:{WEB_LAB_ENABLED:true,WEB_LAB_PORT:0,WEB_LAB_CDS:true,WEB_LAB_AGENT:'fixture',WEB_LAB_TOPIC:'test'},services:{chatDataService:{isAvailable:true,client:{request:async()=>({messages}),chat:async(cmd,{message})=>{assert.equal(cmd,'submit');count++; messages.push(message,{id:'b',role:'assistant',content:'PONG-'+message.id.slice('weblab_'.length),timestamp:Date.now()});return {messageId:message.id}}}}}});
+ b=await require('puppeteer-core').launch({executablePath:'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'});
+ const p=await b.newPage();p.on('pageerror',console.error);await p.goto(url);await p.waitForSelector('#sendMessageBtn:enabled',{timeout:4000});await p.click('#sendMessageBtn');
+ for(let i=0;i<2;i++){if(i)await p.reload();await p.waitForFunction(()=>document.querySelector('#chatMessages').innerText.includes('PONG-')&&document.querySelector('[role=status]').textContent.includes('已读回'),{timeout:5000}).catch(async e=>{console.log(count,await p.evaluate(()=>document.body.innerText));throw e});assert.equal(await p.$$eval('.message-item',x=>x.length),3);assert.equal(count,1)}console.log('fixture PASS submit once + reload')
+ }finally{await b?.close();await lab.shutdown()}})()

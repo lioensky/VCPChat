@@ -1,0 +1,6 @@
+{
+  "manifestVersion":"1.0.0", "name":"VChatWebLab", "version":"0.2.0",
+  "displayName":"VChat Web 本机聊天", "description":"回环实验。FULL 模式须桌面同意，普通单聊可发可停，群聊只读。",
+  "author":"Kerr", "pluginType":"service", "entryPoint":{"type":"nodejs","script":"lab.js"},
+  "communication":{"protocol":"direct"}, "configSchema":{"WEB_LAB_PORT":"string","WEB_LAB_ENABLED":"boolean","WEB_LAB_FULL":"boolean","WEB_LAB_CDS":"boolean","WEB_LAB_AGENT":"string","WEB_LAB_TOPIC":"string"}
+}

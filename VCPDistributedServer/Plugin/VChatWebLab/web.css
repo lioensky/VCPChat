@@ -1,0 +1,142 @@
+#login,#older,#halt {
+    border:1px solid #b3784440;
+    border-radius:16px;
+    background:var(--secondary-bg,#fff9f1);
+    color:inherit;
+    cursor:pointer;
+    padding:8px 14px;
+}
+
+#login {
+    margin:15vh auto;
+    display:block;
+    font-size:16px;
+    padding:16px 24px;
+}
+
+#older {
+    margin:8px auto;
+    font-size:12px;
+}
+
+#halt {
+    background:#993e29;
+    color:white;
+    white-space:nowrap;
+}
+
+#halt[hidden],#older[hidden] {
+    display:none!important;
+}
+
+#halt:not([hidden])+[id="sendMessageBtn"] {
+    display:none!important;
+}
+
+.lab .sidebar-list-scroll {
+    flex:1;
+    min-height:0;
+}
+
+.lab .sidebar-tab-content.active {
+    flex:1;
+    min-height:0;
+    overflow:hidden;
+}
+
+.lab ul:is([id="agentList"],[id="topicList"]) {
+    display:block;
+    padding:0;
+    margin:0;
+    list-style:none;
+    overflow:auto;
+    height:100%;
+}
+
+.lab :is([id="agentList"],[id="topicList"]) li {
+    display:block;
+    padding:0;
+    margin:0;
+    min-width:0;
+    height:auto;
+}
+
+.lab li>button[data-key] {
+    display:flex;
+    align-items:center;
+    gap:9px;
+    border:none;
+    padding:9px;
+}
+
+.lab li>button[data-key] span:first-child {
+    display:grid;
+    place-items:center;
+    background:#ae72351c;
+    border-radius:50%;
+    width:30px;
+    height:30px;
+    flex:none;
+    font-weight:600;
+}
+
+.lab li>button[data-key] span:nth-child(2) {
+    flex:1;
+    overflow:hidden;
+    white-space:nowrap;
+    text-overflow:ellipsis;
+}
+
+.lab small {
+    opacity:.6;
+}
+
+#search {
+    cursor:text;
+    min-width:0;
+}
+
+#title {
+    min-width:0;
+    flex:1;
+    text-align:center;
+}
+
+.chat-header button {
+    flex:none;
+}
+
+.md-content.draft {
+    white-space:normal;
+    overflow-wrap:anywhere;
+}
+
+.md-content.draft:empty::after {
+    content:'…';
+}
+
+[id="messageInput"] {
+    max-height:160px;
+}
+
+[id="chatMessages"] {
+    overflow-anchor:none;
+}
+
+@media(width <= 600px) {
+    .chat-header {
+    flex-wrap:wrap;
+}
+
+.chat-header [role="status"] {
+    order:4;
+    width:100%;
+    text-align:center;
+}
+
+.lab .sidebar-list-scroll {
+    touch-action:pan-y;
+}
+
+
+}
