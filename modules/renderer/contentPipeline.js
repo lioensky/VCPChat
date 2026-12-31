@@ -376,6 +376,7 @@ function createContentPipeline(deps = {}) {
         transformSpecialBlocks = (text) => text,
         ensureHtmlFenced = (text) => text,
         transformMermaidPlaceholders = (text) => text,
+        transformSvgBlocks = (text) => text,
         transformFlowlockBlocks = (text) => text,
         getToolResultRegex = null,
         getToolRequestRegex = null,
@@ -755,6 +756,10 @@ function createContentPipeline(deps = {}) {
 
         // 3. 工具请求之外不再扫描裸「始/末」标记。
         step(ctx, 'transform-mermaid-placeholders', (text) => transformMermaidPlaceholders(text));
+        // 已闭合的 SVG 围栏显示成图（svgBlocks.js）。须在代码块保护之前识别围栏；
+        // 图块 HTML 封存为占位符，绕过 Markdown，解析后与原始 script 一同还原。
+        step(ctx, 'transform-svg-blocks', (text) => transformSvgBlocks(text, html =>
+            ctx.state.placeholders.register('script', html)));
 
         // Compile just the HTML text-node examples; leave the DIV in the HTML domain.
         ctx.text = normalizeDivIslandTagLiterals(ctx.text);

@@ -2595,6 +2595,147 @@ body[data-vcp-theme="dark"] .vcp-html-preview-container {
     border-color: rgba(255, 255, 255, 0.1);
 }
 
+/* --- SVG 图块（modules/renderer/svgBlocks.js） --- */
+/* 图自带底色，外框不画背景与边框；外框与图同宽，较窄的图居中，较宽的图缩小到气泡宽度。
+   图上方留一条透明窄行，按钮位于其右端，不遮挡图。 */
+.message-item .md-content .vcp-svg-block {
+    position: relative;
+    width: fit-content;
+    max-width: 100%;
+    margin: 8px auto 10px;
+    padding-top: 28px;
+}
+
+.message-item .md-content .vcp-svg-picture {
+    display: block;
+    max-width: 100%;
+}
+
+.message-item .md-content .vcp-svg-picture > svg {
+    display: block;
+    max-width: 100%;
+}
+
+.message-item .md-content .vcp-svg-picture > svg[viewBox] {
+    width: 100%;
+    height: auto;
+}
+
+.message-item .md-content .vcp-svg-block.is-source .vcp-svg-picture {
+    display: none;
+}
+
+/* 暂停时 SVG 内的 CSS 动画停在当前帧；SMIL 动画由脚本调用 pauseAnimations() 暂停。 */
+.message-item .md-content .vcp-svg-block.is-paused .vcp-svg-picture * {
+    animation-play-state: paused !important;
+}
+
+.message-item .md-content .vcp-svg-tools {
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: 1;
+    display: flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+/* 与代码块复制按钮一致：指针停在图上时显示；看源码期间保持显示。 */
+.message-item .md-content .vcp-svg-block:is(:hover, :has(:focus-visible), .is-source, .is-broken) .vcp-svg-tools {
+    opacity: 1;
+}
+
+.message-item .md-content .vcp-svg-btn {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 24px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--secondary-text);
+    cursor: pointer;
+}
+
+.message-item .md-content .vcp-svg-btn:hover {
+    color: var(--primary-text);
+    background: var(--accent-bg);
+}
+
+.message-item .md-content .vcp-svg-btn[aria-pressed="true"] {
+    color: var(--highlight-text);
+}
+
+/* 图标尺寸固定：消息自带的 <style> 带作用域前缀、优先级更高，若其中写了 svg { width: 100% } 之类的规则，
+   按钮里的图标也会被撑大。 */
+.message-item .md-content .vcp-svg-btn .vcp-svg-icon {
+    width: 16px !important;
+    height: 16px !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-width: none !important;
+}
+
+/* 无法显示的图：一行说明加源码，靠左排列，复制按钮位于说明行右端。 */
+.message-item .md-content .vcp-svg-block.is-broken .vcp-svg-tools {
+    top: -2px; /* 按钮和提示文字的中心对齐（按截图实测） */
+}
+
+.message-item .md-content .vcp-svg-block.is-broken {
+    width: auto;
+    margin: 8px 0 10px;
+    padding-top: 0;
+}
+
+.message-item .md-content .vcp-svg-broken {
+    margin: 0 0 6px;
+    padding-right: 36px;
+    min-height: 24px;
+    color: var(--danger-color);
+    font-size: 0.9em;
+}
+
+.message-item .md-content .vcp-svg-source {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 12px 14px;
+    max-height: 420px;
+    overflow: auto;
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    background-color: rgba(42, 45, 53, 0.5);
+    color: #abb2bf;
+    font-size: 0.9em;
+    line-height: 1.6;
+    font-family: var(--vcp-chat-code-font-family, 'Consolas', 'Monaco', 'Courier New', monospace);
+    white-space: pre;
+}
+
+/* 源码放在 code 里，以免正文的引号高亮等处理改动它；这里去掉行内代码的底色与边框。 */
+.message-item .md-content .vcp-svg-block .vcp-svg-source > code {
+    display: inline;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+}
+
+/* 看源码时源码框占据图原来的位置和大小（高度由脚本按图的高度设定）。 */
+.message-item .md-content .vcp-svg-block.is-source .vcp-svg-source {
+    max-height: none;
+}
+
+body[data-vcp-theme="light"] .message-item .md-content .vcp-svg-source {
+    background-color: rgba(255, 250, 240, 0.5);
+    color: #333333;
+    border-color: rgba(0, 0, 0, 0.1);
+}
+
 /* --- VCP Thought Chain Bubble --- */
 .vcp-thought-chain-bubble {
     display: block !important;
