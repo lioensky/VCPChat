@@ -338,26 +338,41 @@ async fn a_submitted_reference_must_be_in_the_store_and_desktop_shapes_pass() {
     assert_eq!((rig.history("t").len(), rig.records()), (0, 0), "被拒的提交什么都没留下");
 
     // 桌面端的其余写法不受影响：实时引用、没有哈希、路径在别处、内联数据。
-    let check = |attachments: Value| rig.core.attachments.check(&with(attachments).to_string(), &root);
+    let check = |attachments: Value| rig.core.attachments.resolve_and_check(&with(attachments).to_string(), &root, false);
     for passing in [
         json!([{ "type": "text/markdown", "src": "file://D:\\笔记\\a.md", "name": "a.md", "isLiveReference": true, "_fileManagerData": { "hash": hash, "internalPath": location, "isLiveReference": true } }]),
         json!([{ "type": "image/png", "src": location, "name": "a.png", "_fileManagerData": {} }]),
         json!([{ "type": "image/png", "src": format!("file:///somewhere/else/{hash}.png"), "name": "a.png", "_fileManagerData": { "hash": hash } }]),
         json!([{ "type": "image/png", "src": "data:image/png;base64,AAAA", "name": "a.png", "_fileManagerData": { "hash": hash } }]),
-        json!([{ "type": "image/png", "name": "a.png", "_fileManagerData": { "hash": hash } }]),
         json!([]),
         json!("不是数组"),
     ] {
         assert!(check(passing.clone()).is_ok(), "{passing}");
     }
+    // 纯哈希引用在库里缺失时返回 422 attachment_missing；严格 Hub 路径也对无效哈希报错并对缺失预填 CAS 路径返回 422。
+    let hash_only = json!([{ "type": "image/png", "name": "a.png", "_fileManagerData": { "hash": hash } }]);
+    assert!(matches!(
+        check(hash_only.clone()),
+        Err(ServiceError::AttachmentMissing { ref missing_hashes }) if missing_hashes == std::slice::from_ref(&hash)
+    ));
+    assert!(matches!(
+        rig.core.attachments.resolve_and_check(&absent.to_string(), &root, true),
+        Err(ServiceError::AttachmentMissing { ref missing_hashes }) if missing_hashes == std::slice::from_ref(&hash)
+    ));
+    let invalid_hash = with(json!([{ "type": "image/png", "name": "bad.png", "_fileManagerData": { "hash": "not-a-hash" } }]));
+    assert!(matches!(
+        rig.core.attachments.resolve_and_check(&invalid_hash.to_string(), &root, true),
+        Err(ServiceError::InvalidRequest(_))
+    ));
     // 文件在库里就通过；路径的另一种写法（正斜杠、file:///）认的是同一个目录。
     std::fs::create_dir_all(rig.core.attachments.dir()).unwrap();
     let slashed = format!("file:///{}/{hash}.png", store.replace('\\', "/").trim_start_matches('/'));
     let other = with(json!([{ "type": "image/png", "src": slashed, "name": "猫.png", "_fileManagerData": { "hash": hash } }]));
-    assert!(rig.core.attachments.check(&other.to_string(), &root).is_err());
+    assert!(rig.core.attachments.resolve_and_check(&other.to_string(), &root, false).is_err());
     std::fs::write(rig.core.attachments.dir().join(format!("{hash}.png")), b"png").unwrap();
-    assert!(rig.core.attachments.check(&other.to_string(), &root).is_ok());
-    assert!(rig.core.attachments.check(&absent.to_string(), &root).is_ok());
+    assert!(rig.core.attachments.resolve_and_check(&other.to_string(), &root, false).is_ok());
+    assert!(rig.core.attachments.resolve_and_check(&absent.to_string(), &root, false).is_ok());
+    assert!(matches!(check(hash_only), Ok(Some(_))));
 }
 
 #[tokio::test(flavor = "multi_thread")]

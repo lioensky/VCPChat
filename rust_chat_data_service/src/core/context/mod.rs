@@ -21,12 +21,13 @@ pub mod wire;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::core::reply::js::{eq, trim, u, JsStr, Value};
 use crate::core::upstream::Transport;
 use body::{Message, Meta};
-use jsx::{blank, has, is, is_true, obj, replace_literal_all, str_of, string_of, text, text_of, truthy};
+use jsx::{blank, has, is, is_true, obj, parse_float, parse_int, replace_literal_all, str_of, string_of, text, text_of, truthy};
+pub use rules::{Position, SurfaceInjectionRule};
 
 const DEFAULT_INVITE: &str = "[系统提示:] 话题中有新的伙伴留言，现在请结合上下文回应。需要回信时可自行调用 TopicSponsor；无需回信时正常回复即可。";
 
@@ -61,6 +62,8 @@ pub struct Options {
     pub stream: bool,
     /// 辅助对话：父话题的快照排在自己的历史之前。
     pub side_chat: Option<SideChat>,
+    /// 异构视角（如手机端）的组装参数；为 None 时 100% 走原桌面路径。
+    pub surface: Option<SurfaceSpec>,
 }
 
 #[derive(Clone)]
@@ -68,10 +71,127 @@ pub struct SideChat {
     pub parent_topic_id: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum SurfaceCompaction {
+    Desktop,
+    #[default]
+    SkipIfNoWindow,
+    Disabled,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum SurfaceHostedFc {
+    #[default]
+    Inherit,
+    Disabled,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct SurfaceModelParams {
+    pub model: Option<JsStr>,
+    pub temperature_explicit: bool,
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<f64>,
+    pub context_token_limit: Option<f64>,
+    pub stream: Option<bool>,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct SurfaceSpec {
+    #[allow(dead_code)]
+    pub client: String,
+    pub system_prompt: Option<JsStr>,
+    pub member_system_prompts: HashMap<String, JsStr>,
+    pub injection_rules: Vec<SurfaceInjectionRule>,
+    pub model_params: Option<SurfaceModelParams>,
+    pub compaction: SurfaceCompaction,
+    pub hosted_native_fc: SurfaceHostedFc,
+    pub thought_chain_injection: Option<bool>,
+    pub context_sanitizer: Option<bool>,
+}
+
+impl SurfaceSpec {
+    fn parse(surface: &Value) -> Self {
+        let client = str_of(surface.get("client")).map(String::from_utf16_lossy).unwrap_or_default();
+        let system_prompt = str_of(surface.get("systemPrompt")).map(<[u16]>::to_vec);
+
+        let mut member_system_prompts = HashMap::new();
+        if let Some(Value::Obj(entries)) = surface.get("memberSystemPrompts") {
+            for (k, v) in entries {
+                if let Some(prompt) = str_of(Some(v)) {
+                    member_system_prompts.insert(String::from_utf16_lossy(k), prompt.to_vec());
+                }
+            }
+        }
+
+        let mut injection_rules = Vec::new();
+        if let Some(items) = surface.get("injectionRules").and_then(Value::as_arr) {
+            for item in items {
+                if !matches!(item, Value::Obj(_)) {
+                    continue;
+                }
+                let Some(kind) = rules::kind_of(item.get("type")) else { continue };
+                let position = rules::position_of(item.get("position")).unwrap_or(Position::Append);
+                let wrap = is_true(item.get("wrap"));
+                let scope = rules::scope_of(item.get("scope"));
+                let assistant = kind == rules::Kind::ContextInject && is(item.get("role"), "assistant");
+                let depth = if kind == rules::Kind::ContextInject { rules::depth_of(item.get("depth")) } else { 0.0 };
+                let content = str_of(item.get("content")).unwrap_or_default().to_vec();
+                injection_rules.push(SurfaceInjectionRule { kind, position, wrap, scope, assistant, depth, content });
+            }
+        }
+
+        let model_params = surface.get("modelParams").filter(|v| matches!(v, Value::Obj(_))).map(|mp| {
+            let nonempty_val = |key: &str| {
+                mp.get(key).filter(|value| !matches!(value, Value::Null) && !str_of(Some(value)).is_some_and(<[u16]>::is_empty))
+            };
+            let model = str_of(mp.get("model")).map(trim).filter(|m| !m.is_empty()).map(<[u16]>::to_vec);
+            let temperature_explicit = is_true(mp.get("temperatureExplicit"));
+            let temperature = nonempty_val("temperature").map(|v| parse_float(Some(v))).filter(|n| n.is_finite());
+            let max_tokens = nonempty_val("maxTokens").map(|v| parse_int(Some(v))).filter(|n| n.is_finite() && *n > 0.0);
+            let context_token_limit = nonempty_val("contextTokenLimit").map(|v| parse_int(Some(v))).filter(|n| n.is_finite() && *n > 0.0);
+            let stream = match mp.get("stream") {
+                Some(Value::Bool(b)) => Some(*b),
+                _ => None,
+            };
+            SurfaceModelParams { model, temperature_explicit, temperature, max_tokens, context_token_limit, stream }
+        });
+
+        let compaction = match surface.get("compaction") {
+            v if is(v, "desktop") => SurfaceCompaction::Desktop,
+            v if is(v, "disabled") => SurfaceCompaction::Disabled,
+            _ => SurfaceCompaction::SkipIfNoWindow,
+        };
+
+        let hosted_native_fc = match surface.get("hostedNativeFc") {
+            v if is(v, "disabled") => SurfaceHostedFc::Disabled,
+            _ => SurfaceHostedFc::Inherit,
+        };
+
+        let opt_bool = |key: &str| match surface.get(key) {
+            Some(Value::Bool(b)) => Some(*b),
+            _ => None,
+        };
+
+        Self {
+            client,
+            system_prompt,
+            member_system_prompts,
+            injection_rules,
+            model_params,
+            compaction,
+            hosted_native_fc,
+            thought_chain_injection: opt_bool("thoughtChainInjection"),
+            context_sanitizer: opt_bool("contextSanitizer"),
+        }
+    }
+}
+
 impl Options {
     pub fn parse(options: &Value) -> Self {
         let string = |key: &str| str_of(options.get(key)).map(<[u16]>::to_vec);
         let side = options.get("sideChat").filter(|side| is(side.get("contextMode"), "parent-snapshot"));
+        let surface = options.get("surface").filter(|v| matches!(v, Value::Obj(_))).map(SurfaceSpec::parse);
         Self {
             model: string("model").filter(|model| !model.is_empty()),
             system_append: string("systemPromptAppend"),
@@ -79,6 +199,7 @@ impl Options {
             side_chat: side.map(|side| SideChat {
                 parent_topic_id: str_of(side.get("parentTopicId")).filter(|id| !id.is_empty()).map(String::from_utf16_lossy),
             }),
+            surface,
         }
     }
 }
@@ -307,7 +428,27 @@ pub fn assemble(
     let (readable, answers) = (&assembly.readable, assembly.current);
     let temporary = assembly.temporary.clone().filter(|prompt| !blank(prompt));
 
-    let rules = rules::resolve(rules::combine(inputs.rules_official.as_ref(), inputs.rules_user.as_ref()), config.get("conversationOverrides"));
+    let surface = request.options.surface.as_ref();
+    let (rules, hosted_fc) = match surface {
+        Some(surface) => {
+            let surface_rules = rules::from_surface(&surface.injection_rules, false);
+            let fc = match surface.hosted_native_fc {
+                SurfaceHostedFc::Inherit => {
+                    rules::hosted_fc_from_desktop(inputs.rules_user.as_ref(), config.get("conversationOverrides"), false)
+                }
+                SurfaceHostedFc::Disabled => None,
+            };
+            (surface_rules, fc)
+        }
+        None => {
+            let desktop_rules = rules::resolve(
+                rules::combine(inputs.rules_official.as_ref(), inputs.rules_user.as_ref()),
+                config.get("conversationOverrides"),
+            );
+            let fc = rules::hosted_fc(&desktop_rules);
+            (desktop_rules, fc)
+        }
+    };
     let strip_rules = config.get("stripRegexes").and_then(Value::as_arr).unwrap_or_default();
     let depths = turns::depths(readable);
 
@@ -348,7 +489,7 @@ pub fn assemble(
             let mentions_canvas = |part: &Value| {
                 is(part.get("type"), "text") && str_of(part.get("text")).is_some_and(|body| has(body, CANVAS_PLACEHOLDER))
             };
-            if current && parts.iter().any(mentions_canvas) {
+            if surface.is_none() && current && parts.iter().any(mentions_canvas) {
                 let replacement = canvas_text(materials, needs);
                 content::update_first_text(&mut parts, |body| replace_literal_all(&body, &u(CANVAS_PLACEHOLDER), &replacement));
             }
@@ -371,16 +512,22 @@ pub fn assemble(
         });
     }
 
-    let mut prompt = match &inputs.guest {
-        Some(guest) => system::base_prompt_for(
-            &guest.config,
-            &guest.agent_id,
-            &request.owner_id,
-            &request.topic_id,
-            runtime,
-            Some((config, &guest.host_name)),
-        ),
-        None => system::base_prompt(config, &request.owner_id, &request.topic_id, runtime),
+    let mut prompt = match surface {
+        Some(surface) => match &surface.system_prompt {
+            Some(custom) => trim(custom).to_vec(),
+            None => system::pure_prompt(inputs.speaker_config(), &request.owner_id),
+        },
+        None => match &inputs.guest {
+            Some(guest) => system::base_prompt_for(
+                &guest.config,
+                &guest.agent_id,
+                &request.owner_id,
+                &request.topic_id,
+                runtime,
+                Some((config, &guest.host_name)),
+            ),
+            None => system::base_prompt(config, &request.owner_id, &request.topic_id, runtime),
+        },
     };
     // 提交方给的追加文字是提示词的最后一段：去掉两端空白接上，后面的后缀规则与工作区展开对它同样生效。
     if let Some(append) = request.options.system_append.as_deref().map(trim).filter(|append| !append.is_empty()) {
@@ -392,7 +539,7 @@ pub fn assemble(
     if !rules.is_empty() {
         prompt = rules::system_suffix(&prompt, &rules);
     }
-    if has(&prompt, WORKSPACE_HINT) {
+    if surface.is_none() && has(&prompt, WORKSPACE_HINT) {
         // 先加规则再展开，规则里的占位符同样生效。展开要用主进程的工作区索引。
         match materials.workspace.iter().find(|(source, _)| *source == prompt) {
             Some((_, expanded)) => prompt = expanded.clone(),
@@ -412,7 +559,7 @@ pub fn assemble(
         }
         messages = system.into_iter().chain(rest).collect();
     }
-    (messages, rules::hosted_fc(&rules))
+    (messages, hosted_fc)
 }
 
 

@@ -194,3 +194,125 @@ fn a_request_without_special_content_needs_no_materials() {
     let body = parse(&u(std::str::from_utf8(&built.body).unwrap())).unwrap();
     assert!(is(body.get("requestId"), "reply_x"));
 }
+
+#[test]
+fn surface_spec_replaces_desktop_perspective_for_single_and_group() {
+    let options_val = parse(&u(r#"{
+        "surface": {
+            "client": "mobile",
+            "systemPrompt": "Mobile base prompt {{VCPChatWorkSpace}}",
+            "memberSystemPrompts": { "m1": "Mobile M1 persona" },
+            "injectionRules": [
+                { "type": "system_suffix", "position": "prepend", "wrap": false, "content": "PRE_SYS" },
+                { "type": "system_suffix", "position": "append", "wrap": false, "content": "APP_SYS" },
+                { "type": "user_suffix", "position": "prepend", "wrap": false, "content": "PRE_USR" },
+                { "type": "context_inject", "role": "user", "depth": 0, "wrap": false, "content": "VOICE_GUIDE" }
+            ],
+            "modelParams": {
+                "model": "mobile-model",
+                "temperatureExplicit": true,
+                "temperature": null,
+                "maxTokens": 4096,
+                "contextTokenLimit": 32000,
+                "stream": false
+            },
+            "compaction": "disabled",
+            "hostedNativeFc": "inherit",
+            "thoughtChainInjection": false,
+            "contextSanitizer": false
+        }
+    }"#)).unwrap();
+    let options = Options::parse(&options_val);
+    let surface = options.surface.as_ref().expect("surface parsed");
+    assert_eq!(surface.client, "mobile");
+
+    let inputs = super::Inputs {
+        request: Request {
+            owner_id: "agent1".into(),
+            topic_id: "topic1".into(),
+            id: "reply_s1".into(),
+            answers: Some("u1".into()),
+            automatic: false,
+            continuation: false,
+            prompt: None,
+            replaces: Vec::new(),
+            options: options.clone(),
+        },
+        settings: parse(&u(r#"{
+            "vcpServerUrl": "http://127.0.0.1:6005",
+            "vcpApiKey": "k",
+            "enableContextSanitizer": true,
+            "agentMusicControl": true
+        }"#)).unwrap(),
+        config: parse(&u(r#"{
+            "name": "DesktopAgent",
+            "systemPrompt": "Desktop prompt",
+            "model": "desktop-model",
+            "temperature": 0.9,
+            "streamOutput": true
+        }"#)).unwrap(),
+        history: parse(&u(r#"[{"id":"u1","role":"user","content":"Hello {{VCPChatCanvas}}","timestamp":1000}]"#)).unwrap(),
+        extra: Vec::new(),
+        rules_user: Some(parse(&u(r#"{
+            "hostedNativeFcEnabled": true,
+            "rules": [{"id":"d1","type":"system_suffix","enabled":true,"content":"DESKTOP_RULE"}]
+        }"#)).unwrap()),
+        rules_official: None,
+        songlist: Some(parse(&u(r#"[{"title":"Song A"}]"#)).unwrap()),
+        guest: None,
+    };
+    let runtime = Runtime {
+        user_data_root: u("E:\\DesktopData"),
+        song: Some(parse(&u(r#"{"title":"Now","artist":"A"}"#)).unwrap()),
+        system_append: Some(u("DESKTOP_PET")),
+        append_rules: Vec::new(),
+        project_home: Some(parse(&u(r#"{"name":"Proj"}"#)).unwrap()),
+        utc_offset_minutes: std::sync::Arc::new(|_| 480),
+    };
+
+    // No Need::Workspace / Need::Canvas / Need::Sanitize should be requested!
+    let built = build(&inputs, &runtime, &Materials::default()).expect("surface single build");
+    let body: serde_json::Value = serde_json::from_slice(&built.body).unwrap();
+    assert_eq!(body["model"], "mobile-model");
+    assert!(body.get("temperature").is_none(), "temperatureExplicit=true + null omits temperature");
+    assert_eq!(body["max_tokens"], 4096);
+    assert_eq!(body["stream"], false);
+    assert_eq!(body["vcpchatExtensions"]["hostedNativeFc"], "vcptools-v1");
+    assert!(body["vcpchatExtensions"].get("projectHome").is_none());
+    assert!(body["vcpchatExtensions"]["messageTimestampBindings"].is_array());
+    let sys = body["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(sys, "PRE_SYS\n\nMobile base prompt {{VCPChatWorkSpace}}\n\nAPP_SYS");
+    assert!(!sys.contains("DESKTOP_RULE") && !sys.contains("DESKTOP_PET") && !sys.contains("DesktopData"));
+    assert_eq!(body["messages"][1]["content"], "PRE_USR\n\nHello {{VCPChatCanvas}}");
+    assert_eq!(body["messages"][2]["content"], "VOICE_GUIDE");
+
+    // Group-chat SurfaceSpec: overrides member prompt, applies surface rules, skips Workspace/Canvas.
+    let loaded = super::group::Loaded {
+        turn: super::group::Turn {
+            group_id: "g1".into(),
+            topic_id: "tg1".into(),
+            speaker: "m1".into(),
+            id: "reply_g1".into(),
+            answers: Some("u1".into()),
+            prompt: None,
+            instruction: None,
+            surface: options.surface,
+        },
+        settings: inputs.settings.clone(),
+        group: parse(&u(r#"{"name":"G","mode":"sequential","members":["m1"],"groupPrompt":"Group rule"}"#)).unwrap(),
+        member: parse(&u(r#"{"name":"MemberOne","systemPrompt":"Desktop M1 {{VCPChatWorkSpace}}","model":"m-model","temperature":0.7,"streamOutput":true}"#)).unwrap(),
+        names: vec![(u("m1"), Some(text("MemberOne")))],
+        history: inputs.history.clone(),
+        rules_user: inputs.rules_user.clone(),
+        rules_official: None,
+        stat: super::group::Stat { mtime_ms: 1000.0, size: 10.0 },
+        avatar: None,
+    };
+    let no_media = |_: &[u16]| None;
+    let scene = super::group::Scene { user_data_root: u("E:\\U"), agents_root: u("E:\\A"), now: 1000.0, media: &no_media };
+    let gbuilt = super::group::build(&loaded, &scene, &Materials::default()).expect("surface group build");
+    let gbody: serde_json::Value = serde_json::from_slice(&gbuilt.body).unwrap();
+    let gsys = gbody["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(gsys, "PRE_SYS\n\nMobile M1 persona\n\n[群聊设定]:\nGroup rule\n\nAPP_SYS");
+    assert!(!gsys.contains("DESKTOP_RULE"));
+}

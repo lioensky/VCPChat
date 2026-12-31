@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -8,21 +8,25 @@ use std::{
 use anyhow::{Context, Result};
 use jieba_rs::Jieba;
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, TransactionBehavior};
+use serde::Deserialize;
 use tantivy::{
     collector::TopDocs,
     doc,
-    query::{BooleanQuery, Occur, Query, QueryParser, TermQuery},
+    query::{BooleanQuery, Occur, PhraseQuery, Query, QueryParser, TermQuery},
     schema::{
-        Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, STORED, STRING,
+        Field, IndexRecordOption, Schema, TextFieldIndexing, TextOptions, Value, FAST, INDEXED,
+        STORED, STRING,
     },
-    tokenizer::{LowerCaser, RemoveLongFilter, TextAnalyzer, Token, TokenStream, Tokenizer},
+    tokenizer::{RemoveLongFilter, TextAnalyzer, Token, TokenStream, Tokenizer},
     Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term,
 };
 
 use crate::{
-    domain::{MemoryWindow, MessageView, OwnerType, SearchHit, TopicKey},
-    storage::{Database, IngestCommit, SearchUpdate},
+    domain::{MemoryWindow, MessageView, OwnerType, TopicKey},
+    error::{ServiceError, ServiceResult},
+    ingest::clean_search_text,
+    storage::{Database, IngestCommit, SearchUpdate, HUB_ALLOWED_OWNER_SQL},
 };
 
 const JIEBA_TOKENIZER: &str = "vcp_jieba";
@@ -84,12 +88,12 @@ impl TokenStream for JiebaTokenStream {
 #[derive(Debug, Clone)]
 struct SearchFields {
     row_id: Field,
+    topic_row_id: Field,
     owner_type: Field,
     owner_id: Field,
     topic_id: Field,
     speaker_name: Field,
     content: Field,
-    topic_marker: Field,
 }
 
 impl SearchFields {
@@ -99,30 +103,21 @@ impl SearchFields {
                 .get_field(name)
                 .with_context(|| format!("search schema is missing field {name}"))
         };
+        let row_id = field("row_id")?;
+        anyhow::ensure!(
+            schema.get_field_entry(row_id).is_indexed(),
+            "search schema row_id must be indexed"
+        );
         Ok(Self {
-            row_id: field("row_id")?,
+            row_id,
+            topic_row_id: field("topic_row_id")?,
             owner_type: field("owner_type")?,
             owner_id: field("owner_id")?,
             topic_id: field("topic_id")?,
             speaker_name: field("speaker_name")?,
             content: field("content")?,
-            topic_marker: field("topic_marker")?,
         })
     }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageSearchRequest {
-    pub query: String,
-    pub owner_type: OwnerType,
-    pub owner_id: String,
-    #[serde(default)]
-    pub topic_id: Option<String>,
-    #[serde(default)]
-    pub exclude_topic_id: Option<String>,
-    #[serde(default = "default_candidate_limit")]
-    pub limit: usize,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,12 +142,7 @@ pub struct MemorySearchRequest {
     pub max_chars: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchStatus {
-    pub available: bool,
-    pub rebuilding: bool,
-}
+pub use vcp_hub_contract::{HubSearchCursor, HubSearchItem, HubSearchRequest, HubSearchResponse};
 
 fn default_candidate_limit() -> usize {
     50
@@ -186,11 +176,6 @@ impl SearchRuntime {
             index: Arc::new(OnceLock::new()),
             initialization: Arc::new(Mutex::new(())),
         }
-    }
-
-    #[cfg(test)]
-    pub fn is_initialized(&self) -> bool {
-        self.index.get().is_some()
     }
 
     pub fn ensure_initialized(&self) -> Result<&SearchIndex> {
@@ -237,16 +222,6 @@ impl SearchRuntime {
         Ok(self.index.get().expect("search index was just initialized"))
     }
 
-    pub fn status(&self) -> SearchStatus {
-        self.index.get().map_or(
-            SearchStatus {
-                available: true,
-                rebuilding: false,
-            },
-            SearchIndex::status,
-        )
-    }
-
     pub fn apply_ingest_commit_if_initialized(&self, commit: &IngestCommit) -> Result<()> {
         self.index
             .get()
@@ -271,20 +246,24 @@ impl SearchRuntime {
             .map(|count| count.unwrap_or(0))
     }
 
-    pub fn rebuild(&self) -> Result<usize> {
-        self.ensure_initialized()?.rebuild()
-    }
-
-    pub fn search_messages(&self, request: &MessageSearchRequest) -> Result<Vec<SearchHit>> {
-        let index = self.ensure_initialized()?;
-        index.reconcile_revisions()?;
-        index.search_messages(request)
-    }
-
     pub fn search_memories(&self, request: &MemorySearchRequest) -> Result<Vec<MemoryWindow>> {
         let index = self.ensure_initialized()?;
         index.reconcile_revisions()?;
         index.search_memories(request)
+    }
+
+    pub fn hub_search_candidate_row_ids(
+        &self,
+        terms: &[&str],
+        owner_type: Option<OwnerType>,
+        owner_id: Option<&str>,
+        topic_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Option<(Vec<i64>, bool)>> {
+        let index = self.ensure_initialized()?;
+        index.reconcile_revisions()?;
+        index.hub_search_candidate_row_ids(terms, owner_type, owner_id, topic_id, limit, offset)
     }
 }
 
@@ -295,7 +274,6 @@ pub struct SearchIndex {
     writer: Arc<Mutex<IndexWriter>>,
     fields: SearchFields,
     database: Database,
-    rebuilding: Arc<std::sync::atomic::AtomicBool>,
     needs_full_rebuild: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -318,7 +296,6 @@ impl SearchIndex {
             jieba: Arc::new(Jieba::new()),
         })
         .filter(RemoveLongFilter::limit(256))
-        .filter(LowerCaser)
         .build();
         index.tokenizers().register(JIEBA_TOKENIZER, tokenizer);
 
@@ -335,16 +312,8 @@ impl SearchIndex {
             writer: Arc::new(Mutex::new(writer)),
             fields,
             database,
-            rebuilding: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             needs_full_rebuild: Arc::new(std::sync::atomic::AtomicBool::new(!index_existed)),
         })
-    }
-
-    pub fn status(&self) -> SearchStatus {
-        SearchStatus {
-            available: true,
-            rebuilding: self.rebuilding.load(std::sync::atomic::Ordering::Relaxed),
-        }
     }
 
     pub fn apply_ingest_commit(&self, commit: &IngestCommit) -> Result<()> {
@@ -353,62 +322,72 @@ impl SearchIndex {
 
     pub fn apply_ingest_commits(&self, commits: &[IngestCommit]) -> Result<()> {
         enum PendingUpdate {
-            Append { revision: i64, row_ids: Vec<i64> },
-            Rewrite { revision: i64 },
+            Delta {
+                revision: i64,
+                upserted: Vec<i64>,
+                deleted: Vec<i64>,
+            },
+            RewriteTopic {
+                revision: i64,
+            },
         }
 
         let mut writer = self.writer.lock();
         let full_rebuild = self
             .needs_full_rebuild
             .load(std::sync::atomic::Ordering::Acquire);
-        let mut pending = HashMap::<TopicKey, PendingUpdate>::new();
+        let mut pending = HashMap::<i64, PendingUpdate>::new();
         for commit in commits {
-            // Search/rebuild may already have indexed a commit while its sync batch
-            // was still ingesting other topics. Filter before merging append rows.
             if !full_rebuild
                 && self
                     .database
-                    .topic_revision_state(&commit.topic)?
+                    .topic_revision_state(commit.topic_row_id)?
                     .is_some_and(|(_, indexed_revision)| indexed_revision >= commit.revision)
             {
                 continue;
             }
             match &commit.search_update {
                 SearchUpdate::None => {}
-                SearchUpdate::Append(row_ids) if !row_ids.is_empty() => {
+                SearchUpdate::Delta {
+                    upserted_row_ids,
+                    deleted_row_ids,
+                } if !upserted_row_ids.is_empty() || !deleted_row_ids.is_empty() => {
                     pending
-                        .entry(commit.topic.clone())
+                        .entry(commit.topic_row_id)
                         .and_modify(|update| match update {
-                            PendingUpdate::Append {
+                            PendingUpdate::Delta {
                                 revision,
-                                row_ids: pending_rows,
+                                upserted,
+                                deleted,
                             } => {
                                 *revision = (*revision).max(commit.revision);
-                                pending_rows.extend(row_ids.iter().copied());
+                                upserted.extend(upserted_row_ids.iter().copied());
+                                deleted.extend(deleted_row_ids.iter().copied());
                             }
-                            PendingUpdate::Rewrite { revision } => {
+                            PendingUpdate::RewriteTopic { revision } => {
                                 *revision = (*revision).max(commit.revision);
                             }
                         })
-                        .or_insert_with(|| PendingUpdate::Append {
+                        .or_insert_with(|| PendingUpdate::Delta {
                             revision: commit.revision,
-                            row_ids: row_ids.clone(),
+                            upserted: upserted_row_ids.clone(),
+                            deleted: deleted_row_ids.clone(),
                         });
                 }
-                SearchUpdate::Append(_) => {}
-                SearchUpdate::Rewrite => {
+                SearchUpdate::Delta { .. } => {}
+                SearchUpdate::RewriteTopic => {
                     pending
-                        .entry(commit.topic.clone())
+                        .entry(commit.topic_row_id)
                         .and_modify(|update| {
                             let revision = match update {
-                                PendingUpdate::Append { revision, .. }
-                                | PendingUpdate::Rewrite { revision } => {
+                                PendingUpdate::Delta { revision, .. }
+                                | PendingUpdate::RewriteTopic { revision } => {
                                     (*revision).max(commit.revision)
                                 }
                             };
-                            *update = PendingUpdate::Rewrite { revision };
+                            *update = PendingUpdate::RewriteTopic { revision };
                         })
-                        .or_insert(PendingUpdate::Rewrite {
+                        .or_insert(PendingUpdate::RewriteTopic {
                             revision: commit.revision,
                         });
                 }
@@ -423,53 +402,69 @@ impl SearchIndex {
         }
 
         let mut updates = pending.into_iter().collect::<Vec<_>>();
-        updates.sort_by(|(left, _), (right, _)| {
-            (left.owner_type.as_str(), &left.owner_id, &left.topic_id).cmp(&(
-                right.owner_type.as_str(),
-                &right.owner_id,
-                &right.topic_id,
-            ))
-        });
-        let append_row_ids = updates
+        updates.sort_unstable_by_key(|(topic_row_id, _)| *topic_row_id);
+        let upsert_row_ids = updates
             .iter()
             .flat_map(|(_, update)| match update {
-                PendingUpdate::Append { row_ids, .. } => row_ids.as_slice(),
-                PendingUpdate::Rewrite { .. } => &[],
+                PendingUpdate::Delta { upserted, .. } => upserted.as_slice(),
+                PendingUpdate::RewriteTopic { .. } => &[],
             })
             .copied()
             .collect::<Vec<_>>();
-        let append_messages = self.database.messages_by_row_ids(&append_row_ids)?;
-        anyhow::ensure!(
-            append_messages.len() == append_row_ids.len(),
-            "search append rows changed before indexing"
-        );
+        let upsert_messages = self.database.messages_by_row_ids(&upsert_row_ids)?;
 
         let mut indexed = Vec::with_capacity(updates.len());
-        for (key, update) in &updates {
+        for (topic_row_id, update) in &updates {
             let revision = match update {
-                PendingUpdate::Append { revision, row_ids } => {
-                    for row_id in row_ids {
-                        let document = self.message_document(
-                            append_messages
-                                .get(row_id)
-                                .context("search append message is missing")?,
-                        );
-                        if let Err(error) = writer.add_document(document) {
-                            writer.rollback()?;
-                            return Err(error.into());
+                PendingUpdate::Delta {
+                    revision,
+                    upserted,
+                    deleted,
+                } => {
+                    let mut touched: HashSet<i64> =
+                        HashSet::with_capacity(upserted.len() + deleted.len());
+                    for &row_id in deleted {
+                        if touched.insert(row_id) {
+                            writer.delete_term(Term::from_field_u64(
+                                self.fields.row_id,
+                                row_id as u64,
+                            ));
+                        }
+                    }
+                    let mut added: HashSet<i64> = HashSet::with_capacity(upserted.len());
+                    for &row_id in upserted {
+                        if !added.insert(row_id) {
+                            continue;
+                        }
+                        if touched.insert(row_id) {
+                            writer.delete_term(Term::from_field_u64(
+                                self.fields.row_id,
+                                row_id as u64,
+                            ));
+                        }
+                        if let Some(message) = upsert_messages.get(&row_id) {
+                            if let Err(error) = writer.add_document(self.message_document(message))
+                            {
+                                writer.rollback()?;
+                                return Err(error.into());
+                            }
                         }
                     }
                     *revision
                 }
-                PendingUpdate::Rewrite { .. } => {
-                    writer.delete_term(composite_topic_term(&self.fields, key));
-                    let (revision, messages) = match self.database.topic_search_snapshot(key) {
-                        Ok(snapshot) => snapshot,
-                        Err(error) => {
-                            writer.rollback()?;
-                            return Err(error);
-                        }
-                    };
+                PendingUpdate::RewriteTopic { .. } => {
+                    writer.delete_term(Term::from_field_u64(
+                        self.fields.topic_row_id,
+                        *topic_row_id as u64,
+                    ));
+                    let (revision, messages) =
+                        match self.database.topic_search_snapshot(*topic_row_id) {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                writer.rollback()?;
+                                return Err(error);
+                            }
+                        };
                     for message in messages {
                         if let Err(error) = writer.add_document(self.message_document(&message)) {
                             writer.rollback()?;
@@ -479,13 +474,12 @@ impl SearchIndex {
                     revision
                 }
             };
-            indexed.push((key.clone(), revision));
+            indexed.push((*topic_row_id, revision));
         }
         if let Err(error) = writer.commit() {
             writer.rollback()?;
             return Err(error.into());
         }
-        // Publish the revision before another index writer can consume old append work.
         self.reader.reload()?;
         self.database.mark_topics_indexed(&indexed)?;
         Ok(())
@@ -494,7 +488,7 @@ impl SearchIndex {
     fn rewrite_topics(
         &self,
         writer: &mut IndexWriter,
-        topics: &[(TopicKey, i64)],
+        topics: &[(i64, i64, bool)],
         clear_all: bool,
     ) -> Result<()> {
         if topics.is_empty() && !clear_all {
@@ -504,11 +498,18 @@ impl SearchIndex {
             writer.delete_all_documents()?;
         }
         let mut indexed = Vec::with_capacity(topics.len());
-        for (key, _) in topics {
+        for &(topic_row_id, content_revision, is_deleted) in topics {
             if !clear_all {
-                writer.delete_term(composite_topic_term(&self.fields, key));
+                writer.delete_term(Term::from_field_u64(
+                    self.fields.topic_row_id,
+                    topic_row_id as u64,
+                ));
             }
-            let (revision, messages) = match self.database.topic_search_snapshot(key) {
+            if is_deleted {
+                indexed.push((topic_row_id, content_revision));
+                continue;
+            }
+            let (revision, messages) = match self.database.topic_search_snapshot(topic_row_id) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     writer.rollback()?;
@@ -521,7 +522,7 @@ impl SearchIndex {
                     return Err(error.into());
                 }
             }
-            indexed.push((key.clone(), revision));
+            indexed.push((topic_row_id, revision));
         }
         if let Err(error) = writer.commit() {
             writer.rollback()?;
@@ -533,6 +534,14 @@ impl SearchIndex {
     }
 
     pub fn reconcile_revisions(&self) -> Result<usize> {
+        // Lock-free ReadPool fast path: avoid taking the Tantivy writer lock when up to date.
+        if !self
+            .needs_full_rebuild
+            .load(std::sync::atomic::Ordering::Acquire)
+            && !self.database.has_topics_needing_index()?
+        {
+            return Ok(0);
+        }
         let mut writer = self.writer.lock();
         self.reconcile_revisions_with_writer(&mut writer)
     }
@@ -541,10 +550,18 @@ impl SearchIndex {
         let full_rebuild = self
             .needs_full_rebuild
             .swap(false, std::sync::atomic::Ordering::AcqRel);
-        let pending = if full_rebuild {
-            self.database.all_active_topic_revisions()?
+        let pending: Vec<(i64, i64, bool)> = if full_rebuild {
+            self.database
+                .all_active_topic_revisions()?
+                .into_iter()
+                .map(|(topic_row_id, _, rev)| (topic_row_id, rev, false))
+                .collect()
         } else {
-            self.database.topics_needing_index()?
+            self.database
+                .topics_needing_index()?
+                .into_iter()
+                .map(|(topic_row_id, _, rev, is_deleted)| (topic_row_id, rev, is_deleted))
+                .collect()
         };
         let count = pending.len();
         if let Err(error) = self.rewrite_topics(writer, &pending, full_rebuild) {
@@ -557,42 +574,23 @@ impl SearchIndex {
         Ok(count)
     }
 
-    pub fn rebuild(&self) -> Result<usize> {
-        if self
-            .rebuilding
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            anyhow::bail!("search index rebuild is already running");
-        }
-
-        let result = (|| {
-            let mut writer = self.writer.lock();
-            let topics = self.database.all_active_topic_revisions()?;
-            let rebuilt = topics.len();
-            self.rewrite_topics(&mut writer, &topics, true)?;
-            self.needs_full_rebuild
-                .store(false, std::sync::atomic::Ordering::Release);
-            Ok(rebuilt)
-        })();
-
-        self.rebuilding
-            .store(false, std::sync::atomic::Ordering::SeqCst);
-        result
-    }
-
-    pub fn search_messages(&self, request: &MessageSearchRequest) -> Result<Vec<SearchHit>> {
-        let limit = request.limit.clamp(1, 500);
+    pub fn search_memories(&self, request: &MemorySearchRequest) -> Result<Vec<MemoryWindow>> {
+        let limit = request.candidate_limit.clamp(1, 500);
         let searcher = self.reader.searcher();
         let query = self.build_scoped_query(
             &request.query,
             request.owner_type,
             &request.owner_id,
-            request.topic_id.as_deref(),
-            request.exclude_topic_id.as_deref(),
+            None,
+            if request.exclude_current_topic {
+                request.current_topic_id.as_deref()
+            } else {
+                None
+            },
         )?;
 
         let docs = searcher.search(&query, &TopDocs::with_limit(limit))?;
-        let mut scores = HashMap::new();
+        let mut scores = HashMap::with_capacity(docs.len());
         let mut row_ids = Vec::with_capacity(docs.len());
         for (score, address) in docs {
             let document: TantivyDocument = searcher.doc(address)?;
@@ -607,31 +605,6 @@ impl SearchIndex {
         }
 
         let messages = self.database.messages_by_row_ids(&row_ids)?;
-        Ok(row_ids
-            .into_iter()
-            .filter_map(|row_id| {
-                Some(SearchHit {
-                    message: messages.get(&row_id)?.clone(),
-                    score: *scores.get(&row_id)?,
-                })
-            })
-            .collect())
-    }
-
-    pub fn search_memories(&self, request: &MemorySearchRequest) -> Result<Vec<MemoryWindow>> {
-        let message_request = MessageSearchRequest {
-            query: request.query.clone(),
-            owner_type: request.owner_type,
-            owner_id: request.owner_id.clone(),
-            topic_id: None,
-            exclude_topic_id: if request.exclude_current_topic {
-                request.current_topic_id.clone()
-            } else {
-                None
-            },
-            limit: request.candidate_limit.clamp(1, 500),
-        };
-        let hits = self.search_messages(&message_request)?;
         let before = request.window_before.clamp(0, 100);
         let after = request.window_after.clamp(0, 100);
 
@@ -642,22 +615,28 @@ impl SearchIndex {
             score: f32,
         }
 
-        let mut grouped: HashMap<TopicKey, Vec<Range>> = HashMap::new();
-        for hit in hits {
-            let key = TopicKey {
-                owner_type: hit.message.owner_type,
-                owner_id: hit.message.owner_id.clone(),
-                topic_id: hit.message.topic_id.clone(),
+        let mut grouped: HashMap<(i64, TopicKey), Vec<Range>> = HashMap::new();
+        for row_id in row_ids {
+            let (Some(message), Some(&score)) = (messages.get(&row_id), scores.get(&row_id)) else {
+                continue;
             };
-            grouped.entry(key).or_default().push(Range {
-                start: (hit.message.ordinal - before).max(0),
-                end: hit.message.ordinal + after,
-                score: hit.score,
-            });
+            let key = TopicKey {
+                owner_type: message.owner_type,
+                owner_id: message.owner_id.clone(),
+                topic_id: message.topic_id.clone(),
+            };
+            grouped
+                .entry((message.topic_row_id, key))
+                .or_default()
+                .push(Range {
+                    start: (message.ordinal - before).max(0),
+                    end: message.ordinal + after,
+                    score,
+                });
         }
 
         let mut windows = Vec::new();
-        for (key, mut ranges) in grouped {
+        for ((topic_row_id, key), mut ranges) in grouped {
             ranges.sort_by_key(|range| range.start);
             let mut merged: Vec<Range> = Vec::new();
             for range in ranges {
@@ -671,11 +650,11 @@ impl SearchIndex {
                 merged.push(range);
             }
 
-            let topic_name = self.database.topic_name(&key)?;
+            let topic_name = self.database.topic_name(topic_row_id)?;
             for range in merged {
-                let messages = self
-                    .database
-                    .context_messages(&key, range.start, range.end)?;
+                let messages =
+                    self.database
+                        .context_messages(topic_row_id, range.start, range.end)?;
                 if messages.is_empty() {
                     continue;
                 }
@@ -705,7 +684,7 @@ impl SearchIndex {
             let chars: usize = window
                 .messages
                 .iter()
-                .map(|message| message.content_text.chars().count())
+                .map(|message| message.content.chars().count())
                 .sum();
             if !selected.is_empty() && total_chars + chars > request.max_chars {
                 break;
@@ -717,20 +696,18 @@ impl SearchIndex {
     }
 
     fn message_document(&self, message: &MessageView) -> TantivyDocument {
+        let cleaned = clean_search_text(&message.content);
         let mut document = doc!(
             self.fields.row_id => message.row_id as u64,
+            self.fields.topic_row_id => message.topic_row_id as u64,
             self.fields.owner_type => message.owner_type.as_str(),
             self.fields.owner_id => message.owner_id.clone(),
             self.fields.topic_id => message.topic_id.clone(),
-            self.fields.content => message.content_text.clone(),
+            self.fields.content => cleaned,
         );
         if let Some(speaker_name) = &message.speaker_name {
             document.add_text(self.fields.speaker_name, speaker_name);
         }
-        document.add_text(
-            self.fields.topic_marker,
-            composite_topic_value(message.owner_type, &message.owner_id, &message.topic_id),
-        );
         document
     }
 
@@ -778,6 +755,571 @@ impl SearchIndex {
         }
         Ok(Box::new(BooleanQuery::new(clauses)))
     }
+
+    pub fn hub_search_candidate_row_ids(
+        &self,
+        terms: &[&str],
+        owner_type: Option<OwnerType>,
+        owner_id: Option<&str>,
+        topic_id: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Option<(Vec<i64>, bool)>> {
+        let Some(query) = self.build_hub_tokenized_query(terms, owner_type, owner_id, topic_id)?
+        else {
+            return Ok(None);
+        };
+        let searcher = self.reader.searcher();
+        let clamped_limit = limit.clamp(1, 1000);
+        let docs = searcher.search(
+            &query,
+            &TopDocs::with_limit(clamped_limit).and_offset(offset),
+        )?;
+        let exhausted = docs.len() < clamped_limit;
+        let mut row_ids = Vec::with_capacity(docs.len());
+        for (_, address) in docs {
+            let document: TantivyDocument = searcher.doc(address)?;
+            if let Some(row_id) = document
+                .get_first(self.fields.row_id)
+                .and_then(|value| value.as_u64())
+            {
+                row_ids.push(row_id as i64);
+            }
+        }
+        Ok(Some((row_ids, exhausted)))
+    }
+
+    fn build_hub_tokenized_query(
+        &self,
+        terms: &[&str],
+        owner_type: Option<OwnerType>,
+        owner_id: Option<&str>,
+        topic_id: Option<&str>,
+    ) -> Result<Option<Box<dyn Query>>> {
+        let mut analyzer = self.index.tokenizer_for_field(self.fields.content)?;
+        let mut clauses: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+        let mut has_term_clause = false;
+
+        for term in terms {
+            let mut stream = analyzer.token_stream(term);
+            let mut tokens = Vec::new();
+            while stream.advance() {
+                tokens.push(stream.token().text.clone());
+            }
+            if tokens.is_empty() {
+                continue;
+            }
+            has_term_clause = true;
+            let field_clause: Box<dyn Query> = if tokens.len() == 1 {
+                let token = &tokens[0];
+                let content_q: Box<dyn Query> = Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.content, token),
+                    IndexRecordOption::WithFreqsAndPositions,
+                ));
+                let speaker_q: Box<dyn Query> = Box::new(TermQuery::new(
+                    Term::from_field_text(self.fields.speaker_name, token),
+                    IndexRecordOption::WithFreqsAndPositions,
+                ));
+                Box::new(BooleanQuery::new(vec![
+                    (Occur::Should, content_q),
+                    (Occur::Should, speaker_q),
+                ]))
+            } else {
+                let content_terms = tokens
+                    .iter()
+                    .map(|token| Term::from_field_text(self.fields.content, token))
+                    .collect::<Vec<_>>();
+                let speaker_terms = tokens
+                    .iter()
+                    .map(|token| Term::from_field_text(self.fields.speaker_name, token))
+                    .collect::<Vec<_>>();
+                Box::new(BooleanQuery::new(vec![
+                    (Occur::Should, Box::new(PhraseQuery::new(content_terms))),
+                    (Occur::Should, Box::new(PhraseQuery::new(speaker_terms))),
+                ]))
+            };
+            clauses.push((Occur::Must, field_clause));
+        }
+
+        if !has_term_clause {
+            return Ok(None);
+        }
+        if let Some(owner_type) = owner_type {
+            clauses.push((
+                Occur::Must,
+                exact_term_query(self.fields.owner_type, owner_type.as_str()),
+            ));
+        }
+        if let Some(owner_id) = owner_id {
+            clauses.push((
+                Occur::Must,
+                exact_term_query(self.fields.owner_id, owner_id),
+            ));
+        }
+        if let Some(topic_id) = topic_id {
+            clauses.push((
+                Occur::Must,
+                exact_term_query(self.fields.topic_id, topic_id),
+            ));
+        }
+        Ok(Some(Box::new(BooleanQuery::new(clauses))))
+    }
+}
+
+pub fn hub_search_messages(
+    search: Option<&SearchRuntime>,
+    connection: &mut Connection,
+    request: &HubSearchRequest,
+) -> ServiceResult<HubSearchResponse> {
+    let trimmed = request.query.trim();
+    if request.owner_id.is_some() && request.owner_type.is_none() {
+        return Err(ServiceError::InvalidRequest(
+            "search ownerId filter requires ownerType".to_string(),
+        ));
+    }
+    if request.topic_id.is_some() && request.owner_id.is_none() {
+        return Err(ServiceError::InvalidRequest(
+            "search topic filter requires ownerId and ownerType".to_string(),
+        ));
+    }
+    let sort_mode = request.sort.as_deref().unwrap_or("time");
+    if sort_mode != "time" && sort_mode != "rank" {
+        return Err(ServiceError::InvalidRequest(format!(
+            "unsupported search sort mode: {sort_mode}"
+        )));
+    }
+    if sort_mode == "rank" && request.cursor.is_some() {
+        return Err(ServiceError::InvalidRequest(
+            "cursor pagination is only supported in time sort mode".to_string(),
+        ));
+    }
+    if trimmed.is_empty() {
+        return Ok(HubSearchResponse {
+            items: Vec::new(),
+            total: Some(0),
+            next_cursor: None,
+        });
+    }
+
+    let limit = request.limit.unwrap_or(50).clamp(1, 200);
+    let offset = request.offset.unwrap_or(0).min(1000);
+    let start_time = request
+        .time_range
+        .as_ref()
+        .and_then(|range| range.start)
+        .or(request.start_time);
+    let end_time = request
+        .time_range
+        .as_ref()
+        .and_then(|range| range.end)
+        .or(request.end_time);
+
+    let all_terms: Vec<&str> = trimmed.split_whitespace().collect();
+    let indexed_terms: Vec<&str> = all_terms
+        .iter()
+        .copied()
+        .filter(|term| is_tantivy_indexed_term(term))
+        .collect();
+    let short_terms: Vec<&str> = all_terms
+        .iter()
+        .copied()
+        .filter(|term| !is_tantivy_indexed_term(term))
+        .collect();
+
+    if sort_mode == "rank" && !indexed_terms.is_empty() {
+        if let Some(runtime) = search {
+            const MAX_TANTIVY_SCAN: usize = 8000;
+            let needed = offset.saturating_add(limit);
+            let target_matches = needed.saturating_add(1);
+            let mut tantivy_offset = 0usize;
+            let mut matched: Vec<HubSearchItem> = Vec::new();
+            let mut seen_row_ids: HashSet<i64> = HashSet::new();
+            let mut supported = true;
+
+            while tantivy_offset < MAX_TANTIVY_SCAN {
+                let batch_limit = if tantivy_offset == 0 {
+                    needed.saturating_mul(5).clamp(100, 1000)
+                } else {
+                    1000
+                }
+                .min(MAX_TANTIVY_SCAN - tantivy_offset);
+                let Some((row_ids, exhausted)) = runtime
+                    .hub_search_candidate_row_ids(
+                        &indexed_terms,
+                        request.owner_type.map(OwnerType::from),
+                        request.owner_id.as_deref(),
+                        request.topic_id.as_deref(),
+                        batch_limit,
+                        tantivy_offset,
+                    )
+                    .map_err(ServiceError::internal)?
+                else {
+                    supported = false;
+                    break;
+                };
+                if row_ids.is_empty() {
+                    break;
+                }
+                tantivy_offset += row_ids.len();
+                let fresh_row_ids: Vec<i64> = row_ids
+                    .into_iter()
+                    .filter(|id| seen_row_ids.insert(*id))
+                    .collect();
+                if !fresh_row_ids.is_empty() {
+                    let mut batch_items = hydrate_hub_rank_candidates(
+                        connection,
+                        &fresh_row_ids,
+                        &all_terms,
+                        &short_terms,
+                        request,
+                        start_time,
+                        end_time,
+                    )
+                    .map_err(ServiceError::internal)?;
+                    matched.append(&mut batch_items);
+                }
+                if exhausted || matched.len() >= target_matches {
+                    break;
+                }
+            }
+
+            // If Tantivy returned hits, serve BM25 ranking; if 0 hits (e.g. mid-identifier
+            // substring across Jieba token boundary), fall back to SQLite substring scan.
+            if supported && (!matched.is_empty() || offset > 0) {
+                let total = matched.len();
+                let items = matched.into_iter().skip(offset).take(limit).collect();
+                return Ok(HubSearchResponse {
+                    items,
+                    total: Some(total),
+                    next_cursor: None,
+                });
+            }
+        }
+    }
+
+    hub_search_sqlite_time(connection, &all_terms, request, start_time, end_time, limit)
+        .map_err(ServiceError::internal)
+}
+
+#[inline]
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{3040}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+#[inline]
+fn is_tantivy_indexed_term(term: &str) -> bool {
+    term.chars().count() >= 3 || term.chars().any(is_cjk_char)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hydrate_hub_rank_candidates(
+    connection: &mut Connection,
+    row_ids: &[i64],
+    all_terms: &[&str],
+    short_terms: &[&str],
+    request: &HubSearchRequest,
+    start_time: Option<i64>,
+    end_time: Option<i64>,
+) -> Result<Vec<HubSearchItem>> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let placeholders = std::iter::repeat_n("?", row_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut sql = format!(
+        "SELECT m.row_id, m.msg_id, t.topic_id, m.role, m.speaker_name,
+                m.timestamp AS ts,
+                COALESCE(NULLIF(t.display_name, ''), t.topic_id) AS topic_title,
+                t.owner_id, t.owner_type,
+                substr(m.content, 1, 262144) AS content
+         FROM messages m
+         INNER JOIN topics t ON t.topic_row_id = m.topic_row_id
+         INNER JOIN owners o ON o.owner_type = t.owner_type AND o.owner_id = t.owner_id
+         WHERE m.row_id IN ({placeholders})
+           AND m.deleted_at IS NULL
+           AND m.hub_visible = 1
+           AND t.deleted_at IS NULL
+           AND o.deleted_at IS NULL
+           AND t.is_sidechat = 0
+           AND t.is_archived = 0
+           AND {HUB_ALLOWED_OWNER_SQL}"
+    );
+    let mut bind_values: Vec<SqlValue> = row_ids.iter().copied().map(SqlValue::Integer).collect();
+    for term in short_terms {
+        sql.push_str(" AND instr(lower(m.content), lower(?)) > 0");
+        bind_values.push(SqlValue::Text((*term).to_string()));
+    }
+    append_hub_search_filters(&mut sql, &mut bind_values, request, start_time, end_time);
+
+    let mut by_row_id: HashMap<i64, HubSearchItem> = HashMap::new();
+    {
+        let mut statement = tx.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(bind_values.iter()), |row| {
+            let row_id: i64 = row.get(0)?;
+            let raw_owner_type: String = row.get(8)?;
+            let raw_content: String = row.get(9)?;
+            let cleaned = clean_search_text(&raw_content);
+            Ok((
+                row_id,
+                HubSearchItem {
+                    msg_id: row.get(1)?,
+                    topic_id: row.get(2)?,
+                    role: row.get(3)?,
+                    speaker_name: row.get(4)?,
+                    timestamp: row.get(5)?,
+                    topic_title: row.get(6)?,
+                    owner_id: row.get(7)?,
+                    owner_type: if raw_owner_type == "group" {
+                        vcp_hub_contract::HubOwnerType::Group
+                    } else {
+                        vcp_hub_contract::HubOwnerType::Agent
+                    },
+                    snippet: build_highlight_snippet(&cleaned, all_terms, 96),
+                },
+            ))
+        })?;
+        for row in rows {
+            let (row_id, item) = row?;
+            by_row_id.insert(row_id, item);
+        }
+    }
+    tx.commit()?;
+
+    let mut ordered = Vec::with_capacity(by_row_id.len());
+    for row_id in row_ids {
+        if let Some(item) = by_row_id.remove(row_id) {
+            ordered.push(item);
+        }
+    }
+    Ok(ordered)
+}
+
+fn hub_search_sqlite_time(
+    connection: &mut Connection,
+    all_terms: &[&str],
+    request: &HubSearchRequest,
+    start_time: Option<i64>,
+    end_time: Option<i64>,
+    limit: usize,
+) -> Result<HubSearchResponse> {
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let mut sql = format!(
+        "SELECT m.msg_id, t.topic_id, m.role, m.speaker_name,
+                m.timestamp AS ts,
+                COALESCE(NULLIF(t.display_name, ''), t.topic_id) AS topic_title,
+                t.owner_id, t.owner_type,
+                substr(m.content, 1, 262144) AS content
+         FROM messages m
+         INNER JOIN topics t ON t.topic_row_id = m.topic_row_id
+         INNER JOIN owners o ON o.owner_type = t.owner_type AND o.owner_id = t.owner_id
+         WHERE m.deleted_at IS NULL
+           AND m.hub_visible = 1
+           AND t.deleted_at IS NULL
+           AND o.deleted_at IS NULL
+           AND t.is_sidechat = 0
+           AND t.is_archived = 0
+           AND {HUB_ALLOWED_OWNER_SQL}"
+    );
+    let mut bind_values: Vec<SqlValue> = Vec::new();
+    for term in all_terms {
+        sql.push_str(" AND instr(lower(m.content), lower(?)) > 0");
+        bind_values.push(SqlValue::Text((*term).to_string()));
+    }
+    append_hub_search_filters(&mut sql, &mut bind_values, request, start_time, end_time);
+    if let Some(cursor) = &request.cursor {
+        sql.push_str(
+            " AND m.timestamp <= ? AND (m.timestamp, t.owner_type, t.owner_id, t.topic_id, m.msg_id) < (?, ?, ?, ?, ?)",
+        );
+        bind_values.push(SqlValue::Integer(cursor.before_timestamp));
+        bind_values.push(SqlValue::Integer(cursor.before_timestamp));
+        bind_values.push(SqlValue::Text(cursor.before_owner_type.clone()));
+        bind_values.push(SqlValue::Text(cursor.before_owner_id.clone()));
+        bind_values.push(SqlValue::Text(cursor.before_topic_id.clone()));
+        bind_values.push(SqlValue::Text(cursor.before_message_id.clone()));
+    }
+    sql.push_str(
+        " ORDER BY m.timestamp DESC, t.owner_type DESC, t.owner_id DESC, t.topic_id DESC, m.msg_id DESC LIMIT ?",
+    );
+    bind_values.push(SqlValue::Integer((limit + 1) as i64));
+
+    let mut items = {
+        let mut statement = tx.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(bind_values.iter()), |row| {
+            let raw_owner_type: String = row.get(7)?;
+            let raw_content: String = row.get(8)?;
+            let cleaned = clean_search_text(&raw_content);
+            Ok(HubSearchItem {
+                msg_id: row.get(0)?,
+                topic_id: row.get(1)?,
+                role: row.get(2)?,
+                speaker_name: row.get(3)?,
+                timestamp: row.get(4)?,
+                topic_title: row.get(5)?,
+                owner_id: row.get(6)?,
+                owner_type: if raw_owner_type == "group" {
+                    vcp_hub_contract::HubOwnerType::Group
+                } else {
+                    vcp_hub_contract::HubOwnerType::Agent
+                },
+                snippet: build_highlight_snippet(&cleaned, all_terms, 96),
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    tx.commit()?;
+
+    let has_more = items.len() > limit;
+    if has_more {
+        items.truncate(limit);
+    }
+    let next_cursor = if has_more {
+        items.last().map(|last| HubSearchCursor {
+            before_timestamp: last.timestamp,
+            before_owner_type: last.owner_type.as_str().to_string(),
+            before_owner_id: last.owner_id.clone(),
+            before_topic_id: last.topic_id.clone(),
+            before_message_id: last.msg_id.clone(),
+        })
+    } else {
+        None
+    };
+
+    Ok(HubSearchResponse {
+        items,
+        total: None,
+        next_cursor,
+    })
+}
+
+fn append_hub_search_filters(
+    sql: &mut String,
+    bind_values: &mut Vec<SqlValue>,
+    request: &HubSearchRequest,
+    start_time: Option<i64>,
+    end_time: Option<i64>,
+) {
+    if let Some(owner_type) = request.owner_type {
+        sql.push_str(" AND t.owner_type = ?");
+        bind_values.push(SqlValue::Text(owner_type.as_str().to_string()));
+    }
+    if let Some(owner_id) = &request.owner_id {
+        sql.push_str(" AND t.owner_id = ?");
+        bind_values.push(SqlValue::Text(owner_id.clone()));
+    }
+    if let Some(topic_id) = &request.topic_id {
+        sql.push_str(" AND t.topic_id = ?");
+        bind_values.push(SqlValue::Text(topic_id.clone()));
+    }
+    if let Some(role) = &request.role {
+        sql.push_str(" AND m.role = ?");
+        bind_values.push(SqlValue::Text(role.clone()));
+    }
+    if let Some(speaker_agent_id) = &request.speaker_agent_id {
+        sql.push_str(" AND m.speaker_agent_id = ?");
+        bind_values.push(SqlValue::Text(speaker_agent_id.clone()));
+    }
+    if let Some(start) = start_time {
+        sql.push_str(" AND m.timestamp >= ?");
+        bind_values.push(SqlValue::Integer(start));
+    }
+    if let Some(end) = end_time {
+        sql.push_str(" AND m.timestamp <= ?");
+        bind_values.push(SqlValue::Integer(end));
+    }
+}
+
+pub(crate) fn build_highlight_snippet(
+    content: &str,
+    terms: &[&str],
+    window_chars: usize,
+) -> String {
+    let chars: Vec<char> = content.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    let lower_chars: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let needles: Vec<Vec<char>> = terms
+        .iter()
+        .filter(|term| !term.is_empty())
+        .map(|term| term.chars().map(|c| c.to_ascii_lowercase()).collect())
+        .collect();
+
+    let first_hit = needles
+        .iter()
+        .filter_map(|needle| find_char_subslice(&lower_chars, needle, 0))
+        .min();
+
+    let total_chars = chars.len();
+    let (start_char, prefix_ellipsis) = match first_hit {
+        Some(pos) => {
+            let half = window_chars / 2;
+            if pos > half {
+                (pos - half, true)
+            } else {
+                (0, false)
+            }
+        }
+        None => (0, false),
+    };
+    let end_char = (start_char + window_chars).min(total_chars);
+    let suffix_ellipsis = end_char < total_chars;
+
+    let window_orig = &chars[start_char..end_char];
+    let window_lower = &lower_chars[start_char..end_char];
+
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    for needle in &needles {
+        let mut from = 0;
+        while let Some(pos) = find_char_subslice(window_lower, needle, from) {
+            let end = pos + needle.len();
+            marks.push((pos, end));
+            from = end;
+        }
+    }
+    marks.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+
+    let mut out = String::with_capacity(content.len().min(512) + 64);
+    if prefix_ellipsis {
+        out.push('…');
+    }
+    let mut cursor = 0;
+    for (start, end) in marks {
+        if start < cursor {
+            continue;
+        }
+        for &ch in &window_orig[cursor..start] {
+            out.push(ch);
+        }
+        out.push_str("<mark>");
+        for &ch in &window_orig[start..end] {
+            out.push(ch);
+        }
+        out.push_str("</mark>");
+        cursor = end;
+    }
+    for &ch in &window_orig[cursor..] {
+        out.push(ch);
+    }
+    if suffix_ellipsis {
+        out.push('…');
+    }
+    out
+}
+
+fn find_char_subslice(haystack: &[char], needle: &[char], from: usize) -> Option<usize> {
+    if needle.is_empty() || from + needle.len() > haystack.len() {
+        return None;
+    }
+    haystack[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|offset| from + offset)
 }
 
 fn build_schema() -> Schema {
@@ -787,13 +1329,13 @@ fn build_schema() -> Schema {
         .set_index_option(IndexRecordOption::WithFreqsAndPositions);
     let text = TextOptions::default().set_indexing_options(text_indexing);
 
-    builder.add_u64_field("row_id", STORED);
+    builder.add_u64_field("row_id", INDEXED | FAST | STORED);
+    builder.add_u64_field("topic_row_id", INDEXED);
     builder.add_text_field("owner_type", STRING);
     builder.add_text_field("owner_id", STRING);
     builder.add_text_field("topic_id", STRING);
     builder.add_text_field("speaker_name", text.clone());
     builder.add_text_field("content", text);
-    builder.add_text_field("topic_marker", STRING);
     builder.build()
 }
 
@@ -802,22 +1344,6 @@ fn exact_term_query(field: Field, value: &str) -> Box<dyn Query> {
         Term::from_field_text(field, value),
         IndexRecordOption::Basic,
     ))
-}
-
-fn composite_topic_term(fields: &SearchFields, key: &TopicKey) -> Term {
-    Term::from_field_text(
-        fields.topic_marker,
-        &composite_topic_value(key.owner_type, &key.owner_id, &key.topic_id),
-    )
-}
-
-fn composite_topic_value(owner_type: OwnerType, owner_id: &str, topic_id: &str) -> String {
-    format!(
-        "__topic__\u{1f}{}\u{1f}{}\u{1f}{}",
-        owner_type.as_str(),
-        owner_id,
-        topic_id
-    )
 }
 
 fn normalize_query_syntax(query: &str) -> String {
@@ -865,171 +1391,274 @@ fn normalize_query_syntax(query: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_query_syntax, MessageSearchRequest, SearchRuntime};
+    use super::{normalize_query_syntax, MemorySearchRequest, SearchRuntime};
     use crate::{
         domain::{OwnerKey, OwnerRecord, OwnerType, TopicDefinition, TopicKey, TopicSource},
-        ingest::{normalize_history_values, sha256_hex},
-        storage::{Database, OwnerHashMode, SearchUpdate},
+        ingest::{prepare_history_messages, sha256_bytes},
+        storage::Database,
     };
     use serde_json::json;
-
-    #[test]
-    fn reconciled_append_commits_are_not_indexed_twice() {
-        for use_rebuild in [false, true] {
-            let directory = tempfile::tempdir().expect("create search revision directory");
-            let database =
-                Database::open(&directory.path().join("chat.sqlite3")).expect("open database");
-            let key = TopicKey {
-                owner_type: OwnerType::Agent,
-                owner_id: "agent-a".to_string(),
-                topic_id: "topic-a".to_string(),
-            };
-            database
-                .upsert_owner(
-                    &OwnerRecord {
-                        key: OwnerKey {
-                            owner_type: key.owner_type,
-                            owner_id: key.owner_id.clone(),
-                        },
-                        display_name: "Agent".to_string(),
-                        config_path: directory.path().join("agent-a/config.json"),
-                        config_hash: "a".repeat(64),
-                        source_config_hash: None,
-                        topics: vec![TopicDefinition {
-                            topic_id: key.topic_id.clone(),
-                            display_name: Some("Topic".to_string()),
-                            created_at: Some(1),
-                            ordinal: 0,
-                            config_hash: "b".repeat(64),
-                            metadata: json!({}),
-                        }],
-                    },
-                    OwnerHashMode::Immediate,
-                )
-                .expect("create empty topic");
-            let source = TopicSource {
-                key: key.clone(),
-                source_path: directory.path().join("agent-a/topic-a/history.json"),
-            };
-            let runtime =
-                SearchRuntime::new(directory.path().join("search-index"), database.clone());
-            let request = MessageSearchRequest {
-                query: "needle".to_string(),
-                owner_type: key.owner_type,
-                owner_id: key.owner_id.clone(),
-                topic_id: Some(key.topic_id.clone()),
-                exclude_topic_id: None,
-                limit: 50,
-            };
-            assert!(runtime
-                .search_messages(&request)
-                .expect("index empty topic")
-                .is_empty());
-            assert_eq!(database.topic_revision_state(&key).unwrap(), Some((0, 0)));
-
-            let mut history = Vec::new();
-            let mut append = |id: &str| {
-                history.push(json!({
-                    "id": id, "role": "user", "content": "needle",
-                    "timestamp": history.len() + 1
-                }));
-                let bytes = serde_json::to_vec(&history).expect("serialize history");
-                let normalized =
-                    normalize_history_values(history.clone(), key.owner_type, &key.topic_id)
-                        .expect("normalize history");
-                database
-                    .ingest_topic(
-                        &source,
-                        &normalized,
-                        history.len() as i64,
-                        bytes.len() as i64,
-                        &sha256_hex(&bytes),
-                        OwnerHashMode::Immediate,
-                    )
-                    .expect("ingest pending append")
-            };
-            let first = append("first");
-            assert!(matches!(first.search_update, SearchUpdate::Append(_)));
-            if use_rebuild {
-                runtime
-                    .rebuild()
-                    .expect("rebuild before batch finalization");
-            } else {
-                assert_eq!(
-                    runtime
-                        .search_messages(&request)
-                        .expect("search before batch finalization")
-                        .len(),
-                    1
-                );
-            }
-            let second = append("second");
-            assert!(matches!(second.search_update, SearchUpdate::Append(_)));
-            runtime
-                .apply_ingest_commits_if_initialized(&[first, second])
-                .expect("finalize mixed already-indexed and pending appends");
-            let hits = runtime
-                .search_messages(&request)
-                .expect("search finalized batch");
-            let mut ids = hits
-                .iter()
-                .map(|hit| hit.message.msg_id.as_str())
-                .collect::<Vec<_>>();
-            ids.sort_unstable();
-            assert_eq!(ids, vec!["first", "second"]);
-            assert_eq!(
-                runtime
-                    .ensure_initialized()
-                    .unwrap()
-                    .reader
-                    .searcher()
-                    .num_docs(),
-                2
-            );
-
-            database
-                .apply_sync_topic_tombstone(&key, 100)
-                .expect("delete indexed topic");
-            assert!(runtime
-                .search_messages(&request)
-                .expect("reconcile deleted topic")
-                .is_empty());
-            let (content, indexed) = database.topic_revision_state(&key).unwrap().unwrap();
-            assert_eq!(content, indexed);
-        }
-    }
-
-    #[test]
-    fn search_runtime_stays_cold_until_search_capability_is_requested() {
-        let directory = tempfile::tempdir().expect("create lazy-search directory");
-        let database =
-            Database::open(&directory.path().join("chat.sqlite3")).expect("open database");
-        let index_dir = directory.path().join("search-index");
-        let runtime = SearchRuntime::new(index_dir.clone(), database);
-
-        assert!(!runtime.is_initialized());
-        assert!(!index_dir.exists());
-        assert_eq!(
-            runtime
-                .reconcile_revisions_if_initialized()
-                .expect("cold revision reconcile"),
-            0
-        );
-        assert!(!runtime.is_initialized());
-        assert!(!index_dir.exists());
-
-        runtime
-            .ensure_initialized()
-            .expect("initialize search capability");
-        assert!(runtime.is_initialized());
-        assert!(index_dir.join("meta.json").exists());
-    }
 
     #[test]
     fn converts_legacy_deepmemo_query_syntax() {
         assert_eq!(
             normalize_query_syntax("VCP,[闲聊],{bug|修复:1.3},(代码:1.1)"),
             "VCP -闲聊 (bug OR 修复)^1.3 代码^1.1"
+        );
+    }
+
+    #[test]
+    fn hub_search_and_deepmemo_cover_cjk_rank_fallback_cursors_and_archived_topics() {
+        use super::{hub_search_messages, HubSearchCursor, HubSearchRequest};
+        use crate::storage::OwnerHubMetadata;
+
+        let directory = tempfile::tempdir().expect("create hub search dir");
+        let database =
+            Database::open(&directory.path().join("chat.sqlite3")).expect("open database");
+
+        let seed_owner = |owner_type: OwnerType, owner_id: &str, mode: &str, topics: &[&str]| {
+            let owner = OwnerRecord {
+                key: OwnerKey {
+                    owner_type,
+                    owner_id: owner_id.to_string(),
+                },
+                display_name: owner_id.to_string(),
+                config_path: directory.path().join(format!("{owner_id}/config.json")),
+                topics: topics
+                    .iter()
+                    .map(|tid| TopicDefinition {
+                        topic_id: (*tid).to_string(),
+                        display_name: Some(format!("Title {tid}")),
+                        created_at: Some(1),
+                        metadata: json!({}),
+                    })
+                    .collect(),
+            };
+            let hub_meta = OwnerHubMetadata {
+                owner_mode: mode.to_string(),
+                metadata_json: json!({"mode": mode}).to_string(),
+                sidechat_topic_ids: std::collections::HashSet::new(),
+                archived_topics: Vec::new(),
+            };
+            let user_data_dir = directory.path().join("UserData");
+            database
+                .upsert_owner_projected(&owner, &hub_meta, &user_data_dir)
+                .expect("seed owner");
+        };
+
+        seed_owner(
+            OwnerType::Agent,
+            "agent-1",
+            "",
+            &["topic-1", "topic-archived", "sidechat_100_abcd"],
+        );
+        seed_owner(OwnerType::Group, "group-ok", "sequential", &["topic-g"]);
+        seed_owner(OwnerType::Group, "group-game", "game", &["topic-game"]);
+
+        let ingest =
+            |owner_type: OwnerType, owner_id: &str, topic_id: &str, msgs: serde_json::Value| {
+                let bytes = serde_json::to_vec(&msgs).expect("serialize");
+                let prepared =
+                    prepare_history_messages(&bytes, owner_type, owner_id, topic_id, &[])
+                        .expect("prepare");
+                database
+                    .ingest_topic(
+                        &TopicSource {
+                            key: TopicKey {
+                                owner_type,
+                                owner_id: owner_id.to_string(),
+                                topic_id: topic_id.to_string(),
+                            },
+                            source_path: directory
+                                .path()
+                                .join(format!("{owner_id}/{topic_id}/history.json")),
+                        },
+                        &prepared,
+                        1,
+                        bytes.len() as i64,
+                        &sha256_bytes(&bytes),
+                    )
+                    .expect("ingest");
+            };
+
+        ingest(
+            OwnerType::Agent,
+            "agent-1",
+            "topic-1",
+            json!([
+                {"id": "m1", "role": "user", "content": "测试 [闲聊] 与 {a:1} 以及 (foo 和 a:b 部署 _fileManagerData", "timestamp": 100},
+                {"id": "m2", "role": "assistant", "content": "第二次 部署 任务", "timestamp": 200},
+                {"id": "m3", "role": "user", "content": "第三次 部署 同时间戳", "timestamp": 200}
+            ]),
+        );
+        ingest(
+            OwnerType::Agent,
+            "agent-1",
+            "topic-archived",
+            json!([
+                {"id": "ma1", "role": "assistant", "content": "归档长期记忆 量子纠缠实验", "timestamp": 150}
+            ]),
+        );
+        database
+            .connection
+            .lock()
+            .execute(
+                "UPDATE topics SET is_archived = 1 WHERE owner_id='agent-1' AND topic_id='topic-archived'",
+                [],
+            )
+            .expect("mark topic archived");
+        ingest(
+            OwnerType::Agent,
+            "agent-1",
+            "sidechat_100_abcd",
+            json!([{"id": "ms", "role": "user", "content": "[闲聊] 部署 sidechat", "timestamp": 300}]),
+        );
+        ingest(
+            OwnerType::Group,
+            "group-ok",
+            "topic-g",
+            json!([{"id": "mg", "role": "assistant", "name": "Nova", "agentId": "agent-nova", "content": "群聊 部署 成功", "timestamp": 250}]),
+        );
+        ingest(
+            OwnerType::Group,
+            "group-game",
+            "topic-game",
+            json!([{"id": "mgame", "role": "user", "content": "[闲聊] 部署 游戏群", "timestamp": 400}]),
+        );
+
+        let runtime = SearchRuntime::new(directory.path().join("search-index"), database.clone());
+        let mut conn = database.try_acquire_read_conn().expect("read conn");
+
+        // Punctuation queries and mid-identifier substring (`fileManager`) must both work in rank mode.
+        for q in ["[闲聊]", "{a:1}", "(foo", "a:b", "fileManager"] {
+            let res = hub_search_messages(
+                Some(&runtime),
+                &mut conn,
+                &HubSearchRequest {
+                    query: q.to_string(),
+                    sort: Some("rank".to_string()),
+                    limit: Some(10),
+                    offset: Some(0),
+                    ..Default::default()
+                },
+            )
+            .expect("rank query should succeed");
+            assert_eq!(
+                res.items.len(),
+                1,
+                "query {q} should match only live whitelisted m1"
+            );
+            assert_eq!(res.items[0].msg_id, "m1");
+            assert!(res.items[0].snippet.contains("<mark>"));
+        }
+
+        // DeepMemo recalls archived topics (`is_archived = 1`), while Hub search excludes them.
+        let memo_windows = runtime
+            .search_memories(&MemorySearchRequest {
+                query: "量子纠缠".to_string(),
+                owner_type: OwnerType::Agent,
+                owner_id: "agent-1".to_string(),
+                current_topic_id: Some("topic-1".to_string()),
+                exclude_current_topic: true,
+                window_before: 2,
+                window_after: 2,
+                candidate_limit: 10,
+                result_limit: 5,
+                max_chars: 10_000,
+            })
+            .expect("DeepMemo archived search");
+        assert_eq!(memo_windows.len(), 1);
+        assert_eq!(memo_windows[0].topic_id, "topic-archived");
+        assert_eq!(
+            memo_windows[0].messages[0].content,
+            "归档长期记忆 量子纠缠实验"
+        );
+
+        let hub_archived = hub_search_messages(
+            Some(&runtime),
+            &mut conn,
+            &HubSearchRequest {
+                query: "量子纠缠".to_string(),
+                sort: Some("rank".to_string()),
+                limit: Some(10),
+                ..Default::default()
+            },
+        )
+        .expect("hub archived filter");
+        assert!(hub_archived.items.is_empty());
+
+        // Short <3 char CJK term with 5-tuple cursor pagination (including equal timestamp tie-breaking).
+        let page1 = hub_search_messages(
+            Some(&runtime),
+            &mut conn,
+            &HubSearchRequest {
+                query: "部署".to_string(),
+                sort: Some("time".to_string()),
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .expect("short term page 1");
+        assert_eq!(
+            page1
+                .items
+                .iter()
+                .map(|i| i.msg_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["mg", "m3"]
+        );
+        let cursor = page1.next_cursor.expect("page 1 must emit nextCursor");
+        assert_eq!(
+            cursor,
+            HubSearchCursor {
+                before_timestamp: 200,
+                before_owner_type: "agent".to_string(),
+                before_owner_id: "agent-1".to_string(),
+                before_topic_id: "topic-1".to_string(),
+                before_message_id: "m3".to_string(),
+            }
+        );
+
+        let page2 = hub_search_messages(
+            Some(&runtime),
+            &mut conn,
+            &HubSearchRequest {
+                query: "部署".to_string(),
+                sort: Some("time".to_string()),
+                limit: Some(2),
+                cursor: Some(cursor),
+                ..Default::default()
+            },
+        )
+        .expect("short term page 2");
+        assert_eq!(
+            page2
+                .items
+                .iter()
+                .map(|i| i.msg_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m2", "m1"]
+        );
+        assert!(page2.next_cursor.is_none());
+
+        // Filtering by ownerType alone (without ownerId) must work cleanly.
+        let group_only = hub_search_messages(
+            Some(&runtime),
+            &mut conn,
+            &HubSearchRequest {
+                query: "部署".to_string(),
+                owner_type: Some(vcp_hub_contract::HubOwnerType::Group),
+                ..Default::default()
+            },
+        )
+        .expect("ownerType-only filter should succeed");
+        assert_eq!(
+            group_only
+                .items
+                .iter()
+                .map(|i| i.msg_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["mg"]
         );
     }
 }

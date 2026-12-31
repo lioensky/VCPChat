@@ -2,25 +2,26 @@ mod config;
 mod core;
 mod domain;
 mod error;
+mod hub_feed;
 mod identity;
 mod ingest;
 mod protocol;
 mod search;
 mod startup;
 mod storage;
-mod sync;
-mod sync_wire;
+mod util;
 mod watcher;
 
 use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     net::IpAddr,
-    sync::{atomic::AtomicU64, Arc},
+    sync::Arc,
     time::Instant,
 };
 
 use anyhow::{Context, Result};
+use axum::serve::ListenerExt;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use clap::Parser;
 use fs2::FileExt;
@@ -116,7 +117,6 @@ async fn run() -> Result<()> {
         schema_version = SCHEMA_VERSION,
         database_open_ms,
         previous_clean_shutdown = startup_state.previous_clean_shutdown,
-        filesystem_dirty = startup_state.filesystem_dirty,
         schema_migrated = startup_state.schema_migrated,
         integrity_checked = startup_state.integrity_checked,
         "database is ready"
@@ -124,7 +124,17 @@ async fn run() -> Result<()> {
 
     let reconciler = Reconciler::new(config.clone(), database.clone());
 
-    // MobileSync only needs the durable SQLite mirror. Tantivy, its 50 MB
+    if startup_state.schema_migrated && config.index_dir.exists() {
+        if let Err(error) = fs::remove_dir_all(&config.index_dir) {
+            tracing::warn!(
+                error = ?error,
+                index_dir = %config.index_dir.display(),
+                "failed to clear stale search index after mirror rebuild"
+            );
+        }
+    }
+
+    // Startup only needs the durable SQLite mirror. Tantivy, its 50 MB
     // writer, reader and Jieba dictionary are opened by the first search call.
     let search = config
         .tantivy_enabled
@@ -168,9 +178,7 @@ async fn run() -> Result<()> {
         search,
         identity: IdentityResolver::new(database.clone()),
         cancellation: cancellation.clone(),
-        watcher_metrics,
         reconcile_lock,
-        pending_index: Arc::new(AtomicU64::new(0)),
     };
 
     let bind_ip: IpAddr = config
@@ -223,13 +231,12 @@ async fn run() -> Result<()> {
     );
 
     // A clean, current durable mirror can be reused directly. New databases,
-    // schema upgrades, unclean exits and persisted filesystem dirtiness retain
-    // the conservative full recovery pass.
+    // schema upgrades, and unclean exits retain the conservative full recovery pass.
     if startup_state.requires_startup_reconcile() {
         let startup_reconciler = reconciler.clone();
         let startup_search = state.search.clone();
         let startup_reconcile_lock = state.reconcile_lock.clone();
-        let startup_watcher_metrics = state.watcher_metrics.clone();
+        let startup_watcher_metrics = watcher_metrics.clone();
         tokio::spawn(async move {
             tokio::task::yield_now().await;
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -275,6 +282,9 @@ async fn run() -> Result<()> {
     });
 
     let shutdown = cancellation.clone();
+    let listener = listener.tap_io(|stream| {
+        let _ = stream.set_nodelay(true);
+    });
     axum::serve(listener, protocol::router(state.clone()))
         .with_graceful_shutdown(async move {
             shutdown.cancelled().await;
@@ -288,10 +298,18 @@ async fn run() -> Result<()> {
         runtime.shutdown().await;
     }
 
-    // If filesystem notifications occurred after the last committed reconcile,
-    // perform one final pass after the watcher has stopped. This guarantees the
-    // next launch can take the fast path without losing a queued final write.
-    if database.filesystem_dirty()? {
+    // Only run a fallback reconcile at shutdown when the watcher overflowed,
+    // failed an ingest, or still had un-drained pending paths.
+    let needs_final_reconcile = watcher_metrics.as_ref().is_some_and(|metrics| {
+        metrics
+            .reconcile_required
+            .load(std::sync::atomic::Ordering::Acquire)
+            || metrics
+                .pending_paths
+                .load(std::sync::atomic::Ordering::Acquire)
+                > 0
+    });
+    if needs_final_reconcile {
         let final_reconcile_started = Instant::now();
         let _guard = state.reconcile_lock.lock().await;
         let stats = reconciler.reconcile().await?;

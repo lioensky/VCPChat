@@ -1,0 +1,12 @@
+[package]
+name = "vcp_hub_contract"
+version = "0.1.0"
+edition = "2021"
+description = "Shared zero-IO Hub rules, visibility predicate, and wire DTOs for VCP CDS and Mobile Hub"
+license = "CC-BY-NC-SA-4.0"
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"

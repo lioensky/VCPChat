@@ -83,10 +83,10 @@ async fn a_refused_edit_changes_nothing() {
     };
     let before = rig.ids("t");
     let refused = rig.edit("t", json!({ "expect": "00", "upsert": [picture("new"), message("x1", "assistant")] })).await;
-    assert!(matches!(refused, Err(ServiceError::Conflict(_))));
+    assert!(matches!(refused, Err(ref err) if err.is_conflict()));
     // 只改排队里的消息、不碰历史的改动，同样先核对版本。
     let refused = rig.edit("t", json!({ "expect": "00", "upsert": [picture("new")] })).await;
-    assert!(matches!(refused, Err(ServiceError::Conflict(_))));
+    assert!(matches!(refused, Err(ref err) if err.is_conflict()));
     assert_eq!((queued(), rig.ids("t")), (json!("old"), before));
     // 版本对得上的照做。
     let revision = rig.revision("t");
@@ -265,5 +265,5 @@ fn the_ready_handshake_lists_what_the_core_can_do() {
         capabilities: crate::core::CAPABILITIES,
     })
     .unwrap();
-    assert_eq!(handshake["capabilities"], json!(["view", "view.origin", "withdraw.returned", "group.pin", "attachments", "attachments.text", "stop.reply", "stop.round", "materials.ask", "submit.receipt", "submit.unlessSent", "history.expect"]));
+    assert_eq!(handshake["capabilities"], json!(["view", "view.origin", "view.all", "withdraw.returned", "group.pin", "attachments", "attachments.text", "stop.reply", "stop.round", "materials.ask", "submit.receipt", "submit.unlessSent", "history.expect", "hub.feed.v1", "surface.v1"]));
 }

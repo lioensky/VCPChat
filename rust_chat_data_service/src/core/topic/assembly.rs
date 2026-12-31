@@ -16,7 +16,7 @@ use crate::{
     core::{
         context::{
             wire::{needs_json, parse_json, Pending, Plan, Ready, Step},
-            Options, Request,
+            Options, Request, SurfaceCompaction,
         },
         reply::js::Value,
     },
@@ -226,12 +226,29 @@ impl Owner {
             let _ = reply.send(Err(stale()));
             return;
         };
-        match (prepared.compacted, prepared.error, prepared.request) {
-            (Some(true), None, None) => {
+        match (prepared.compacted, prepared.error) {
+            (Some(true), None) => {
                 pending.compacted();
                 self.assemble(Some(reply));
             }
-            (_, error, _) => {
+            (_, error) => {
+                let skip_if_no_window = pending
+                    .plan
+                    .request
+                    .options
+                    .surface
+                    .as_ref()
+                    .is_some_and(|surface| surface.compaction == SurfaceCompaction::SkipIfNoWindow);
+                if skip_if_no_window && is_compaction_unavailable(error.as_deref()) {
+                    tracing::info!(
+                        reply_id = %prepared.id,
+                        error = ?error,
+                        "skipping context compaction for surface turn: desktop window/compaction unavailable"
+                    );
+                    pending.skip_compaction();
+                    self.assemble(Some(reply));
+                    return;
+                }
                 self.requeue(error.unwrap_or_else(|| "上下文压缩没有完成".into()));
                 let result = self.persist().await;
                 self.project();
@@ -255,4 +272,17 @@ fn answer(waiter: Option<Answer<()>>) {
     if let Some(waiter) = waiter {
         let _ = waiter.send(Ok(()));
     }
+}
+
+fn is_compaction_unavailable(error: Option<&str>) -> bool {
+    let Some(error) = error else { return false };
+    let lower = error.to_ascii_lowercase();
+    error.contains("没有可用的窗口")
+        || error.contains("当前窗口无法压缩")
+        || error.contains("无可用窗口")
+        || lower.contains("no window")
+        || lower.contains("no_window")
+        || lower.contains("window unavailable")
+        || lower.contains("compaction unavailable")
+        || lower.contains("compaction_unavailable")
 }

@@ -7,7 +7,7 @@ use super::content::{strip_hidden_main, strip_thought_chains};
 use super::jsx::{
     blank, has, is, is_true, iso_string, number_of, obj, parse_float, parse_int, same, set, str_of, text, write_value,
 };
-use super::{regex_rules, system, AppendRule, Failure, Inputs, Materials, Need, Needs, Runtime};
+use super::{regex_rules, system, AppendRule, Failure, Inputs, Materials, Need, Needs, Runtime, SurfaceSpec};
 use crate::core::reply::js::{trim, u, JsStr, Value};
 use crate::core::upstream::Transport;
 
@@ -155,20 +155,41 @@ fn sanitize_messages(messages: &mut Vec<Message>, depth: Option<&Value>, keep: b
 // ---- 请求体 ----
 
 /// `buildModelConfig` 之后经过 `omitUnsetOptionalModelParams`：键的顺序即写出的顺序。
-fn model_config(config: &Value) -> Vec<(&'static str, Value)> {
+fn model_config(config: &Value, surface: Option<&SurfaceSpec>) -> Vec<(&'static str, Value)> {
+    let mp = surface.and_then(|surface| surface.model_params.as_ref());
     let set_value = |key: &str| {
         config.get(key).filter(|value| !matches!(value, Value::Null) && !str_of(Some(value)).is_some_and(<[u16]>::is_empty))
     };
     let number = |value: f64| Some(Value::Num(value)).filter(|_| value.is_finite());
-    let stream = match config.get("streamOutput") {
-        None => true,
-        value => is_true(value) || is(value, "true"),
+    let stream = match mp.and_then(|mp| mp.stream) {
+        Some(stream) => stream,
+        None => match config.get("streamOutput") {
+            None => true,
+            value => is_true(value) || is(value, "true"),
+        },
     };
-    let model = config.get("model").filter(|model| model.truthy()).cloned().unwrap_or_else(|| text("gemini-pro"));
+    let model = mp
+        .and_then(|mp| mp.model.clone())
+        .map(Value::Str)
+        .or_else(|| config.get("model").filter(|model| model.truthy()).cloned())
+        .unwrap_or_else(|| text("gemini-pro"));
+    let temperature = match mp {
+        Some(mp) if mp.temperature.is_some() => mp.temperature.and_then(number),
+        Some(mp) if mp.temperature_explicit => None,
+        _ => set_value("temperature").and_then(|v| number(parse_float(Some(v)))),
+    };
+    let max_tokens = mp
+        .and_then(|mp| mp.max_tokens)
+        .and_then(number)
+        .or_else(|| config.get("maxOutputTokens").filter(|v| v.truthy()).and_then(|v| number(parse_int(Some(v)))));
+    let context_token_limit = mp
+        .and_then(|mp| mp.context_token_limit)
+        .and_then(number)
+        .or_else(|| set_value("contextTokenLimit").and_then(|v| number(parse_int(Some(v)))));
     let optional = [
-        ("temperature", set_value("temperature").and_then(|v| number(parse_float(Some(v))))),
-        ("max_tokens", config.get("maxOutputTokens").filter(|v| v.truthy()).and_then(|v| number(parse_int(Some(v))))),
-        ("contextTokenLimit", set_value("contextTokenLimit").and_then(|v| number(parse_int(Some(v))))),
+        ("temperature", temperature),
+        ("max_tokens", max_tokens),
+        ("contextTokenLimit", context_token_limit),
         ("top_p", set_value("top_p").and_then(|v| number(parse_float(Some(v))))),
         ("top_k", set_value("top_k").and_then(|v| number(parse_int(Some(v))))),
     ];
@@ -252,36 +273,44 @@ pub fn finish(
     needs: &mut Needs,
 ) -> Result<String, Failure> {
     let (request, settings) = (&inputs.request, &inputs.settings);
+    let surface = request.options.surface.as_ref();
 
-    // 运行态追加的系统提示（桌宠等），接在系统提示词后面；没有系统消息就新建一条。
-    let append = runtime.system_append.clone().or_else(|| system_append(&runtime.append_rules, &messages));
-    if let Some(append) = append.as_ref().filter(|append| !append.is_empty()) {
-        match messages.first_mut().filter(|first| first.is_role("system")).map(|first| &mut first.content) {
-            Some(Value::Str(prompt)) => {
-                prompt.extend([10, 10]);
-                prompt.extend_from_slice(append);
+    if surface.is_none() {
+        // 运行态追加的系统提示（桌宠等），接在系统提示词后面；没有系统消息就新建一条。
+        let append = runtime.system_append.clone().or_else(|| system_append(&runtime.append_rules, &messages));
+        if let Some(append) = append.as_ref().filter(|append| !append.is_empty()) {
+            match messages.first_mut().filter(|first| first.is_role("system")).map(|first| &mut first.content) {
+                Some(Value::Str(prompt)) => {
+                    prompt.extend([10, 10]);
+                    prompt.extend_from_slice(append);
+                }
+                _ => messages.insert(0, Message::plain("system", append.clone())),
             }
-            _ => messages.insert(0, Message::plain("system", append.clone())),
+        }
+
+        let at = messages.iter().position(|message| message.is_role("system"));
+        let original = at.map(|at| &messages[at].content);
+        if let Some(prompt) = system::with_music(original, settings, runtime.song.as_ref(), inputs.songlist.as_ref()) {
+            match at {
+                Some(at) => messages[at].content = Value::Str(prompt),
+                None => messages.insert(0, Message::plain("system", prompt)),
+            }
         }
     }
 
-    let at = messages.iter().position(|message| message.is_role("system"));
-    let original = at.map(|at| &messages[at].content);
-    if let Some(prompt) = system::with_music(original, settings, runtime.song.as_ref(), inputs.songlist.as_ref()) {
-        match at {
-            Some(at) => messages[at].content = Value::Str(prompt),
-            None => messages.insert(0, Message::plain("system", prompt)),
-        }
-    }
-
-    let keep = is_true(settings.get("enableThoughtChainInjection"));
+    let keep = surface
+        .and_then(|surface| surface.thought_chain_injection)
+        .unwrap_or_else(|| is_true(settings.get("enableThoughtChainInjection")));
     for message in messages.iter_mut().filter(|message| !message.checkpoint) {
         if !keep {
             map_text(&mut message.content, &mut |body| strip_thought_chains(body));
         }
         map_text(&mut message.content, &mut |body| strip_hidden_main(body));
     }
-    if is_true(settings.get("enableContextSanitizer")) {
+    let run_sanitizer = surface
+        .and_then(|surface| surface.context_sanitizer)
+        .unwrap_or_else(|| is_true(settings.get("enableContextSanitizer")));
+    if run_sanitizer {
         let depth = settings.get("contextSanitizerDepth").cloned().unwrap_or(Value::Num(2.0));
         sanitize_messages(&mut messages, Some(&depth), keep, materials, needs);
     }
@@ -312,12 +341,14 @@ pub fn finish(
     }
     extensions.push(("requestContext", obj(context)));
     // ProjectForge 的话题首页，随请求带给后端。
-    if let Some(home) = runtime.project_home.as_ref().filter(|home| home.truthy() && topic_id.is_some()) {
-        extensions.push(("projectHome", home.clone()));
+    if surface.is_none() {
+        if let Some(home) = runtime.project_home.as_ref().filter(|home| home.truthy() && topic_id.is_some()) {
+            extensions.push(("projectHome", home.clone()));
+        }
     }
 
     let mut body = vec![("messages", Value::Arr(messages.into_iter().map(message_value).collect()))];
-    body.extend(model_config(inputs.speaker_config()));
+    body.extend(model_config(inputs.speaker_config(), surface));
     body.push(("requestId", text(&request.id)));
     if let Some(description) = hosted_fc {
         extensions.push(("hostedNativeFc", text("vcptools-v1")));

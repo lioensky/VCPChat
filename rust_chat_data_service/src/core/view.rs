@@ -17,7 +17,48 @@ use super::{
     },
     store::topic_key,
 };
-use crate::domain::{OwnerType, TopicKey};
+use crate::{
+    domain::{OwnerType, TopicKey},
+    storage::Database,
+};
+
+/// Authoritative SQLite watermark snapshot attached to settled `LiveAll` turns
+/// immediately after single-topic mirroring completes in `Owner::save()`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnWatermark {
+    pub hub_epoch: String,
+    pub history_reset_seq: u64,
+    pub topic_seq: u64,
+    pub remote_msg_count: i64,
+}
+
+/// Authoritative `Scope::LiveAll` visibility filter: excludes sidechats and non-whitelisted groups
+/// (`game`, `arena`, etc.) directly at the CDS view source in pure O(1) memory (zero SQLite / disk IO
+/// while holding `Views::board.lock()`).
+#[derive(Clone)]
+pub struct LiveTopicFilter {
+    database: Database,
+}
+
+impl LiveTopicFilter {
+    pub fn new(database: Database) -> Self {
+        Self { database }
+    }
+
+    #[inline]
+    fn allows(&self, topic: &TopicKey) -> bool {
+        if vcp_hub_contract::is_sidechat_topic_id(&topic.topic_id) {
+            return false;
+        }
+        if topic.owner_type == OwnerType::Agent {
+            return true;
+        }
+        self.database
+            .is_hub_allowed_group_cached(&topic.owner_id)
+            .unwrap_or(false)
+    }
+}
 
 /// 已结束的回复与历史改动再保留这么久，让暂时落后的订阅者取到；之后以历史为准。
 const RETAIN: Duration = Duration::from_secs(30);
@@ -142,11 +183,14 @@ struct Turn {
     /// 群聊：发言的成员。
     speaker: Option<String>,
     settled_at: Option<Instant>,
+    /// 单话题快速镜像落库 SQLite 后的权威水位（仅随 `Scope::LiveAll` 终态输出）。
+    watermark: Option<TurnWatermark>,
 }
 
 struct Change {
     serial: u64,
     key: String,
+    topic_key: TopicKey,
     topic: String,
     json: String,
     at: Instant,
@@ -176,7 +220,7 @@ struct Board {
     queues: HashMap<String, Queue>,
     prepares: Vec<Prepare>,
     /// 每个话题已清除的最后一项改动；落后于它的订阅者要重读历史。
-    purged: HashMap<String, (u64, String, Instant)>,
+    purged: HashMap<String, (u64, String, TopicKey, Instant)>,
 }
 
 struct SeenQueue {
@@ -212,6 +256,8 @@ impl Seen {
 
 pub enum Scope {
     Topics(Vec<TopicKey>),
+    /// 只读全活跃话题视图：排除 sidechat 与非白名单群，不含主进程私密字段（prepare/materials/sent/settled）。
+    LiveAll(Option<LiveTopicFilter>),
     /// 主进程：所有话题，另加待组装的请求。
     Host,
 }
@@ -219,6 +265,8 @@ pub enum Scope {
 pub struct Cursor {
     started: bool,
     host: bool,
+    all_topics: bool,
+    live_filter: Option<LiveTopicFilter>,
     topics: Vec<(String, TopicKey)>,
     changes: u64,
     prepares: u64,
@@ -229,13 +277,21 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn new(scope: Scope) -> Self {
-        let (host, topics) = match scope {
-            Scope::Topics(topics) => (false, topics.into_iter().map(|topic| (topic_key(&topic), topic)).collect()),
-            Scope::Host => (true, vec![]),
+        let (host, all_topics, live_filter, topics) = match scope {
+            Scope::Topics(topics) => (
+                false,
+                false,
+                None,
+                topics.into_iter().map(|topic| (topic_key(&topic), topic)).collect(),
+            ),
+            Scope::LiveAll(filter) => (false, true, filter, vec![]),
+            Scope::Host => (true, false, None, vec![]),
         };
         Self {
             started: false,
             host,
+            all_topics,
+            live_filter,
             topics,
             changes: 0,
             prepares: 0,
@@ -245,8 +301,20 @@ impl Cursor {
         }
     }
 
-    fn watches(&self, key: &str) -> bool {
-        self.host || self.topics.iter().any(|(topic, _)| topic == key)
+    fn watches(&self, key: &str, topic: &TopicKey) -> bool {
+        if self.host {
+            return true;
+        }
+        if self.all_topics {
+            if vcp_hub_contract::is_sidechat_topic_id(&topic.topic_id) {
+                return false;
+            }
+            return match &self.live_filter {
+                Some(filter) => filter.allows(topic),
+                None => true,
+            };
+        }
+        self.topics.iter().any(|(watched, _)| watched == key)
     }
 }
 
@@ -297,6 +365,7 @@ impl Views {
                     sent_given: None,
                     speaker: speaker.map(str::to_owned),
                     settled_at: None,
+                    watermark: None,
                 },
             ));
         });
@@ -320,17 +389,36 @@ impl Views {
     }
 
     /// 历史新增或替换了一条消息。
-    pub fn upserted(&self, topic: &TopicKey, message: &RawValue, after: Option<&str>) {
-        self.changed(topic, vec![upsert(message, after)]);
+    pub fn upserted(&self, topic: &TopicKey, message: &RawValue, after: Option<&str>, ordinal: Option<usize>) {
+        self.changed(topic, vec![upsert(message, after, ordinal)]);
     }
 
     /// 一条回复的结局，连同它引起的历史改动，一步给出：订阅者要么都还没看到，要么在同一帧里一起看到。
     /// 分两步的话，恰在其间订阅的窗口会把改动当作“已在历史里”跳过，随后只收到结局。
+    #[cfg(test)]
     pub fn finish(&self, id: &str, topic: &TopicKey, changes: Vec<String>, facts: Option<String>, phase: Phase, error: Option<String>) {
+        self.finish_with_watermark(id, topic, changes, facts, phase, error, None);
+    }
+
+    /// 同 [`finish`]，额外附带单话题快速镜像落库后的权威水位（仅随 `Scope::LiveAll` 终态输出）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_with_watermark(
+        &self,
+        id: &str,
+        topic: &TopicKey,
+        changes: Vec<String>,
+        facts: Option<String>,
+        phase: Phase,
+        error: Option<String>,
+        watermark: Option<TurnWatermark>,
+    ) {
         self.update(|board| {
             board.push(topic, changes);
             if let Some((_, turn)) = board.turns.iter_mut().find(|(open, _)| open == id) {
                 turn.facts = facts.or(turn.facts.take());
+                if watermark.is_some() {
+                    turn.watermark = watermark;
+                }
                 turn.settle(phase, error);
             }
         });
@@ -511,15 +599,21 @@ impl Views {
         let changes: Vec<_> = board
             .changes
             .iter()
-            .filter(|change| change.serial > cursor.changes && cursor.watches(&change.key))
+            .filter(|change| {
+                change.serial > cursor.changes
+                    && cursor.watches(&change.key, &change.topic_key)
+            })
             .map(|change| change.json.as_str())
             .collect();
         if !changes.is_empty() {
             fields.push(format!("\"changes\":[{}]", changes.join(",")));
         }
         let mut reread = vec![];
-        for (key, (serial, topic, _)) in &board.purged {
-            if !first && *serial > cursor.changes && cursor.watches(key) {
+        for (key, (serial, topic, topic_key_val, _)) in &board.purged {
+            if !first
+                && *serial > cursor.changes
+                && cursor.watches(key, topic_key_val)
+            {
                 reread.push(topic.as_str());
             }
         }
@@ -529,24 +623,25 @@ impl Views {
         cursor.changes = board.serial;
 
         let mut queues = vec![];
-        let item = |topic: &TopicKey, json: &str| format!("{{\"topic\":{},{}", serde_json::to_string(topic).unwrap_or_default(), &json[1..]);
         // 空闲已久的话题不留排队。还没看到它空了的订阅者（刚订阅的窗口、落后的连接）补一份空的。
         if first {
             let unlisted = cursor.topics.iter().filter(|(key, _)| !board.queues.contains_key(key));
-            queues.extend(unlisted.map(|(_, topic)| item(topic, idle_queue(topic))));
+            queues.extend(unlisted.map(|(_, topic)| inject_topic_field(topic, idle_queue(topic))));
         }
         cursor.queues.retain(|key, seen| {
             let listed = board.queues.contains_key(key);
             if !listed && !seen.idle {
-                queues.push(item(&seen.topic, idle_queue(&seen.topic)));
+                queues.push(inject_topic_field(&seen.topic, idle_queue(&seen.topic)));
             }
             listed
         });
         for (key, queue) in &board.queues {
-            if cursor.watches(key) && cursor.queues.get(key).map(|seen| seen.revision) != Some(queue.revision) {
+            if cursor.watches(key, &queue.topic)
+                && cursor.queues.get(key).map(|seen| seen.revision) != Some(queue.revision)
+            {
                 let idle = queue.json == idle_queue(&queue.topic);
                 cursor.queues.insert(key.clone(), SeenQueue { revision: queue.revision, topic: queue.topic.clone(), idle });
-                queues.push(item(&queue.topic, &queue.json));
+                queues.push(inject_topic_field(&queue.topic, &queue.json));
             }
         }
         if !queues.is_empty() {
@@ -555,7 +650,7 @@ impl Views {
 
         let mut turns = vec![];
         for (id, turn) in &mut board.turns {
-            if !cursor.watches(&turn.key) {
+            if !cursor.watches(&turn.key, &turn.topic) {
                 continue;
             }
             if first && !cursor.host && turn.phase.settled() {
@@ -573,7 +668,13 @@ impl Views {
                 cursor.seen.insert(id.clone(), seen);
                 continue;
             }
-            if let Some(frame) = turn.frame(id, cursor.seen.entry(id.clone()).or_default(), cursor.host, first) {
+            if let Some(frame) = turn.frame(
+                id,
+                cursor.seen.entry(id.clone()).or_default(),
+                cursor.host,
+                cursor.all_topics,
+                first,
+            ) {
                 turns.push(frame);
             }
         }
@@ -601,7 +702,11 @@ impl Views {
             cursor.prepares = board.serial;
         }
 
-        let activity = board.activity();
+        let activity = if cursor.all_topics {
+            board.activity(|turn| cursor.watches(&turn.key, &turn.topic))
+        } else {
+            board.activity(|_| true)
+        };
         if cursor.activity.as_ref() != Some(&activity) {
             fields.push(format!("\"activity\":{activity}"));
             cursor.activity = Some(activity);
@@ -618,7 +723,8 @@ impl Board {
             self.changes.push(Change {
                 serial: self.serial,
                 key: topic_key(topic),
-                json: format!("{{\"topic\":{topic_json},{}", &change[1..]),
+                topic_key: topic.clone(),
+                json: inject_topic_field(topic, &change),
                 topic: topic_json.clone(),
                 at: Instant::now(),
             });
@@ -633,15 +739,15 @@ impl Board {
             }
         }
         self.queues.retain(|_, queue| queue.retired.is_none_or(|at| at.elapsed() < RETAIN) || queue.json != idle_queue(&queue.topic));
-        self.purged.retain(|_, (_, _, at)| at.elapsed() < RETAIN_PURGED);
+        self.purged.retain(|_, (_, _, _, at)| at.elapsed() < RETAIN_PURGED);
         let expired = self.changes.iter().take_while(|change| change.at.elapsed() >= RETAIN).count();
         for change in self.changes.drain(..expired) {
-            self.purged.insert(change.key, (change.serial, change.topic, Instant::now()));
+            self.purged.insert(change.key, (change.serial, change.topic, change.topic_key, Instant::now()));
         }
     }
 
     /// 所有进行中的回复，供侧栏等只关心状态的界面使用。
-    fn activity(&self) -> String {
+    fn activity(&self, mut include: impl FnMut(&Turn) -> bool) -> String {
         #[derive(Serialize)]
         struct Item<'a> {
             id: &'a str,
@@ -653,7 +759,7 @@ impl Board {
         let items: Vec<_> = self
             .turns
             .iter()
-            .filter(|(_, turn)| !turn.phase.settled())
+            .filter(|(_, turn)| !turn.phase.settled() && include(turn))
             .map(|(id, turn)| Item { id, topic: &turn.topic, speaker: turn.speaker.as_deref(), phase: turn.phase })
             .collect();
         serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
@@ -670,7 +776,7 @@ impl Turn {
         }
     }
 
-    fn frame(&mut self, id: &str, seen: &mut Seen, host: bool, first: bool) -> Option<String> {
+    fn frame(&mut self, id: &str, seen: &mut Seen, host: bool, all_topics: bool, first: bool) -> Option<String> {
         let mut out = format!("{{\"id\":{}", quote(id));
         let empty = out.len();
         if seen.phase.is_none() {
@@ -724,6 +830,15 @@ impl Turn {
             if let (true, true, Some(facts)) = (host, self.phase.settled(), &self.facts) {
                 out.push_str(",\"settled\":");
                 out.push_str(facts);
+            }
+            if let (true, false, true, Some(wm)) = (all_topics, host, self.phase.settled(), &self.watermark) {
+                out.push_str(&format!(
+                    ",\"hubEpoch\":{},\"historyResetSeq\":{},\"topicSeq\":{},\"remoteMsgCount\":{}",
+                    quote(&wm.hub_epoch),
+                    wm.history_reset_seq,
+                    wm.topic_seq,
+                    wm.remote_msg_count
+                ));
             }
         }
         (out.len() > empty).then(|| out + "}")
@@ -869,15 +984,77 @@ fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_default()
 }
 
+/// Prepends `"topic": <topic>` to a JSON object string using structured serde serialization
+/// (no byte-offset string slicing `&json[1..]`, no intermediate `Value` DOM).
+fn inject_topic_field(topic: &TopicKey, object_json: &str) -> String {
+    struct RawFields(Vec<(String, Box<RawValue>)>);
+    impl<'de> Deserialize<'de> for RawFields {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = RawFields;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Self::Value, A::Error> {
+                    let mut entries = Vec::new();
+                    while let Some(entry) = map.next_entry()? {
+                        entries.push(entry);
+                    }
+                    Ok(RawFields(entries))
+                }
+            }
+            deserializer.deserialize_map(V)
+        }
+    }
+    struct WithTopic<'a> {
+        topic: &'a TopicKey,
+        fields: Vec<(String, Box<RawValue>)>,
+    }
+    impl Serialize for WithTopic<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeMap;
+            let mut map = serializer.serialize_map(Some(self.fields.len() + 1))?;
+            map.serialize_entry("topic", self.topic)?;
+            for (key, value) in &self.fields {
+                map.serialize_entry(key, value)?;
+            }
+            map.end()
+        }
+    }
+    let fields = serde_json::from_str::<RawFields>(object_json)
+        .map(|parsed| parsed.0)
+        .unwrap_or_default();
+    serde_json::to_string(&WithTopic { topic, fields }).unwrap_or_else(|_| "{}".to_string())
+}
+
 /// 一项历史改动：新增或替换了一条消息。
-pub fn upsert(message: &RawValue, after: Option<&str>) -> String {
-    let after = serde_json::to_string(&after).unwrap_or_default();
-    format!("{{\"upsert\":{},\"after\":{after}}}", message.get())
+pub fn upsert(message: &RawValue, after: Option<&str>, ordinal: Option<usize>) -> String {
+    #[derive(Serialize)]
+    struct UpsertChange<'a> {
+        upsert: &'a RawValue,
+        after: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ordinal: Option<usize>,
+    }
+    serde_json::to_string(&UpsertChange {
+        upsert: message,
+        after,
+        ordinal,
+    })
+    .unwrap_or_else(|_| "{}".to_string())
 }
 
 /// 一项历史改动：这些消息被删除。
 pub fn removal(ids: &[String]) -> String {
-    format!("{{\"remove\":{}}}", serde_json::to_string(ids).unwrap_or_default())
+    #[derive(Serialize)]
+    struct RemoveChange<'a> {
+        remove: &'a [String],
+    }
+    serde_json::to_string(&RemoveChange { remove: ids }).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[cfg(test)]
@@ -993,10 +1170,13 @@ mod tests {
         let mut early = Cursor::new(Scope::Topics(vec![topic("t")]));
         assert_eq!(frame(&views, &mut early)["turns"][0]["append"][0]["text"], "好");
         let version = *views.subscribe().borrow();
-        views.finish("r1", &topic("t"), vec![upsert(&message, Some("u1"))], Some("{}".into()), Phase::Completed, None);
+        views.finish("r1", &topic("t"), vec![upsert(&message, Some("u1"), Some(1))], Some("{}".into()), Phase::Completed, None);
         assert_eq!(*views.subscribe().borrow(), version + 1, "一步，中间没有别人能看到的状态");
         let last = frame(&views, &mut early);
-        assert_eq!((&last["changes"][0]["upsert"]["id"], &last["turns"][0]["phase"]), (&serde_json::json!("r1"), &serde_json::json!("completed")));
+        assert_eq!(
+            (&last["changes"][0]["upsert"]["id"], &last["changes"][0]["ordinal"], &last["turns"][0]["phase"]),
+            (&serde_json::json!("r1"), &serde_json::json!(1), &serde_json::json!("completed"))
+        );
         // 此后才订阅的：回复已结束，改动也算在历史里，什么都不必给。
         let late = frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])));
         assert!(late.get("turns").is_none() && late.get("changes").is_none());
@@ -1042,6 +1222,56 @@ mod tests {
         let late = frame(&views, &mut Cursor::new(Scope::Host));
         assert!(late["turns"][0]["id"] == "r1" && late["turns"][0].get("sent").is_none());
         assert!(views.board.lock().turns[0].1.sent.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn live_all_watches_active_topics_skips_sidechat_and_host_only_fields() {
+        let views = Views::default();
+        let t1 = topic("t1");
+        let t2 = topic("t2");
+        let side = topic("sidechat_1700000000000_deadbeef");
+
+        // Pre-settled turn before subscription must NOT replay on first frame.
+        views.open("old", &t1, None, Default::default());
+        views.finish("old", &t1, vec![], Some(r#"{"tokens":1}"#.into()), Phase::Completed, None);
+
+        // Active turns across normal + sidechat topics + host-only prepares/materials/sent.
+        views.open("r1", &t1, None, Default::default());
+        views.set_sent("r1", r#"{"name":"agent","body":{}}"#.into());
+        views.apply("r1", vec![Event::Text("hi".encode_utf16().collect())]);
+        views.open("rs", &side, None, Default::default());
+        views.apply("rs", vec![Event::Text("secret".encode_utf16().collect())]);
+        views.ask_prepare("p1", r#"{"id":"p1"}"#.into());
+        views.ask_materials("m1", r#"{"id":"m1"}"#.into());
+
+        let mut live = Cursor::new(Scope::LiveAll(None));
+        let first = frame(&views, &mut live);
+        assert_eq!(first["reset"], true);
+        assert!(first.get("prepare").is_none() && first.get("materials").is_none());
+        let turns = first["turns"].as_array().unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0]["id"], "r1");
+        assert!(turns[0].get("sent").is_none());
+        assert!(turns[0].get("settled").is_none());
+
+        // Subsequent turn on a brand-new topic t2 arrives automatically without re-subscribing,
+        // while settled facts remain hidden and sidechat changes remain excluded.
+        let msg = RawValue::from_string(r#"{"id":"r2","role":"assistant","content":"ok"}"#.into()).unwrap();
+        views.open("r2", &t2, None, Default::default());
+        views.apply("r2", vec![Event::Text("ok".encode_utf16().collect())]);
+        views.finish("r2", &t2, vec![upsert(&msg, None, Some(0))], Some(r#"{"tokens":2}"#.into()), Phase::Completed, None);
+        views.finish("rs", &side, vec![upsert(&msg, None, Some(0))], None, Phase::Completed, None);
+
+        let next = frame(&views, &mut live);
+        assert!(next.get("prepare").is_none() && next.get("materials").is_none());
+        let next_turns = next["turns"].as_array().unwrap();
+        assert_eq!(next_turns.len(), 1);
+        assert_eq!(next_turns[0]["id"], "r2");
+        assert_eq!(next_turns[0]["phase"], "completed");
+        assert!(next_turns[0].get("settled").is_none());
+        let next_changes = next["changes"].as_array().unwrap();
+        assert_eq!(next_changes.len(), 1);
+        assert_eq!(next_changes[0]["topic"]["topicId"], "t2");
     }
 
     #[test]

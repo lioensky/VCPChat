@@ -208,11 +208,12 @@ async fn a_compaction_that_fails_or_does_not_help_pauses_the_topic() {
     rig.tell(&topic, json!({ "message": message("u1", "user") })).await;
     rig.wait("要求压缩", || ask(&rig).is_some()).await;
     // 单聊话题不接受别人组装的请求体。
-    let body = json!({ "request": { "transport": { "url": "http://x", "interruptUrl": "http://x", "apiKey": "k" }, "body": {} } });
-    answer(body).await.unwrap();
-    assert_eq!(rig.paused(&topic).await, "上下文压缩没有完成");
-    rig.core.topics.resume(&topic).await.unwrap();
-    rig.wait("要求压缩", || ask(&rig).is_some()).await;
+    let mut legacy = ask(&rig).unwrap();
+    for key in ["kind", "through", "replaces"] {
+        legacy.as_object_mut().unwrap().remove(key);
+    }
+    legacy["request"] = json!({ "transport": { "url": "http://x", "interruptUrl": "http://x", "apiKey": "k" }, "body": {} });
+    assert!(serde_json::from_value::<crate::core::topic::Prepared>(legacy).is_err());
     answer(json!({ "error": "自动压缩失败：模型不可用" })).await.unwrap();
     assert_eq!(rig.paused(&topic).await, "自动压缩失败：模型不可用");
     // 说“压缩好了”而历史没变：仍放不下，不发出去，也不再压第二次。

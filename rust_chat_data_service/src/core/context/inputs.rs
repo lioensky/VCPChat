@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::jsx::{is, is_true, set, str_of, truthy};
+use super::jsx::{is, is_true, remove, set, str_of, truthy};
 use super::{group, system, Failure, Guest, Inputs, Request, SideChat};
 use crate::core::history::valid_segment;
 use crate::core::reply::js::{parse, trim, Value};
@@ -34,6 +34,25 @@ pub fn load(app_data: &Path, request: Request) -> Result<Inputs, Failure> {
     }
     if request.options.stream {
         set(&mut config, "streamOutput", Value::Bool(true));
+    }
+    if let Some(mp) = request.options.surface.as_ref().and_then(|surface| surface.model_params.as_ref()) {
+        if let Some(model) = &mp.model {
+            set(&mut config, "model", Value::Str(model.clone()));
+        }
+        if let Some(temperature) = mp.temperature {
+            set(&mut config, "temperature", Value::Num(temperature));
+        } else if mp.temperature_explicit {
+            remove(&mut config, "temperature");
+        }
+        if let Some(max_tokens) = mp.max_tokens {
+            set(&mut config, "maxOutputTokens", Value::Num(max_tokens));
+        }
+        if let Some(limit) = mp.context_token_limit {
+            set(&mut config, "contextTokenLimit", Value::Num(limit));
+        }
+        if let Some(stream) = mp.stream {
+            set(&mut config, "streamOutput", Value::Bool(stream));
+        }
     }
     let extra = match &request.options.side_chat {
         Some(side) => parent_snapshot(&topic_dir, &request, side).map_err(Failure::Invalid)?,

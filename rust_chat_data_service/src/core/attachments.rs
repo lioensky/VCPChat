@@ -13,10 +13,10 @@ use std::{
 };
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{Path as Segment, Query, Request, State},
     http::{
-        header::{ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, IF_NONE_MATCH, RANGE},
+        header::{ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, RANGE},
         HeaderMap, HeaderValue, StatusCode,
     },
     response::{IntoResponse, Response},
@@ -28,12 +28,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{
     fs,
-    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter},
     sync::Semaphore,
 };
 
 use super::ChatCore;
-use crate::error::{ServiceError, ServiceResult};
+use crate::{
+    error::{ServiceError, ServiceResult},
+    util::{etag_matches_headers, is_sha256_hex_lower, normalize_sha256_hex, sniff_mime},
+};
 
 /// 单个附件的上限。超出的以 413 拒绝。
 pub const MAX_UPLOAD_BYTES: u64 = 64 * 1024 * 1024;
@@ -54,6 +57,7 @@ const UPLOAD_PREFIX: &str = ".upload-";
 const STALE_UPLOAD: Duration = Duration::from_secs(24 * 60 * 60);
 const HEAD_BYTES: usize = 32;
 const CHUNK_BYTES: usize = 64 * 1024;
+const UPLOAD_WRITE_BUF_BYTES: usize = 256 * 1024;
 const NAME_HEADER: &str = "x-attachment-name";
 
 pub struct Attachments {
@@ -86,43 +90,191 @@ impl Attachments {
         &self.dir
     }
 
-    /// 提交的消息里引用附件库的附件须已在库里。只认“带哈希、路径指向附件库、文件名以哈希开头”的那一种，
-    /// 即 `storeFile` 与上传接口给出的对象；实时引用、别处的路径、没有哈希的附件都不看，桌面端其余写法不受影响。
-    /// `root` 是主进程写进历史的数据目录（`Wire::user_data_root`）。
-    pub fn check(&self, message: &str, root: &str) -> ServiceResult<()> {
+    /// 供 `POST /v1/chat/submit` 与 `POST /v1/hub/topics/.../turns/append` 使用：
+    /// - 桌面端（`strict_hub = false`）：带 `src`/`internalPath` 指向附件库的附件保持原样核对，缺失返回 `400 INVALID_REQUEST`；
+    ///   实时引用、外链或无哈希旧写法不受影响；纯哈希引用在 `UserData/attachments/` 中定位并原地补全。
+    /// - Hub 写路径（`strict_hub = true`）：非实时引用附件必须携带合法 64 位 SHA-256 哈希（非法/缺失返回 `400`）；
+    ///   预填路径或纯哈希在附件库中缺失时统一汇总返回 `422 attachment_missing { missingHashes }`。
+    ///
+    /// 返回 `Ok(Some(json))` 表示消息已改写，返回 `Ok(None)` 表示消息无需改写。
+    pub fn resolve_and_check(&self, message: &str, root: &str, strict_hub: bool) -> ServiceResult<Option<String>> {
         if !message.contains("\"attachments\"") {
-            return Ok(());
+            return Ok(None);
         }
-        // 解析不了的（如含半个代理对）不拦：这里只核对引用，消息本身的合法性另有人管。
-        let Ok(message) = serde_json::from_str::<serde_json::Value>(message) else { return Ok(()) };
-        let attachments = message.get("attachments").and_then(|list| list.as_array());
-        for attachment in attachments.into_iter().flatten() {
+        // 解析不了的（如含半个代理对）不拦：消息本身的合法性另有人管。
+        let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(message) else { return Ok(None) };
+        let Some(attachments) = parsed.get_mut("attachments").and_then(|list| list.as_array_mut()) else {
+            return Ok(None);
+        };
+
+        let mut missing_hashes: Vec<String> = Vec::new();
+        let mut mutated = false;
+
+        for attachment in attachments.iter_mut() {
+            if !attachment.is_object() {
+                if strict_hub {
+                    return Err(ServiceError::InvalidRequest("附件项须为 JSON 对象".to_string()));
+                }
+                continue;
+            }
             let data = attachment.get("_fileManagerData");
-            let field = |name: &str| [Some(attachment), data].into_iter().flatten().find_map(|from| from.get(name)?.as_str().filter(|text| !text.is_empty()));
             let live = |from: Option<&serde_json::Value>| from.and_then(|from| from.get("isLiveReference")) == Some(&serde_json::Value::Bool(true));
             if live(Some(attachment)) || live(data) {
                 continue;
             }
-            let Some(hash) = [data, Some(attachment)].into_iter().flatten().find_map(|from| from.get("hash")?.as_str()).filter(|hash| is_hash(hash)) else {
+            let Some(hash) = [data, Some(&*attachment)]
+                .into_iter()
+                .flatten()
+                .find_map(|from| from.get("hash")?.as_str())
+                .and_then(normalize_sha256_hex)
+            else {
+                if strict_hub {
+                    return Err(ServiceError::InvalidRequest(
+                        "附件缺少有效的 64 位 SHA-256 哈希".to_string(),
+                    ));
+                }
                 continue;
             };
-            // 与组装时取帧用的次序相同：src、internalPath，再到 _fileManagerData.internalPath。
-            let source = ["src", "internalPath"].into_iter().find_map(|name| attachment.get(name)?.as_str().filter(|text| !text.is_empty()));
-            let Some(source) = source.or_else(|| data?.get("internalPath")?.as_str().filter(|text| !text.is_empty())) else { continue };
-            let plain = source.strip_prefix("file://").unwrap_or(source);
-            let Some(at) = plain.rfind(['/', '\\']) else { continue };
-            let (parent, file) = (&plain[..at], &plain[at + 1..]);
-            if !file.starts_with(hash) || !self.is_store(parent, root) {
-                continue;
+            let source = ["src", "internalPath"]
+                .into_iter()
+                .find_map(|name| attachment.get(name)?.as_str().filter(|text| !text.is_empty()))
+                .or_else(|| data.and_then(|d| d.get("internalPath")?.as_str().filter(|text| !text.is_empty())))
+                .map(str::to_owned);
+
+            if let Some(source) = source {
+                let plain = source.strip_prefix("file://").unwrap_or(&source);
+                let in_store_file = plain
+                    .rfind(['/', '\\'])
+                    .map(|at| (&plain[..at], &plain[at + 1..]))
+                    .filter(|(parent, file)| file.starts_with(&hash) && self.is_store(parent, root))
+                    .map(|(_, file)| file);
+                if let Some(file) = in_store_file {
+                    if !self.dir.join(file).is_file() {
+                        if strict_hub {
+                            if !missing_hashes.contains(&hash) {
+                                missing_hashes.push(hash);
+                            }
+                            continue;
+                        }
+                        let name = [Some(&*attachment), data]
+                            .into_iter()
+                            .flatten()
+                            .find_map(|from| from.get("name")?.as_str().filter(|text| !text.is_empty()))
+                            .unwrap_or(file);
+                        return Err(ServiceError::InvalidRequest(format!(
+                            "附件「{name}」（{hash}）不在附件库里：先用 POST /v1/chat/attachments 上传，再提交消息"
+                        )));
+                    }
+                    continue;
+                }
+                if !strict_hub {
+                    continue;
+                }
             }
-            if !self.dir.join(file).is_file() {
-                let name = field("name").unwrap_or(file);
-                return Err(ServiceError::InvalidRequest(format!(
-                    "附件「{name}」（{hash}）不在附件库里：先用 POST /v1/chat/attachments 上传，再提交消息"
-                )));
+
+            let raw_name = [Some(&*attachment), data]
+                .into_iter()
+                .flatten()
+                .find_map(|from| from.get("name")?.as_str().filter(|text| !text.is_empty()))
+                .unwrap_or(&hash)
+                .to_owned();
+            let hint_type = [Some(&*attachment), data]
+                .into_iter()
+                .flatten()
+                .find_map(|from| from.get("type")?.as_str().filter(|text| !text.is_empty()))
+                .unwrap_or("")
+                .to_owned();
+            let hidden = attachment.get("hiddenInContext") == Some(&serde_json::Value::Bool(true))
+                || data.and_then(|d| d.get("hiddenInContext")) == Some(&serde_json::Value::Bool(true));
+            let json_size = [Some(&*attachment), data]
+                .into_iter()
+                .flatten()
+                .find_map(|from| from.get("size")?.as_u64())
+                .unwrap_or(0);
+            let existing_created_at = [data, Some(&*attachment)]
+                .into_iter()
+                .flatten()
+                .find_map(|from| from.get("createdAt")?.as_u64());
+
+            let Some((stored, path)) = self.locate_sync(&hash, &raw_name) else {
+                if !missing_hashes.contains(&hash) {
+                    missing_hashes.push(hash);
+                }
+                continue;
+            };
+
+            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(json_size);
+            let kind = if hint_type.is_empty() && extension(&raw_name).is_empty() && !extension(&stored).is_empty() {
+                stored_type(&stored, &hint_type)
+            } else {
+                stored_type(&raw_name, &hint_type)
+            };
+            let location = format!("file://{}", Path::new(root).join("attachments").join(&stored).display());
+            let created_at = existing_created_at
+                .unwrap_or_else(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |at| at.as_millis() as u64));
+
+            let file_data = FileData {
+                id: format!("attachment_{hash}"),
+                name: raw_name.clone(),
+                internal_file_name: stored,
+                internal_path: location.clone(),
+                r#type: kind.clone(),
+                size,
+                hash,
+                created_at,
+                extracted_text: None,
+                image_frames: None,
+                pdf_meta: None,
+            };
+            let mut materialized = serde_json::to_value(MessageAttachment {
+                r#type: kind,
+                src: location,
+                name: raw_name,
+                size,
+                data: file_data,
+            })
+            .map_err(ServiceError::internal)?;
+            if hidden {
+                if let Some(obj) = materialized.as_object_mut() {
+                    obj.insert("hiddenInContext".to_string(), serde_json::Value::Bool(true));
+                }
+            }
+            *attachment = materialized;
+            mutated = true;
+        }
+
+        if !missing_hashes.is_empty() {
+            return Err(ServiceError::AttachmentMissing { missing_hashes });
+        }
+        if mutated {
+            let serialized = serde_json::to_string(&parsed).map_err(ServiceError::internal)?;
+            Ok(Some(serialized))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn locate_sync(&self, hash: &str, name: &str) -> Option<(String, PathBuf)> {
+        if checked_name(name).is_ok() {
+            let exact = format!("{hash}{}", extension(name));
+            let candidate = self.dir.join(&exact);
+            if candidate.is_file() {
+                return Some((exact, candidate));
             }
         }
-        Ok(())
+        let mut names: Vec<String> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|fname| fname.strip_prefix(hash).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+            .collect();
+        names.sort();
+        names.into_iter().next().map(|fname| {
+            let path = self.dir.join(&fname);
+            (fname, path)
+        })
     }
 
     fn is_store(&self, parent: &str, root: &str) -> bool {
@@ -199,10 +351,6 @@ fn unsupported(code: &'static str, message: impl Into<String>) -> Refusal {
 }
 
 // ---- 名字与类型：与 fileManager.storeFile 相同的规则 ----
-
-fn is_hash(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-}
 
 fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
@@ -318,28 +466,6 @@ pub fn desktop_extracts_text(name: &str, kind: &str) -> bool {
     kind.starts_with("text/") || kind == "application/pdf" || kind == DOCX
 }
 
-/// 文件头认得出的类型。
-fn sniff(head: &[u8]) -> Option<&'static str> {
-    let starts = |magic: &[u8]| head.starts_with(magic);
-    if starts(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if starts(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if starts(b"GIF87a") || starts(b"GIF89a") {
-        Some("image/gif")
-    } else if starts(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else if starts(b"BM") && head.get(6..10) == Some(&[0; 4]) {
-        Some("image/bmp")
-    } else if starts(b"II*\0") || starts(b"MM\0*") {
-        Some("image/tiff")
-    } else if starts(b"%PDF-") {
-        Some("application/pdf")
-    } else {
-        None
-    }
-}
-
 /// 声明为图片的，文件头须对得上：认得出的几种必须一致，认不出的（svg、heic…）不能其实是另一种图片。
 fn check_image(kind: &str, head: &[u8]) -> Result<(), Refusal> {
     const KNOWN: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff"];
@@ -352,7 +478,7 @@ fn check_image(kind: &str, head: &[u8]) -> Result<(), Refusal> {
         "image/x-ms-bmp" => "image/bmp",
         other => other,
     };
-    match sniff(head).filter(|found| found.starts_with("image/")) {
+    match sniff_mime(head).filter(|found| found.starts_with("image/")) {
         Some(found) if found == declared => Ok(()),
         Some(found) => Err(unsupported("TYPE_MISMATCH", format!("声明的类型是 {kind}，内容却是 {found}"))),
         None if KNOWN.contains(&declared) => Err(unsupported("TYPE_MISMATCH", format!("声明的类型是 {kind}，内容不是这种图片"))),
@@ -409,11 +535,27 @@ struct Uploaded {
 }
 
 /// 写到一半的上传：没有落位就删掉（出错、超限、对方断开）。
-struct Partial(PathBuf);
+struct Partial(Option<PathBuf>);
+
+impl Partial {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_deref().expect("partial path still active")
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 
 impl Drop for Partial {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -444,9 +586,9 @@ async fn upload(State(core): State<ChatCore>, request: Request) -> Result<Json<U
     let sweeping = store.clone();
     tokio::task::spawn_blocking(move || sweeping.sweep());
 
-    // 边收边写边算哈希：不把整份留在内存里。
-    let partial = Partial(store.dir.join(format!("{UPLOAD_PREFIX}{}.tmp", uuid::Uuid::new_v4())));
-    let mut file = fs::File::create(&partial.0).await.map_err(broken)?;
+    // 边收边写边算哈希：不把整份留在内存里；256 KiB 缓冲合并小块写盘。
+    let mut partial = Partial::new(store.dir.join(format!("{UPLOAD_PREFIX}{}.tmp", uuid::Uuid::new_v4())));
+    let mut writer = BufWriter::with_capacity(UPLOAD_WRITE_BUF_BYTES, fs::File::create(partial.path()).await.map_err(broken)?);
     let (mut hasher, mut size, mut head) = (Sha256::new(), 0_u64, Vec::with_capacity(HEAD_BYTES));
     let mut chunks = request.into_body().into_data_stream();
     while let Some(chunk) = chunks.next().await {
@@ -459,30 +601,38 @@ async fn upload(State(core): State<ChatCore>, request: Request) -> Result<Json<U
             head.extend_from_slice(&chunk[..chunk.len().min(HEAD_BYTES - head.len())]);
         }
         hasher.update(&chunk);
-        file.write_all(&chunk).await.map_err(broken)?;
+        writer.write_all(&chunk).await.map_err(broken)?;
     }
     if size == 0 {
         return Err(invalid("附件是空的"));
     }
     check_image(&kind, &head)?;
-    file.sync_all().await.map_err(broken)?;
-    drop(file);
 
     let hash = hex::encode(hasher.finalize());
     let stored = format!("{hash}{}", extension(&name));
     let target = store.dir.join(&stored);
-    // 同样的内容已在库里（大小也对）就不再写；大小不对的是没写完的旧文件，用这份换掉。
+    // 同样的内容已在库里（大小也对）就不再写，跳过 flush + fsync，直接异步清掉临时文件。
     let same = |target: PathBuf| async move { fs::metadata(&target).await.is_ok_and(|meta| meta.is_file() && meta.len() == size) };
     let existing = same(target.clone()).await;
-    if !existing {
+    if existing {
+        drop(writer);
+        let _ = fs::remove_file(partial.path()).await;
+        partial.disarm();
+    } else {
+        writer.flush().await.map_err(broken)?;
+        writer.into_inner().sync_all().await.map_err(broken)?;
         // 改名是原子的：读的人要么看不到，要么看到完整的文件。同样内容同时上传时，后到的改名可能被占用拒绝，文件已在就算成。
-        if let Err(error) = fs::rename(&partial.0, &target).await {
-            if !same(target.clone()).await {
-                return Err(broken(error));
+        match fs::rename(partial.path(), &target).await {
+            Ok(()) => partial.disarm(),
+            Err(error) => {
+                if !same(target.clone()).await {
+                    return Err(broken(error));
+                }
+                let _ = fs::remove_file(partial.path()).await;
+                partial.disarm();
             }
         }
     }
-    drop(partial);
 
     // 路径照主进程的写法：数据目录用它推来的那一种，与桌面端写进历史的逐字相同。
     let location = format!("file://{}", Path::new(&core.topics.wire().user_data_root()).join("attachments").join(&stored).display());
@@ -524,7 +674,7 @@ struct Fetch {
 /// 路径段是 `哈希` 或 `哈希.扩展名`（即 `internalFileName`）。只有十六进制与受限的扩展名，拼不出别处的路径。
 async fn locate(store: &Arc<Attachments>, id: &str) -> Result<(String, PathBuf), Refusal> {
     let (hash, tail) = id.split_at(id.find('.').unwrap_or(id.len()));
-    if !is_hash(hash) {
+    if !is_sha256_hex_lower(hash) {
         return Err(invalid("附件标识须为 64 位小写十六进制的哈希，可带扩展名"));
     }
     if !tail.is_empty() {
@@ -554,27 +704,55 @@ async fn locate(store: &Arc<Attachments>, id: &str) -> Result<(String, PathBuf),
     found.map(|name| (hash.to_owned(), store.dir.join(name))).ok_or_else(missing)
 }
 
+fn not_modified_response(etag: &str) -> Result<Response, Refusal> {
+    Response::builder()
+        .header(ETAG, etag)
+        .header(ACCEPT_RANGES, "bytes")
+        .header(CACHE_CONTROL, "private, max-age=31536000, immutable")
+        .header("x-content-type-options", "nosniff")
+        .status(StatusCode::NOT_MODIFIED)
+        .body(Body::empty())
+        .map_err(broken)
+}
+
 async fn download(State(core): State<ChatCore>, Segment(id): Segment<String>, Query(fetch): Query<Fetch>, headers: HeaderMap) -> Result<Response, Refusal> {
     let store = core.attachments.clone();
     let (hash, path) = locate(&store, &id).await?;
     if let Some(wanted) = fetch.thumb {
         let wanted: u32 = wanted.parse().ok().filter(|edge| *edge > 0).ok_or_else(|| invalid("thumb 须为正整数（像素）"))?;
         let edge = THUMB_EDGES.into_iter().find(|edge| *edge >= wanted).unwrap_or(THUMB_EDGES[THUMB_EDGES.len() - 1]);
+        let tag = format!("{hash}-t{edge}");
+        let etag = format!("\"{tag}\"");
+        if etag_matches_headers(&headers, &etag) {
+            return not_modified_response(&etag);
+        }
         let small = thumbnail(&store, &hash, &path, edge).await?;
-        return serve(&small, &format!("{hash}-t{edge}"), "image/jpeg", &headers).await;
+        let file = fs::File::open(&small).await.map_err(|_| missing())?;
+        return serve(file, &[], &etag, "image/jpeg", &headers).await;
     }
-    let mut head = vec![0; HEAD_BYTES];
+    let etag = format!("\"{hash}\"");
+    if etag_matches_headers(&headers, &etag) {
+        return not_modified_response(&etag);
+    }
     let mut file = fs::File::open(&path).await.map_err(|_| missing())?;
-    let read = file.read(&mut head).await.map_err(broken)?;
+    let mut head = [0_u8; HEAD_BYTES];
+    let mut read = 0_usize;
+    while read < head.len() {
+        let n = file.read(&mut head[read..]).await.map_err(broken)?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
     let by_name = || match extension(&path.to_string_lossy()).to_lowercase().as_str() {
         ".webp" => Some("image/webp"),
         ".bmp" => Some("image/bmp"),
         ".md" => Some("text/markdown"),
         other => type_by_extension(other),
     };
-    let kind = sniff(&head[..read]).or_else(by_name).unwrap_or("application/octet-stream");
+    let kind = sniff_mime(&head[..read]).or_else(by_name).unwrap_or("application/octet-stream");
     // 文本一律按 UTF-8 之外不作声明；带上 nosniff，浏览器不会把它当成别的东西执行。
-    serve(&path, &hash, kind, &headers).await
+    serve(file, &head[..read], &etag, kind, &headers).await
 }
 
 enum Span {
@@ -597,18 +775,16 @@ fn span(range: Option<&str>, length: u64) -> Span {
     }
 }
 
-async fn serve(path: &Path, tag: &str, kind: &str, request: &HeaderMap) -> Result<Response, Refusal> {
-    let mut file = fs::File::open(path).await.map_err(|_| missing())?;
+async fn serve(mut file: fs::File, prefetched: &[u8], etag: &str, kind: &str, request: &HeaderMap) -> Result<Response, Refusal> {
     let length = file.metadata().await.map_err(broken)?.len();
-    let etag = format!("\"{tag}\"");
     let text = |name| request.get(name).and_then(|value: &HeaderValue| value.to_str().ok());
     let mut response = Response::builder()
-        .header(ETAG, &etag)
+        .header(ETAG, etag)
         .header(ACCEPT_RANGES, "bytes")
         // 按内容寻址：同一个标识下的内容永远不变。
         .header(CACHE_CONTROL, "private, max-age=31536000, immutable")
         .header("x-content-type-options", "nosniff");
-    if text(IF_NONE_MATCH).is_some_and(|known| known.split(',').any(|known| known.trim().trim_start_matches("W/") == etag || known.trim() == "*")) {
+    if etag_matches_headers(request, etag) {
         return response.status(StatusCode::NOT_MODIFIED).body(Body::empty()).map_err(broken);
     }
     // If-Range 对不上时按整份给。
@@ -625,20 +801,29 @@ async fn serve(path: &Path, tag: &str, kind: &str, request: &HeaderMap) -> Resul
         }
     };
     let wanted = if length == 0 { 0 } else { last - first + 1 };
-    file.seek(SeekFrom::Start(first)).await.map_err(broken)?;
-    let chunks = futures::stream::unfold((file, wanted), |(mut file, left)| async move {
+    let (first_chunk, remaining) = if first == 0 && !prefetched.is_empty() {
+        let take_len = prefetched.len().min(wanted as usize);
+        (Some(Bytes::copy_from_slice(&prefetched[..take_len])), wanted - take_len as u64)
+    } else {
+        if first > 0 {
+            file.seek(SeekFrom::Start(first)).await.map_err(broken)?;
+        }
+        (None, wanted)
+    };
+    let chunks = futures::stream::unfold((first_chunk, file, remaining), |(mut head_chunk, mut file, left)| async move {
+        if let Some(chunk) = head_chunk.take() {
+            return Some((Ok(chunk), (None, file, left)));
+        }
         if left == 0 {
             return None;
         }
-        let mut chunk = vec![0; CHUNK_BYTES.min(left as usize)];
-        match file.read(&mut chunk).await {
+        let cap = CHUNK_BYTES.min(left as usize);
+        let mut buf = Vec::with_capacity(cap);
+        match (&mut file).take(cap as u64).read_buf(&mut buf).await {
             // 文件比开始时短了：照实断开，不补零。
-            Ok(0) => Some((Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)), (file, 0))),
-            Ok(read) => {
-                chunk.truncate(read);
-                Some((Ok(chunk), (file, left - read as u64)))
-            }
-            Err(error) => Some((Err(error), (file, 0))),
+            Ok(0) => Some((Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)), (None, file, 0))),
+            Ok(read) => Some((Ok(Bytes::from(buf)), (None, file, left - read as u64))),
+            Err(error) => Some((Err(error), (None, file, 0))),
         }
     });
     response.header(CONTENT_TYPE, kind).header(CONTENT_LENGTH, wanted).body(Body::from_stream(chunks)).map_err(broken)
@@ -657,15 +842,24 @@ async fn thumbnail(store: &Arc<Attachments>, hash: &str, source: &Path, edge: u3
     let source = source.to_owned();
     let encoded = tokio::task::spawn_blocking(move || shrink(&source, edge)).await.map_err(broken)??;
     fs::create_dir_all(&dir).await.map_err(broken)?;
-    let partial = Partial(dir.join(format!("{UPLOAD_PREFIX}{}.tmp", uuid::Uuid::new_v4())));
-    fs::write(&partial.0, &encoded).await.map_err(broken)?;
-    if let Err(error) = fs::rename(&partial.0, &target).await {
-        if !fs::try_exists(&target).await.unwrap_or(false) {
-            return Err(broken(error));
+    let mut partial = Partial::new(dir.join(format!("{UPLOAD_PREFIX}{}.tmp", uuid::Uuid::new_v4())));
+    fs::write(partial.path(), &encoded).await.map_err(broken)?;
+    match fs::rename(partial.path(), &target).await {
+        Ok(()) => partial.disarm(),
+        Err(error) => {
+            if !fs::try_exists(&target).await.unwrap_or(false) {
+                return Err(broken(error));
+            }
+            let _ = fs::remove_file(partial.path()).await;
+            partial.disarm();
         }
     }
     let (budget, kept) = (store.thumb_budget.load(Ordering::Relaxed), target.clone());
-    tokio::task::spawn_blocking(move || trim_thumbs(&dir, budget, &kept)).await.map_err(broken)?;
+    let trim = tokio::task::spawn_blocking(move || trim_thumbs(&dir, budget, &kept));
+    #[cfg(test)]
+    let _ = trim.await;
+    #[cfg(not(test))]
+    drop(trim);
     Ok(target)
 }
 
@@ -794,5 +988,58 @@ mod tests {
         assert_eq!(percent_decode("%E5%9B"), None);
         assert_eq!(percent_decode("%zz"), None);
         assert_eq!(percent_decode("a%2"), None);
+    }
+
+    #[test]
+    fn resolve_and_check_materializes_mobile_hashes_and_returns_422_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Attachments::new(dir.path());
+        std::fs::create_dir_all(&store.dir).unwrap();
+        let present = "1".repeat(64);
+        let missing1 = "2".repeat(64);
+        let missing2 = "3".repeat(64);
+        std::fs::write(store.dir.join(format!("{present}.png")), b"pngbytes").unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+
+        // Missing hashes -> 422 attachment_missing with missingHashes list.
+        let missing_msg = serde_json::json!({
+            "id": "m1",
+            "role": "user",
+            "content": "hi",
+            "attachments": [
+                { "hash": present, "name": "ok.png", "type": "image/png" },
+                { "hash": missing1, "name": "m1.png", "type": "image/png" },
+                { "hash": missing2, "name": "m2.txt", "type": "text/plain" }
+            ]
+        })
+        .to_string();
+        match store.resolve_and_check(&missing_msg, &root, true) {
+            Err(ServiceError::AttachmentMissing { missing_hashes }) => {
+                assert_eq!(missing_hashes, vec![missing1.clone(), missing2.clone()]);
+            }
+            other => panic!("expected AttachmentMissing, got {other:?}"),
+        }
+
+        // Present hash-only attachment materializes into canonical desktop MessageAttachment.
+        let present_msg = serde_json::json!({
+            "id": "m2",
+            "role": "user",
+            "content": "hi",
+            "attachments": [
+                { "hash": present, "name": "ok.png", "type": "image/png", "hiddenInContext": true },
+                { "hash": present, "name": "visible.png", "type": "image/png", "hiddenInContext": false }
+            ]
+        })
+        .to_string();
+        let resolved = store.resolve_and_check(&present_msg, &root, true).unwrap().expect("should materialize");
+        let parsed: serde_json::Value = serde_json::from_str(&resolved).unwrap();
+        let att0 = &parsed["attachments"][0];
+        assert!(att0["src"].as_str().unwrap().starts_with("file://"));
+        assert_eq!(att0["_fileManagerData"]["id"], format!("attachment_{present}"));
+        assert_eq!(att0["_fileManagerData"]["internalFileName"], format!("{present}.png"));
+        assert_eq!(att0["_fileManagerData"]["size"], 8);
+        assert_eq!(att0["hiddenInContext"], true);
+        let att1 = &parsed["attachments"][1];
+        assert!(att1.get("hiddenInContext").is_none(), "hiddenInContext omitted when false");
     }
 }

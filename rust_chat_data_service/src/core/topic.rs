@@ -32,16 +32,19 @@ pub use assembly::MaterialsAnswer;
 use super::{
     context::wire::{Pending, Step, Wire},
     group::{self, Line, Mode, Roster, Speaker},
-    history::{keep_timestamp, message_id, message_role, next_timestamp, position, with_timestamp, History, Messages},
+    history::{
+        hub_ordinal_at, keep_timestamp, message_id, message_role, next_timestamp, position,
+        with_timestamp, History, HistorySnapshot, Messages, MirrorHandle,
+    },
     reply::{js, Outcome, Reply},
     store::{topic_key, Before, Entry, Intent, Invite, Opening, Receipt, Record, ReplyRecord, Round, Store, Trigger},
     upstream::{Incoming, Transport, Upstream},
-    view::{self, Phase, Views},
+    view::{self, Phase, TurnWatermark, Views},
 };
 use crate::{
     domain::{OwnerType, TopicKey},
-    error::{ServiceError, ServiceResult},
-    storage::now_ms,
+    error::{ConflictKind, ServiceError, ServiceResult},
+    storage::{now_ms, IngestCommit},
 };
 
 /// 没有用户参与时，由其他消息连续触发回复的上限。
@@ -160,6 +163,17 @@ pub struct Imported {
     pub prompt: Option<String>,
 }
 
+/// `submit` 立即入场提问在 SQLite 单话题镜像落库后的权威水位与密排 `hub_ordinal`。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitWatermark {
+    pub hub_epoch: String,
+    pub history_reset_seq: u64,
+    pub remote_msg_count: i64,
+    pub topic_seq: u64,
+    pub question_ordinal: i64,
+}
+
 /// `submit` 的答复。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -180,7 +194,6 @@ pub struct Prepared {
     pub topic: TopicKey,
     pub id: String,
     pub error: Option<String>,
-    pub request: Option<PreparedRequest>,
     /// 单聊话题对 `kind: "compact"` 的答复：上下文已压缩。
     pub compacted: Option<bool>,
     /// 对 `kind: "plan"` 的答复：JEV 裁决出的下一批发言者，或收场。
@@ -207,9 +220,7 @@ pub struct Author {
     pub model_source: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PreparedRequest {
+pub(super) struct PreparedRequest {
     pub transport: Transport,
     pub body: Box<RawValue>,
     pub name: Option<String>,
@@ -220,9 +231,7 @@ pub struct PreparedRequest {
     pub author: Option<Author>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Budget {
+pub(super) struct Budget {
     base: f64,
     limit: f64,
 }
@@ -247,6 +256,12 @@ pub struct Edit {
     pub insert: Vec<Run>,
     #[serde(default)]
     pub remove: Vec<String>,
+    /// 为 true 时要求话题处于空闲态（无进行中回复、无排队、无群轮次、无未完成意图），否则返回冲突。
+    #[serde(default)]
+    pub require_idle: bool,
+    /// 内部 CAS 路径复用已预读的零 DOM 快照，避免二次读盘与哈希。
+    #[serde(skip)]
+    pub prefetched: Option<HistorySnapshot>,
 }
 
 #[derive(Deserialize)]
@@ -264,14 +279,23 @@ fn given<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Opt
 
 type Answer<T> = oneshot::Sender<ServiceResult<T>>;
 
+/// Atomic outcome of [`Topics::edit_and_mirror`], returning the file CAS revision
+/// alongside the post-mirror SQLite `IngestCommit` (eliminating secondary read races).
+pub struct EditMirrorOutcome {
+    pub revision: String,
+    pub commit: Option<IngestCommit>,
+    pub history_written: bool,
+    pub waiting_updated: bool,
+}
+
 enum Command {
-    Submit(Submit, Answer<Submitted>),
+    Submit(Submit, Answer<(Submitted, Option<SubmitWatermark>)>),
     Stop(StopScope, Option<Duration>, Option<String>, Option<String>, Answer<bool>),
     Discard(Answer<()>),
     Hold(Answer<String>),
     Release(String, Answer<()>),
     Import(Import, Answer<()>),
-    Edit(Edit, Answer<String>),
+    Edit(Edit, Answer<(String, bool, Option<MirrorHandle>)>),
     Waiting(Answer<Vec<Box<RawValue>>>),
     #[cfg(test)]
     Crash,
@@ -452,7 +476,16 @@ impl Topics {
     }
 
     /// 意图落盘后返回；之后与任何窗口无关。
+    #[cfg(test)]
     pub async fn submit(&self, submit: Submit) -> ServiceResult<Submitted> {
+        self.submit_with_watermark(submit).await.map(|(done, _)| done)
+    }
+
+    /// 同 [`submit`]，当提交未被排队立即入场（或重放命中已入库提问）时，额外返回同步镜像后的 SQLite 水位与 `questionOrdinal`。
+    pub async fn submit_with_watermark(
+        &self,
+        submit: Submit,
+    ) -> ServiceResult<(Submitted, Option<SubmitWatermark>)> {
         if let Some(message) = &submit.message {
             if message_id(message).is_none_or(|id| id.is_empty()) || message_role(message).is_none() {
                 return Err(ServiceError::InvalidRequest("消息缺少标识或角色".into()));
@@ -541,6 +574,26 @@ impl Topics {
 
     /// 改动历史，返回改动后的版本。
     pub async fn edit(&self, edit: Edit) -> ServiceResult<String> {
+        self.edit_with_mirror(edit).await.map(|(revision, _, _)| revision)
+    }
+
+    /// 改动历史，并在返回前等待单话题 SQLite 镜像提交完成（供 Hub 线性读回与原子水位返回）。
+    pub async fn edit_and_mirror(&self, edit: Edit) -> ServiceResult<EditMirrorOutcome> {
+        let (revision, waiting_updated, mirror) = self.edit_with_mirror(edit).await?;
+        let history_written = mirror.is_some();
+        let commit = match mirror {
+            Some(handle) => handle.await.ok().flatten(),
+            None => None,
+        };
+        Ok(EditMirrorOutcome {
+            revision,
+            commit,
+            history_written,
+            waiting_updated,
+        })
+    }
+
+    async fn edit_with_mirror(&self, edit: Edit) -> ServiceResult<(String, bool, Option<MirrorHandle>)> {
         let object = |message: &Box<RawValue>| message.get().trim_start().starts_with('{');
         let identified = |message: &Box<RawValue>| message_id(message).is_some_and(|id| !id.is_empty());
         let mut placed = edit.upsert.iter().chain(edit.insert.iter().flat_map(|run| &run.messages));
@@ -616,7 +669,14 @@ impl Topics {
 
     /// 这条消息是否已在历史里（重发、重新回复带来的旧消息）。
     pub async fn in_history(&self, topic: &TopicKey, id: String) -> ServiceResult<bool> {
-        self.0.history.mutate(topic, move |messages| Ok(position(messages, &id).is_some())).await
+        self.0.history.inspect(topic, move |messages| Ok(position(messages, &id).is_some())).await
+    }
+
+    pub(crate) async fn inspect_history_snapshot(
+        &self,
+        topic: &TopicKey,
+    ) -> ServiceResult<HistorySnapshot> {
+        self.0.history.inspect_snapshot(topic).await
     }
 
     pub fn wire(&self) -> &Wire {
@@ -750,6 +810,10 @@ struct Owner {
     held: Option<(String, Instant)>,
     /// 占住期间到达的提交、接收与历史改动，放开后依次处理。
     parked: Vec<Command>,
+    /// 当前正在等待立即入场提问水位的排队项标识。
+    pending_submit_watermark_for: Option<String>,
+    /// 刚刚入场并完成单话题 SQLite 镜像的提问水位。
+    last_admitted_watermark: Option<SubmitWatermark>,
 }
 
 enum Wake {
@@ -783,6 +847,8 @@ impl Owner {
             retry: None,
             held: None,
             parked: vec![],
+            pending_submit_watermark_for: None,
+            last_admitted_watermark: None,
         }
     }
 
@@ -867,12 +933,27 @@ impl Owner {
         let groups = &self.shared.groups;
         let (app_data, agents_dir, id) = (groups.app_data.clone(), groups.agents_dir.clone(), self.record.topic.owner_id.clone());
         let read = tokio::task::spawn_blocking(move || group::config::roster(&app_data, &agents_dir, &id)).await;
-        read.map_err(ServiceError::internal)?.map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => ServiceError::NotFound("群不存在或已删除".into()),
-            // 游戏群：发言只由对局运行时发起。
-            std::io::ErrorKind::Unsupported => ServiceError::Conflict(error.to_string()),
-            _ => ServiceError::internal(error),
-        })
+        match read.map_err(ServiceError::internal)? {
+            Ok(roster) => {
+                self.shared
+                    .history
+                    .database()
+                    .set_cached_group_allowed(&self.record.topic.owner_id, true);
+                Ok(roster)
+            }
+            Err(error) => Err(match error.kind() {
+                std::io::ErrorKind::NotFound => ServiceError::NotFound("群不存在或已删除".into()),
+                // 游戏群：发言只由对局运行时发起。
+                std::io::ErrorKind::Unsupported => {
+                    self.shared
+                        .history
+                        .database()
+                        .set_cached_group_allowed(&self.record.topic.owner_id, false);
+                    ServiceError::Conflict(error.to_string())
+                }
+                _ => ServiceError::internal(error),
+            }),
+        }
     }
 
     fn reply_id(&self) -> String {
@@ -1168,7 +1249,30 @@ impl Owner {
         let lost = || ServiceError::NotFound(TOPIC_GONE.into());
         match command {
             Command::Submit(submit, answer) => {
-                let result = if gone { Err(lost()) } else { self.submit(submit).await };
+                let result = if gone {
+                    Err(lost())
+                } else {
+                    match self.submit(submit).await {
+                        Ok(done) => {
+                            let mut watermark = None;
+                            if !done.queued {
+                                if !done.replayed {
+                                    self.pending_submit_watermark_for = done.id.clone();
+                                    self.advance().await;
+                                    self.pending_submit_watermark_for = None;
+                                    watermark = self.last_admitted_watermark.take();
+                                }
+                                if watermark.is_none() {
+                                    if let Some(ref msg_id) = done.message_id {
+                                        watermark = self.lookup_question_watermark(msg_id);
+                                    }
+                                }
+                            }
+                            Ok((done, watermark))
+                        }
+                        Err(error) => Err(error),
+                    }
+                };
                 self.project();
                 let _ = answer.send(result);
             }
@@ -1184,6 +1288,19 @@ impl Owner {
             }
             _ => {}
         }
+    }
+
+    fn lookup_question_watermark(&self, msg_id: &str) -> Option<SubmitWatermark> {
+        let db = self.shared.history.database();
+        let (history_reset_seq, topic_seq, remote_msg_count, question_ordinal) =
+            db.question_watermark(&self.record.topic, msg_id).ok().flatten()?;
+        Some(SubmitWatermark {
+            hub_epoch: db.hub_epoch().to_string(),
+            history_reset_seq,
+            remote_msg_count,
+            topic_seq,
+            question_ordinal,
+        })
     }
 
     /// 放开占用：期间等着的命令依次处理。话题若在这期间被删除或归档，它们不被接受，原文留在调用方。
@@ -1237,8 +1354,8 @@ impl Owner {
 
     async fn import(&mut self, import: Import) -> ServiceResult<()> {
         let ids: Vec<String> = import.queue.iter().chain(&import.returned).filter_map(|item| message_id(&item.message)).collect();
-        let present = move |messages: &mut Messages| Ok(ids.iter().filter(|id| position(messages, id).is_some()).cloned().collect::<HashSet<_>>());
-        let mut known = self.shared.history.mutate(&self.record.topic, present).await?;
+        let present = move |messages: &Messages| Ok(ids.iter().filter(|id| position(messages, id).is_some()).cloned().collect::<HashSet<_>>());
+        let mut known = self.shared.history.inspect(&self.record.topic, present).await?;
         let waiting = self.record.queue.iter().chain(&self.record.returned).filter_map(|entry| message_id(entry.message.as_deref()?));
         known.extend(waiting.chain(self.record.reply.as_ref().and_then(|reply| reply.entry.answers.clone())));
         let (queued, returned) = (self.record.queue.len(), self.record.returned.len());
@@ -1395,9 +1512,15 @@ impl Owner {
         let mut can_merge = false;
         // 已经在历史里：上一次提交其实成功了（调用方等超时后重发），不再排队，也不再回复。
         if let (Some(id), None) = (id.clone(), &submit.remove_from) {
-            let present = move |messages: &mut Messages| Ok(messages.iter().rev().find(|m| submitted_as(m, &id)).and_then(|m| message_id(m)));
+            let present = move |messages: &Messages| {
+                Ok(messages
+                    .iter()
+                    .rev()
+                    .find(|m| submitted_as(m, &id))
+                    .and_then(|m| message_id(m)))
+            };
             // 历史一时读不了就照常排队，入场时再分辨；不能把未核实的重试拼进另一条。
-            let checked = self.shared.history.mutate(&self.record.topic, present).await;
+            let checked = self.shared.history.inspect(&self.record.topic, present).await;
             can_merge = checked.is_ok();
             if let Ok(Some(canonical)) = checked {
                 let mut done = again(None);
@@ -1408,15 +1531,15 @@ impl Owner {
         // 空闲时当场核对要替换的消息；忙时它可能正是还没存好的回复，留到入场时核对。
         if let (false, Some(target)) = (busy, submit.remove_from.clone()) {
             let own = id.clone();
-            let lost = move |messages: &mut Messages| Ok(target_gone(messages, Some(&target), own.as_deref()));
-            if self.shared.history.mutate(&self.record.topic, lost).await? {
+            let lost = move |messages: &Messages| Ok(target_gone(messages, Some(&target), own.as_deref()));
+            if self.shared.history.inspect(&self.record.topic, lost).await? {
                 return Err(ServiceError::Conflict(TARGET_GONE.into()));
             }
         }
         // 重做：空闲时当场核对那条消息还在、且是这位成员说的。
         if let (false, Some(target), Some(agent)) = (busy, submit.remove.clone(), submit.speakers.as_ref().and_then(|all| all.first().cloned())) {
-            let lost = move |messages: &mut Messages| Ok(!spoken_by(messages, &target, &agent));
-            if self.shared.history.mutate(&self.record.topic, lost).await? {
+            let lost = move |messages: &Messages| Ok(!spoken_by(messages, &target, &agent));
+            if self.shared.history.inspect(&self.record.topic, lost).await? {
                 return Err(ServiceError::Conflict(REDO_GONE.into()));
             }
         }
@@ -1601,8 +1724,8 @@ impl Owner {
         if ids.is_empty() {
             return HashSet::new();
         }
-        let present = move |messages: &mut Messages| Ok(ids.iter().filter(|id| position(messages, id).is_some()).cloned().collect());
-        self.shared.history.mutate(&self.record.topic, present).await.unwrap_or_default()
+        let present = move |messages: &Messages| Ok(ids.iter().filter(|id| position(messages, id).is_some()).cloned().collect());
+        self.shared.history.inspect(&self.record.topic, present).await.unwrap_or_default()
     }
 
     /// 回复就此作废，不写入历史。
@@ -1666,18 +1789,38 @@ impl Owner {
         let removed = self
             .shared
             .history
-            .mutate(&self.record.topic, move |messages| {
+            .mutate_if_with_mirror(&self.record.topic, None, move |messages| {
                 let at = position(messages, &target);
                 Ok(at.map(|at| messages.remove(at)).is_some())
             })
             .await;
-        let (changes, result) = match removed {
-            Ok(true) => (vec![view::removal(&[asked.to_owned()])], Ok(())),
-            Ok(false) | Err(ServiceError::NotFound(_)) => (vec![], Ok(())),
-            Err(error) => (vec![], Err(error)),
+        let (changes, watermark, result) = match removed {
+            Ok(((true, _revision), mirror)) => {
+                let commit = match mirror {
+                    Some(handle) => handle.await.ok().flatten(),
+                    None => None,
+                };
+                let watermark = commit.map(|commit| TurnWatermark {
+                    hub_epoch: self.shared.history.database().hub_epoch().to_string(),
+                    history_reset_seq: commit.history_reset_seq,
+                    topic_seq: commit.msg_change_seq,
+                    remote_msg_count: commit.hub_message_count as i64,
+                });
+                (vec![view::removal(&[asked.to_owned()])], watermark, Ok(()))
+            }
+            Ok(((false, _), _)) | Err(ServiceError::NotFound(_)) => (vec![], None, Ok(())),
+            Err(error) => (vec![], None, Err(error)),
         };
         match turn {
-            Some(id) => self.shared.views.finish(id, &self.record.topic, changes, None, Phase::Retracted, None),
+            Some(id) => self.shared.views.finish_with_watermark(
+                id,
+                &self.record.topic,
+                changes,
+                None,
+                Phase::Retracted,
+                None,
+                watermark,
+            ),
             None => self.shared.views.changed(&self.record.topic, changes),
         }
         result
@@ -1712,31 +1855,61 @@ impl Owner {
 
     /// 与排队、回复在同一处串行。整体替换不能与已发出的回复并行；按标识的改动随时可做，
     /// 但不能动进行中的回复和它回应的那条消息。
-    async fn edit(&mut self, edit: Edit) -> ServiceResult<String> {
-        let Edit { topic: _, expect, replace, upsert, after, insert, remove } = edit;
+    async fn edit(&mut self, edit: Edit) -> ServiceResult<(String, bool, Option<MirrorHandle>)> {
+        let Edit { topic: _, expect, replace, upsert, after, insert, remove, require_idle, prefetched } = edit;
         let mut runs = vec![(after, upsert)];
         runs.extend(insert.into_iter().map(|run| (run.after, run.messages)));
+        if require_idle {
+            self.replay().await;
+            if self.record.reply.is_some()
+                || self.unsaved.is_some()
+                || !self.record.queue.is_empty()
+                || self.record.round.is_some()
+                || self.record.intent.is_some()
+            {
+                return Err(if self.record.reply.is_some() || self.unsaved.is_some() {
+                    ServiceError::typed_conflict(
+                        ConflictKind::MessageStreaming,
+                        "话题正在回复，请稍后重试",
+                    )
+                } else {
+                    ServiceError::typed_conflict(
+                        ConflictKind::TopicBusy,
+                        "话题正忙或有待处理的消息，请稍后重试",
+                    )
+                });
+            }
+        }
         if let Some(reply) = &self.record.reply {
             if replace.is_some() && reply.sent {
-                return Err(ServiceError::Conflict("话题正在回复，请先停止".into()));
+                return Err(ServiceError::typed_conflict(
+                    ConflictKind::MessageStreaming,
+                    "话题正在回复，请先停止",
+                ));
             }
             let own = |id: &String| *id == reply.id;
-            let held = |id: &String| own(id) || reply.entry.answers.as_ref() == Some(id);
+            let held = |id: &String| {
+                own(id)
+                    || reply.entry.answers.as_ref() == Some(id)
+                    || reply.after.as_ref() == Some(id)
+            };
             if remove.iter().any(held) || runs.iter().flat_map(|(_, list)| list).filter_map(|message| message_id(message)).any(|id| own(&id)) {
-                return Err(ServiceError::Conflict("这条消息正在回复中，请先停止".into()));
+                return Err(ServiceError::typed_conflict(
+                    ConflictKind::MessageStreaming,
+                    "这条消息正在回复中，请先停止",
+                ));
             }
         }
         // 上一次改动还没核对完（见 `replay`）：先做完它，仍做不了就不叠新的。
         self.replay().await;
         if self.record.intent.is_some() {
-            return Err(ServiceError::Conflict("上一次改动还没有核对完，请稍后重试".into()));
+            return Err(ServiceError::typed_conflict(
+                ConflictKind::PendingIntent,
+                "上一次改动还没有核对完，请稍后重试",
+            ));
         }
         let topic = self.record.topic.clone();
         let mut expect = expect;
-        // 版本不符的改动什么都不做：先核对，再动排队里的消息。
-        if expect.is_some() {
-            self.shared.history.mutate_if(&topic, expect.clone(), |_| Ok(())).await?;
-        }
         // 还没进历史的消息就地更新；后面没做成时照 `before` 改回去。
         let mut before = vec![];
         let waiting = self.record.queue.iter_mut().chain(&mut self.record.returned);
@@ -1752,33 +1925,44 @@ impl Owner {
         }
         let topic = &topic;
         let only_waiting = replace.is_none() && runs.iter().all(|(_, list)| list.is_empty()) && remove.is_empty();
+        if only_waiting && !before.is_empty() {
+            let revision = match self.shared.history.verify_revision(topic, expect.as_deref()).await {
+                Ok(revision) => revision,
+                Err(error) => {
+                    self.restore(before);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = self.persist().await {
+                self.restore(before);
+                return Err(error);
+            }
+            self.at("edit:queued").await;
+            return Ok((revision, true, None));
+        }
         let mixed = !before.is_empty() && !only_waiting;
         if mixed {
             // 排队与历史各写一次，其间可能退出：把排队那一半原来的样子与历史此刻的版本一起记下，重启时对照（见 `replay`）。
-            let revision = match expect.clone() {
-                Some(revision) => revision,
-                None => match self.shared.history.revision(topic).await {
-                    Ok(revision) => revision,
-                    Err(error) => {
-                        self.restore(before);
-                        return Err(error);
-                    }
-                },
+            let revision = match self.shared.history.verify_revision(topic, expect.as_deref()).await {
+                Ok(revision) => revision,
+                Err(error) => {
+                    self.restore(before);
+                    return Err(error);
+                }
             };
             self.record.intent = Some(Intent::Edit { revision: revision.clone(), before: before.clone() });
             // 历史须仍是记下的那一版才改，否则重启时分不清改没改成。
             expect = Some(revision);
-        }
-        if !before.is_empty() {
             if let Err(error) = self.persist().await {
                 self.record.intent = None;
                 self.restore(before);
                 return Err(error);
             }
         }
+        let waiting_updated = !before.is_empty();
         self.at("edit:queued").await;
         if only_waiting {
-            return self.shared.history.revision(topic).await;
+            return Ok((self.shared.history.verify_revision(topic, expect.as_deref()).await?, waiting_updated, None));
         }
         // 正在别的线程上组装的那一步读的是改动之前的历史：它的结果不用，重来一步。
         if let Some(build) = &mut self.building {
@@ -1790,7 +1974,7 @@ impl Owner {
                 changed = replace_all(messages, all);
             }
             let gone: Vec<String> = remove.iter().filter(|id| position(messages, id).map(|at| messages.remove(at)).is_some()).cloned().collect();
-            let (mut put, mut head) = (vec![], false);
+            let (mut put_raw, mut head) = (vec![], false);
             for (after, upsert) in &runs {
                 let mut anchor = after.clone();
                 for message in upsert {
@@ -1801,7 +1985,7 @@ impl Owner {
                             let message = keep_timestamp(&messages[at], message);
                             if !same(&messages[at], &message) {
                                 messages[at] = message.clone();
-                                put.push((message, None));
+                                put_raw.push((id, message, None));
                             }
                         }
                         None => {
@@ -1814,15 +1998,26 @@ impl Owner {
                             // 视图里的 `after: null` 是“放在末尾”，放到最前面的只能请窗口重读。
                             head |= at == 0 && !messages.is_empty();
                             messages.insert(at, message.clone());
-                            put.push((message.clone(), previous));
+                            put_raw.push((id.clone(), message.clone(), previous));
                             anchor = Some(Some(id));
                         }
                     }
                 }
             }
-            Ok((changed | head, gone, if head { vec![] } else { put }))
+            let put = if head {
+                vec![]
+            } else {
+                put_raw
+                    .into_iter()
+                    .map(|(id, message, previous)| {
+                        let ordinal = position(messages, &id).and_then(|at| hub_ordinal_at(messages, at));
+                        (message, previous, ordinal)
+                    })
+                    .collect()
+            };
+            Ok((changed | head, gone, put))
         };
-        let ((changed, gone, put), revision) = match self.shared.history.mutate_if(topic, expect, change).await {
+        let (((changed, gone, put), revision), mirror) = match self.shared.history.mutate_if_with_mirror_prefetched(topic, expect, prefetched, change).await {
             Ok(done) => done,
             Err(error) => {
                 // 历史没改成（核对之后又被别的程序改了，或写不进去）：排队里的那一半也不留。
@@ -1845,10 +2040,10 @@ impl Owner {
         if !gone.is_empty() {
             self.shared.views.removed(topic, &gone);
         }
-        for (message, after) in put {
-            self.shared.views.upserted(topic, &message, after.as_deref());
+        for (message, after, ordinal) in put {
+            self.shared.views.upserted(topic, &message, after.as_deref(), ordinal);
         }
-        Ok(revision)
+        Ok((revision, waiting_updated, mirror))
     }
 
     /// 把就地更新过的排队消息改回原样（最早的那一份在前，倒着还原）。
@@ -1888,19 +2083,23 @@ impl Owner {
         let group = self.group();
         while self.record.reply.is_none() && self.paused.is_none() && !self.dirty {
             let Some(entry) = self.record.queue.first().cloned() else { break };
-            let (after, fresh, replaced, stamp, scene) = match self.admit(&entry, self.redo.contains(&entry.id), group).await {
-                Ok(admitted) => admitted,
-                Err(ServiceError::NotFound(_)) => {
-                    // 话题已删除，留着也无处可写。
-                    self.record.queue.clear();
-                    let _ = self.persist().await;
-                    return;
-                }
-                Err(error) => {
-                    self.paused = Some(error.to_string());
-                    return;
-                }
-            };
+            let (after, fresh, replaced, stamp, scene, admitted_watermark) =
+                match self.admit(&entry, self.redo.contains(&entry.id), group).await {
+                    Ok(admitted) => admitted,
+                    Err(ServiceError::NotFound(_)) => {
+                        // 话题已删除，留着也无处可写。
+                        self.record.queue.clear();
+                        let _ = self.persist().await;
+                        return;
+                    }
+                    Err(error) => {
+                        self.paused = Some(error.to_string());
+                        return;
+                    }
+                };
+            if self.pending_submit_watermark_for.as_deref() == Some(entry.id.as_str()) {
+                self.last_admitted_watermark = admitted_watermark;
+            }
             if scene.as_ref().is_some_and(|scene| scene.void) {
                 // 要重做的消息已经不在：这项意图作废。
                 self.record.queue.remove(0);
@@ -2215,21 +2414,33 @@ impl Owner {
         self.prepare_until = Some(Instant::now() + PREPARE_WAIT);
     }
 
-    /// 把意图写进历史，返回此时历史的最后一条。可以安全重做：`redone` 的意图来自上次运行，
-    /// 可能已经移除过，不再核对要替换的消息。
+    /// 把意图写进历史，返回此时历史的最后一条；若写入了新消息，先同步等待单话题 SQLite 镜像落库
+    /// 获取权威 `(hubEpoch, historyResetSeq, remoteMsgCount, topicSeq, questionOrdinal)`，再交由调用方开启 `views.open`。
     ///
     /// 要替换的消息此时不动，只返回它们的标识：请求真正发出时才移除，发不出去就什么都没丢。
     /// 最后一项是回复可用的时间，不早于历史里最晚的一条。
     ///
     /// 群话题另给出选人要用的历史尾部，免得再读一次；要重做的消息不符时这项意图作废（`void`）。
-    async fn admit(&self, entry: &Entry, redone: bool, group: bool) -> ServiceResult<(Option<String>, bool, Vec<String>, i64, Option<Scene>)> {
+    async fn admit(
+        &self,
+        entry: &Entry,
+        redone: bool,
+        group: bool,
+    ) -> ServiceResult<(
+        Option<String>,
+        bool,
+        Vec<String>,
+        i64,
+        Option<Scene>,
+        Option<SubmitWatermark>,
+    )> {
         let topic = &self.record.topic;
         let (message, remove_from) = (entry.message.clone(), entry.remove_from.clone());
         let redo = entry.remove.clone().zip(entry.speakers.as_ref().and_then(|all| all.first().cloned()));
-        let (after, replaced, stored, stamp, scene) = self
+        let (((after, replaced, stored, stamp, scene), _revision), mirror) = self
             .shared
             .history
-            .mutate(topic, move |messages| {
+            .mutate_if_with_mirror(topic, None, move |messages| {
                 let id = message.as_deref().and_then(message_id);
                 if redo.as_ref().is_some_and(|(target, agent)| !spoken_by(messages, target, agent)) {
                     return Ok((None, vec![], None, 0, Some(Scene { void: true, ..Scene::default() })));
@@ -2245,23 +2456,50 @@ impl Owner {
                     if message_id(message).is_none_or(|id| !messages.iter().any(|m| submitted_as(m, &id))) {
                         let message = with_timestamp(message, next_timestamp(messages)).map_err(ServiceError::internal)?;
                         messages.push(message.clone());
-                        stored = Some(message);
+                        let ordinal = hub_ordinal_at(messages, messages.len() - 1);
+                        stored = Some((message, ordinal));
                     }
                 }
                 let scene = group.then(|| Scene::of(messages, id.as_deref()));
                 Ok((messages.last().and_then(|message| message_id(message)), replaced, stored, next_timestamp(messages), scene))
             })
             .await?;
+        let commit = match mirror {
+            Some(handle) => handle.await.ok().flatten(),
+            None => None,
+        };
         let fresh = stored.is_some() || entry.message.is_none();
-        if let Some(message) = stored {
-            self.shared.views.upserted(topic, &message, None);
+        let mut admitted_watermark = None;
+        if let Some((message, ordinal)) = stored {
+            if let (Some(ord), Some(commit)) = (ordinal, commit) {
+                admitted_watermark = Some(SubmitWatermark {
+                    hub_epoch: self.shared.history.database().hub_epoch().to_string(),
+                    history_reset_seq: commit.history_reset_seq,
+                    remote_msg_count: commit.hub_message_count as i64,
+                    topic_seq: commit.msg_change_seq,
+                    question_ordinal: ord as i64,
+                });
+            }
+            self.shared.views.upserted(topic, &message, None, ordinal);
         }
-        Ok((after, fresh, replaced, stamp, scene))
+        Ok((after, fresh, replaced, stamp, scene, admitted_watermark))
     }
 
     /// 把要替换的消息从历史里移除，返回此后历史的最后一条与回复可用的时间。可以重做。
     async fn replace(&self, replaced: Vec<String>) -> ServiceResult<(Option<String>, i64)> {
         let topic = &self.record.topic;
+        if replaced.is_empty() {
+            return self
+                .shared
+                .history
+                .inspect(topic, |messages| {
+                    Ok((
+                        messages.last().and_then(|message| message_id(message)),
+                        next_timestamp(messages),
+                    ))
+                })
+                .await;
+        }
         let change = move |messages: &mut Messages| {
             let gone = remove_block(messages, &replaced);
             Ok((gone, messages.last().and_then(|message| message_id(message)), next_timestamp(messages)))
@@ -2651,22 +2889,48 @@ impl Owner {
         let result = self
             .shared
             .history
-            .mutate(&self.record.topic, move |messages| {
+            .mutate_if_with_mirror(&self.record.topic, None, move |messages| {
                 // 上次运行可能已经存好了更完整的一份，旧记录不能盖掉它。
                 let kept = recovered && position(messages, &target).is_some();
-                if !kept {
-                    place(messages, &target, place_after.as_deref(), value.clone());
-                }
-                Ok(!kept)
+                let placed = if !kept {
+                    let raw_at = place(messages, &target, place_after.as_deref(), value.clone());
+                    Some(hub_ordinal_at(messages, raw_at))
+                } else {
+                    None
+                };
+                Ok(placed)
             })
             .await;
         let error = unsaved.error.clone();
         match result {
-            Ok(placed) => {
+            Ok(((placed_ordinal, _revision), mirror)) => {
+                // 单话题快速镜像落库 SQLite（不竞争全局 reconcile_lock）后再发出 views.finish，
+                // 保证 LiveHub 收到 turn_end 时 SQLite 已可见最新 topicSeq / remoteMsgCount。
+                let commit = match mirror {
+                    Some(handle) => handle.await.ok().flatten(),
+                    None => None,
+                };
+                let watermark = commit.map(|commit| TurnWatermark {
+                    hub_epoch: self.shared.history.database().hub_epoch().to_string(),
+                    history_reset_seq: commit.history_reset_seq,
+                    topic_seq: commit.msg_change_seq,
+                    remote_msg_count: commit.hub_message_count as i64,
+                });
                 // 存好的消息与结局一步告诉订阅者：分开给的话，恰在两步之间订阅的窗口只看到结局、看不到消息。
-                let changes = if placed { vec![view::upsert(&message, after.as_deref())] } else { vec![] };
-                let facts = placed.then(|| format!("{{\"message\":{}{}}}", message.get(), unsaved.facts));
-                self.shared.views.finish(&id, &self.record.topic, changes, facts, phase, error);
+                let changes = match placed_ordinal {
+                    Some(hub_ordinal) => vec![view::upsert(&message, after.as_deref(), hub_ordinal)],
+                    None => vec![],
+                };
+                let facts = placed_ordinal.is_some().then(|| format!("{{\"message\":{}{}}}", message.get(), unsaved.facts));
+                self.shared.views.finish_with_watermark(
+                    &id,
+                    &self.record.topic,
+                    changes,
+                    facts,
+                    phase,
+                    error,
+                    watermark,
+                );
             }
             Err(ServiceError::NotFound(gone)) => {
                 // 话题已被删除：回复随之作废，不重建目录。
@@ -2918,14 +3182,15 @@ fn remove_block(messages: &mut Messages, ids: &[String]) -> Vec<String> {
     messages.drain(first..=last).filter_map(|message| message_id(&message)).collect()
 }
 
-/// 同一标识就地替换；否则放在事务开始时的最后一条之后。
-fn place(messages: &mut Messages, id: &str, after: Option<&str>, message: Box<RawValue>) {
+/// 同一标识就地替换；否则放在事务开始时的最后一条之后。返回消息在历史里的 0 基下标。
+fn place(messages: &mut Messages, id: &str, after: Option<&str>, message: Box<RawValue>) -> usize {
     if let Some(at) = position(messages, id) {
         messages[at] = message;
-        return;
+        return at;
     }
     let at = after.and_then(|after| position(messages, after)).map_or(messages.len(), |at| at + 1);
     messages.insert(at, message);
+    at
 }
 
 /// 整体替换，语义没变的消息沿用原来的字节。返回是否有改动。

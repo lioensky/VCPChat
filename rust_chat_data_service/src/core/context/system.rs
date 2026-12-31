@@ -85,6 +85,13 @@ pub fn base_prompt_for(
     parts.join(&[10u16, 10][..])
 }
 
+/// 纯基础系统提示词（不含桌面路径前缀与创建时间；供 `SurfaceSpec` 回退使用）。
+pub fn pure_prompt(config: &Value, agent_id: &str) -> JsStr {
+    let name = string_of(Some(&agent_name(config, agent_id)));
+    let body = replace_literal_all(&text_of(config.get("systemPrompt")), &u("{{AgentName}}"), &name);
+    trim(&body).to_vec()
+}
+
 // ---- 音乐 ----
 
 const AUDIO_EXTENSIONS: [&str; 15] =

@@ -13,7 +13,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
@@ -40,9 +40,12 @@ use crate::{
     error::{ServiceError, ServiceResult},
     ingest::Reconciler,
     search::SearchRuntime,
+    storage::Database,
 };
-use topic::{Edit, Import, Prepared, StopScope, Submit, Topics};
-use view::{Cursor, Scope};
+use topic::{Import, Prepared, StopScope, Submit, Topics};
+pub(crate) use history::{message_id as raw_message_id, HistorySnapshot};
+pub(crate) use topic::{Edit, EditMirrorOutcome};
+use view::{Cursor, LiveTopicFilter, Scope};
 
 /// 就绪握手里给出的能力清单，主进程照它判断这个程序够不够新（`chatDataService/lifecycle.js` 的 `REQUIRED_CAPABILITIES`）。
 /// 只增不改：一项能力的含义变了就换个名字。
@@ -50,6 +53,7 @@ pub const CAPABILITIES: &[&str] = &[
     // 窗口直连的视图（`/v1/chat/view`，握手里的 `viewToken`）。
     "view",
     "view.origin",
+    "view.all",
     "withdraw.returned",
     "group.pin",
     // 附件库的上传与下载（`/v1/chat/attachments`）。
@@ -67,6 +71,10 @@ pub const CAPABILITIES: &[&str] = &[
     "submit.unlessSent",
     // `history` 的 `expect`。
     "history.expect",
+    // 只读中枢增量同步与流式出口（`/v1/hub/*`）。
+    "hub.feed.v1",
+    // 手机等异构视角透传（`submit.options.surface`）。
+    "surface.v1",
 ];
 
 /// 带消息的请求体含图片等附件的内联数据。
@@ -80,6 +88,8 @@ const MAX_WATCHED_TOPICS: usize = 64;
 #[derive(Clone)]
 pub struct ChatCore {
     topics: Topics,
+    database: Database,
+    groups_dir: PathBuf,
     /// 附件库：远端客户端上传的字节与桌面端存的在同一处。
     attachments: Arc<attachments::Attachments>,
     /// 只能观看，不能提交；交给窗口使用。
@@ -96,6 +106,8 @@ impl ChatCore {
         closing: CancellationToken,
     ) -> anyhow::Result<Self> {
         let config = reconciler.config().clone();
+        let database = reconciler.database().clone();
+        let groups_dir = config.groups_dir.clone();
         let wire = context::wire::Wire::new(config.app_data.clone(), config.user_data_dir.clone());
         let store = store::Store::new(config.app_data.join("databases").join("chat_core"));
         let groups = topic::Groups::new(config.app_data.clone(), config.agents_dir.clone());
@@ -103,6 +115,8 @@ impl ChatCore {
         Ok(Self {
             attachments: attachments::Attachments::new(&config.user_data_dir),
             topics: Topics::new(history, store, groups, wire, closing.clone())?,
+            database,
+            groups_dir,
             view_token: Arc::from(view_token),
             closing,
         })
@@ -115,6 +129,29 @@ impl ChatCore {
 
     pub async fn finish(&self) {
         self.topics.finish().await;
+    }
+
+    pub(crate) async fn edit_history_and_mirror(&self, edit: Edit) -> ServiceResult<EditMirrorOutcome> {
+        self.topics.edit_and_mirror(edit).await
+    }
+
+    pub(crate) async fn inspect_history_snapshot(
+        &self,
+        topic: &TopicKey,
+    ) -> ServiceResult<HistorySnapshot> {
+        self.topics.inspect_history_snapshot(topic).await
+    }
+
+    pub(crate) async fn waiting_messages(&self, topic: Option<&TopicKey>) -> ServiceResult<Vec<Box<serde_json::value::RawValue>>> {
+        self.topics.waiting(topic).await
+    }
+
+    pub(crate) async fn resolve_attachments(&self, raw: String, strict_hub: bool) -> ServiceResult<Option<String>> {
+        let root = self.topics.wire().user_data_root();
+        let attachments = self.attachments.clone();
+        tokio::task::spawn_blocking(move || attachments.resolve_and_check(&raw, &root, strict_hub))
+            .await
+            .map_err(ServiceError::internal)?
     }
 }
 
@@ -175,10 +212,34 @@ struct Accepted {
     /// 这次停止指明的回复已不是当前这一条，什么都没做。
     #[serde(skip_serializing_if = "Option::is_none")]
     stale: Option<bool>,
+    #[serde(rename = "hubEpoch", skip_serializing_if = "Option::is_none")]
+    hub_epoch: Option<String>,
+    #[serde(rename = "historyResetSeq", skip_serializing_if = "Option::is_none")]
+    history_reset_seq: Option<u64>,
+    #[serde(rename = "remoteMsgCount", skip_serializing_if = "Option::is_none")]
+    remote_msg_count: Option<i64>,
+    #[serde(rename = "topicSeq", skip_serializing_if = "Option::is_none")]
+    topic_seq: Option<u64>,
+    #[serde(rename = "questionOrdinal", skip_serializing_if = "Option::is_none")]
+    question_ordinal: Option<i64>,
 }
 
-const OK: Json<Accepted> =
-    Json(Accepted { ok: true, id: None, message_id: None, replayed: None, queued: None, lease: None, revision: None, waiting: None, stale: None });
+const OK: Json<Accepted> = Json(Accepted {
+    ok: true,
+    id: None,
+    message_id: None,
+    replayed: None,
+    queued: None,
+    lease: None,
+    revision: None,
+    waiting: None,
+    stale: None,
+    hub_epoch: None,
+    history_reset_seq: None,
+    remote_msg_count: None,
+    topic_seq: None,
+    question_ordinal: None,
+});
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -235,19 +296,57 @@ struct Lease {
 
 type Answer = ServiceResult<Json<Accepted>>;
 
-async fn submit(State(core): State<ChatCore>, Json(request): Json<Submit>) -> Answer {
+async fn submit(State(core): State<ChatCore>, Json(mut request): Json<Submit>) -> Answer {
     // 引用附件库的附件须已上传：不然要到组装时才发现读不到，那时只会悄悄少一张图。
     // 只拦新消息：已在历史里的（重发、重新回复）文件没了照旧发出，正文里仍有那一行说明。
-    if let Some(message) = &request.message {
-        if let Err(absent) = core.attachments.check(message.get(), &core.topics.wire().user_data_root()) {
-            let id = history::message_id(message).unwrap_or_default();
-            if !core.topics.in_history(&request.topic, id).await.unwrap_or(false) {
-                return Err(absent);
+    if let Some(message) = request.message.as_ref() {
+        let strict_hub = request.options.as_deref().is_some_and(|opts| {
+            serde_json::from_str::<serde_json::Value>(opts.get())
+                .ok()
+                .and_then(|value| value.get("surface").filter(|surface| !surface.is_null()).cloned())
+                .is_some()
+        });
+        let resolved = core.resolve_attachments(message.get().to_owned(), strict_hub).await;
+        match resolved {
+            Ok(Some(updated)) => {
+                request.message = Some(
+                    serde_json::value::RawValue::from_string(updated)
+                        .map_err(ServiceError::internal)?,
+                );
+            }
+            Ok(None) => {}
+            Err(absent) => {
+                let id = history::message_id(message).unwrap_or_default();
+                if !core.topics.in_history(&request.topic, id).await.unwrap_or(false) {
+                    return Err(absent);
+                }
             }
         }
     }
-    let done = core.topics.submit(request).await?;
-    Ok(Json(Accepted { id: done.id, message_id: done.message_id, replayed: Some(done.replayed), queued: Some(done.queued), ..OK.0 }))
+    let (done, watermark) = core.topics.submit_with_watermark(request).await?;
+    let (hub_epoch, history_reset_seq, remote_msg_count, topic_seq, question_ordinal) =
+        match watermark {
+            Some(wm) => (
+                Some(wm.hub_epoch),
+                Some(wm.history_reset_seq),
+                Some(wm.remote_msg_count),
+                Some(wm.topic_seq),
+                Some(wm.question_ordinal),
+            ),
+            None => (None, None, None, None, None),
+        };
+    Ok(Json(Accepted {
+        id: done.id,
+        message_id: done.message_id,
+        replayed: Some(done.replayed),
+        queued: Some(done.queued),
+        hub_epoch,
+        history_reset_seq,
+        remote_msg_count,
+        topic_seq,
+        question_ordinal,
+        ..OK.0
+    }))
 }
 
 async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
@@ -340,6 +439,10 @@ async fn host(State(core): State<ChatCore>) -> Frames {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Watch {
+    /// 只读全活跃话题订阅（排除 sidechat、不含主进程私密字段），供 Mobile Hub 等网关单连接常驻消费。
+    #[serde(default)]
+    all: bool,
+    #[serde(default)]
     topics: Vec<TopicKey>,
     /// 两帧之间的最短间隔，由窗口按可见性决定。
     #[serde(default)]
@@ -347,10 +450,21 @@ struct Watch {
 }
 
 async fn view(State(core): State<ChatCore>, Json(watch): Json<Watch>) -> ServiceResult<Frames> {
-    if watch.topics.len() > MAX_WATCHED_TOPICS {
-        return Err(ServiceError::InvalidRequest("订阅的话题过多".into()));
-    }
-    Ok(frames(core, Scope::Topics(watch.topics), Duration::from_millis(watch.interval_ms.min(1000))))
+    let scope = if watch.all {
+        if !watch.topics.is_empty() {
+            return Err(ServiceError::InvalidRequest("all 与 topics 不能同时指定".into()));
+        }
+        let db = core.database.clone();
+        let groups_dir = core.groups_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || db.warm_group_allow_cache_from_disk(&groups_dir)).await;
+        Scope::LiveAll(Some(LiveTopicFilter::new(core.database.clone())))
+    } else {
+        if watch.topics.len() > MAX_WATCHED_TOPICS {
+            return Err(ServiceError::InvalidRequest("订阅的话题过多".into()));
+        }
+        Scope::Topics(watch.topics)
+    };
+    Ok(frames(core, scope, Duration::from_millis(watch.interval_ms.min(1000))))
 }
 
 fn frames(core: ChatCore, scope: Scope, interval: Duration) -> Frames {

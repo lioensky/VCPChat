@@ -5,7 +5,7 @@
 
 use super::content::strip_hidden_window;
 use super::jsx::{is, is_true, number_of, starts_ci, string_of, text_of, truthy, write_value};
-use super::{select, Inputs};
+use super::{select, Inputs, SurfaceCompaction};
 use crate::core::reply::js::{trim, u, Value};
 
 const CHAR_DIVISOR: u64 = 3;
@@ -30,20 +30,56 @@ pub fn estimate(inputs: &Inputs) -> Estimate {
     let messages = select::effective(&history);
     let estimates: Vec<u64> = messages.iter().map(|message| message_tokens(message)).collect();
     let prefix_estimate = estimates.iter().sum();
-    Estimate { prefix_estimate, budget: budget(&inputs.settings, &inputs.config, &messages, &estimates) }
+    let disabled = inputs
+        .request
+        .options
+        .surface
+        .as_ref()
+        .is_some_and(|surface| surface.compaction == SurfaceCompaction::Disabled);
+    let prompt_override = inputs
+        .request
+        .options
+        .surface
+        .as_ref()
+        .and_then(|surface| surface.system_prompt.as_deref());
+    let limit_override = inputs
+        .request
+        .options
+        .surface
+        .as_ref()
+        .and_then(|surface| surface.model_params.as_ref())
+        .and_then(|mp| mp.context_token_limit);
+    let budget = if disabled {
+        None
+    } else {
+        budget(&inputs.settings, &inputs.config, prompt_override, limit_override, &messages, &estimates)
+    };
+    Estimate { prefix_estimate, budget }
 }
 
 /// 只有开了压缩、设了上限、且不可压缩的部分还没超限时才有。
-fn budget(settings: &Value, config: &Value, messages: &[&Value], estimates: &[u64]) -> Option<Budget> {
+fn budget(
+    settings: &Value,
+    config: &Value,
+    prompt_override: Option<&[u16]>,
+    limit_override: Option<f64>,
+    messages: &[&Value],
+    estimates: &[u64],
+) -> Option<Budget> {
     if !is_true(settings.get("enableContextCompaction")) {
         return None;
     }
-    let limit = number_of(config.get("contextTokenLimit"));
+    let limit = limit_override.unwrap_or_else(|| number_of(config.get("contextTokenLimit")));
     if !(limit > 0.0 && limit.is_finite()) {
         return None;
     }
-    let prompt = config.get("systemPrompt").filter(|prompt| prompt.truthy());
-    let prompt = prompt.map_or(0, |prompt| text_tokens(&string_of(Some(prompt))));
+    let prompt = match prompt_override {
+        Some(prompt) => text_tokens(prompt),
+        None => {
+            let prompt = config.get("systemPrompt").filter(|prompt| prompt.truthy());
+            prompt.map_or(0, |prompt| text_tokens(&string_of(Some(prompt))))
+        }
+    };
     let (base, fixed) = measure(messages, estimates, prompt as f64);
     (fixed < limit).then_some(Budget { base, limit })
 }

@@ -9,18 +9,36 @@ pub const FC_DEFAULT_DESCRIPTION: &str = "Call one server-managed VCP tool per c
 const HEADER: &str = "[本信息由VCPChat客户端注入]";
 const FOOTER: &str = "[临时注入结束]";
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     SystemSuffix,
     UserSuffix,
     ContextInject,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Scope {
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Position {
+    Prepend,
+    #[default]
+    Append,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scope {
     Global,
     Agent,
     Group,
+}
+
+#[derive(Clone, Debug)]
+pub struct SurfaceInjectionRule {
+    pub kind: Kind,
+    pub position: Position,
+    pub wrap: bool,
+    pub scope: Option<Scope>,
+    pub assistant: bool,
+    pub depth: f64,
+    pub content: JsStr,
 }
 
 #[derive(Clone)]
@@ -29,6 +47,7 @@ pub struct Rule {
     id: Option<JsStr>,
     name: JsStr,
     kind: Kind,
+    position: Position,
     enabled: bool,
     content: JsStr,
     scope: Scope,
@@ -42,13 +61,19 @@ pub struct Rule {
     fc_description: Option<JsStr>,
 }
 
-fn kind_of(value: Option<&Value>) -> Option<Kind> {
+pub fn kind_of(value: Option<&Value>) -> Option<Kind> {
     [("system_suffix", Kind::SystemSuffix), ("user_suffix", Kind::UserSuffix), ("context_inject", Kind::ContextInject)]
         .into_iter()
         .find_map(|(name, kind)| is(value, name).then_some(kind))
 }
 
-fn scope_of(value: Option<&Value>) -> Option<Scope> {
+pub fn position_of(value: Option<&Value>) -> Option<Position> {
+    [("prepend", Position::Prepend), ("append", Position::Append)]
+        .into_iter()
+        .find_map(|(name, position)| is(value, name).then_some(position))
+}
+
+pub fn scope_of(value: Option<&Value>) -> Option<Scope> {
     [("global", Scope::Global), ("agent", Scope::Agent), ("group", Scope::Group)]
         .into_iter()
         .find_map(|(name, scope)| is(value, name).then_some(scope))
@@ -67,7 +92,7 @@ fn order_of(value: Option<&Value>) -> Option<f64> {
 }
 
 /// `Math.max(0, Math.floor(Number(value) || 0))`
-fn depth_of(value: Option<&Value>) -> f64 {
+pub fn depth_of(value: Option<&Value>) -> f64 {
     let n = number_of(value);
     if n.is_nan() {
         0.0
@@ -84,10 +109,12 @@ fn not_false(value: Option<&Value>) -> bool {
 fn normalize(rule: &Value) -> Rule {
     let kind = kind_of(rule.get("type")).unwrap_or(Kind::SystemSuffix);
     let nonempty = |key: &str| str_of(rule.get(key)).filter(|s| !s.is_empty()).map(<[u16]>::to_vec);
+    let suffix = matches!(kind, Kind::SystemSuffix | Kind::UserSuffix);
     Rule {
         id: nonempty("id"),
         name: str_of(rule.get("name")).map_or_else(|| u("未命名规则"), <[u16]>::to_vec),
         kind,
+        position: if suffix { position_of(rule.get("position")).unwrap_or(Position::Append) } else { Position::Append },
         enabled: not_false(rule.get("enabled")),
         content: str_of(rule.get("content")).unwrap_or_default().to_vec(),
         scope: scope_of(rule.get("scope")).unwrap_or(Scope::Global),
@@ -111,6 +138,7 @@ fn normalized(store: Option<&Value>) -> Vec<Rule> {
 struct Patch {
     name: Option<JsStr>,
     kind: Option<Kind>,
+    position: Option<Position>,
     scope: Option<Scope>,
     wrap: Option<bool>,
     content: Option<JsStr>,
@@ -122,6 +150,7 @@ impl Patch {
     fn is_empty(&self) -> bool {
         self.name.is_none()
             && self.kind.is_none()
+            && self.position.is_none()
             && self.scope.is_none()
             && self.wrap.is_none()
             && self.content.is_none()
@@ -151,6 +180,7 @@ fn overrides_of(raw: Option<&Value>) -> Vec<(JsStr, Override)> {
         let patch = raw_patch.map(|patch| Patch {
             name: str_of(patch.get("name")).map(<[u16]>::to_vec),
             kind: kind_of(patch.get("type")),
+            position: position_of(patch.get("position")),
             scope: scope_of(patch.get("scope")),
             wrap: patch.get("wrap").and_then(|v| if let Value::Bool(b) = v { Some(*b) } else { None }),
             content: str_of(patch.get("content")).map(<[u16]>::to_vec),
@@ -192,9 +222,12 @@ fn lookup<'a>(overrides: &'a [(JsStr, Override)], key: Option<&JsStr>) -> Option
 fn difference(edited: &Rule, base: &Rule) -> Patch {
     let inject = edited.kind == Kind::ContextInject;
     let fresh = inject && base.kind != Kind::ContextInject;
+    let suffix = matches!(edited.kind, Kind::SystemSuffix | Kind::UserSuffix);
+    let fresh_suffix = suffix && !matches!(base.kind, Kind::SystemSuffix | Kind::UserSuffix);
     Patch {
         name: (edited.name != base.name).then(|| edited.name.clone()),
         kind: (edited.kind != base.kind).then_some(edited.kind),
+        position: (suffix && (fresh_suffix || edited.position != base.position)).then_some(edited.position),
         scope: (edited.scope != base.scope).then_some(edited.scope),
         wrap: (edited.wrap != base.wrap).then_some(edited.wrap),
         content: (edited.content != base.content).then(|| edited.content.clone()),
@@ -268,15 +301,17 @@ fn combine_for(official: Option<&Value>, user: Option<&Value>, group: bool) -> S
             None => (rule.order.unwrap_or(index as f64), rule.order.is_some()),
         };
         let mut merged = rule.clone();
-        let (mut role, mut depth) = (None, None);
+        let (mut role, mut depth, mut position) = (None, None, None);
         if let Some(patch) = applied.and_then(|o| o.patch.as_ref()) {
             merged.name = patch.name.clone().unwrap_or(merged.name);
             merged.kind = patch.kind.unwrap_or(merged.kind);
             merged.scope = patch.scope.unwrap_or(merged.scope);
             merged.wrap = patch.wrap.unwrap_or(merged.wrap);
             merged.content = patch.content.clone().unwrap_or(merged.content);
-            (role, depth) = (patch.assistant, patch.depth);
+            (role, depth, position) = (patch.assistant, patch.depth, patch.position);
         }
+        let suffix = matches!(merged.kind, Kind::SystemSuffix | Kind::UserSuffix);
+        merged.position = if suffix { position.unwrap_or(rule.position) } else { Position::Append };
         let inject = merged.kind == Kind::ContextInject;
         merged.assistant = inject && role.unwrap_or(rule.assistant);
         merged.depth = if inject { depth.unwrap_or(rule.depth) } else { 0.0 };
@@ -302,6 +337,7 @@ fn combine_for(official: Option<&Value>, user: Option<&Value>, group: bool) -> S
             id: Some(u(FC_RULE_ID)),
             name: Vec::new(),
             kind: Kind::SystemSuffix,
+            position: Position::Append,
             enabled: is_true(user.and_then(|s| s.get("hostedNativeFcEnabled"))),
             content: Vec::new(),
             scope: fc_scope,
@@ -364,6 +400,57 @@ pub fn resolve(mut store: Store, conversation: Option<&Value>) -> Vec<Rule> {
     store.rules
 }
 
+/// 从 `SurfaceSpec.injectionRules` 构造规则列表；省略 `scope` 时对当前模式生效，指定了 `scope` 时按单聊/群聊过滤。
+pub fn from_surface(items: &[SurfaceInjectionRule], group: bool) -> Vec<Rule> {
+    items
+        .iter()
+        .filter(|item| match (group, item.scope) {
+            (true, Some(Scope::Agent)) => false,
+            (false, Some(Scope::Group)) => false,
+            _ => true,
+        })
+        .map(|item| {
+            let suffix = matches!(item.kind, Kind::SystemSuffix | Kind::UserSuffix);
+            let inject = item.kind == Kind::ContextInject;
+            Rule {
+                id: None,
+                name: Vec::new(),
+                kind: item.kind,
+                position: if suffix { item.position } else { Position::Append },
+                enabled: true,
+                content: item.content.clone(),
+                scope: Scope::Global,
+                wrap: item.wrap,
+                builtin_key: None,
+                order: None,
+                assistant: inject && item.assistant,
+                depth: if inject { item.depth } else { 0.0 },
+                official: false,
+                fc_description: None,
+            }
+        })
+        .collect()
+}
+
+/// 视角透传模式下继承桌面托管原生 FC 开关：只读桌面 `VCPChatTarven.json` 的 FC 开关、作用域、工具说明及会话级覆写，
+/// 不加载任何桌面 Tavern 正文规则。
+pub fn hosted_fc_from_desktop(user: Option<&Value>, conversation: Option<&Value>, group: bool) -> Option<JsStr> {
+    let fc_scope = scope_of(user.and_then(|s| s.get("hostedNativeFcScope"))).unwrap_or(Scope::Agent);
+    if fc_scope == if group { Scope::Agent } else { Scope::Group } {
+        return None;
+    }
+    let mut enabled = is_true(user.and_then(|s| s.get("hostedNativeFcEnabled")));
+    let switches = conversation.filter(|v| is_object(Some(v))).and_then(|v| v.get("rules")).filter(|v| is_object(Some(v)));
+    let key = [&u("official:")[..], &u(FC_RULE_ID)].concat();
+    if let Some(Value::Bool(overridden)) = switches.and_then(|rules| match rules {
+        Value::Obj(entries) => entries.iter().find(|(k, _)| *k == key).map(|(_, v)| v),
+        _ => None,
+    }) {
+        enabled = *overridden;
+    }
+    enabled.then(|| describe_fc(user.and_then(|s| s.get("hostedNativeFcDescription"))))
+}
+
 /// 开着的原生 FC 开关给出工具说明。
 pub fn hosted_fc(rules: &[Rule]) -> Option<JsStr> {
     rules.iter().find(|rule| rule.enabled && rule.fc_description.is_some()).and_then(|rule| rule.fc_description.clone())
@@ -385,23 +472,33 @@ fn join(parts: Vec<JsStr>) -> JsStr {
     parts.join(&[10u16, 10][..])
 }
 
-/// `applySystemSuffix`
+/// `applySystemSuffix`（支持 `position: prepend | append`，缺省 `append`）
 pub fn system_suffix(prompt: &[u16], rules: &[Rule]) -> JsStr {
-    let mut matched = active(rules, Kind::SystemSuffix).peekable();
-    if matched.peek().is_none() {
+    let matched: Vec<&Rule> = active(rules, Kind::SystemSuffix).collect();
+    if matched.is_empty() {
         return prompt.to_vec();
     }
     let body = trim(prompt);
-    join((!body.is_empty()).then(|| body.to_vec()).into_iter().chain(matched.map(render)).collect())
+    let mut parts: Vec<JsStr> = matched.iter().filter(|rule| rule.position == Position::Prepend).map(|rule| render(rule)).collect();
+    if !body.is_empty() {
+        parts.push(body.to_vec());
+    }
+    parts.extend(matched.iter().filter(|rule| rule.position == Position::Append).map(|rule| render(rule)));
+    join(parts)
 }
 
-/// `applyUserSuffix`
+/// `applyUserSuffix`（支持 `position: prepend | append`，缺省 `append`）
 pub fn user_suffix(text: &[u16], rules: &[Rule]) -> JsStr {
-    let mut matched = active(rules, Kind::UserSuffix).peekable();
-    if matched.peek().is_none() {
+    let matched: Vec<&Rule> = active(rules, Kind::UserSuffix).collect();
+    if matched.is_empty() {
         return text.to_vec();
     }
-    join((!blank(text)).then(|| text.to_vec()).into_iter().chain(matched.map(render)).collect())
+    let mut parts: Vec<JsStr> = matched.iter().filter(|rule| rule.position == Position::Prepend).map(|rule| render(rule)).collect();
+    if !blank(text) {
+        parts.push(text.to_vec());
+    }
+    parts.extend(matched.iter().filter(|rule| rule.position == Position::Append).map(|rule| render(rule)));
+    join(parts)
 }
 
 /// `applyContextInject`：返回 (插入位置, 角色是否为助手, 文本)，按应当执行的顺序；位置以当时的列表长度计算。

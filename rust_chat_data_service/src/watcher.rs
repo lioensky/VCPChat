@@ -20,8 +20,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     domain::{AvatarKey, AvatarOwnerType, OwnerKey, OwnerType},
-    ingest::{is_avatar_path, parse_history_path, Reconciler},
+    ingest::{
+        is_avatar_path, parse_history_path, parse_sidechat_marker_path, source_file_version,
+        Reconciler,
+    },
     search::SearchRuntime,
+    storage::Database,
 };
 
 #[derive(Debug, Default)]
@@ -68,8 +72,6 @@ impl WatcherRuntime {
         let (path_tx, path_rx) = mpsc::channel::<PathBuf>(config.ingest_capacity);
 
         let callback_metrics = metrics.clone();
-        let callback_reconcile = metrics.clone();
-        let callback_database = reconciler.database().clone();
         let callback_agents_dir = config.agents_dir.clone();
         let callback_groups_dir = config.groups_dir.clone();
         let callback_user_data_dir = config.user_data_dir.clone();
@@ -90,25 +92,18 @@ impl WatcherRuntime {
                     callback_metrics
                         .events_total
                         .fetch_add(1, Ordering::Relaxed);
-                    if let Err(error) = callback_database.mark_filesystem_dirty() {
-                        tracing::error!(error = ?error, "failed to persist filesystem dirty state");
-                        callback_reconcile
-                            .reconcile_required
-                            .store(true, Ordering::Release);
-                    }
                     if raw_tx.try_send(event).is_err() {
                         callback_metrics
                             .overflow_total
                             .fetch_add(1, Ordering::Relaxed);
-                        callback_reconcile
+                        callback_metrics
                             .reconcile_required
                             .store(true, Ordering::Release);
                     }
                 }
                 Err(error) => {
                     tracing::warn!(error = ?error, "filesystem watcher reported an error");
-                    let _ = callback_database.mark_filesystem_dirty();
-                    callback_reconcile
+                    callback_metrics
                         .reconcile_required
                         .store(true, Ordering::Release);
                 }
@@ -240,6 +235,37 @@ async fn run_coalescer(
     }
 }
 
+/// Filters out `history.json` events already mirrored by `ChatCore` using lock-free `ReadPool`
+/// fingerprint checks before taking the global `reconcile_lock`.
+fn filter_already_mirrored_history_paths(
+    paths: Vec<PathBuf>,
+    reconciler: &Reconciler,
+) -> Vec<PathBuf> {
+    let config = reconciler.config();
+    let db = reconciler.database();
+    paths
+        .into_iter()
+        .filter(|path| {
+            if parse_history_path(&config.user_data_dir, path).is_none() {
+                return true;
+            }
+            let Ok((mtime_ns, file_size)) = source_file_version(path) else {
+                return true;
+            };
+            if mtime_ns == 0 || file_size <= 0 {
+                return true;
+            }
+            !matches!(
+                db.topic_source_fingerprint_by_path(path),
+                Ok(Some(fp))
+                    if fp.source_hash.is_some()
+                        && fp.source_mtime_ns == mtime_ns
+                        && fp.source_size == file_size
+            )
+        })
+        .collect()
+}
+
 async fn run_ingest_worker(
     mut path_rx: mpsc::Receiver<PathBuf>,
     reconciler: Reconciler,
@@ -256,6 +282,10 @@ async fn run_ingest_worker(
                 let mut paths = vec![path];
                 while let Ok(path) = path_rx.try_recv() {
                     paths.push(path);
+                }
+                let paths = filter_already_mirrored_history_paths(paths, &reconciler);
+                if paths.is_empty() {
+                    continue;
                 }
                 let _guard = reconcile_lock.lock().await;
                 process_ingest_batch(&paths, &reconciler, search.as_ref(), &metrics).await;
@@ -285,6 +315,18 @@ async fn process_ingest_batch(
             &config.user_data_dir,
         ) {
             avatar_events.push((path, avatar));
+        } else if let Some((owner_id, _)) = parse_sidechat_marker_path(&config.user_data_dir, path)
+        {
+            if let Some(owner) = resolve_owner_key_by_id(
+                &owner_id,
+                &config.agents_dir,
+                &config.groups_dir,
+                reconciler.database(),
+            ) {
+                owner_events.entry(owner).or_default().push(path);
+            } else {
+                metrics.reconcile_required.store(true, Ordering::Release);
+            }
         } else {
             history_events.push(path);
         }
@@ -351,7 +393,6 @@ async fn process_ingest_batch(
     }
 
     let mut commits = Vec::new();
-    let mut dirty_owners = HashSet::new();
     for path in history_events {
         let Some((owner_id, _)) = parse_history_path(&config.user_data_dir, path) else {
             continue;
@@ -363,17 +404,8 @@ async fn process_ingest_batch(
             metrics.ingest_success_total.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        match reconciler
-            .ingest_path_with_owner_hash_mode(path, crate::storage::OwnerHashMode::Deferred)
-            .await
-        {
+        match reconciler.ingest_path(path, "notify").await {
             Ok(Some(commit)) => {
-                if commit.owner_hash_dirty {
-                    dirty_owners.insert(OwnerKey {
-                        owner_type: commit.topic.owner_type,
-                        owner_id: commit.topic.owner_id.clone(),
-                    });
-                }
                 commits.push(commit);
                 metrics.ingest_success_total.fetch_add(1, Ordering::Relaxed);
             }
@@ -383,13 +415,6 @@ async fn process_ingest_batch(
                 tracing::warn!(error = ?error, path = %path.display(), "notify ingest failed");
                 metrics.reconcile_required.store(true, Ordering::Release);
             }
-        }
-    }
-
-    for owner in dirty_owners {
-        if let Err(error) = reconciler.database().refresh_owner_content_hash(&owner) {
-            tracing::error!(error = ?error, owner_type = %owner.owner_type, owner_id = %owner.owner_id, "owner hash refresh failed");
-            metrics.reconcile_required.store(true, Ordering::Release);
         }
     }
 
@@ -496,6 +521,41 @@ fn is_relevant_path(
         || is_owner_config(path, groups_dir)
         || is_avatar_path(path, agents_dir, groups_dir, user_data_dir)
         || parse_history_path(user_data_dir, path).is_some()
+        || parse_sidechat_marker_path(user_data_dir, path).is_some()
+}
+
+fn resolve_owner_key_by_id(
+    owner_id: &str,
+    agents_dir: &Path,
+    groups_dir: &Path,
+    database: &Database,
+) -> Option<OwnerKey> {
+    if agents_dir.join(owner_id).join("config.json").is_file() {
+        return Some(OwnerKey {
+            owner_type: OwnerType::Agent,
+            owner_id: owner_id.to_string(),
+        });
+    }
+    if groups_dir.join(owner_id).join("config.json").is_file() {
+        return Some(OwnerKey {
+            owner_type: OwnerType::Group,
+            owner_id: owner_id.to_string(),
+        });
+    }
+    for owner_type in [OwnerType::Agent, OwnerType::Group] {
+        if database
+            .owner_by_id(owner_type, owner_id)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return Some(OwnerKey {
+                owner_type,
+                owner_id: owner_id.to_string(),
+            });
+        }
+    }
+    None
 }
 
 fn is_owner_config(path: &Path, base: &Path) -> bool {

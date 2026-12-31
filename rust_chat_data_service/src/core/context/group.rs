@@ -17,7 +17,9 @@ use super::jsx::{
     blank, has, is, is_true, iso_string, merge, number_of, obj, parse_float, parse_int, replace_literal_all, set, spread, starts, str_of,
     string_of, text, truthy, write_value,
 };
-use super::{canvas_text, rules, select, Failure, Materials, Need, Needs, CANVAS_PLACEHOLDER, WORKSPACE_HINT};
+use super::{
+    canvas_text, rules, select, Failure, Materials, Need, Needs, SurfaceHostedFc, SurfaceSpec, CANVAS_PLACEHOLDER, WORKSPACE_HINT,
+};
 use crate::core::reply::js::{eq, trim, trim_start, u, JsStr, Value};
 use crate::core::topic::Author;
 use crate::core::upstream::Transport;
@@ -44,6 +46,8 @@ pub struct Turn {
     /// 这一次的邀请指令，优先于群配置的。
     pub prompt: Option<String>,
     pub instruction: Option<String>,
+    /// 异构视角（如手机端）的组装参数；为 None 时 100% 走原桌面路径。
+    pub surface: Option<SurfaceSpec>,
 }
 
 /// 历史文件此刻的修改时间与大小，会话监视占位符要用。
@@ -599,8 +603,18 @@ fn member_name(loaded: &Loaded) -> Value {
     loaded.member.get("name").filter(|name| name.truthy()).cloned().unwrap_or_else(|| text(&loaded.turn.speaker))
 }
 
-/// 这次请求用的模型：群统一模型优先。返回（模型, 是否来自群）。
+/// 这次请求用的模型：视角覆盖优先，其次群统一模型，再其次成员模型。返回（模型, 是否来自群）。
 fn model(loaded: &Loaded) -> (JsStr, bool) {
+    if let Some(surface_model) = loaded
+        .turn
+        .surface
+        .as_ref()
+        .and_then(|surface| surface.model_params.as_ref())
+        .and_then(|mp| mp.model.as_ref())
+        .filter(|model| !model.is_empty())
+    {
+        return (surface_model.clone(), false);
+    }
     let unified = is_true(loaded.group.get("useUnifiedModel"));
     let configured = if unified { loaded.group.get("unifiedModel") } else { loaded.member.get("model") };
     (str_of(configured).map(trim).unwrap_or_default().to_vec(), unified)
@@ -656,12 +670,38 @@ pub fn build(loaded: &Loaded, scene: &Scene, materials: &Materials) -> Result<Bu
     let agent_name = member_name(loaded);
     let agent_text = string_of(Some(&agent_name));
     let (model, unified) = model(loaded);
-    let rules = rules::resolve(rules::combine_group(loaded.rules_official.as_ref(), loaded.rules_user.as_ref()), group.get("conversationOverrides"));
+    let surface = turn.surface.as_ref();
+    let (rules, fc) = match surface {
+        Some(surface) => {
+            let surface_rules = rules::from_surface(&surface.injection_rules, true);
+            let fc = match surface.hosted_native_fc {
+                SurfaceHostedFc::Inherit => {
+                    rules::hosted_fc_from_desktop(loaded.rules_user.as_ref(), group.get("conversationOverrides"), true)
+                }
+                SurfaceHostedFc::Disabled => None,
+            };
+            (surface_rules, fc)
+        }
+        None => {
+            let desktop_rules = rules::resolve(
+                rules::combine_group(loaded.rules_official.as_ref(), loaded.rules_user.as_ref()),
+                group.get("conversationOverrides"),
+            );
+            let fc = rules::hosted_fc(&desktop_rules);
+            (desktop_rules, fc)
+        }
+    };
 
     // 1. 系统提示：成员设定 + 群设定 + 规则的系统后缀，最后展开工作区占位符。
-    let mut prompt = match member.get("systemPrompt").filter(|prompt| prompt.truthy()) {
-        Some(prompt) => string_of(Some(prompt)),
-        None => cat(&[&u("你是"), &agent_text, &u("。")]),
+    let surface_member_prompt = surface
+        .and_then(|surface| surface.member_system_prompts.get(&turn.speaker))
+        .filter(|prompt| !blank(prompt));
+    let mut prompt = match surface_member_prompt {
+        Some(override_prompt) => override_prompt.clone(),
+        None => match member.get("systemPrompt").filter(|prompt| prompt.truthy()) {
+            Some(prompt) => string_of(Some(prompt)),
+            None => cat(&[&u("你是"), &agent_text, &u("。")]),
+        },
     };
     if let Some(group_prompt) = group.get("groupPrompt").filter(|prompt| prompt.truthy()) {
         let mut group_prompt = string_of(Some(group_prompt));
@@ -671,7 +711,7 @@ pub fn build(loaded: &Loaded, scene: &Scene, materials: &Materials) -> Result<Bu
         prompt = cat(&[&prompt, &u("\n\n[群聊设定]:\n"), &group_prompt]);
     }
     prompt = rules::system_suffix(&prompt, &rules);
-    if has(&prompt, WORKSPACE_HINT) {
+    if surface.is_none() && has(&prompt, WORKSPACE_HINT) {
         match materials.workspace.iter().find(|(source, _)| *source == prompt) {
             Some((_, expanded)) => prompt = expanded.clone(),
             None => needs.push(Need::Workspace { text: prompt.clone() }),
@@ -724,7 +764,7 @@ pub fn build(loaded: &Loaded, scene: &Scene, materials: &Materials) -> Result<Bu
         }
         if Some(index) == last_user {
             body = rules::user_suffix(&body, &rules);
-            if has(&body, CANVAS_PLACEHOLDER) {
+            if surface.is_none() && has(&body, CANVAS_PLACEHOLDER) {
                 body = replace_literal_all(&body, &u(CANVAS_PLACEHOLDER), &canvas_text(materials, &mut needs));
             }
         }
@@ -768,13 +808,18 @@ pub fn build(loaded: &Loaded, scene: &Scene, materials: &Materials) -> Result<Bu
         floors = first.into_iter().chain(rest).collect();
     }
     let mut messages: Vec<Message> = floors.into_iter().flatten().collect();
-    let keep = is_true(settings.get("enableThoughtChainInjection"));
+    let keep = surface
+        .and_then(|surface| surface.thought_chain_injection)
+        .unwrap_or_else(|| is_true(settings.get("enableThoughtChainInjection")));
     if !keep {
         for message in &mut messages {
             body::map_text(&mut message.content, &mut |text| strip_thought_chains(text));
         }
     }
-    if is_true(settings.get("enableContextSanitizer")) {
+    let run_sanitizer = surface
+        .and_then(|surface| surface.context_sanitizer)
+        .unwrap_or_else(|| is_true(settings.get("enableContextSanitizer")));
+    if run_sanitizer {
         let depth = settings.get("contextSanitizerDepth").cloned().unwrap_or(Value::Num(2.0));
         let (first, mut rest): (Vec<Message>, Vec<Message>) = messages.into_iter().partition(|message| is(message.role.as_ref(), "system"));
         sanitize(&mut rest, Some(&depth), keep, materials, &mut needs);
@@ -801,18 +846,36 @@ pub fn build(loaded: &Loaded, scene: &Scene, materials: &Materials) -> Result<Bu
     if !bindings.is_empty() {
         extensions.extend([("messageMetadataMode", text("hash_only")), ("messageTimestampBindings", Value::Arr(bindings))]);
     }
-    let fc = rules::hosted_fc(&rules);
     if fc.is_some() {
         extensions.push(("hostedNativeFc", text("vcptools-v1")));
     }
-    let stream = member.get("streamOutput");
+    let mp = surface.and_then(|surface| surface.model_params.as_ref());
+    let stream_val = match mp.and_then(|mp| mp.stream) {
+        Some(b) => b,
+        None => {
+            let stream = member.get("streamOutput");
+            is_true(stream) || string_of(stream) == u("true")
+        }
+    };
     let mut request = vec![
         ("messages", Value::Arr(messages.into_iter().map(body::message_value).collect())),
         ("model", Value::Str(model.clone())),
-        ("temperature", Value::Num(parse_float(member.get("temperature")))),
-        ("stream", Value::Bool(is_true(stream) || string_of(stream) == u("true"))),
     ];
-    if let Some(limit) = member.get("maxOutputTokens").filter(|limit| limit.truthy()) {
+    match mp {
+        Some(mp) if mp.temperature.is_some() => {
+            if let Some(t) = mp.temperature {
+                request.push(("temperature", Value::Num(t)));
+            }
+        }
+        Some(mp) if mp.temperature_explicit => {}
+        _ => {
+            request.push(("temperature", Value::Num(parse_float(member.get("temperature")))));
+        }
+    }
+    request.push(("stream", Value::Bool(stream_val)));
+    if let Some(max_tokens) = mp.and_then(|mp| mp.max_tokens) {
+        request.push(("max_tokens", Value::Num(max_tokens)));
+    } else if let Some(limit) = member.get("maxOutputTokens").filter(|limit| limit.truthy()) {
         request.push(("max_tokens", Value::Num(parse_int_auto(Some(limit)))));
     }
     request.extend([("messageId", text(&turn.id)), ("requestId", text(&turn.id)), ("vcpchatExtensions", obj(extensions))]);

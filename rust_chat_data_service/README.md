@@ -1,21 +1,15 @@
 # VCP Chat Data Service（VCP-CDS）
 
-VCP-CDS 是 VCPChat 的中央聊天数据服务。第一阶段建立旁路镜像，
-第二阶段已承接 DeepMemo 搜索与 VCPMobileSync 消息同步数据面。
+VCP-CDS 是 VCPChat 的中央聊天核心与数据服务，承载桌面聊天事务（`ChatCore`）、SQLite 查询镜像、Tantivy 全文搜索（DeepMemo / Hub 检索）以及面向 `rust_mobile_hub` 的内部回环数据面（`/v1/hub/*`）。
 
 ## 当前边界
 
-- `history.json` 仍是桌面聊天兼容真源。
-- SQLite 是完整查询镜像，也是移动消息同步的中央索引。
-- Tantivy 是可删除、可重建的搜索派生物。
-- DeepMemo 通过中央搜索接口工作。
-- `MobileSyncUseCentralIndex=True` 时，VCPMobileSync 的 Manifest、Topic/Message Diff、
-  Message Pull/Push 与消息 Tombstone 由 VCP-CDS 提供。
-- 中央同步模式不打开或写入 `sync_state_v2.db`，也不启动 Legacy 历史扫描和 watcher；插件只保留进程内配置/附件兼容视图，Avatar 状态由 CDS 数据库持久化，头像字节仍由插件读写物理文件。全量 reconcile 以持久化的路径、`mtime_ms` 与 size 跳过未变化头像，显式 commit 与 watcher 事件仍强制校验 SHA-256。
-- 关闭 `MobileSyncUseCentralIndex` 可恢复旧同步索引链路；旧数据库文件不会自动删除。
-- 普通桌面聊天保存仍先写 `history.json`，由直接通知或 `notify` 摄取。
-- VCP-CDS 的 Mobile Push 属于同步数据面：它会把 Mobile wire DTO 投影为 VCPChat 原生消息后写回 `history.json`，但不会参与模型调用、提示词、渲染或普通聊天保存。
-- 同步写入严格读取历史、校验来源 SHA-256、同步唯一临时文件并原子替换；检测到损坏或来源变化时失败，不覆盖现有历史。
+- `history.json` 仍是桌面聊天兼容真源；所有聊天提交、流式收发、历史改写与附件库管理统一由 `ChatCore` 串行拥有。
+- SQLite（`chat_data.sqlite3`，Schema v6）是单份归一化五表镜像（`owners`、`avatars`、`topics`、`messages`、`service_meta`）与 Hub 增量事件/变更序列索引（全局水位 `hub_epoch`/`hub_seq`，实体 `change_seq`，以及三平面话题水位 `change_seq` / `msg_change_seq` / `history_reset_seq`）。每条消息仅存唯一一份纯净桌面 `content` 与稀疏同步扩展槽 `extra_json`。
+- Tantivy（`chat_search_index/`）是可删除、可重建的全文检索派生物，同时服务 DeepMemo 与 Hub 消息搜索。
+- 面向移动端的局域网协议由独立的无状态网关 `rust_mobile_hub` 承接；`rust_mobile_hub` 通过回环 HTTP/SSE 消费 VCP-CDS 的 `/v1/hub/*` 与 `/v1/chat/*` 接口（含 `surface.v1` 异构客户端提交、语义消息修改 `/mutate`、归档话题索引/按需预览、以及离线回合尾追回灌 `/turns/append`）。
+- 头像状态由 CDS 数据库持久化，全量 reconcile 以持久化路径、`mtime_ms` 与文件大小跳过未变化头像，watcher 事件显式重算 SHA-256。
+- 所有历史写入严格校验来源 SHA-256、写入唯一临时文件并 `fsync` 原子替换；检测到并发修改或损坏时 fail-closed，不静默覆盖现有历史。
 
 ## 构建与部署
 
@@ -83,10 +77,29 @@ vcp_chat_data_service --app-data ../AppData --port 0
 {
   "type": "ready",
   "protocolVersion": 3,
-  "schemaVersion": 3,
+  "schemaVersion": 5,
   "port": 49152,
   "instanceId": "uuid",
-  "authToken": "ephemeral-token"
+  "authToken": "ephemeral-token",
+  "viewToken": "ephemeral-view-token",
+  "topicArchiveV1": true,
+  "capabilities": [
+    "view",
+    "view.origin",
+    "view.all",
+    "withdraw.returned",
+    "group.pin",
+    "attachments",
+    "attachments.text",
+    "stop.reply",
+    "stop.round",
+    "materials.ask",
+    "submit.receipt",
+    "submit.unlessSent",
+    "history.expect",
+    "hub.feed.v1",
+    "surface.v1"
+  ]
 }
 ```
 
@@ -97,6 +110,7 @@ vcp_chat_data_service --app-data ../AppData --port 0
 ```text
 AppData/
 ├── databases/
+│   ├── chat_core/
 │   ├── chat_data.sqlite3
 │   ├── chat_data.sqlite3-wal
 │   ├── chat_data.sqlite3-shm
@@ -159,7 +173,6 @@ display_name = vcp小助手Nova
 ```text
 ChatDataServiceNotifyEnabled=True
 ChatDataServiceTantivyEnabled=True
-MobileSyncUseCentralIndex=True
 DeepMemoUseCentralSearch=False
 DeepMemoLegacyFallback=True
 ```
@@ -175,92 +188,95 @@ DeepMemoLegacyFallback=True
 无鉴权健康检查：
 
 ```text
-GET /v1/health
+GET  /v1/health
 ```
 
-以下接口需要启动握手中的 Bearer Token：
+窗口只读视图（使用握手中的 `viewToken`）：
 
 ```text
-GET  /v1/status
-POST /v1/reconcile
-POST /v1/rebuild-search-index
-POST /v1/ingest/history-path
-POST /v1/search/messages
+POST /v1/chat/view
+```
+
+以下接口需要启动握手中的 `authToken` Bearer Token（仅限回环调用）：
+
+### 核心管理与搜索
+
+```text
 POST /v1/search/memories
-POST /v3/sync/manifest
-POST /v3/sync/topic-diff
-POST /v3/sync/message-diff
-POST /v3/sync/entities/pull
-POST /v3/sync/entities/delete
-POST /v3/sync/avatars/state
-POST /v3/sync/avatars/commit
-POST /v3/sync/messages/pull
-POST /v3/sync/messages/push
-POST /v1/flush
 POST /v1/shutdown
 ```
 
-`/v3/sync/messages/pull` 返回逐 Topic NDJSON。每帧先通过与 Node/Mobile golden fixture 一致的 canonicalizer：消息 ID、role 和 timestamp 必须合法；桌面附件只从顶层或 `_fileManagerData.hash` 接受一致的 SHA-256，非法附件产生有界 warning 而不丢消息。`history_sources.status` 非 ready 时禁止从旧 SQLite 镜像下发。
+### 聊天事务与附件库（`ChatCore`）
 
-`/v3/sync/messages/push` 每次提交一个完整 TopicKey，接受 VCPChat 原生投影消息及 `deletedMessages: [{msgId, deletedAt}]`。CDS 原子投影 `history.json`、严格摄取 SQLite，并在 `messages` 中为本地缺失消息保留 tombstone-only 行；重放保留最早删除时间。结果回显完整 TopicKey 和 `ok/error`。
+```text
+POST /v1/chat/submit
+POST /v1/chat/stop
+POST /v1/chat/discard
+POST /v1/chat/hold
+POST /v1/chat/release
+POST /v1/chat/import
+POST /v1/chat/history
+POST /v1/chat/waiting
+POST /v1/chat/withdraw
+POST /v1/chat/resume
+POST /v1/chat/confirm-returned
+POST /v1/chat/prepared
+POST /v1/chat/runtime
+POST /v1/chat/materials
+POST /v1/chat/host
+POST /v1/chat/attachments
+GET  /v1/chat/attachments/{hash}
+```
 
-消息正文按 Topic 成帧，不设固定单帧字节或 attempt 总量上限。SQLite 阻塞读取在 blocking task 中逐话题执行，NDJSON Body 由 HTTP 消费节奏驱动，不预先累计完整下载响应。上传正文通过 `/v3/sync/messages/push-batch` 接收本次手机 HTTP 请求的 `{topics:[...]}`，逐话题写入并在批末合并 Owner Hash 与搜索索引更新；该接口不累计其他 HTTP 请求的正文。
+- `POST /v1/chat/submit` 支持可选 `options.surface`（能力位 `"surface.v1"`）：移动端可透传独立提示词、注入规则与模型参数，同时复用桌面端权威历史、附件库、流式传输与工具协议。纯哈希附件引用会自动补全为桌面标准 `MessageAttachment + _fileManagerData`，缺失时返回 `422 attachment_missing { missingHashes }`。
 
-VCPMobileSync 保留手机鉴权、WebSocket、HTTP/NDJSON 和 DTO 编排。中央模式下：
+### Hub-Native 增量数据面（`/v1/hub/*`，能力位 `"hub.feed.v1"`）
 
-1. CDS 在 READY 后自行执行一次后台 reconcile；MobileSync 注册不重复扫描，真实同步在 Owner Phase 开始前等待一次新鲜 reconcile。
-2. 不初始化 Legacy Owner/Topic/Message 持久索引；仅建立插件兼容资产视图。
-3. 不扫描历史文件。
-4. 不启动旧 chokidar watcher。
-5. 消息下载与上传通过中央客户端转发。
+```text
+GET  /v1/hub/info
+GET  /v1/hub/bootstrap
+GET  /v1/hub/changes
+GET  /v1/hub/events
+GET  /v1/hub/topics/{owner_type}/{owner_id}/{topic_id}/messages
+POST /v1/hub/topics/{owner_type}/{owner_id}/{topic_id}/mutate
+POST /v1/hub/topics/{owner_type}/{owner_id}/{topic_id}/turns/append
+GET  /v1/hub/archived-topics
+GET  /v1/hub/avatars/{owner_type}/{owner_id}
+POST /v1/hub/bulk/messages
+POST /v1/hub/search/messages
+```
 
-`MobileSyncUseCentralIndex` 的优先级固定为：插件显式布尔值 > 主程序 Facade 布尔值 > 默认 `true`。显式 `false` 只影响重启后的新 session，不在 attempt 中途回退。CDS 启动在后台进行，失败只禁用中央同步，不阻塞普通 Chat 窗口创建。
+- **白名单隔离**：Hub 接口只暴露 Agent 及普通群聊（`""`、`sequential`、`naturerandom`、`invite_only`、`jev`），自动屏蔽 `sidechat_*`（含 `sidechat-child.json` 标记文件实时监听）与非白名单群模式（如 `game` / `arena`）。
+- **水位引擎与提交后发布**：
+  - 全局三元组持久化在 `service_meta`：`hub_epoch`（UUIDv4，仅在建库/迁移重建或损坏隔离时轮换）、`hub_seq`（同纪元严格单调非降）与 `hub_retention_floor_seq`（墓碑保持静态标记、不做周期性 GC，`hub_retention_floor_seq` 固定为 `'0'`；`/v1/hub/changes` 在 `after_seq < retention_floor_seq || after_seq > latest_seq` 时返回 `truncated: true`）。
+  - 写路径通过 `TxSeqAllocator` 在 `Immediate` 事务内惰性分配至多一个 `hub_seq`（no-op 事务不递增），并严格在 `transaction.commit()?` 成功后调用 `publish_seq` 向 `broadcast::Sender<u64>` 发布；`/v1/hub/events` 通过 SSE 推送 `seq_advance`（`Lagged` 时借 `ReadPool` 回查补发）。
+  - 话题水位拆分为三个正交平面：`topics.change_seq`（目录元数据 + 消息变更，供 `/v1/hub/changes` 扫描）、`topics.msg_change_seq`（仅消息面变更推进，暴露为 `messageChangeSeq` / `topicSeq`）与 `topics.history_reset_seq`（`Database::ingest_topic` 检测到存量消息 `ordinal` 位移时推进，或在活跃/归档话题从 `deleted_at IS NOT NULL` 复活时推进至 `excluded.change_seq` 并清零 `msg_change_seq`/`message_count`/`last_message_at`，暴露为 `historyResetSeq` / `historyRevision`；纯尾追不推进）。
+- **增量同步与流式导出**：`/v1/hub/bootstrap` 与 `/v1/hub/changes` 围绕全局 `hub_epoch`/`hub_seq` 与实体 `change_seq` 驱动目录增量；`/v1/hub/bulk/messages` 以独立非池化只读连接流式导出 NDJSON 活跃话题原始消息帧。
+- **实时视图序号与全量只读视图（`/v1/chat/view`）**：`POST /v1/chat/view` 除桌面窗口按 `topics: [...]` 订阅外，支持 `all: true`（能力位 `"view.all"`、`Scope::LiveAll`）只读订阅全部非侧聊活跃话题（不含主进程私密字段 `prepare`/`materials`/`sent`/`settled`，首帧不重放已结算回复），供 `rust_mobile_hub` 单连接常驻消费；`ChatCore` 落盘与历史编辑推送的 `changes[].upsert` 帧携带权威 0 基 `ordinal` 字段（`{"upsert":<msg>,"after":<after>,"ordinal":<n>}`），供网关直接投影真实 `remoteOrdinal`。
+- **语义修改（`/mutate`）**：经 `ChatCore::edit_history_and_mirror` 带 `expect` SHA-256 CAS 重试提交，并在返回 `200` 前等待 SQLite/Tantivy 镜像落库（保证线性读回），支持 `patch_message`（保留全部桌面原生字段并调和 `assistantSegments`）、`delete_messages`、`truncate_after`、`set_attachment_hidden`、`delete_attachment`（指定 `attachmentOrder` 不匹配时返回 `404` 不回退）。话题缺失/已删统一返回 `404 topic_not_found`。
+- **离线回合尾追回灌（`/turns/append`）**：校验 `require_idle` 空闲护栏（流式/排队返回 `409 message_streaming` / `topic_busy`）、严格复用附件校验与路径补全（非实时附件须带合法 64 位 SHA-256 哈希，预填或纯哈希缺失均统一汇总返回 `422 attachment_missing`）、持久 `msg_id` 幂等跳过已存在消息（绝不覆写桌面端后续编辑）、按 D4-A 规则将并发离线消息时间戳单调钳位（封顶 `MAX_SAFE_JSON_INTEGER`）后经 `ChatCore::edit_history_and_mirror` 线性落盘并返回新鲜 `topicSeq`；归档或已删话题分别返回 `409 topic_archived` / `404 topic_not_found`。
+- **归档话题**：冷启动仅将 `config.json` 的 `archivedTopics` 元数据索引至 `topics`（`is_archived = 1`），不向 `messages` / Tantivy 摄取正文；归档话题处于封存态，不支持只读预览，须取消归档后方可查看。
 
-SQLite 中的同步 Hash 使用与公开 Wire 相同的分层语义：`messages.message_hash`
-保存消息指纹，`topics.content_hash` 保存消息叶聚合根，`owners.content_hash` 保存
-Topic 叶聚合根。物理 `history.json` 的原始 bytes SHA-256 只保存在
-`history_sources.source_hash`；只有全文检索可见的消息集合、正文或发言者变化才推进
-`content_revision`，Tantivy 通过 `content_revision/indexed_revision` 追赶 SQLite。普通追加
-只补入新消息文档；存在编辑或删除时回退为整 Topic 重写。消息 Push 要求每条
-canonical DTO 携带小写 64 位 `contentHash`，该值直接写入 `messages.message_hash`；
-写入物理 `history.json` 前会剥离该派生字段。
+## 索引与搜索语义
 
-搜索补索引、批末追加和重建共用现有索引写锁；在锁内检查已索引 revision，并完成索引提交与 revision 发布。整 Topic 重写使用同一数据库快照的消息和 revision，因此检索提前补齐的消息不会在上传批末再次追加。
-
-Topic 元数据 Push 的 targeted owner reconcile 会在原始 `topics` upsert 中使用 Wire
-`configHash + updatedAt`；普通 watcher/reconcile 仍从物理 `config.json` 计算配置指纹。
-
-## 协议与失败语义
-
-- VCPMobileSync public wire 为 1.6；CDS Node/Rust 内部握手保持 protocol 3。
-- Public wire 不支持跨版本混跑，桌面插件、CDS runtime 与 APK 必须配对发布和回滚。
-- Phase 3 decision 为 `{ok:true,pullAll,pullMessageIds,pushMessageIds,pushDeletedMessages,deleteMessages}` 或 `{ok:false,error}`。聚合 Hash 一致时保持 no-op；手机消息状态完全为空且需要比对时返回 `pullAll:true`、四数组为空，直接跳过消息 ID 查询，复用 HTTP 空 `messageIds` 的全话题拉取。
-- 缺 Topic、重复 Topic、错误字段类型、无效历史、DB/HTTP/附件错误均终止当前 attempt；不得以空集合降级成成功。
-- Topic manifest 和 NDJSON 消息帧必须携带 `ownerType + ownerId + topicId` 复合身份；CDS 不接受路径模糊匹配或跨 Owner 同名 Topic 降级。
-- Desktop→Mobile 不新增附件二进制下载。合法 hash 仍随消息下发，Mobile 缺少 CAS 文件时保存为 `desktop_only` 占位。
+- 物理 `history.json` 的 32 字节原始字节 SHA-256 保存在 `topics.source_hash`；仅当全文检索可见的消息集合、正文或发言者变化时才推进 `content_revision`，Tantivy 通过 `content_revision / indexed_revision` 追赶 SQLite。
+- 消息新增、编辑、单删全部通过 `SearchUpdate::Delta` 按 `row_id` 单行增删改；话题级重建按 `topic_row_id` 清理重写。
+- 搜索前通过 `ReadPool` 无锁快检是否存在待索引话题，无待索引项时不争抢 Tantivy 写锁。
 
 ## 测试
 
 ```text
 cargo fmt --check
+cargo check --locked --tests
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ```
 
 当前自动测试覆盖：
 
-- DeepMemo 旧查询语法。
-- Agent/Group Owner 命名空间隔离。
-- 分支 Topic 复用消息 ID。
-- 群聊发言 Agent 身份保留。
-- `Nova` 对 `vcp小助手Nova` 的唯一包含匹配。
-- 多个包含候选的歧义拒绝。
-- 移动消息指纹绑定消息身份、规范正文、时间、发言 Agent 与排序后的附件内容 Hash。
-- 中央同步聚合哈希顺序无关。
-- VCPMobileSync 中央适配器统一 Owner/Topic/Avatar Manifest 字段合同与完整复合身份。
-- Wire 1.4 强类型状态、canonical output、Hash 与 JavaScript safe-integer 边界。
-- ingest → streaming pull → canonicalizer → native push 全链路。
-- 损坏 history source fail closed、Owner/Topic 歧义拒绝及稳定消息 Tombstone 重放。
+- `ChatCore` 单聊/群聊提交、排队、中断恢复、崩溃重放、`surface.v1` 异构组装、附件库上传下载与 `422 attachment_missing` 补全。
+- Hub-Native 数据面鉴权、Owner/群模式白名单、`since_seq` / 分页、ETag 头像流式下发、NDJSON 批量导出、`mutate` 语义修改、归档冷启动索引与按需预览、以及 `turns/append` 离线回合回灌（空闲锁、附件补全、幂等、时间戳钳位、错误码）。
+- DeepMemo 旧查询语法、Agent/Group 命名空间隔离、分支 Topic 复用消息 ID、群聊发言 Agent 保留与 `maid` 唯一包含匹配 / 歧义拒绝。
 
 Node 静态检查：
 
@@ -269,17 +285,13 @@ node --check rust_chat_data_service/build-runtime.js
 node --check modules/services/chatDataService/client.js
 node --check modules/services/chatDataService/lifecycle.js
 node --check modules/services/chatDataService/index.js
-node --check VCPDistributedServer/Plugin/VCPMobileSync/sync/central.js
-npm run test:mobile-sync
 ```
-
-Electron unpacked smoke 在设置 `VCP_UNPACKED_DIR=dist/<platform>-unpacked` 时，额外检查 `app.asar` 中的分布式服务入口、Plugin loader、VCPMobileSync canonicalizer，以及 `app.asar.unpacked` 中对应平台的 CDS runtime。
 
 ## 恢复
 
 SQLite 无法通过快速检查时：
 
-1. 原数据库被改名隔离。
+1. 原数据库及伴随的 `-wal` / `-shm` 文件一并改名隔离。
 2. 创建新数据库。
 3. 从 Agent/Group 配置和 `history.json` 重建。
 

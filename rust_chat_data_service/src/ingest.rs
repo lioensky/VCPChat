@@ -3,27 +3,24 @@ use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Weak},
     time::{Duration, UNIX_EPOCH},
 };
 
 use crate::{
     config::ServiceConfig,
     domain::{
-        AvatarKey, AvatarOwnerType, AvatarRecord, NormalizedMessage, OwnerKey, OwnerRecord,
-        OwnerType, TopicDefinition, TopicKey, TopicSource,
+        AvatarKey, AvatarOwnerType, ExistingMessageSnapshot, OwnerKey, OwnerRecord, OwnerType,
+        PreparedIngestMessage, TopicDefinition, TopicKey, TopicSource,
     },
     storage::{
-        now_ms, AvatarSourceState, Database, IngestCommit, OwnerHashMode, SearchUpdate,
-        SyncTopicVersion,
+        extract_owner_hub_metadata, is_sidechat_topic, now_ms, AvatarSourceState, Database,
+        IngestCommit, OwnerHubMetadata, SearchUpdate,
     },
-    sync::{mobile_owner_config_hash_from_value, mobile_topic_config_hash},
-    sync_wire::{canonicalize_message, message_fingerprint, WireWarnings},
 };
 use anyhow::{Context, Result};
-use regex::Regex;
-use serde::Serialize;
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{value::RawValue, Value};
 use sha2::{Digest, Sha256};
 use tokio::time::sleep;
 
@@ -56,6 +53,13 @@ struct OwnerCandidate {
     config_path: PathBuf,
 }
 
+struct ConfiguredOwner {
+    record: OwnerRecord,
+    owner_mode: String,
+    metadata_json: String,
+    archived_topics: Vec<TopicDefinition>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct AvatarFileVersion {
     mtime_ms: f64,
@@ -81,11 +85,120 @@ struct AvatarReconcileStats {
 pub struct Reconciler {
     config: Arc<ServiceConfig>,
     database: Database,
+    topic_locks: Arc<parking_lot::Mutex<HashMap<TopicKey, Weak<tokio::sync::Mutex<()>>>>>,
 }
 
 impl Reconciler {
     pub fn new(config: Arc<ServiceConfig>, database: Database) -> Self {
-        Self { config, database }
+        Self {
+            config,
+            database,
+            topic_locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn topic_lock(&self, key: &TopicKey) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.topic_locks.lock();
+        if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if locks.len() > 256 {
+            locks.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(key.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Fast single-topic SQLite mirror path that only serializes on the target topic's
+    /// lock (never contending on the global full-reconcile lock).
+    pub async fn mirror_topic_now(&self, topic: &TopicKey) -> Result<Option<IngestCommit>> {
+        let path = self
+            .config
+            .user_data_dir
+            .join(&topic.owner_id)
+            .join("topics")
+            .join(&topic.topic_id)
+            .join("history.json");
+        self.ingest_path(&path, "chat-core").await
+    }
+
+    /// Zero-reread single-topic SQLite mirror accepting the exact in-memory `history.json` bytes
+    /// and `(prev_source_hash, source_hash)` just committed by [`crate::core::history::History`].
+    /// Eliminates secondary disk read + full-file SHA-256 and avoids same-millisecond equal-length
+    /// `mtime_ns + file_size` shortcut blind spots while staying linearizable if superseded.
+    pub async fn mirror_topic_bytes(
+        &self,
+        topic: &TopicKey,
+        prev_source_hash: &str,
+        source_hash: &str,
+        bytes: Arc<[u8]>,
+    ) -> Result<Option<IngestCommit>> {
+        let path = self
+            .config
+            .user_data_dir
+            .join(&topic.owner_id)
+            .join("topics")
+            .join(&topic.topic_id)
+            .join("history.json");
+        if !path.is_file()
+            || self.topic_blocks_active_projection(&topic.owner_id, &topic.topic_id)?
+        {
+            return Ok(None);
+        }
+
+        let mut max_seq: Option<u64> = None;
+        let source = if let Some(source) = self.database.live_topic_source_by_path(&path)? {
+            source
+        } else {
+            let ConfiguredOwner {
+                record,
+                owner_mode,
+                metadata_json,
+                archived_topics,
+            } = self.configured_owner_by_id(&topic.owner_id)?;
+            let owner = self.effective_owner(record)?;
+            let hub_meta =
+                self.build_owner_hub_metadata(&owner, owner_mode, metadata_json, archived_topics);
+            let topic_def = owner
+                .topics
+                .iter()
+                .find(|item| item.topic_id == topic.topic_id)
+                .cloned()
+                .with_context(|| {
+                    format!(
+                        "physical history topic {} disappeared while preparing mirror",
+                        topic.topic_id
+                    )
+                })?;
+            let source = self.topic_source(&owner, &topic_def);
+            max_seq = merge_max_seq(
+                max_seq,
+                self.database.upsert_owner_projected_with_options(
+                    &owner,
+                    &hub_meta,
+                    &self.config.user_data_dir,
+                    &HashSet::new(),
+                    false,
+                )?,
+            );
+            source
+        };
+
+        let result = self
+            .ingest_source_with_in_memory_bytes(&source, prev_source_hash, source_hash, &bytes)
+            .await;
+        match result {
+            Ok((commit, seq)) => {
+                max_seq = merge_max_seq(max_seq, seq);
+                self.database.publish_seq(max_seq);
+                Ok(commit)
+            }
+            Err(error) => {
+                self.database.publish_seq(max_seq);
+                Err(error)
+            }
+        }
     }
 
     pub fn config(&self) -> &Arc<ServiceConfig> {
@@ -104,16 +217,45 @@ impl Reconciler {
         let mut stats = ReconcileStats::default();
 
         for candidate in owner_candidates {
-            let Some(configured_owner) = self.owner_from_candidate(candidate)? else {
-                continue;
+            let candidate_key = candidate.key.clone();
+            let configured_owner = match self.owner_from_candidate(candidate) {
+                Ok(Some(owner)) => owner,
+                Ok(None) => continue,
+                Err(error) => {
+                    stats.files_invalid += 1;
+                    // Retain the candidate key as active/live so a transient or malformed
+                    // config.json does not falsely tombstone the owner or its avatar.
+                    active_owner_keys.insert(candidate_key.clone());
+                    live_owner_keys.insert(candidate_key.clone());
+                    tracing::warn!(
+                        owner_type = %candidate_key.owner_type,
+                        owner_id = %candidate_key.owner_id,
+                        error = ?error,
+                        "skipping owner during reconcile due to config parse error"
+                    );
+                    continue;
+                }
             };
             stats.owners_seen += 1;
-            active_owner_keys.insert(configured_owner.key.clone());
-            if let Some(key) = self
+            active_owner_keys.insert(configured_owner.record.key.clone());
+            match self
                 .reconcile_owner_record(configured_owner, &mut stats)
-                .await?
+                .await
             {
-                live_owner_keys.insert(key);
+                Ok(Some(key)) => {
+                    live_owner_keys.insert(key);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    stats.files_invalid += 1;
+                    live_owner_keys.insert(candidate_key.clone());
+                    tracing::warn!(
+                        owner_type = %candidate_key.owner_type,
+                        owner_id = %candidate_key.owner_id,
+                        error = ?error,
+                        "skipping owner during reconcile due to reconcile error"
+                    );
+                }
             }
         }
 
@@ -124,54 +266,85 @@ impl Reconciler {
         stats.avatars_hashed = avatar_stats.hashed;
         stats.avatars_skipped = avatar_stats.skipped;
 
-        self.database.set_last_reconcile_at(now_ms())?;
         stats.duration_ms = now_ms() - started;
         Ok(stats)
     }
 
     async fn reconcile_owner_record(
         &self,
-        configured_owner: OwnerRecord,
+        configured_owner: ConfiguredOwner,
         stats: &mut ReconcileStats,
     ) -> Result<Option<OwnerKey>> {
-        let no_topic_versions = HashMap::new();
-        self.reconcile_owner_record_with_topic_versions(configured_owner, stats, &no_topic_versions)
-            .await
-    }
+        let ConfiguredOwner {
+            record,
+            owner_mode,
+            metadata_json,
+            archived_topics,
+        } = configured_owner;
+        let owner = self.effective_owner(record)?;
+        let hub_meta =
+            self.build_owner_hub_metadata(&owner, owner_mode, metadata_json, archived_topics);
 
-    async fn reconcile_owner_record_with_topic_versions(
-        &self,
-        configured_owner: OwnerRecord,
-        stats: &mut ReconcileStats,
-        topic_versions: &HashMap<String, SyncTopicVersion>,
-    ) -> Result<Option<OwnerKey>> {
-        let owner = self.effective_owner(configured_owner)?;
-        if !self.database.upsert_owner_with_topic_versions(
-            &owner,
-            OwnerHashMode::Deferred,
-            topic_versions,
-        )? {
-            return Ok(None);
+        let mut max_seq: Option<u64> = None;
+        let mut pre_ingested_topics: HashSet<String> = HashSet::new();
+        let currently_archived = self
+            .database
+            .archived_topic_ids_for_owner(&owner.key)
+            .unwrap_or_default();
+
+        // Single-watermark unarchive barrier: while `is_archived` is still `1` in SQLite,
+        // pre-ingest active `topics/<topic>/history.json` messages so no concurrent reader ever
+        // observes `is_archived = 0` with empty/zero message counts.
+        if !currently_archived.is_empty() {
+            for topic in &owner.topics {
+                if !currently_archived.contains(&topic.topic_id) {
+                    continue;
+                }
+                let source = self.topic_source(&owner, topic);
+                if let Ok((Some(commit), seq)) = self
+                    .ingest_source_if_changed_inner(&source, false, true)
+                    .await
+                {
+                    max_seq = merge_max_seq(max_seq, seq);
+                    stats.topics_seen += 1;
+                    stats.files_checked += 1;
+                    stats.files_ingested += usize::from(commit.changed);
+                    stats.files_skipped += usize::from(!commit.changed);
+                    stats.messages_ingested += commit.message_count;
+                    pre_ingested_topics.insert(topic.topic_id.clone());
+                }
+            }
         }
+
+        let catalog_seq = self.database.upsert_owner_projected_with_options(
+            &owner,
+            &hub_meta,
+            &self.config.user_data_dir,
+            &pre_ingested_topics,
+            false,
+        )?;
+        max_seq = merge_max_seq(max_seq, catalog_seq);
+
         for topic in &owner.topics {
+            if pre_ingested_topics.contains(&topic.topic_id) {
+                continue;
+            }
             let source = self.topic_source(&owner, topic);
             stats.topics_seen += 1;
             stats.files_checked += 1;
 
             match self
-                .ingest_source_if_changed(&source, OwnerHashMode::Deferred)
+                .ingest_source_if_changed_inner(&source, false, false)
                 .await
             {
-                Ok(Some(commit)) => {
+                Ok((Some(commit), seq)) => {
+                    max_seq = merge_max_seq(max_seq, seq);
                     stats.files_ingested += usize::from(commit.changed);
                     stats.files_skipped += usize::from(!commit.changed);
                     stats.messages_ingested += commit.message_count;
                 }
-                Ok(None) => {
-                    if self
-                        .database
-                        .mark_history_source_missing(&source, OwnerHashMode::Deferred)?
-                    {
+                Ok((None, _)) => {
+                    if self.database.mark_history_source_missing(&source)? {
                         stats.files_invalid += 1;
                         tracing::warn!(
                             owner_type = %source.key.owner_type,
@@ -185,11 +358,6 @@ impl Reconciler {
                 }
                 Err(error) => {
                     stats.files_invalid += 1;
-                    self.database.mark_source_invalid(
-                        &source,
-                        &format!("{error:#}"),
-                        OwnerHashMode::Deferred,
-                    )?;
                     tracing::warn!(
                         owner_type = %source.key.owner_type,
                         owner_id = %source.key.owner_id,
@@ -200,7 +368,8 @@ impl Reconciler {
                 }
             }
         }
-        self.database.refresh_owner_content_hash(&owner.key)?;
+
+        self.database.publish_seq(max_seq);
         Ok(Some(owner.key))
     }
 
@@ -210,28 +379,35 @@ impl Reconciler {
         match self.configured_owner_for_key(key)? {
             Some(owner) => {
                 stats.owners_seen = 1;
-                self.reconcile_owner_record(owner, &mut stats).await?;
-            }
-            None => {
-                stats.owners_deleted = usize::from(self.database.reconcile_missing_owner(key)?);
-            }
-        }
-        stats.duration_ms = now_ms() - started;
-        Ok(stats)
-    }
-
-    pub(crate) async fn reconcile_owner_key_with_topic_versions(
-        &self,
-        key: &OwnerKey,
-        topic_versions: &HashMap<String, SyncTopicVersion>,
-    ) -> Result<ReconcileStats> {
-        let started = now_ms();
-        let mut stats = ReconcileStats::default();
-        match self.configured_owner_for_sync(key, topic_versions)? {
-            Some(owner) => {
-                stats.owners_seen = 1;
-                self.reconcile_owner_record_with_topic_versions(owner, &mut stats, topic_versions)
-                    .await?;
+                if let Some(live_key) = self.reconcile_owner_record(owner, &mut stats).await? {
+                    let avatar_key = AvatarKey {
+                        owner_type: match live_key.owner_type {
+                            OwnerType::Agent => AvatarOwnerType::Agent,
+                            OwnerType::Group => AvatarOwnerType::Group,
+                        },
+                        owner_id: live_key.owner_id,
+                    };
+                    let previous = self.database.avatar_source_state(&avatar_key)?;
+                    match self.commit_physical_avatar(&avatar_key, previous.as_ref(), now_ms())? {
+                        AvatarReconcileOutcome::Missing => {
+                            if previous.as_ref().is_some_and(|st| st.deleted_at.is_none())
+                                && self
+                                    .database
+                                    .mark_physical_avatar_missing(&avatar_key, now_ms())?
+                            {
+                                stats.avatars_deleted = 1;
+                            }
+                        }
+                        AvatarReconcileOutcome::Hashed => {
+                            stats.avatars_seen = 1;
+                            stats.avatars_hashed = 1;
+                        }
+                        AvatarReconcileOutcome::Skipped => {
+                            stats.avatars_seen = 1;
+                            stats.avatars_skipped = 1;
+                        }
+                    }
+                }
             }
             None => {
                 stats.owners_deleted = usize::from(self.database.reconcile_missing_owner(key)?);
@@ -250,10 +426,7 @@ impl Reconciler {
         Ok(false)
     }
 
-    pub fn commit_avatar(&self, key: &AvatarKey) -> Result<AvatarRecord> {
-        if self.database.avatar_parent_is_tombstoned(key)? {
-            anyhow::bail!("avatar parent is deleted");
-        }
+    pub fn commit_avatar(&self, key: &AvatarKey) -> Result<()> {
         if let Some(owner_type) = key.owner_type.owner_type() {
             let parent_is_committed = self
                 .database
@@ -277,20 +450,15 @@ impl Reconciler {
             .physical_avatar_path(key)
             .with_context(|| format!("avatar file is missing for {}", key.wire_id()))?;
         let (hash, version) = stable_avatar_hash(&path, None)?;
-        anyhow::ensure!(
-            self.database.upsert_avatar(
-                key,
-                &path,
-                &hash,
-                version.mtime_ms,
-                version.file_size,
-                now_ms(),
-            )?,
-            "avatar is tombstoned"
-        );
-        self.database
-            .avatar_state(key)?
-            .context("committed avatar state is missing")
+        self.database.upsert_avatar(
+            key,
+            &path,
+            &hash,
+            version.mtime_ms,
+            version.file_size,
+            now_ms(),
+        )?;
+        Ok(())
     }
 
     fn reconcile_avatars(&self, live_owners: &HashSet<OwnerKey>) -> Result<AvatarReconcileStats> {
@@ -355,9 +523,6 @@ impl Reconciler {
         let Some(path) = self.physical_avatar_path(key) else {
             return Ok(AvatarReconcileOutcome::Missing);
         };
-        if previous.is_some_and(|state| state.deleted_at.is_some()) {
-            return Ok(AvatarReconcileOutcome::Skipped);
-        }
         let version = avatar_file_version(&path)
             .with_context(|| format!("failed to stat avatar {}", path.display()))?;
         if previous.is_some_and(|state| avatar_source_is_current(state, &path, version)) {
@@ -395,15 +560,6 @@ impl Reconciler {
     }
 
     pub async fn ingest_path(&self, path: &Path, _origin: &str) -> Result<Option<IngestCommit>> {
-        self.ingest_path_with_owner_hash_mode(path, OwnerHashMode::Immediate)
-            .await
-    }
-
-    pub async fn ingest_path_with_owner_hash_mode(
-        &self,
-        path: &Path,
-        owner_hash_mode: OwnerHashMode,
-    ) -> Result<Option<IngestCommit>> {
         let Some((owner_id, topic_id)) = parse_history_path(&self.config.user_data_dir, path)
         else {
             return Ok(None);
@@ -413,24 +569,18 @@ impl Reconciler {
         }
 
         if let Some(source) = self.database.live_topic_source_by_path(path)? {
-            return match self
-                .ingest_source_if_changed(&source, owner_hash_mode)
-                .await
-            {
-                Ok(commit) => Ok(commit),
-                Err(error) => {
-                    self.database.mark_source_invalid(
-                        &source,
-                        &format!("{error:#}"),
-                        OwnerHashMode::Immediate,
-                    )?;
-                    Err(error)
-                }
-            };
+            return self.ingest_source_if_changed(&source).await;
         }
 
-        let configured_owner = self.configured_owner_by_id(&owner_id)?;
-        let owner = self.effective_owner(configured_owner)?;
+        let ConfiguredOwner {
+            record,
+            owner_mode,
+            metadata_json,
+            archived_topics,
+        } = self.configured_owner_by_id(&owner_id)?;
+        let owner = self.effective_owner(record)?;
+        let hub_meta =
+            self.build_owner_hub_metadata(&owner, owner_mode, metadata_json, archived_topics);
 
         let topic = owner
             .topics
@@ -441,23 +591,24 @@ impl Reconciler {
                 format!("physical history topic {topic_id} disappeared while preparing ingestion")
             })?;
         let source = self.topic_source(&owner, &topic);
-        if !self
-            .database
-            .upsert_owner(&owner, OwnerHashMode::Deferred)?
-        {
-            return Ok(None);
-        }
+        let mut max_seq = self.database.upsert_owner_projected_with_options(
+            &owner,
+            &hub_meta,
+            &self.config.user_data_dir,
+            &HashSet::new(),
+            false,
+        )?;
         match self
-            .ingest_source_if_changed(&source, owner_hash_mode)
+            .ingest_source_if_changed_inner(&source, false, false)
             .await
         {
-            Ok(commit) => Ok(commit),
+            Ok((commit, seq)) => {
+                max_seq = merge_max_seq(max_seq, seq);
+                self.database.publish_seq(max_seq);
+                Ok(commit)
+            }
             Err(error) => {
-                self.database.mark_source_invalid(
-                    &source,
-                    &format!("{error:#}"),
-                    OwnerHashMode::Immediate,
-                )?;
+                self.database.publish_seq(max_seq);
                 Err(error)
             }
         }
@@ -510,9 +661,6 @@ impl Reconciler {
                 owner_id: configured_owner.key.owner_id.clone(),
                 topic_id: topic.topic_id.clone(),
             };
-            if self.database.topic_is_tombstoned(&key)? {
-                continue;
-            }
             let normalized = self.normalize_recovered_timestamp(&key, topic)?;
             if is_synthetic_recovered_topic(&normalized) {
                 recovered_topics.push(normalized);
@@ -540,22 +688,11 @@ impl Reconciler {
                 owner_id: configured_owner.key.owner_id.clone(),
                 topic_id: topic_id.clone(),
             };
-            if self.database.topic_is_tombstoned(&key)? {
-                continue;
-            }
             if let Some(mut recovered) = self.database.topic_recovery_definition(&key)? {
-                if mobile_topic_config_hash(&key, &recovered.metadata) == recovered.config_hash {
-                    recovered = self.normalize_recovered_timestamp(&key, recovered)?;
-                    recovered_topics.push(recovered);
-                    active_topic_ids.insert(topic_id);
-                    continue;
-                }
-                tracing::warn!(
-                    owner_type = %key.owner_type,
-                    owner_id = %key.owner_id,
-                    topic_id = %key.topic_id,
-                    "stored topic recovery hash is inconsistent; using minimal metadata"
-                );
+                recovered = self.normalize_recovered_timestamp(&key, recovered)?;
+                recovered_topics.push(recovered);
+                active_topic_ids.insert(topic_id);
+                continue;
             }
             let recovered_name = format!("Recovered: {topic_id}");
             let created_at = self.recovery_timestamp(&key)?;
@@ -579,18 +716,12 @@ impl Reconciler {
                 topic_id,
                 display_name: Some(recovered_name),
                 created_at: Some(created_at),
-                ordinal: 0,
-                config_hash: mobile_topic_config_hash(&key, &metadata),
                 metadata,
             });
             active_topic_ids.insert(key.topic_id);
         }
 
-        // 只把恢复分区前置，不按时间重排用户已有的 Topic 顺序。
         recovered_topics.extend(configured_topics);
-        for (ordinal, topic) in recovered_topics.iter_mut().enumerate() {
-            topic.ordinal = ordinal as i64;
-        }
         configured_owner.topics = recovered_topics;
         Ok(configured_owner)
     }
@@ -610,7 +741,6 @@ impl Reconciler {
             .as_object_mut()
             .context("recovered topic metadata must be an object")?;
         metadata.insert("createdAt".to_string(), Value::Number(created_at.into()));
-        topic.config_hash = mobile_topic_config_hash(key, &topic.metadata);
         Ok(topic)
     }
 
@@ -688,7 +818,29 @@ impl Reconciler {
         Ok(candidates)
     }
 
-    fn configured_owner_by_id(&self, owner_id: &str) -> Result<OwnerRecord> {
+    fn build_owner_hub_metadata(
+        &self,
+        owner: &OwnerRecord,
+        owner_mode: String,
+        metadata_json: String,
+        archived_topics: Vec<TopicDefinition>,
+    ) -> OwnerHubMetadata {
+        let mut sidechat_topic_ids = HashSet::new();
+        for topic in &owner.topics {
+            let source = self.topic_source(owner, topic);
+            if is_sidechat_topic(&topic.topic_id, &source.source_path) {
+                sidechat_topic_ids.insert(topic.topic_id.clone());
+            }
+        }
+        OwnerHubMetadata {
+            owner_mode,
+            metadata_json,
+            sidechat_topic_ids,
+            archived_topics,
+        }
+    }
+
+    fn configured_owner_by_id(&self, owner_id: &str) -> Result<ConfiguredOwner> {
         for owner_type in [OwnerType::Agent, OwnerType::Group] {
             let key = OwnerKey {
                 owner_type,
@@ -701,7 +853,7 @@ impl Reconciler {
         anyhow::bail!("history owner {owner_id} has no Agent or Group config")
     }
 
-    fn configured_owner_for_key(&self, key: &OwnerKey) -> Result<Option<OwnerRecord>> {
+    fn configured_owner_for_key(&self, key: &OwnerKey) -> Result<Option<ConfiguredOwner>> {
         let directory = match key.owner_type {
             OwnerType::Agent => &self.config.agents_dir,
             OwnerType::Group => &self.config.groups_dir,
@@ -712,7 +864,7 @@ impl Reconciler {
         }
         let config_path = owner_directory.join("config.json");
         if config_path.is_file() {
-            match parse_owner_config(key.owner_type, key.owner_id.clone(), &config_path) {
+            match parse_owner_config_projected(key.owner_type, key.owner_id.clone(), &config_path) {
                 Ok(owner) => return Ok(Some(owner)),
                 Err(error) => {
                     tracing::warn!(
@@ -732,28 +884,6 @@ impl Reconciler {
             }
         }
         self.recovery_owner(key.owner_type, key.owner_id.clone(), config_path)
-    }
-
-    fn configured_owner_for_sync(
-        &self,
-        key: &OwnerKey,
-        topic_versions: &HashMap<String, SyncTopicVersion>,
-    ) -> Result<Option<OwnerRecord>> {
-        let directory = match key.owner_type {
-            OwnerType::Agent => &self.config.agents_dir,
-            OwnerType::Group => &self.config.groups_dir,
-        };
-        let config_path = directory.join(&key.owner_id).join("config.json");
-        if !config_path.is_file() {
-            return Ok(None);
-        }
-        parse_owner_config_with_topic_versions(
-            key.owner_type,
-            key.owner_id.clone(),
-            &config_path,
-            topic_versions,
-        )
-        .map(Some)
     }
 
     fn scan_owner_directory_candidates(
@@ -786,7 +916,7 @@ impl Reconciler {
         Ok(())
     }
 
-    fn owner_from_candidate(&self, candidate: OwnerCandidate) -> Result<Option<OwnerRecord>> {
+    fn owner_from_candidate(&self, candidate: OwnerCandidate) -> Result<Option<ConfiguredOwner>> {
         let OwnerCandidate { key, config_path } = candidate;
         if !config_path.is_file() {
             tracing::warn!(
@@ -798,7 +928,7 @@ impl Reconciler {
             return self.recovery_owner(key.owner_type, key.owner_id, config_path);
         }
 
-        match parse_owner_config(key.owner_type, key.owner_id.clone(), &config_path) {
+        match parse_owner_config_projected(key.owner_type, key.owner_id.clone(), &config_path) {
             Ok(owner) => Ok(Some(owner)),
             Err(error) => {
                 tracing::warn!(
@@ -818,7 +948,7 @@ impl Reconciler {
         owner_type: OwnerType,
         owner_id: String,
         config_path: impl Into<std::path::PathBuf>,
-    ) -> Result<Option<OwnerRecord>> {
+    ) -> Result<Option<ConfiguredOwner>> {
         if self.physical_topic_ids(&owner_id)?.is_empty() {
             return Ok(None);
         }
@@ -827,17 +957,28 @@ impl Reconciler {
             .owner_by_id(owner_type, &owner_id)?
             .map(|(_, display_name)| display_name)
             .unwrap_or_else(|| owner_id.clone());
-        let recovery_config = serde_json::json!({ "name": display_name.clone() });
-        Ok(Some(OwnerRecord {
-            key: OwnerKey {
-                owner_type,
-                owner_id,
+        let (owner_mode, metadata_json) = self
+            .database
+            .owner_hub_metadata(owner_type, &owner_id)?
+            .unwrap_or_else(|| {
+                (
+                    String::new(),
+                    serde_json::json!({ "name": display_name.clone() }).to_string(),
+                )
+            });
+        Ok(Some(ConfiguredOwner {
+            record: OwnerRecord {
+                key: OwnerKey {
+                    owner_type,
+                    owner_id,
+                },
+                display_name,
+                config_path: config_path.into(),
+                topics: Vec::new(),
             },
-            display_name,
-            config_path: config_path.into(),
-            config_hash: mobile_owner_config_hash_from_value(owner_type, &recovery_config)?,
-            source_config_hash: None,
-            topics: Vec::new(),
+            owner_mode,
+            metadata_json,
+            archived_topics: Vec::new(),
         }))
     }
 
@@ -858,13 +999,22 @@ impl Reconciler {
         }
     }
 
-    async fn ingest_source_if_changed(
+    async fn ingest_source_if_changed(&self, source: &TopicSource) -> Result<Option<IngestCommit>> {
+        self.ingest_source_if_changed_inner(source, true, false)
+            .await
+            .map(|(commit, _)| commit)
+    }
+
+    async fn ingest_source_if_changed_inner(
         &self,
         source: &TopicSource,
-        owner_hash_mode: OwnerHashMode,
-    ) -> Result<Option<IngestCommit>> {
+        publish: bool,
+        force_read: bool,
+    ) -> Result<(Option<IngestCommit>, Option<u64>)> {
+        let topic_lock = self.topic_lock(&source.key);
+        let _topic_guard = topic_lock.lock().await;
         if !source.source_path.exists() {
-            return Ok(None);
+            return Ok((None, None));
         }
 
         let metadata = fs::metadata(&source.source_path)?;
@@ -879,99 +1029,167 @@ impl Reconciler {
             .unwrap_or(0);
         let file_size = metadata.len().min(i64::MAX as u64) as i64;
 
-        if let Some(previous) = self.database.source_metadata(&source.source_path)? {
-            anyhow::ensure!(
-                previous.matches_topic(&source.key),
-                "history source identity conflict at {}: stored={}/{}/{}, expected={}/{}/{}",
-                source.source_path.display(),
-                previous.owner_type,
-                previous.owner_id,
-                previous.topic_id,
-                source.key.owner_type.as_str(),
-                source.key.owner_id,
-                source.key.topic_id,
-            );
-            if mtime_ns != 0
-                && previous.mtime_ns == mtime_ns
-                && previous.file_size == file_size
-                && previous.status == "ready"
-                && previous.last_error.is_none()
-                && is_internal_sha256(previous.source_hash.as_deref())
-            {
-                let (revision, indexed_revision) = self
-                    .database
-                    .topic_revision_state(&source.key)?
-                    .unwrap_or((0, 0));
-                return Ok(Some(IngestCommit {
-                    topic: source.key.clone(),
-                    revision,
-                    changed: false,
-                    owner_hash_dirty: false,
-                    search_update: SearchUpdate::for_revision_gap(revision, indexed_revision),
-                    message_count: 0,
-                }));
+        if !force_read {
+            if let Some(previous) = self.database.topic_source_fingerprint(&source.key)? {
+                if mtime_ns != 0
+                    && previous.source_mtime_ns == mtime_ns
+                    && previous.source_size == file_size
+                    && previous.source_hash.is_some()
+                {
+                    let wm = self.database.topic_watermark_state(&source.key)?.unwrap_or(
+                        crate::storage::TopicWatermarkState {
+                            topic_row_id: previous.topic_row_id,
+                            ..Default::default()
+                        },
+                    );
+                    return Ok((
+                        Some(IngestCommit {
+                            topic_row_id: wm.topic_row_id,
+                            revision: wm.content_revision,
+                            changed: false,
+                            search_update: SearchUpdate::for_revision_gap(
+                                wm.content_revision,
+                                wm.indexed_revision,
+                            ),
+                            message_count: wm.message_count,
+                            hub_message_count: wm.hub_message_count,
+                            msg_change_seq: wm.msg_change_seq,
+                            history_reset_seq: wm.history_reset_seq,
+                        }),
+                        None,
+                    ));
+                }
             }
         }
 
-        let (mut bytes, mut mtime_ns, mut file_size) =
+        let (bytes, mtime_ns, file_size) =
             read_stable_file(&source.source_path, (mtime_ns, file_size)).await?;
-        let mut source_hash = sha256_hex(&bytes);
-        let tombstoned_ids = self.database.message_tombstone_ids(&source.key)?;
-        if !tombstoned_ids.is_empty() {
-            let mut history: Vec<Value> =
-                serde_json::from_slice(&bytes).context("history root must be an array")?;
-            let previous_len = history.len();
-            history.retain(|message| {
-                message
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .is_none_or(|id| !tombstoned_ids.contains(id))
-            });
-            let removed = previous_len - history.len();
-            if removed > 0 {
-                // The original source hash is already fixed above. Release the old file buffer
-                // before materializing the repaired JSON so the two full byte images never
-                // coexist for a large Topic.
-                drop(std::mem::take(&mut bytes));
-                let repaired = serde_json::to_vec_pretty(&history)?;
-                let committed =
-                    write_history_atomic(&source.source_path, &repaired, Some(&source_hash))?
-                        .context("tombstone repair did not commit")?;
-                bytes = repaired;
-                mtime_ns = committed.mtime_ns;
-                file_size = committed.file_size;
-                source_hash = committed.source_hash;
-                tracing::warn!(
-                    owner_type = %source.key.owner_type,
-                    owner_id = %source.key.owner_id,
-                    topic_id = %source.key.topic_id,
-                    removed,
-                    "removed tombstoned messages from physical history"
+        self.ingest_bytes_locked(source, &bytes, mtime_ns, file_size, None, publish)
+    }
+
+    async fn ingest_source_with_in_memory_bytes(
+        &self,
+        source: &TopicSource,
+        prev_source_hash: &str,
+        source_hash: &str,
+        bytes: &[u8],
+    ) -> Result<(Option<IngestCommit>, Option<u64>)> {
+        let topic_lock = self.topic_lock(&source.key);
+        let _topic_guard = topic_lock.lock().await;
+        if !source.source_path.exists() {
+            return Ok((None, None));
+        }
+
+        let target_hash_bytes = decode_sha256_hex(source_hash);
+        let prev_hash_bytes = decode_sha256_hex(prev_source_hash);
+
+        let previous = self.database.topic_source_fingerprint(&source.key)?;
+        if let Some(ref prev) = previous {
+            if prev.source_hash.is_some() && prev.source_hash == target_hash_bytes {
+                let wm = self.database.topic_watermark_state(&source.key)?.unwrap_or(
+                    crate::storage::TopicWatermarkState {
+                        topic_row_id: prev.topic_row_id,
+                        ..Default::default()
+                    },
                 );
+                return Ok((
+                    Some(IngestCommit {
+                        topic_row_id: wm.topic_row_id,
+                        revision: wm.content_revision,
+                        changed: false,
+                        search_update: SearchUpdate::for_revision_gap(
+                            wm.content_revision,
+                            wm.indexed_revision,
+                        ),
+                        message_count: wm.message_count,
+                        hub_message_count: wm.hub_message_count,
+                        msg_change_seq: wm.msg_change_seq,
+                        history_reset_seq: wm.history_reset_seq,
+                    }),
+                    None,
+                ));
             }
         }
-        if let Some(commit) = self.database.refresh_unchanged_history_source(
-            source,
+
+        let can_use_in_memory = match previous.as_ref().and_then(|p| p.source_hash) {
+            None => true,
+            Some(stored_hash) => prev_hash_bytes == Some(stored_hash),
+        };
+        let (disk_mtime_ns, disk_file_size) =
+            source_file_version(&source.source_path).unwrap_or((0, 0));
+        if can_use_in_memory && disk_file_size == bytes.len() as i64 {
+            return self.ingest_bytes_locked(
+                source,
+                bytes,
+                disk_mtime_ns,
+                bytes.len() as i64,
+                target_hash_bytes,
+                false,
+            );
+        }
+
+        // Another concurrent write superseded `prev_source_hash` before we acquired `topic_lock`;
+        // read the latest stable disk version (bypassing `mtime_ns + file_size` shortcut) so SQLite
+        // never regresses to an older snapshot.
+        if disk_file_size <= 0 {
+            return Ok((None, None));
+        }
+        let (fresh_bytes, mtime_ns, file_size) =
+            read_stable_file(&source.source_path, (disk_mtime_ns, disk_file_size)).await?;
+        self.ingest_bytes_locked(source, &fresh_bytes, mtime_ns, file_size, None, false)
+    }
+
+    fn ingest_bytes_locked(
+        &self,
+        source: &TopicSource,
+        bytes: &[u8],
+        mtime_ns: i64,
+        file_size: i64,
+        precomputed_hash: Option<[u8; 32]>,
+        publish: bool,
+    ) -> Result<(Option<IngestCommit>, Option<u64>)> {
+        let source_hash = precomputed_hash.unwrap_or_else(|| sha256_bytes(bytes));
+        if let Some(commit) = self.database.touch_unchanged_topic_source(
+            &source.key,
             mtime_ns,
             file_size,
             &source_hash,
-            owner_hash_mode,
         )? {
-            return Ok(Some(commit));
+            return Ok((Some(commit), None));
         }
-        let messages = normalize_history(&bytes, source.key.owner_type, &source.key.topic_id)?;
-        drop(bytes);
+
+        let existing = self
+            .database
+            .existing_message_snapshots(&source.key)
+            .unwrap_or_default();
+        let raw_bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        let messages = prepare_history_messages(
+            raw_bytes,
+            source.key.owner_type,
+            &source.key.owner_id,
+            &source.key.topic_id,
+            &existing,
+        )?;
 
         self.database
-            .ingest_topic(
+            .ingest_topic_with_publish(
                 source,
                 &messages,
                 mtime_ns,
                 file_size,
                 &source_hash,
-                owner_hash_mode,
+                publish,
             )
-            .map(Some)
+            .map(|(commit, seq)| (Some(commit), seq))
+    }
+}
+
+fn merge_max_seq(current: Option<u64>, next: Option<u64>) -> Option<u64> {
+    match (current, next) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
     }
 }
 
@@ -994,20 +1212,11 @@ fn is_synthetic_recovered_topic(topic: &TopicDefinition) -> bool {
         == Some(topic.topic_id.as_str())
 }
 
-pub fn parse_owner_config(
+fn parse_owner_config_projected(
     owner_type: OwnerType,
     owner_id: String,
     config_path: &Path,
-) -> Result<OwnerRecord> {
-    parse_owner_config_with_topic_versions(owner_type, owner_id, config_path, &HashMap::new())
-}
-
-fn parse_owner_config_with_topic_versions(
-    owner_type: OwnerType,
-    owner_id: String,
-    config_path: &Path,
-    topic_versions: &HashMap<String, SyncTopicVersion>,
-) -> Result<OwnerRecord> {
+) -> Result<ConfiguredOwner> {
     let bytes = fs::read(config_path)
         .with_context(|| format!("failed to read {}", config_path.display()))?;
     let root: Value = serde_json::from_slice(&bytes)
@@ -1046,177 +1255,158 @@ fn parse_owner_config_with_topic_versions(
                 seen_topic_ids.insert(topic_id.clone()),
                 "owner config contains duplicate Topic {topic_id}"
             );
-            let key = TopicKey {
-                owner_type,
-                owner_id: owner_id.clone(),
-                topic_id: topic_id.clone(),
-            };
             Ok(TopicDefinition {
-                config_hash: topic_versions
-                    .get(&topic_id)
-                    .map(|version| version.config_hash.clone())
-                    .unwrap_or_else(|| mobile_topic_config_hash(&key, value)),
                 topic_id,
                 display_name: string_value(topic.get("name")),
                 created_at: integer_value(topic.get("createdAt")),
-                ordinal: ordinal as i64,
                 metadata: value.clone(),
             })
         })
         .collect::<Result<Vec<_>>>()?;
 
-    let source_config_hash = sha256_hex(&bytes);
-    Ok(OwnerRecord {
-        key: OwnerKey {
-            owner_type,
-            owner_id,
-        },
-        display_name,
-        config_path: config_path.to_path_buf(),
-        config_hash: mobile_owner_config_hash_from_value(owner_type, &root)?,
-        source_config_hash: Some(source_config_hash),
-        topics,
-    })
-}
-
-pub fn normalize_history(
-    bytes: &[u8],
-    owner_type: OwnerType,
-    topic_id: &str,
-) -> Result<Vec<NormalizedMessage>> {
-    let history: Vec<Value> =
-        serde_json::from_slice(bytes).context("history root must be an array")?;
-    normalize_history_values(history, owner_type, topic_id)
-}
-
-pub fn normalize_history_values(
-    history: Vec<Value>,
-    owner_type: OwnerType,
-    topic_id: &str,
-) -> Result<Vec<NormalizedMessage>> {
-    let mut seen_ids = HashSet::new();
-
-    history
-        .into_iter()
-        .enumerate()
-        .map(|(ordinal, value)| {
-            let Value::Object(object) = value else {
-                anyhow::bail!("message at ordinal {ordinal} must be an object");
+    let mut archived_topics = Vec::new();
+    if let Some(archived_values) = object.get("archivedTopics").and_then(Value::as_array) {
+        let mut seen_archived_ids = HashSet::with_capacity(archived_values.len());
+        for value in archived_values {
+            let Some(topic) = value.as_object() else {
+                continue;
             };
-            normalize_message(object, ordinal, owner_type, topic_id, &mut seen_ids)
-        })
-        .collect()
-}
-
-fn normalize_message(
-    object: Map<String, Value>,
-    ordinal: usize,
-    owner_type: OwnerType,
-    topic_id: &str,
-    seen_ids: &mut HashSet<String>,
-) -> Result<NormalizedMessage> {
-    normalize_message_with_hash(object, ordinal, owner_type, topic_id, seen_ids, None)
-}
-
-pub(crate) fn normalize_sync_message(
-    object: Map<String, Value>,
-    canonical: Value,
-    ordinal: usize,
-    owner_type: OwnerType,
-    topic_id: &str,
-    content_hash: &str,
-) -> Result<NormalizedMessage> {
-    normalize_message_with_hash(
-        object,
-        ordinal,
-        owner_type,
-        topic_id,
-        &mut HashSet::new(),
-        Some((canonical, content_hash)),
-    )
-}
-
-fn normalize_message_with_hash(
-    object: Map<String, Value>,
-    ordinal: usize,
-    owner_type: OwnerType,
-    topic_id: &str,
-    seen_ids: &mut HashSet<String>,
-    sync_projection: Option<(Value, &str)>,
-) -> Result<NormalizedMessage> {
-    let metadata_json = serde_json::to_string(&object)?;
-    let speaker_name_fallback = string_value(object.get("speakerName"));
-    let speaker_agent_id_fallback = string_value(object.get("agentID"));
-    let (canonical, message_hash) = match sync_projection {
-        Some((canonical, hash)) => (canonical, hash.to_string()),
-        None => {
-            let raw_message = Value::Object(object);
-            let mut warnings = WireWarnings::default();
-            let canonical = canonicalize_message(raw_message, topic_id, &mut warnings)
-                .with_context(|| format!("message at ordinal {ordinal} is not syncable"))?;
-            let message_hash = message_fingerprint(&canonical)?;
-            (canonical, message_hash)
+            let Some(topic_id) = topic
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|topic_id| !topic_id.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            if seen_topic_ids.contains(&topic_id) || !seen_archived_ids.insert(topic_id.clone()) {
+                continue;
+            }
+            archived_topics.push(TopicDefinition {
+                topic_id,
+                display_name: string_value(topic.get("name")),
+                created_at: integer_value(topic.get("createdAt")),
+                metadata: value.clone(),
+            });
         }
-    };
-    let canonical = canonical
-        .as_object()
-        .context("canonical message must be an object")?;
+    }
 
-    let msg_id = canonical
-        .get("id")
-        .and_then(Value::as_str)
-        .context("canonical message id is missing")?
-        .to_string();
-    anyhow::ensure!(
-        seen_ids.insert(msg_id.clone()),
-        "history contains duplicate message id {msg_id}"
-    );
-    let role = canonical
-        .get("role")
-        .and_then(Value::as_str)
-        .context("canonical message role is missing")?
-        .to_string();
-    let content_raw = canonical
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let content_text = clean_search_text(&content_raw);
-    let timestamp = canonical
-        .get("timestamp")
-        .and_then(Value::as_u64)
-        .and_then(|value| i64::try_from(value).ok());
-    let speaker_name = canonical
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or(speaker_name_fallback);
-    let speaker_agent_id = if owner_type == OwnerType::Group {
-        canonical
-            .get("agentId")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or(speaker_agent_id_fallback)
-    } else {
-        None
-    };
-
-    Ok(NormalizedMessage {
-        msg_id,
-        ordinal: ordinal as i64,
-        role,
-        speaker_name,
-        speaker_agent_id,
-        content_raw,
-        content_text,
-        timestamp,
-        updated_at: canonical
-            .get("updatedAt")
-            .and_then(Value::as_i64)
-            .filter(|value| (0..=9_007_199_254_740_991).contains(value)),
-        message_hash,
+    let (owner_mode, metadata_json) = extract_owner_hub_metadata(owner_type, &root);
+    Ok(ConfiguredOwner {
+        record: OwnerRecord {
+            key: OwnerKey {
+                owner_type,
+                owner_id,
+            },
+            display_name,
+            config_path: config_path.to_path_buf(),
+            topics,
+        },
+        owner_mode,
         metadata_json,
+        archived_topics,
     })
+}
+
+#[derive(Default, Deserialize)]
+struct IdOnlyProbe {
+    #[serde(default)]
+    id: Option<vcp_hub_contract::LooseString>,
+}
+
+/// Zero-DOM raw JSON slice diffing: parses top-level `history.json` array into borrowed
+/// `&RawValue` slices, skips unchanged messages via 32-byte `raw_hash` match without deserializing
+/// fields, and projects only newly added or modified messages in a single streaming pass.
+pub(crate) fn prepare_history_messages<'a>(
+    bytes: &'a [u8],
+    owner_type: OwnerType,
+    owner_id: &str,
+    topic_id: &str,
+    existing: &[ExistingMessageSnapshot],
+) -> Result<Vec<PreparedIngestMessage<'a>>> {
+    let raw_items: Vec<&'a RawValue> =
+        serde_json::from_slice(bytes).context("history root must be an array")?;
+    let mut existing_by_id: HashMap<&str, &ExistingMessageSnapshot> =
+        HashMap::with_capacity(existing.len());
+    for row in existing {
+        existing_by_id.insert(row.msg_id.as_str(), row);
+    }
+
+    let mut seen_ids = HashSet::with_capacity(raw_items.len());
+    let mut out = Vec::with_capacity(raw_items.len());
+
+    for (ordinal, raw_val) in raw_items.into_iter().enumerate() {
+        let raw_json = raw_val.get();
+        let trimmed = raw_json.trim_start();
+        anyhow::ensure!(
+            trimmed.starts_with('{'),
+            "Topic {topic_id} message at ordinal {ordinal} must be an object"
+        );
+        let raw_hash = sha256_bytes(raw_json.as_bytes());
+
+        // Fast path 1: positional `raw_hash` hit -> zero JSON field deserialization.
+        if let Some(prev) = existing.get(ordinal).filter(|row| row.raw_hash == raw_hash) {
+            anyhow::ensure!(
+                seen_ids.insert(prev.msg_id.clone()),
+                "history contains duplicate message id {}",
+                prev.msg_id
+            );
+            out.push(PreparedIngestMessage::Reused {
+                msg_id: prev.msg_id.clone(),
+                ordinal: ordinal as i64,
+                raw_hash,
+                raw_json,
+                hub_visible: prev.hub_visible,
+            });
+            continue;
+        }
+
+        // Fast path 2: shifted message whose `raw_hash` still matches an active row by `id`.
+        if !existing_by_id.is_empty() {
+            if let Ok(probe) = serde_json::from_str::<IdOnlyProbe>(raw_json) {
+                if let Some(id) = probe.id.and_then(|v| v.0).filter(|s| !s.is_empty()) {
+                    if let Some(prev) = existing_by_id
+                        .get(id.as_str())
+                        .filter(|row| row.raw_hash == raw_hash)
+                    {
+                        anyhow::ensure!(
+                            seen_ids.insert(prev.msg_id.clone()),
+                            "history contains duplicate message id {}",
+                            prev.msg_id
+                        );
+                        out.push(PreparedIngestMessage::Reused {
+                            msg_id: prev.msg_id.clone(),
+                            ordinal: ordinal as i64,
+                            raw_hash,
+                            raw_json,
+                            hub_visible: prev.hub_visible,
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Changed or brand-new message: single-pass streaming projection.
+        let projected = vcp_hub_contract::project_raw_message_for_storage(
+            raw_json,
+            owner_type.as_str(),
+            owner_id,
+        )
+        .map_err(|err| anyhow::anyhow!("Topic {topic_id} message at ordinal {ordinal}: {err}"))?;
+        anyhow::ensure!(
+            seen_ids.insert(projected.msg_id.clone()),
+            "history contains duplicate message id {}",
+            projected.msg_id
+        );
+        out.push(PreparedIngestMessage::Projected {
+            ordinal: ordinal as i64,
+            raw_hash,
+            projected,
+        });
+    }
+
+    Ok(out)
 }
 
 pub fn parse_history_path(user_data_dir: &Path, path: &Path) -> Option<(String, String)> {
@@ -1228,6 +1418,22 @@ pub fn parse_history_path(user_data_dir: &Path, path: &Path) -> Option<(String, 
     if components.len() == 4
         && components[1] == "topics"
         && components[3].eq_ignore_ascii_case("history.json")
+    {
+        Some((components[0].clone(), components[2].clone()))
+    } else {
+        None
+    }
+}
+
+pub fn parse_sidechat_marker_path(user_data_dir: &Path, path: &Path) -> Option<(String, String)> {
+    let relative = path.strip_prefix(user_data_dir).ok()?;
+    let components: Vec<String> = relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().to_string())
+        .collect();
+    if components.len() == 4
+        && components[1] == "topics"
+        && components[3].eq_ignore_ascii_case("sidechat-child.json")
     {
         Some((components[0].clone(), components[2].clone()))
     } else {
@@ -1317,20 +1523,124 @@ pub(crate) fn source_file_version(path: &Path) -> std::io::Result<(i64, i64)> {
     Ok((mtime_ns, file_size))
 }
 
-fn clean_search_text(value: &str) -> String {
-    static STYLE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?is)<style[^>]*>.*?</style>").expect("valid style regex"));
-    static SCRIPT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?is)<script[^>]*>.*?</script>").expect("valid script regex")
-    });
-    static WHITESPACE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\s+").expect("valid whitespace regex"));
+/// Fast transient search-text cleaner without HTML parser dependencies.
+/// Short-circuits plain text without `<` or `&` to a single whitespace-collapse pass.
+pub(crate) fn clean_search_text(value: &str) -> String {
+    if !value.contains('<') && !value.contains('&') {
+        return collapse_whitespace(value);
+    }
 
-    let without_style = STYLE.replace_all(value, "");
-    let without_script = SCRIPT.replace_all(&without_style, "");
-    let escaped_text = ammonia::clean_text(&without_script);
-    let clean = html_escape::decode_html_entities(&escaped_text);
-    WHITESPACE.replace_all(clean.trim(), " ").to_string()
+    let stripped = strip_html_tags_and_blocks(value);
+    if stripped.contains('&') {
+        let decoded = html_escape::decode_html_entities(&stripped);
+        collapse_whitespace(decoded.as_ref())
+    } else {
+        collapse_whitespace(&stripped)
+    }
+}
+
+fn collapse_whitespace(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut pending_space = false;
+    for ch in input.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn strip_html_tags_and_blocks(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+
+    while i < len {
+        let Some(rel_lt) = input[i..].find('<') else {
+            out.push_str(&input[i..]);
+            break;
+        };
+        let lt = i + rel_lt;
+        out.push_str(&input[i..lt]);
+
+        let rest = &input[lt + 1..];
+        let next_byte = rest.as_bytes().first().copied();
+        let looks_like_tag =
+            next_byte.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'));
+        if !looks_like_tag {
+            out.push('<');
+            i = lt + 1;
+            continue;
+        }
+
+        // Skip entire `<style>...</style>` or `<script>...</script>` blocks.
+        if let Some(closing) = match_block_tag(rest) {
+            if let Some(tag_end) = rest.find('>') {
+                let self_closing = rest[..tag_end].trim_end().ends_with('/');
+                let after_open = lt + 1 + tag_end + 1;
+                if self_closing {
+                    i = after_open;
+                    continue;
+                }
+                if let Some(close_pos) = find_ascii_case_insensitive(&input[after_open..], closing)
+                {
+                    let after_close_tag = after_open + close_pos + closing.len();
+                    if let Some(gt) = input[after_close_tag..].find('>') {
+                        i = after_close_tag + gt + 1;
+                        continue;
+                    }
+                    break;
+                }
+                break;
+            }
+        }
+
+        if let Some(gt) = rest.find('>') {
+            if !out.ends_with(char::is_whitespace) && !out.is_empty() {
+                out.push(' ');
+            }
+            i = lt + 1 + gt + 1;
+        } else {
+            out.push('<');
+            i = lt + 1;
+        }
+    }
+    out
+}
+
+fn match_block_tag(after_lt: &str) -> Option<&'static str> {
+    let bytes = after_lt.as_bytes();
+    for (open, close) in [("style", "</style"), ("script", "</script")] {
+        if bytes
+            .get(..open.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(open.as_bytes()))
+        {
+            let boundary = bytes.get(open.len()).copied();
+            if boundary.is_none_or(|b| b.is_ascii_whitespace() || b == b'>' || b == b'/') {
+                return Some(close);
+            }
+        }
+    }
+    None
+}
+
+fn find_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle_lower.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return None;
+    }
+    h.windows(n.len())
+        .position(|window| window.eq_ignore_ascii_case(n))
 }
 
 fn string_value(value: Option<&Value>) -> Option<String> {
@@ -1349,8 +1659,20 @@ fn integer_value(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
+pub use vcp_hub_contract::sha256_hex;
+
+#[inline]
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+pub(crate) fn decode_sha256_hex(hex_str: &str) -> Option<[u8; 32]> {
+    if hex_str.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    hex::decode_to_slice(hex_str, &mut out).ok()?;
+    Some(out)
 }
 
 fn sha256_file(path: &Path) -> std::io::Result<String> {
@@ -1425,31 +1747,57 @@ fn stable_avatar_hash(
 }
 
 fn is_internal_sha256(value: Option<&str>) -> bool {
-    value.is_some_and(|hash| {
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
+    value.is_some_and(vcp_hub_contract::is_sha256_hex_lower)
+}
+
+fn history_replace_lock(path: &Path) -> Arc<parking_lot::Mutex<()>> {
+    static LOCKS: LazyLock<parking_lot::Mutex<HashMap<PathBuf, Weak<parking_lot::Mutex<()>>>>> =
+        LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
+    let key = if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_path_buf()
+    };
+    let mut map = LOCKS.lock();
+    if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    if map.len() > 256 {
+        map.retain(|_, weak| weak.strong_count() > 0);
+    }
+    let lock = Arc::new(parking_lot::Mutex::new(()));
+    map.insert(key, Arc::downgrade(&lock));
+    lock
 }
 
 pub(crate) struct CommittedHistoryVersion {
-    pub(crate) mtime_ns: i64,
-    pub(crate) file_size: i64,
     pub(crate) source_hash: String,
 }
 
+#[cfg(test)]
 pub(crate) fn write_history_atomic(
     path: &Path,
     bytes: &[u8],
     expected_source_hash: Option<&str>,
+) -> Result<Option<CommittedHistoryVersion>> {
+    write_history_atomic_with_version(path, bytes, expected_source_hash, None)
+}
+
+pub(crate) fn write_history_atomic_with_version(
+    path: &Path,
+    bytes: &[u8],
+    expected_source_hash: Option<&str>,
+    expected_file_version: Option<(i64, i64)>,
 ) -> Result<Option<CommittedHistoryVersion>> {
     let parent = path.parent().context("history path has no parent")?;
     if expected_source_hash.is_none() {
         fs::create_dir_all(parent)?;
     } else if !parent.is_dir() {
         // 读与写之间话题被删除：不为它重建目录，按来源已变处理。
-        return Err(SnapshotStale("history was removed concurrently; retry the sync topic".to_string()).into());
+        return Err(SnapshotStale(
+            "history was removed concurrently; retry the topic write".to_string(),
+        )
+        .into());
     }
     let temporary = temporary_path(path);
     let source_hash = sha256_hex(bytes);
@@ -1463,31 +1811,32 @@ pub(crate) fn write_history_atomic(
         return Err(error).context("failed to durably write history temporary file");
     }
     drop(file);
-    let metadata = match fs::metadata(&temporary) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            let _ = fs::remove_file(&temporary);
-            return Err(error).context("failed to read committed history temporary metadata");
-        }
-    };
 
-    // 同一进程里有两个写入者（聊天核心与移动同步），比对与替换之间不能插入另一次替换。
-    static REPLACE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
-    let _replace = REPLACE.lock();
-    let current_hash = match sha256_file(path) {
-        Ok(current_hash) => Some(current_hash),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) => {
+    // 同一话题路径内可能存在并发写入者，按目标路径加锁隔离 CAS 比对与原子替换（跨话题零串行争用）。
+    let replace_lock = history_replace_lock(path);
+    let _replace = replace_lock.lock();
+    let version_matched = expected_source_hash.is_some()
+        && expected_file_version.is_some_and(|(exp_mtime, exp_size)| {
+            exp_mtime != 0
+                && exp_size > 0
+                && source_file_version(path).is_ok_and(|cur| cur == (exp_mtime, exp_size))
+        });
+    if !version_matched {
+        let current_hash = match sha256_file(path) {
+            Ok(current_hash) => Some(current_hash),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => {
+                let _ = fs::remove_file(&temporary);
+                return Err(error).context("failed to revalidate history before commit");
+            }
+        };
+        if current_hash.as_deref() != expected_source_hash {
             let _ = fs::remove_file(&temporary);
-            return Err(error).context("failed to revalidate history before commit");
+            return Err(SnapshotStale(
+                "history changed concurrently; retry the topic write".to_string(),
+            )
+            .into());
         }
-    };
-    if current_hash.as_deref() != expected_source_hash {
-        let _ = fs::remove_file(&temporary);
-        return Err(SnapshotStale(
-            "history changed concurrently; retry the sync topic".to_string(),
-        )
-        .into());
     }
     if Some(source_hash.as_str()) == expected_source_hash {
         fs::remove_file(&temporary)?;
@@ -1499,17 +1848,7 @@ pub(crate) fn write_history_atomic(
         return Err(error).context("failed to atomically replace history");
     }
     sync_parent_directory(parent)?;
-    let mtime_ns = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-    Ok(Some(CommittedHistoryVersion {
-        mtime_ns,
-        file_size: metadata.len().min(i64::MAX as u64) as i64,
-        source_hash,
-    }))
+    Ok(Some(CommittedHistoryVersion { source_hash }))
 }
 
 fn temporary_path(path: &Path) -> PathBuf {
@@ -1569,23 +1908,16 @@ fn sync_parent_directory(_parent: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, fs, sync::Arc, time::UNIX_EPOCH};
+    use std::{fs, sync::Arc};
 
     use tempfile::TempDir;
 
-    use super::{
-        avatar_file_version, normalize_history, parse_owner_config, sha256_hex,
-        topic_timestamp_from_id, write_history_atomic, Reconciler, SnapshotStale,
-    };
+    use super::{sha256_hex, write_history_atomic, Reconciler, SnapshotStale};
     use crate::{
         config::{Cli, ServiceConfig},
-        domain::{AvatarKey, AvatarOwnerType, OwnerType, TopicKey},
-        error::ServiceError,
-        identity::{IdentityResolver, OwnerResolution, OwnerSelector},
-        search::{MessageSearchRequest, SearchIndex},
+        domain::{OwnerType, TopicKey},
         storage::Database,
     };
-    use serde_json::Value;
 
     fn fixture() -> (TempDir, Arc<ServiceConfig>, Database, Reconciler) {
         let temp = TempDir::new().expect("create temp directory");
@@ -1611,49 +1943,6 @@ mod tests {
         let database = Database::open(&config.database_path).expect("open database");
         let reconciler = Reconciler::new(config.clone(), database.clone());
         (temp, config, database, reconciler)
-    }
-
-    #[test]
-    fn atomic_history_write_streams_hash_and_rejects_a_preexisting_stale_source() {
-        let temp = TempDir::new().expect("create temp directory");
-        let path = temp.path().join("history.json");
-        let original = vec![b'a'; 128 * 1024 + 17];
-        let replacement = vec![b'b'; 96 * 1024 + 11];
-        fs::write(&path, &original).expect("write original history");
-
-        let original_hash = sha256_hex(&original);
-        let committed = write_history_atomic(&path, &replacement, Some(&original_hash))
-            .expect("commit matching history snapshot")
-            .expect("replacement should change the source");
-        assert_eq!(committed.source_hash, sha256_hex(&replacement));
-        assert_eq!(
-            fs::read(&path).expect("read committed history"),
-            replacement
-        );
-
-        let concurrent = vec![b'c'; 80 * 1024 + 5];
-        fs::write(&path, &concurrent).expect("write concurrent history");
-        let error = match write_history_atomic(&path, b"next", Some(&committed.source_hash)) {
-            Ok(_) => panic!("stale source hash must reject replacement"),
-            Err(error) => error,
-        };
-        assert!(error.downcast_ref::<SnapshotStale>().is_some());
-        assert_eq!(
-            fs::read(&path).expect("read preserved concurrent history"),
-            concurrent
-        );
-    }
-
-    #[test]
-    fn atomic_history_write_for_a_topic_deleted_meanwhile_leaves_no_folder() {
-        let temp = TempDir::new().expect("create temp directory");
-        let path = temp.path().join("topics").join("t").join("history.json");
-        let error = match write_history_atomic(&path, b"[]", Some("hash read before the delete")) {
-            Ok(_) => panic!("a deleted topic must not be written"),
-            Err(error) => error,
-        };
-        assert!(error.downcast_ref::<SnapshotStale>().is_some());
-        assert!(!temp.path().join("topics").exists());
     }
 
     fn write_owner(
@@ -1711,545 +2000,35 @@ mod tests {
         .expect("write history");
     }
 
-    #[tokio::test]
-    async fn avatar_full_reconcile_uses_metadata_but_explicit_commit_rehashes() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent-avatar",
-            "Avatar Agent",
-            &[],
-        );
-        let avatar_path = config.agents_dir.join("agent-avatar/avatar.png");
-        fs::write(&avatar_path, b"avatar-old").expect("write initial avatar");
-
-        let first = reconciler
-            .reconcile()
-            .await
-            .expect("first avatar reconcile");
-        assert_eq!(
-            (
-                first.avatars_seen,
-                first.avatars_hashed,
-                first.avatars_skipped
-            ),
-            (1, 1, 0)
-        );
-        let key = AvatarKey {
-            owner_type: AvatarOwnerType::Agent,
-            owner_id: "agent-avatar".to_string(),
-        };
-        let initial = database
-            .avatar_state(&key)
-            .expect("read initial avatar state")
-            .expect("initial avatar state");
-
-        let unchanged = reconciler
-            .reconcile()
-            .await
-            .expect("unchanged avatar reconcile");
-        assert_eq!(
-            (
-                unchanged.avatars_seen,
-                unchanged.avatars_hashed,
-                unchanged.avatars_skipped
-            ),
-            (1, 0, 1),
-        );
-
-        let moved_path = config.agents_dir.join("agent-avatar/avatar.jpg");
-        fs::rename(&avatar_path, &moved_path).expect("change avatar extension");
-        let moved = reconciler
-            .reconcile()
-            .await
-            .expect("moved avatar reconcile");
-        assert_eq!((moved.avatars_hashed, moved.avatars_skipped), (1, 0));
-        let moved_state = database
-            .avatar_state(&key)
-            .expect("read moved avatar state")
-            .expect("moved avatar state");
-        assert_eq!(moved_state.file_path, moved_path);
-        assert_eq!(moved_state.updated_at, initial.updated_at);
-
-        fs::write(&moved_path, b"avatar-new").expect("replace avatar bytes");
-        let version = avatar_file_version(&moved_path).expect("read replacement version");
-        {
-            let connection = database.connection.lock();
-            connection
-                .execute(
-                    "UPDATE avatars SET mtime_ms=?3, file_size=?4
-                     WHERE owner_type=?1 AND owner_id=?2",
-                    rusqlite::params![
-                        key.owner_type.as_str(),
-                        key.owner_id,
-                        version.mtime_ms,
-                        version.file_size,
-                    ],
-                )
-                .expect("poison cached source evidence");
-        }
-        let committed = reconciler
-            .commit_avatar(&key)
-            .expect("explicit commit must force hash");
-        assert_eq!(committed.hash, sha256_hex(b"avatar-new"));
-    }
-
     #[test]
-    fn group_normalization_preserves_speaker_agent_identity() {
-        let history = serde_json::json!([
-            {
-                "id": "msg_1",
-                "role": "assistant",
-                "name": "Nova",
-                "agentId": "agent_nova",
-                "content": "群聊消息",
-                "timestamp": 100,
-                "isGroupMessage": true
-            }
-        ]);
-        let messages = normalize_history(
-            &serde_json::to_vec(&history).expect("serialize"),
-            OwnerType::Group,
-            "topic_group",
-        )
-        .expect("normalize");
-        assert_eq!(messages[0].speaker_name.as_deref(), Some("Nova"));
-        assert_eq!(messages[0].speaker_agent_id.as_deref(), Some("agent_nova"));
-    }
+    fn atomic_history_write_streams_hash_and_rejects_a_preexisting_stale_source() {
+        let temp = TempDir::new().expect("create temp directory");
+        let path = temp.path().join("history.json");
+        let original = vec![b'a'; 128 * 1024 + 17];
+        let replacement = vec![b'b'; 96 * 1024 + 11];
+        fs::write(&path, &original).expect("write original history");
 
-    #[test]
-    fn recovery_timestamp_parses_agent_and_group_topic_ids() {
+        let original_hash = sha256_hex(&original);
+        let committed = write_history_atomic(&path, &replacement, Some(&original_hash))
+            .expect("commit matching history snapshot")
+            .expect("replacement should change the source");
+        assert_eq!(committed.source_hash, sha256_hex(&replacement));
         assert_eq!(
-            topic_timestamp_from_id("topic_1700000000123"),
-            Some(1_700_000_000_123)
+            fs::read(&path).expect("read committed history"),
+            replacement
         );
+
+        let concurrent = vec![b'c'; 80 * 1024 + 5];
+        fs::write(&path, &concurrent).expect("write concurrent history");
+        let error = match write_history_atomic(&path, b"next", Some(&committed.source_hash)) {
+            Ok(_) => panic!("stale source hash must reject replacement"),
+            Err(error) => error,
+        };
+        assert!(error.downcast_ref::<SnapshotStale>().is_some());
         assert_eq!(
-            topic_timestamp_from_id("group_topic_1700000000456"),
-            Some(1_700_000_000_456)
+            fs::read(&path).expect("read preserved concurrent history"),
+            concurrent
         );
-        assert_eq!(topic_timestamp_from_id("legacy-topic"), None);
-        assert_eq!(topic_timestamp_from_id("topic_12_extra"), None);
-    }
-
-    #[tokio::test]
-    async fn branch_topics_can_reuse_message_ids_without_collision() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_nova",
-            "vcp小助手Nova",
-            &["topic_original", "topic_branch"],
-        );
-        let shared = serde_json::json!([
-            {
-                "id": "shared_message",
-                "role": "user",
-                "content": "分支前共同消息",
-                "timestamp": 100
-            }
-        ]);
-        write_history(&config, "agent_nova", "topic_original", shared.clone());
-        write_history(&config, "agent_nova", "topic_branch", shared);
-
-        reconciler.reconcile().await.expect("reconcile");
-        let original = database
-            .active_messages_for_topic(&TopicKey {
-                owner_type: OwnerType::Agent,
-                owner_id: "agent_nova".to_string(),
-                topic_id: "topic_original".to_string(),
-            })
-            .expect("load original");
-        let branch = database
-            .active_messages_for_topic(&TopicKey {
-                owner_type: OwnerType::Agent,
-                owner_id: "agent_nova".to_string(),
-                topic_id: "topic_branch".to_string(),
-            })
-            .expect("load branch");
-
-        assert_eq!(original.len(), 1);
-        assert_eq!(branch.len(), 1);
-        assert_eq!(original[0].msg_id, "shared_message");
-        assert_eq!(branch[0].msg_id, "shared_message");
-        assert_ne!(original[0].row_id, branch[0].row_id);
-    }
-
-    #[tokio::test]
-    async fn reconcile_removes_tombstoned_messages_reintroduced_into_physical_history() {
-        let (_temp, config, database, reconciler) = fixture();
-        let owner_id = "agent_tombstone_repair";
-        let topic_id = "topic_tombstone_repair";
-        let deleted_message = serde_json::json!({
-            "id": "message_deleted",
-            "role": "user",
-            "content": "stale",
-            "timestamp": 1
-        });
-        let live_message = serde_json::json!({
-            "id": "message_live",
-            "role": "assistant",
-            "content": "keep",
-            "timestamp": 2
-        });
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            owner_id,
-            "Repair Agent",
-            &[topic_id],
-        );
-        write_history(
-            &config,
-            owner_id,
-            topic_id,
-            serde_json::json!([deleted_message.clone(), live_message.clone()]),
-        );
-        reconciler.reconcile().await.expect("index initial history");
-
-        write_history(
-            &config,
-            owner_id,
-            topic_id,
-            serde_json::json!([live_message.clone()]),
-        );
-        reconciler
-            .reconcile()
-            .await
-            .expect("persist message tombstone");
-
-        write_history(
-            &config,
-            owner_id,
-            topic_id,
-            serde_json::json!([deleted_message, live_message]),
-        );
-        reconciler
-            .reconcile()
-            .await
-            .expect("repair stale physical message");
-
-        let history_path = config
-            .user_data_dir
-            .join(owner_id)
-            .join("topics")
-            .join(topic_id)
-            .join("history.json");
-        let history: Vec<Value> =
-            serde_json::from_slice(&fs::read(history_path).expect("read repaired history"))
-                .expect("parse repaired history");
-        assert_eq!(
-            history
-                .iter()
-                .filter_map(|message| message.get("id").and_then(Value::as_str))
-                .collect::<Vec<_>>(),
-            vec!["message_live"],
-        );
-        assert!(database
-            .message_tombstone_ids(&TopicKey {
-                owner_type: OwnerType::Agent,
-                owner_id: owner_id.to_string(),
-                topic_id: topic_id.to_string(),
-            })
-            .expect("load message tombstones")
-            .contains("message_deleted"));
-    }
-
-    #[tokio::test]
-    async fn config_hash_transition_and_content_changes_keep_clock_semantics() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_stable",
-            "Stable Agent",
-            &["topic_stable"],
-        );
-        write_history(
-            &config,
-            "agent_stable",
-            "topic_stable",
-            serde_json::json!([
-                {"id":"message_stable","role":"user","content":"stable","timestamp":1}
-            ]),
-        );
-        reconciler.reconcile().await.expect("initial reconcile");
-
-        let config_path = config.agents_dir.join("agent_stable/config.json");
-        let legacy_raw_hash = sha256_hex(&fs::read(&config_path).expect("read config"));
-        {
-            let connection = database.connection.lock();
-            connection
-                .execute(
-                    "UPDATE owners SET config_hash=?1, updated_at=123
-                     WHERE owner_type='agent' AND owner_id='agent_stable'",
-                    [&legacy_raw_hash],
-                )
-                .expect("set owner timestamp sentinel");
-            connection
-                .execute(
-                    "UPDATE topics SET config_hash=?1, updated_at=456
-                     WHERE owner_type='agent' AND owner_id='agent_stable'
-                       AND topic_id='topic_stable'",
-                    [&legacy_raw_hash],
-                )
-                .expect("set topic timestamp sentinel");
-        }
-
-        let stats = reconciler
-            .reconcile()
-            .await
-            .expect("legacy hash transition");
-        assert_eq!(stats.files_ingested, 0);
-        assert_eq!(stats.files_skipped, 1);
-        let parsed = parse_owner_config(OwnerType::Agent, "agent_stable".to_string(), &config_path)
-            .expect("parse canonical hashes");
-        let (owner_hash, topic_hash, owner_updated_at, topic_updated_at) = {
-            let connection = database.connection.lock();
-            let owner = connection
-                .query_row(
-                    "SELECT config_hash, updated_at FROM owners
-                     WHERE owner_type='agent' AND owner_id='agent_stable'",
-                    [],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-                )
-                .expect("read owner state");
-            let topic = connection
-                .query_row(
-                    "SELECT config_hash, updated_at FROM topics
-                     WHERE owner_type='agent' AND owner_id='agent_stable'
-                       AND topic_id='topic_stable'",
-                    [],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-                )
-                .expect("read topic state");
-            (owner.0, topic.0, owner.1, topic.1)
-        };
-        assert_eq!(owner_hash, parsed.config_hash);
-        assert_eq!(topic_hash, parsed.topics[0].config_hash);
-        assert_eq!(owner_updated_at, 123);
-        assert_eq!(topic_updated_at, 456);
-
-        let mut physical: Value = serde_json::from_slice(
-            &fs::read(&config_path).expect("read config before private update"),
-        )
-        .expect("parse config before private update");
-        physical["current_topic_id"] = Value::String("topic_stable".to_string());
-        physical["topics"][0]["unreadSource"] = Value::String("manual".to_string());
-        fs::write(
-            &config_path,
-            serde_json::to_vec_pretty(&physical).expect("serialize private update"),
-        )
-        .expect("write private update");
-        reconciler
-            .reconcile()
-            .await
-            .expect("private-only reconcile");
-        {
-            let connection = database.connection.lock();
-            let state: (i64, i64, String) = connection
-                .query_row(
-                    "SELECT o.updated_at, t.updated_at, t.metadata_json FROM owners o JOIN topics t
-                       ON t.owner_type=o.owner_type AND t.owner_id=o.owner_id
-                     WHERE o.owner_type='agent' AND o.owner_id='agent_stable'
-                       AND t.topic_id='topic_stable'",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .expect("read private-only state");
-            assert_eq!((state.0, state.1), (123, 456));
-            assert_eq!(
-                serde_json::from_str::<Value>(&state.2).expect("parse stored metadata")
-                    ["unreadSource"],
-                "manual"
-            );
-        }
-
-        physical["topics"][0]["unread"] = Value::Bool(true);
-        fs::write(
-            &config_path,
-            serde_json::to_vec_pretty(&physical).expect("serialize topic update"),
-        )
-        .expect("write topic update");
-        reconciler.reconcile().await.expect("topic DTO reconcile");
-        let (owner_after_topic, topic_after_dto): (i64, i64) = {
-            let connection = database.connection.lock();
-            connection
-                .query_row(
-                    "SELECT o.updated_at, t.updated_at FROM owners o JOIN topics t
-                       ON t.owner_type=o.owner_type AND t.owner_id=o.owner_id
-                     WHERE o.owner_type='agent' AND o.owner_id='agent_stable'
-                       AND t.topic_id='topic_stable'",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .expect("read topic DTO times")
-        };
-        assert_eq!(owner_after_topic, 123);
-        assert!(topic_after_dto > 456);
-
-        let revision_before: i64 = {
-            let connection = database.connection.lock();
-            connection
-                .execute(
-                    "UPDATE topics SET updated_at=789
-                     WHERE owner_type='agent' AND owner_id='agent_stable'
-                       AND topic_id='topic_stable'",
-                    [],
-                )
-                .expect("set content-path timestamp sentinel");
-            connection
-                .query_row(
-                    "SELECT content_revision FROM topics
-                     WHERE owner_type='agent' AND owner_id='agent_stable'
-                       AND topic_id='topic_stable'",
-                    [],
-                    |row| row.get(0),
-                )
-                .expect("read content revision")
-        };
-        write_history(
-            &config,
-            "agent_stable",
-            "topic_stable",
-            serde_json::json!([
-                {"id":"message_stable","role":"user","content":"changed","timestamp":1}
-            ]),
-        );
-        reconciler.reconcile().await.expect("content reconcile");
-        let (content_time, revision_after): (i64, i64) = {
-            let connection = database.connection.lock();
-            connection
-                .query_row(
-                    "SELECT updated_at, content_revision FROM topics
-                     WHERE owner_type='agent' AND owner_id='agent_stable'
-                       AND topic_id='topic_stable'",
-                    [],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .expect("read content state")
-        };
-        assert_eq!(content_time, 789);
-        assert!(revision_after > revision_before);
-
-        write_history(
-            &config,
-            "agent_stable",
-            "topic_stable",
-            serde_json::json!([
-                {
-                    "id":"message_stable",
-                    "role":"user",
-                    "content":"changed",
-                    "timestamp":1,
-                    "updatedAt":999
-                }
-            ]),
-        );
-        reconciler
-            .reconcile()
-            .await
-            .expect("sync-only message reconcile");
-        let (revision_after_sync_only, message_updated_at): (i64, i64) = database
-            .connection
-            .lock()
-            .query_row(
-                "SELECT t.content_revision, m.updated_at
-                 FROM topics t JOIN messages m
-                   ON m.owner_type=t.owner_type AND m.owner_id=t.owner_id
-                  AND m.topic_id=t.topic_id
-                 WHERE t.owner_type='agent' AND t.owner_id='agent_stable'
-                   AND t.topic_id='topic_stable' AND m.msg_id='message_stable'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .expect("read sync-only message state");
-        assert_eq!(revision_after_sync_only, revision_after);
-        assert_eq!(message_updated_at, 999);
-    }
-
-    #[tokio::test]
-    async fn ready_source_without_a_valid_hash_is_reingested_and_repaired() {
-        let (_temp, config, database, reconciler) = fixture();
-        let owner_id = "agent_ready_repair";
-        let topic_id = "topic_ready_repair";
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            owner_id,
-            "Ready Repair",
-            &[topic_id],
-        );
-        write_history(
-            &config,
-            owner_id,
-            topic_id,
-            serde_json::json!([
-                {"id":"message_ready","role":"user","content":"stable","timestamp":1}
-            ]),
-        );
-        reconciler.reconcile().await.expect("initial reconcile");
-
-        let history_path = config
-            .user_data_dir
-            .join(owner_id)
-            .join("topics")
-            .join(topic_id)
-            .join("history.json");
-        database
-            .connection
-            .lock()
-            .execute(
-                "UPDATE history_sources SET source_hash=NULL WHERE source_path=?1",
-                [history_path.to_string_lossy().as_ref()],
-            )
-            .expect("clear committed source hash");
-
-        let stats = reconciler.reconcile().await.expect("repair ready source");
-        assert_eq!(stats.files_ingested, 1);
-        assert_eq!(stats.files_skipped, 0);
-        let repaired: (String, String, Option<String>) = database
-            .connection
-            .lock()
-            .query_row(
-                "SELECT source_hash, status, last_error
-                 FROM history_sources WHERE source_path=?1",
-                [history_path.to_string_lossy().as_ref()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .expect("read repaired source state");
-        assert_eq!(
-            repaired.0,
-            sha256_hex(&fs::read(history_path).expect("read repaired history"))
-        );
-        assert_eq!(repaired.1, "ready");
-        assert_eq!(repaired.2, None);
-    }
-
-    #[tokio::test]
-    async fn empty_history_is_ready_and_keeps_the_metadata_fast_path() {
-        let (_temp, config, database, reconciler) = fixture();
-        let owner_id = "agent_empty_history";
-        let topic_id = "topic_empty_history";
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            owner_id,
-            "Empty History",
-            &[topic_id],
-        );
-        write_history(&config, owner_id, topic_id, serde_json::json!([]));
-
-        let initial = reconciler.reconcile().await.expect("ingest empty history");
-        assert_eq!(initial.files_ingested, 1);
-        assert_eq!(database.stats().expect("empty history stats").messages, 0);
-        let unchanged = reconciler
-            .reconcile()
-            .await
-            .expect("reconcile unchanged empty history");
-        assert_eq!(unchanged.files_ingested, 0);
-        assert_eq!(unchanged.files_skipped, 1);
     }
 
     #[tokio::test]
@@ -2288,609 +2067,34 @@ mod tests {
             owner_id: owner_id.into(),
             topic_id: topic_id.into(),
         };
-        assert!(!database.topic_is_tombstoned(&key).unwrap());
-        assert!(database.message_tombstone_ids(&key).unwrap().is_empty());
-        // A stale active copy must neither be re-registered nor consumed by a late watcher event.
-        fs::create_dir_all(&active).unwrap();
-        let stale = active.join("history.json");
-        fs::write(
-            &stale,
-            br#"[{"id":"stale","role":"user","content":"ignore","timestamp":2}]"#,
-        )
-        .unwrap();
-        assert!(reconciler
-            .ingest_path(&stale, "watcher")
-            .await
-            .unwrap()
-            .is_none());
-        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 0);
-        assert_eq!(database.stats().unwrap().messages, 1);
-        fs::remove_dir_all(&active).unwrap();
-        fs::rename(&archive, &active).unwrap();
-        write_owner(&config, OwnerType::Agent, owner_id, "Archive", &[topic_id]);
-        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 1);
-        assert!(!database.topic_is_tombstoned(&key).unwrap());
-        let detached = owner_dir.join("probe-gap");
-        fs::rename(&active, &detached).unwrap();
-        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 0);
-        assert!(!database.topic_is_tombstoned(&key).unwrap());
-        assert_eq!(database.stats().unwrap().messages, 1);
-        fs::rename(&detached, &active).unwrap();
-    }
-    #[tokio::test]
-    async fn config_deletion_preserves_tombstone_and_ignores_config_only_topic() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_stale_topic",
-            "Stale Topic Agent",
-            &["topic_deleted", "topic_never_physical"],
-        );
-        write_history(
-            &config,
-            "agent_stale_topic",
-            "topic_deleted",
-            serde_json::json!([
-                {"id":"message_deleted","role":"user","content":"delete me","timestamp":1}
-            ]),
-        );
-        let initial = reconciler.reconcile().await.expect("initial reconcile");
-        assert_eq!(initial.topics_seen, 1);
-
-        let key = TopicKey {
-            owner_type: OwnerType::Agent,
-            owner_id: "agent_stale_topic".to_string(),
-            topic_id: "topic_deleted".to_string(),
-        };
-        database
-            .apply_sync_topic_tombstone(&key, 321)
-            .expect("apply explicit topic tombstone");
-        let topic_directory = config
-            .user_data_dir
-            .join("agent_stale_topic/topics/topic_deleted");
-        let stale_history_path = topic_directory.join("history.json");
-        fs::remove_dir_all(&topic_directory).expect("delete physical topic directory");
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_stale_topic",
-            "Stale Topic Agent",
-            &["topic_never_physical"],
-        );
-
-        assert!(reconciler
-            .ingest_path(&stale_history_path, "notify")
-            .await
-            .expect("ignore missing physical history")
-            .is_none());
-        let stats = reconciler
-            .reconcile()
-            .await
-            .expect("reconcile stale config");
-        assert_eq!(stats.topics_seen, 0);
-        assert!(database
-            .active_messages_for_topic(&key)
-            .expect("load messages after reconcile")
-            .is_empty());
-
-        let connection = database.connection.lock();
-        let topic_deleted_at = connection
-            .query_row(
-                "SELECT deleted_at FROM topics
-                 WHERE owner_type='agent' AND owner_id='agent_stale_topic'
-                   AND topic_id='topic_deleted'",
-                [],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .expect("load topic tombstone");
-        let message_deleted_at = connection
-            .query_row(
-                "SELECT deleted_at FROM messages
-                 WHERE owner_type='agent' AND owner_id='agent_stale_topic'
-                   AND topic_id='topic_deleted' AND msg_id='message_deleted'",
-                [],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .expect("load message tombstone");
-        let config_only_topics: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM topics
-                 WHERE owner_type='agent' AND owner_id='agent_stale_topic'
-                   AND topic_id='topic_never_physical'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("count config-only topic");
-        assert_eq!(topic_deleted_at, Some(321));
-        assert_eq!(message_deleted_at, Some(321));
-        assert_eq!(config_only_topics, 0);
-    }
-
-    #[tokio::test]
-    async fn physical_topic_missing_from_valid_config_is_recovered() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_orphan_topic",
-            "Orphan Topic Agent",
-            &[],
-        );
-        write_history(
-            &config,
-            "agent_orphan_topic",
-            "topic_orphan",
-            serde_json::json!([
-                {"id":"message_orphan","role":"user","content":"physical truth","timestamp":1}
-            ]),
-        );
-
-        let stats = reconciler.reconcile().await.expect("reconcile");
-        assert_eq!(stats.topics_seen, 1);
-        assert_eq!(stats.files_ingested, 1);
-        assert_eq!(stats.messages_ingested, 1);
-        let key = TopicKey {
-            owner_type: OwnerType::Agent,
-            owner_id: "agent_orphan_topic".to_string(),
-            topic_id: "topic_orphan".to_string(),
-        };
-        assert_eq!(
+        let topic_state = || -> (Option<i64>, i64) {
             database
-                .active_messages_for_topic(&key)
-                .expect("load orphan messages")
-                .len(),
-            1
-        );
-        let indexed: i64 = database
+                .connection
+                .lock()
+                .query_row(
+                    "SELECT deleted_at, is_archived FROM topics
+                     WHERE owner_type='agent' AND owner_id=?1 AND topic_id=?2",
+                    rusqlite::params![&key.owner_id, &key.topic_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .expect("read archived topic state")
+        };
+        assert_eq!(topic_state(), (None, 1));
+        let live_msg_count: i64 = database
             .connection
             .lock()
             .query_row(
-                "SELECT COUNT(*) FROM topics
-                 WHERE owner_type='agent' AND owner_id='agent_orphan_topic'
-                   AND topic_id='topic_orphan' AND deleted_at IS NULL",
+                "SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL",
                 [],
                 |row| row.get(0),
             )
-            .expect("count orphan topic");
-        assert_eq!(indexed, 1);
-    }
+            .unwrap();
+        assert_eq!(live_msg_count, 1);
 
-    #[tokio::test]
-    async fn recovered_topics_use_id_or_history_mtime_and_precede_configured_topics() {
-        let (_temp, config, database, reconciler) = fixture();
-        let owner_id = "agent_recovery_time";
-        let existing_id = "topic_1700000000999";
-        let already_recovered_id = "topic_1700000000789";
-        let timestamp_id = "topic_1700000000123";
-        let legacy_id = "legacy-topic";
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            owner_id,
-            "Recovery Time Agent",
-            &[existing_id, already_recovered_id],
-        );
-        let owner_config = config.agents_dir.join(owner_id).join("config.json");
-        let mut root: Value =
-            serde_json::from_slice(&fs::read(&owner_config).expect("read recovery owner config"))
-                .expect("parse recovery owner config");
-        root["topics"][1]["name"] = Value::String(format!("Recovered: {already_recovered_id}"));
-        root["topics"][1]["createdAt"] = Value::Number(0.into());
-        fs::write(
-            &owner_config,
-            serde_json::to_vec_pretty(&root).expect("serialize recovery owner config"),
-        )
-        .expect("rewrite recovery owner config");
-
-        write_history(&config, owner_id, existing_id, serde_json::json!([]));
-        let write_empty_history = |topic_id: &str| {
-            let directory = config
-                .user_data_dir
-                .join(owner_id)
-                .join("topics")
-                .join(topic_id);
-            fs::create_dir_all(&directory).expect("create recovered topic directory");
-            let history_path = directory.join("history.json");
-            fs::write(&history_path, []).expect("write empty recovered history");
-            history_path
-        };
-        write_empty_history(already_recovered_id);
-        write_empty_history(timestamp_id);
-        let legacy_history = write_empty_history(legacy_id);
-        let legacy_mtime = fs::metadata(&legacy_history)
-            .expect("read legacy history metadata")
-            .modified()
-            .expect("read legacy history mtime")
-            .duration_since(UNIX_EPOCH)
-            .expect("legacy history mtime after epoch")
-            .as_millis()
-            .min(i64::MAX as u128) as i64;
-
-        let stats = reconciler
-            .reconcile()
-            .await
-            .expect("reconcile recovered topics");
-        assert_eq!(stats.topics_seen, 4);
-        assert_eq!(stats.files_invalid, 3);
-
-        let connection = database.connection.lock();
-        let rows = connection
-            .prepare(
-                "SELECT topic_id, created_at, topic_ordinal FROM topics
-                 WHERE owner_type='agent' AND owner_id=?1 AND deleted_at IS NULL
-                 ORDER BY topic_ordinal ASC",
-            )
-            .expect("prepare recovered topic query")
-            .query_map([owner_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .expect("query recovered topics")
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .expect("collect recovered topics");
-        assert_eq!(
-            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
-            vec![already_recovered_id, legacy_id, timestamp_id, existing_id]
-        );
-        let by_id = rows
-            .iter()
-            .map(|(topic_id, created_at, ordinal)| (topic_id.as_str(), (*created_at, *ordinal)))
-            .collect::<HashMap<_, _>>();
-        assert_eq!(by_id[already_recovered_id].0, Some(1_700_000_000_789));
-        assert_eq!(by_id[timestamp_id].0, Some(1_700_000_000_123));
-        assert_eq!(by_id[legacy_id].0, Some(legacy_mtime));
-    }
-
-    #[tokio::test]
-    async fn missing_or_invalid_owner_config_keeps_physical_history_live() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_recovery",
-            "Recovery Agent",
-            &["topic_recovery"],
-        );
-        write_history(
-            &config,
-            "agent_recovery",
-            "topic_recovery",
-            serde_json::json!([
-                {"id":"message_recovery","role":"user","content":"must stay live","timestamp":1}
-            ]),
-        );
-        reconciler.reconcile().await.expect("initial reconcile");
-
-        let owner_config = config.agents_dir.join("agent_recovery/config.json");
-        fs::remove_file(&owner_config).expect("remove owner config");
-        let missing = reconciler
-            .reconcile()
-            .await
-            .expect("reconcile missing owner config");
-        assert_eq!(missing.owners_deleted, 0);
-        assert_eq!(missing.topics_seen, 1);
-        assert_eq!(missing.files_skipped, 1);
-
-        fs::write(&owner_config, br#"{"name":"broken""#).expect("write invalid owner config");
-        let invalid = reconciler
-            .reconcile()
-            .await
-            .expect("reconcile invalid owner config");
-        assert_eq!(invalid.owners_deleted, 0);
-        assert_eq!(invalid.topics_seen, 1);
-        assert_eq!(invalid.files_skipped, 1);
-
-        let key = TopicKey {
-            owner_type: OwnerType::Agent,
-            owner_id: "agent_recovery".to_string(),
-            topic_id: "topic_recovery".to_string(),
-        };
-        let messages = database
-            .active_messages_for_topic(&key)
-            .expect("load messages after recovery reconciles");
-        assert_eq!(messages.len(), 1);
-        assert_eq!(messages[0].content_text, "must stay live");
-        assert_eq!(
-            database
-                .owner_by_id(OwnerType::Agent, "agent_recovery")
-                .expect("load recovered owner")
-                .expect("owner remains live")
-                .1,
-            "Recovery Agent"
-        );
-
-        let connection = database.connection.lock();
-        let deleted_state = connection
-            .query_row(
-                "SELECT o.deleted_at, t.deleted_at, m.deleted_at
-                 FROM owners o
-                 JOIN topics t ON t.owner_type=o.owner_type AND t.owner_id=o.owner_id
-                 JOIN messages m ON m.owner_type=t.owner_type AND m.owner_id=t.owner_id
-                                AND m.topic_id=t.topic_id
-                 WHERE o.owner_type='agent' AND o.owner_id='agent_recovery'
-                   AND t.topic_id='topic_recovery' AND m.msg_id='message_recovery'",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, Option<i64>>(0)?,
-                        row.get::<_, Option<i64>>(1)?,
-                        row.get::<_, Option<i64>>(2)?,
-                    ))
-                },
-            )
-            .expect("load recovered deletion state");
-        assert_eq!(deleted_state, (None, None, None));
-    }
-
-    #[tokio::test]
-    async fn missing_or_invalid_config_without_physical_topics_is_not_recovered() {
-        let (_temp, config, database, reconciler) = fixture();
-        fs::create_dir_all(config.agents_dir.join("agent_missing"))
-            .expect("create missing-config owner directory");
-        let invalid_owner = config.groups_dir.join("group_invalid");
-        fs::create_dir_all(&invalid_owner).expect("create invalid-config owner directory");
-        fs::write(invalid_owner.join("config.json"), br#"{"name":"broken""#)
-            .expect("write invalid config");
-
-        let stats = reconciler
-            .reconcile()
-            .await
-            .expect("reconcile empty owners");
-        assert_eq!(stats.owners_seen, 0);
-        assert_eq!(stats.owners_deleted, 0);
-
-        let connection = database.connection.lock();
-        let owners: i64 = connection
-            .query_row(
-                "SELECT COUNT(*) FROM owners
-                 WHERE owner_id IN ('agent_missing', 'group_invalid')",
-                [],
-                |row| row.get(0),
-            )
-            .expect("count ghost owners");
-        assert_eq!(owners, 0);
-    }
-
-    #[tokio::test]
-    async fn legacy_maid_uses_unique_contains_but_rejects_ambiguity() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_nova",
-            "vcp小助手Nova",
-            &["topic_1"],
-        );
-        reconciler.reconcile().await.expect("reconcile");
-
-        let resolver = IdentityResolver::new(database.clone());
-        let resolved = resolver
-            .resolve(&OwnerSelector {
-                owner_type: OwnerType::Agent,
-                owner_id: None,
-                owner_name: None,
-                maid: Some("Nova".to_string()),
-            })
-            .expect("resolve unique contains");
-        assert_eq!(resolved.owner_id, "agent_nova");
-        assert_eq!(resolved.resolution, OwnerResolution::UniqueContains);
-
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_nova_alt",
-            "Nova助手",
-            &["topic_2"],
-        );
-        reconciler
-            .reconcile()
-            .await
-            .expect("reconcile second owner");
-        let error = resolver
-            .resolve(&OwnerSelector {
-                owner_type: OwnerType::Agent,
-                owner_id: None,
-                owner_name: None,
-                maid: Some("Nova".to_string()),
-            })
-            .expect_err("ambiguous contains must fail");
-        assert!(matches!(error, ServiceError::Ambiguous(_)));
-    }
-
-    #[tokio::test]
-    async fn invalid_history_preserves_last_valid_messages() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_invalid_history",
-            "Invalid History",
-            &["topic_1"],
-        );
-        write_history(
-            &config,
-            "agent_invalid_history",
-            "topic_1",
-            serde_json::json!([
-                {
-                    "id": "msg_1",
-                    "role": "user",
-                    "content": "last valid content",
-                    "timestamp": 1
-                }
-            ]),
-        );
-        reconciler.reconcile().await.expect("initial reconcile");
-        let before = database.stats().expect("stats before invalid source");
-
-        let history_path = config
-            .user_data_dir
-            .join("agent_invalid_history/topics/topic_1/history.json");
-        fs::write(&history_path, br#"[{"id":"msg_1","content":"partial"#)
-            .expect("write incomplete JSON");
-        let result = reconciler.reconcile().await.expect("invalid reconcile");
-
-        assert_eq!(result.files_invalid, 1);
-        let after = database.stats().expect("stats after invalid source");
-        assert_eq!(after.messages, 1);
-        assert_eq!(after.content_revision, before.content_revision);
-        let messages = database
-            .active_messages_for_topic(&TopicKey {
-                owner_type: OwnerType::Agent,
-                owner_id: "agent_invalid_history".to_string(),
-                topic_id: "topic_1".to_string(),
-            })
-            .expect("load preserved messages");
-        assert_eq!(messages[0].content_text, "last valid content");
-        assert_eq!(
-            database
-                .source_metadata(&history_path)
-                .expect("load source metadata")
-                .expect("source exists")
-                .status,
-            "invalid"
-        );
-    }
-
-    #[tokio::test]
-    async fn missing_history_preserves_tantivy_and_revisions_converge() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_search_delete",
-            "Search Delete",
-            &["topic_1"],
-        );
-        write_history(
-            &config,
-            "agent_search_delete",
-            "topic_1",
-            serde_json::json!([
-                {
-                    "id": "msg_1",
-                    "role": "user",
-                    "content": "独特删除检索词",
-                    "timestamp": 1
-                }
-            ]),
-        );
-        reconciler.reconcile().await.expect("initial reconcile");
-
-        let index = SearchIndex::open(&config.index_dir, database.clone()).expect("open index");
-        index
-            .reconcile_revisions()
-            .expect("build initial search index");
-        let request = MessageSearchRequest {
-            query: "独特删除检索词".to_string(),
-            owner_type: OwnerType::Agent,
-            owner_id: "agent_search_delete".to_string(),
-            topic_id: None,
-            exclude_topic_id: None,
-            limit: 10,
-        };
-        assert_eq!(
-            index
-                .search_messages(&request)
-                .expect("search before delete")
-                .len(),
-            1
-        );
-
-        fs::remove_file(
-            config
-                .user_data_dir
-                .join("agent_search_delete/topics/topic_1/history.json"),
-        )
-        .expect("delete history");
-        let missing = reconciler.reconcile().await.expect("missing reconcile");
-        assert_eq!(missing.files_invalid, 1);
-        assert_eq!(
-            index
-                .reconcile_revisions()
-                .expect("reconcile missing search topic"),
-            0
-        );
-        assert_eq!(
-            index
-                .search_messages(&request)
-                .expect("search after source loss")
-                .len(),
-            1
-        );
-
-        let stats = database.stats().expect("revision stats");
-        assert_eq!(stats.content_revision, stats.indexed_revision);
-    }
-
-    #[tokio::test]
-    async fn missing_history_keeps_messages_and_marks_source_unhealthy() {
-        let (_temp, config, database, reconciler) = fixture();
-        write_owner(
-            &config,
-            OwnerType::Agent,
-            "agent_delete_history",
-            "Delete History",
-            &["topic_1"],
-        );
-        write_history(
-            &config,
-            "agent_delete_history",
-            "topic_1",
-            serde_json::json!([
-                {
-                    "id": "msg_1",
-                    "role": "user",
-                    "content": "will be removed",
-                    "timestamp": 1
-                },
-                {
-                    "id": "msg_2",
-                    "role": "assistant",
-                    "content": "will also be removed",
-                    "timestamp": 2
-                }
-            ]),
-        );
-
-        reconciler.reconcile().await.expect("initial reconcile");
-        let before = database.stats().expect("stats before deletion");
-        assert_eq!(before.owners, 1);
-        assert_eq!(before.topics, 1);
-        assert_eq!(before.messages, 2);
-
-        fs::remove_file(
-            config
-                .user_data_dir
-                .join("agent_delete_history/topics/topic_1/history.json"),
-        )
-        .expect("delete history");
-        let result = reconciler.reconcile().await.expect("deletion reconcile");
-
-        assert_eq!(result.files_invalid, 1);
-        assert_eq!(result.files_deleted, 0);
-        assert_eq!(result.messages_deleted, 0);
-        let after = database.stats().expect("stats after deletion");
-        assert_eq!(after.owners, 1);
-        assert_eq!(after.topics, 1);
-        assert_eq!(after.messages, 2);
-        assert_eq!(after.content_revision, before.content_revision);
-        assert_eq!(
-            database
-                .source_metadata(
-                    &config
-                        .user_data_dir
-                        .join("agent_delete_history/topics/topic_1/history.json"),
-                )
-                .expect("load missing source state")
-                .expect("missing source remains indexed")
-                .status,
-            "missing"
-        );
+        fs::rename(&archive, &active).unwrap();
+        write_owner(&config, OwnerType::Agent, owner_id, "Archive", &[topic_id]);
+        assert_eq!(reconciler.reconcile().await.unwrap().topics_seen, 1);
+        assert_eq!(topic_state(), (None, 0));
     }
 
     #[tokio::test]
@@ -2925,13 +2129,45 @@ mod tests {
             .expect("owner deletion reconcile");
 
         assert_eq!(result.owners_deleted, 1);
-        let stats = database.stats().expect("stats after owner deletion");
-        assert_eq!(stats.owners, 0);
-        assert_eq!(stats.topics, 0);
-        assert_eq!(stats.messages, 0);
+        let (owners, topics, messages): (i64, i64, i64) = {
+            let conn = database.connection.lock();
+            (
+                conn.query_row(
+                    "SELECT COUNT(*) FROM owners WHERE deleted_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+                conn.query_row(
+                    "SELECT COUNT(*) FROM topics WHERE deleted_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+                conn.query_row(
+                    "SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!((owners, topics, messages), (0, 0, 0));
         assert!(database
             .owner_by_id(OwnerType::Agent, "agent_deleted")
             .expect("query deleted owner")
             .is_none());
+    }
+
+    #[test]
+    fn clean_search_text_handles_multibyte_utf8_in_tag_prefixes() {
+        assert_eq!(super::clean_search_text("<span顶>正文</span顶>"), "正文");
+        assert_eq!(super::clean_search_text("<div中文>内容</div>"), "内容");
+        assert_eq!(
+            super::clean_search_text("<style>body{color:red}</style>保留"),
+            "保留"
+        );
+        assert_eq!(super::clean_search_text("<script/>保留"), "保留");
+        assert_eq!(super::clean_search_text("a &amp; <顶> b"), "a & <顶> b");
     }
 }

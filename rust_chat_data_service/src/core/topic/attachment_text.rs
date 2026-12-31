@@ -28,7 +28,11 @@ impl Owner {
         let topic = self.record.topic.clone();
         let change = move |messages: &mut Messages| {
             let mut put = vec![];
-            for slot in messages.iter_mut().filter(|slot| slot.get().contains("\"attachments\"")) {
+            for (ordinal, slot) in messages
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, slot)| slot.get().contains("\"attachments\""))
+            {
                 let Ok(mut message) = parse_json(slot.get()) else { continue };
                 if !content::keep_texts(&mut message, &texts, at) {
                     continue;
@@ -37,12 +41,14 @@ impl Owner {
                 write_json(&mut json, &message);
                 let Ok(raw) = RawValue::from_string(json) else { continue };
                 *slot = raw.clone();
-                put.push(raw);
+                put.push((raw, ordinal));
             }
             Ok(put)
         };
         match self.shared.history.mutate(&topic, change).await {
-            Ok(put) => put.iter().for_each(|message| self.shared.views.upserted(&topic, message, None)),
+            Ok(put) => put
+                .iter()
+                .for_each(|(message, ordinal)| self.shared.views.upserted(&topic, message, None, Some(*ordinal))),
             Err(error) => tracing::warn!(%error, "附件正文没有写回历史"),
         }
     }

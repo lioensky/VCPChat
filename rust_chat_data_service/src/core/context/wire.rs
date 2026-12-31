@@ -16,7 +16,7 @@ use super::estimate::{assembled_tokens, estimate, measure_history, message_token
 use super::jsx::{is, is_true, number_of, number_text, obj, str_of, text, write_value};
 use super::{
     assemble, build, group, inputs, select, temporary_prompt, validate, AppendRule, Assembly, Failure, Inputs, Materials, Need, Needs,
-    Request, Runtime,
+    Request, Runtime, SurfaceCompaction,
 };
 use crate::core::reply::js::{parse, u, write_str, JsStr, Value};
 use crate::core::topic::Author;
@@ -74,6 +74,8 @@ pub struct Pending {
     pub compacting: bool,
     /// 这条回复已经压缩过一次。
     pub compacted: bool,
+    /// `SurfaceCompaction::SkipIfNoWindow` 降级：主窗不可用，本轮跳过压缩直接发请求。
+    pub skip_compaction: bool,
 }
 
 impl Pending {
@@ -88,6 +90,7 @@ impl Pending {
             answered: Needs::new(),
             compacting: false,
             compacted: false,
+            skip_compaction: false,
         }
     }
 
@@ -95,6 +98,12 @@ impl Pending {
     pub fn compacted(&mut self) {
         (self.compacting, self.compacted) = (false, true);
         (self.materials, self.answered) = (Materials::default(), Needs::new());
+    }
+
+    /// 主窗不可用时降级跳过压缩，保留已取材料继续组装。
+    pub fn skip_compaction(&mut self) {
+        self.compacting = false;
+        self.skip_compaction = true;
     }
 
     /// 主进程的答复，与 `asked` 按下标一一对应。
@@ -265,28 +274,46 @@ impl Wire {
             return fail(failure);
         }
         if let Some(speaker) = &plan.speaker {
-            if let Err(error) = inputs::use_guest(&self.app_data, &mut inputs, speaker) { return fail(error); }
+            if let Err(error) = inputs::use_guest(&self.app_data, &mut inputs, speaker) {
+                return fail(error);
+            }
         }
         let runtime = self.runtime(&plan.request, plan.guest);
-        let preflight_tokens = match fit(&inputs, &runtime, pending) {
-            Ok(Fit::Fits(tokens)) => tokens,
-            Ok(Fit::Missing(needs)) => return self.ask(pending, needs),
-            Ok(Fit::Compact { through }) => return Step::Compact { through },
-            Err(reason) => return Step::Fail(reason),
+        let skip_compaction = pending.skip_compaction
+            || plan
+                .request
+                .options
+                .surface
+                .as_ref()
+                .is_some_and(|surface| surface.compaction == SurfaceCompaction::Disabled);
+        let preflight_tokens = if skip_compaction {
+            None
+        } else {
+            match fit(&inputs, &runtime, pending) {
+                Ok(Fit::Fits(tokens)) => tokens,
+                Ok(Fit::Missing(needs)) => return self.ask(pending, needs),
+                Ok(Fit::Compact { through }) => return Step::Compact { through },
+                Err(reason) => return Step::Fail(reason),
+            }
         };
         match build(&inputs, &runtime, &pending.materials) {
             Ok(built) => {
                 let estimate = (!plan.guest).then(|| estimate(&inputs));
                 let body = String::from_utf8(built.body).ok().and_then(|body| RawValue::from_string(body).ok());
                 let Some(body) = body else { return Step::Fail("请求体序列化失败".into()) };
+                let budget = if skip_compaction {
+                    None
+                } else {
+                    estimate.as_ref().and_then(|e| e.budget.as_ref()).map(|budget| {
+                        relay_budget(preflight_tokens.unwrap_or(budget.base), budget.limit, pending.compacted)
+                    })
+                };
                 Step::Send(Ready {
                     body,
                     transport: built.transport,
                     name: built.name,
                     prefix_estimate: estimate.as_ref().map(|e| e.prefix_estimate),
-                    budget: estimate.and_then(|e| e.budget).map(|budget| {
-                        relay_budget(preflight_tokens.unwrap_or(budget.base), budget.limit, pending.compacted)
-                    }),
+                    budget,
                     author: inputs.guest.as_ref().map(|guest| self.guest_author(&inputs, &guest.agent_id)),
                 })
             }
@@ -331,6 +358,7 @@ impl Wire {
             answers: request.answers.clone(),
             prompt: request.prompt.clone(),
             instruction: pending.plan.instruction.clone(),
+            surface: request.options.surface.clone(),
         };
         let loaded = match group::load(&self.app_data, turn) {
             Ok(loaded) => loaded,

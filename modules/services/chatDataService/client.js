@@ -1,7 +1,5 @@
 'use strict';
 
-const { TextDecoder } = require('node:util');
-
 const DEFAULT_TIMEOUT_MS = 15_000;
 // 话题被占住（归档、搬移，核心至多替它占 30 秒）时，这几种命令在核心里等着。这边要等得比它久：
 // 先报了超时，那边随后照做，用户看到的就是“失败了却又发出去了”。
@@ -16,89 +14,6 @@ class ChatDataServiceError extends Error {
         this.status = options.status || null;
         this.retryable = options.retryable === true;
         this.cause = options.cause;
-    }
-}
-
-function hasJsonContent(line) {
-    for (const byte of line) {
-        if (byte !== 0x20 && byte !== 0x09 && byte !== 0x0d) return true;
-    }
-    return false;
-}
-
-function parseNdjsonLine(line, decoder, label) {
-    let text;
-    try {
-        text = decoder.decode(line);
-    } catch (error) {
-        throw new ChatDataServiceError(`VCP-CDS returned invalid UTF-8 in ${label}.`, {
-            code: 'INVALID_RESPONSE',
-            cause: error
-        });
-    }
-    try {
-        return JSON.parse(text);
-    } catch (error) {
-        throw new ChatDataServiceError(`VCP-CDS returned invalid JSON in ${label}.`, {
-            code: 'INVALID_RESPONSE',
-            cause: error
-        });
-    }
-}
-
-async function* decodeNdjsonBody(body, { maxLineBytes }) {
-    const decoder = new TextDecoder('utf-8', { fatal: true });
-    let fragments = [];
-    let lineBytes = 0;
-
-    for await (const rawChunk of body) {
-        const chunk = Buffer.isBuffer(rawChunk)
-            ? rawChunk
-            : rawChunk instanceof Uint8Array
-                ? Buffer.from(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength)
-                : Buffer.from(rawChunk);
-        let start = 0;
-        while (start < chunk.length) {
-            const newline = chunk.indexOf(0x0a, start);
-            if (newline === -1) break;
-            const part = chunk.subarray(start, newline);
-            if (lineBytes + part.length > maxLineBytes) {
-                throw new ChatDataServiceError('VCP-CDS NDJSON frame exceeds line budget.', {
-                    code: 'RESPONSE_TOO_LARGE'
-                });
-            }
-            const length = lineBytes + part.length;
-            const line = fragments.length
-                ? Buffer.concat([...fragments, part], length)
-                : part;
-            fragments = [];
-            lineBytes = 0;
-            if (hasJsonContent(line)) {
-                yield parseNdjsonLine(line, decoder, 'NDJSON frame');
-            }
-            start = newline + 1;
-        }
-        if (start < chunk.length) {
-            const remainder = chunk.subarray(start);
-            lineBytes += remainder.length;
-            if (lineBytes > maxLineBytes) {
-                throw new ChatDataServiceError('VCP-CDS NDJSON frame exceeds line budget.', {
-                    code: 'RESPONSE_TOO_LARGE'
-                });
-            }
-            // Copy only the bounded residual frame bytes. Retaining a subarray
-            // must not pin an arbitrarily large transport chunk in memory.
-            fragments.push(Buffer.from(remainder));
-        }
-    }
-
-    if (lineBytes > 0) {
-        const line = fragments.length === 1
-            ? fragments[0]
-            : Buffer.concat(fragments, lineBytes);
-        if (hasJsonContent(line)) {
-            yield parseNdjsonLine(line, decoder, 'trailing NDJSON frame');
-        }
     }
 }
 
@@ -244,79 +159,6 @@ class ChatDataServiceClient {
         }
     }
 
-    async *requestNdjson(method, pathname, body, options = {}) {
-        const controller = new AbortController();
-        const maxLineBytes = options.maxLineBytes ?? 32 * 1024 * 1024;
-        const abortFromCaller = () => controller.abort();
-        if (options.signal) {
-            if (options.signal.aborted) {
-                throw new ChatDataServiceError('VCP-CDS request was cancelled.', {
-                    code: 'CANCELLED',
-                    retryable: false
-                });
-            }
-            options.signal.addEventListener('abort', abortFromCaller, { once: true });
-        }
-
-        try {
-            const response = await fetch(`${this.baseUrl}${pathname}`, {
-                method,
-                headers: {
-                    Accept: 'application/x-ndjson',
-                    Authorization: `Bearer ${this.authToken}`,
-                    ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
-                },
-                body: body === undefined ? undefined : JSON.stringify(body),
-                signal: controller.signal
-            });
-            if (!response.ok) {
-                const text = await response.text();
-                let detail = null;
-                try {
-                    detail = text ? JSON.parse(text)?.error : null;
-                } catch {}
-                throw new ChatDataServiceError(
-                    detail?.message || `VCP-CDS request failed with HTTP ${response.status}.`,
-                    {
-                        code: detail?.code || 'HTTP_ERROR',
-                        status: response.status,
-                        retryable: detail?.retryable === true || response.status >= 500
-                    }
-                );
-            }
-            if (!response.body) {
-                throw new ChatDataServiceError('VCP-CDS returned an empty NDJSON body.', {
-                    code: 'INVALID_RESPONSE'
-                });
-            }
-
-            for await (const frame of decodeNdjsonBody(response.body, {
-                maxLineBytes
-            })) {
-                yield frame;
-            }
-        } catch (error) {
-            if (error instanceof ChatDataServiceError) throw error;
-            if (error?.name === 'AbortError') {
-                throw new ChatDataServiceError('VCP-CDS request was cancelled.', {
-                    code: 'CANCELLED',
-                    retryable: false,
-                    cause: error
-                });
-            }
-            throw new ChatDataServiceError('Unable to stream from VCP-CDS.', {
-                code: 'UNAVAILABLE',
-                retryable: true,
-                cause: error
-            });
-        } finally {
-            controller.abort();
-            if (options.signal) {
-                options.signal.removeEventListener('abort', abortFromCaller);
-            }
-        }
-    }
-
     async health(options) {
         const response = await fetch(`${this.baseUrl}/v1/health`, {
             signal: options?.signal
@@ -347,38 +189,8 @@ class ChatDataServiceClient {
         return health;
     }
 
-    status(options) {
-        return this.request('GET', '/v1/status', undefined, options);
-    }
-
-    reconcile(options) {
-        return this.request('POST', '/v1/reconcile', {}, {
-            timeoutMs: null,
-            ...options
-        });
-    }
-
-    rebuildSearchIndex(options) {
-        return this.request('POST', '/v1/rebuild-search-index', {}, {
-            timeoutMs: 300_000,
-            ...options
-        });
-    }
-
-    ingestHistoryPath(path, origin = 'electron', options) {
-        return this.request('POST', '/v1/ingest/history-path', { path, origin }, options);
-    }
-
-    searchMessages(request, options) {
-        return this.request('POST', '/v1/search/messages', request, options);
-    }
-
     searchMemories(request, options) {
         return this.request('POST', '/v1/search/memories', request, options);
-    }
-
-    flush(options) {
-        return this.request('POST', '/v1/flush', {}, options);
     }
 
     shutdown(options) {

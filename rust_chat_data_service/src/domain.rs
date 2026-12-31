@@ -2,6 +2,7 @@ use std::{fmt, path::PathBuf, str::FromStr};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use vcp_hub_contract::{HubAvatarOwnerType, HubOwnerType};
 
 use crate::error::ServiceError;
 
@@ -37,6 +38,24 @@ impl FromStr for OwnerType {
             _ => Err(ServiceError::InvalidRequest(format!(
                 "unsupported owner type: {value}"
             ))),
+        }
+    }
+}
+
+impl From<OwnerType> for HubOwnerType {
+    fn from(value: OwnerType) -> Self {
+        match value {
+            OwnerType::Agent => Self::Agent,
+            OwnerType::Group => Self::Group,
+        }
+    }
+}
+
+impl From<HubOwnerType> for OwnerType {
+    fn from(value: HubOwnerType) -> Self {
+        match value {
+            HubOwnerType::Agent => Self::Agent,
+            HubOwnerType::Group => Self::Group,
         }
     }
 }
@@ -88,6 +107,26 @@ impl FromStr for AvatarOwnerType {
     }
 }
 
+impl From<AvatarOwnerType> for HubAvatarOwnerType {
+    fn from(value: AvatarOwnerType) -> Self {
+        match value {
+            AvatarOwnerType::Agent => Self::Agent,
+            AvatarOwnerType::Group => Self::Group,
+            AvatarOwnerType::User => Self::User,
+        }
+    }
+}
+
+impl From<HubAvatarOwnerType> for AvatarOwnerType {
+    fn from(value: HubAvatarOwnerType) -> Self {
+        match value {
+            HubAvatarOwnerType::Agent => Self::Agent,
+            HubAvatarOwnerType::Group => Self::Group,
+            HubAvatarOwnerType::User => Self::User,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AvatarKey {
@@ -104,38 +143,28 @@ impl AvatarKey {
         let (owner_type, owner_id) = value.split_once(':').ok_or_else(|| {
             ServiceError::InvalidRequest("avatar id must be '<ownerType>:<ownerId>'".to_string())
         })?;
-        if owner_id.is_empty()
-            || owner_id.contains(':')
-            || !owner_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        {
-            return Err(ServiceError::InvalidRequest(
-                "avatar owner id must use only ASCII letters, digits, '_' or '-'".to_string(),
-            ));
-        }
         let owner_type = owner_type.parse::<AvatarOwnerType>()?;
-        if owner_type == AvatarOwnerType::User && owner_id != "user_avatar" {
-            return Err(ServiceError::InvalidRequest(
-                "user avatar owner id must be user_avatar".to_string(),
-            ));
+        match owner_type {
+            AvatarOwnerType::User => {
+                if owner_id != "user_avatar" {
+                    return Err(ServiceError::InvalidRequest(
+                        "user avatar owner id must be user_avatar".to_string(),
+                    ));
+                }
+            }
+            AvatarOwnerType::Agent | AvatarOwnerType::Group => {
+                if !vcp_hub_contract::is_valid_hub_segment(owner_id) {
+                    return Err(ServiceError::InvalidRequest(
+                        "invalid avatar owner id".to_string(),
+                    ));
+                }
+            }
         }
         Ok(Self {
             owner_type,
             owner_id: owner_id.to_string(),
         })
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AvatarRecord {
-    pub owner_type: AvatarOwnerType,
-    pub owner_id: String,
-    pub file_path: PathBuf,
-    pub hash: String,
-    pub updated_at: i64,
-    pub deleted_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -158,8 +187,6 @@ pub struct OwnerRecord {
     pub key: OwnerKey,
     pub display_name: String,
     pub config_path: PathBuf,
-    pub config_hash: String,
-    pub source_config_hash: Option<String>,
     pub topics: Vec<TopicDefinition>,
 }
 
@@ -169,8 +196,6 @@ pub struct TopicDefinition {
     pub topic_id: String,
     pub display_name: Option<String>,
     pub created_at: Option<i64>,
-    pub ordinal: i64,
-    pub config_hash: String,
     pub metadata: Value,
 }
 
@@ -181,25 +206,62 @@ pub struct TopicSource {
 }
 
 #[derive(Debug, Clone)]
-pub struct NormalizedMessage {
+pub struct TopicSourceFingerprint {
+    pub topic_row_id: i64,
+    pub source_mtime_ns: i64,
+    pub source_size: i64,
+    pub source_hash: Option<[u8; 32]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExistingMessageSnapshot {
     pub msg_id: String,
-    pub ordinal: i64,
-    pub role: String,
-    pub speaker_name: Option<String>,
-    /// Agent identity of a speaker inside a group conversation.
-    pub speaker_agent_id: Option<String>,
-    pub content_raw: String,
-    pub content_text: String,
-    pub timestamp: Option<i64>,
-    pub updated_at: Option<i64>,
-    pub message_hash: String,
-    pub metadata_json: String,
+    pub hub_visible: bool,
+    pub raw_hash: [u8; 32],
+}
+
+#[derive(Debug, Clone)]
+pub enum PreparedIngestMessage<'a> {
+    /// Raw JSON slice matched an active SQLite row's 32-byte `raw_hash` (zero JSON parse).
+    Reused {
+        msg_id: String,
+        ordinal: i64,
+        raw_hash: [u8; 32],
+        raw_json: &'a str,
+        hub_visible: bool,
+    },
+    /// New or changed raw JSON slice extracted in a single streaming pass.
+    Projected {
+        ordinal: i64,
+        raw_hash: [u8; 32],
+        projected: vcp_hub_contract::StorageProjectedMessage,
+    },
+}
+
+impl<'a> PreparedIngestMessage<'a> {
+    #[inline]
+    pub fn msg_id(&self) -> &str {
+        match self {
+            Self::Reused { msg_id, .. } => msg_id,
+            Self::Projected { projected, .. } => &projected.msg_id,
+        }
+    }
+
+    #[inline]
+    pub fn hub_visible(&self) -> bool {
+        match self {
+            Self::Reused { hub_visible, .. } => *hub_visible,
+            Self::Projected { projected, .. } => projected.hub_visible,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageView {
     pub row_id: i64,
+    #[serde(skip_serializing)]
+    pub topic_row_id: i64,
     pub owner_type: OwnerType,
     pub owner_id: String,
     pub topic_id: String,
@@ -208,17 +270,9 @@ pub struct MessageView {
     pub role: String,
     pub speaker_name: Option<String>,
     pub speaker_agent_id: Option<String>,
-    pub content_raw: String,
-    pub content_text: String,
-    pub timestamp: Option<i64>,
-    pub metadata: Value,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchHit {
-    pub message: MessageView,
-    pub score: f32,
+    #[serde(rename = "contentRaw")]
+    pub content: String,
+    pub timestamp: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]

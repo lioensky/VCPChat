@@ -82,6 +82,7 @@ fn assemble(dir: &Path) -> Result<Result<Built, String>, String> {
         answers: string(asked.get("answers")),
         prompt: string(asked.get("prompt")),
         instruction: None,
+        surface: None,
     };
     let speaker = u(&turn.speaker);
     let mut loaded = match load(&dir.join("app-data"), turn) {

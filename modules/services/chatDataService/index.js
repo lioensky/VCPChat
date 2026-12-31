@@ -3,17 +3,13 @@
 const { ChatDataServiceClient, ChatDataServiceError } = require('./client');
 const {
     ChatDataServiceLifecycle,
-    PROTOCOL_VERSION,
-    SCHEMA_VERSION
+    PROTOCOL_VERSION
 } = require('./lifecycle');
 
 class ChatDataServiceFacade {
     constructor(options) {
         this.lifecycle = new ChatDataServiceLifecycle(options);
         this.logger = options?.logger || console;
-        // 消费者迁移开关随 Electron 持有的共享 facade 注入插件，
-        // 不把 CDS 临时令牌或端口写入全局环境变量。
-        this.mobileSyncUseCentralIndex = options?.mobileSyncUseCentralIndex !== false;
     }
 
     /**
@@ -66,32 +62,10 @@ class ChatDataServiceFacade {
         }
     }
 
-    ingestHistoryPath(path, origin = 'electron') {
-        return this.withClient(
-            client => client.ingestHistoryPath(path, origin),
-            { accepted: false, changed: false, degraded: true }
-        );
-    }
-
-    searchMessages(request) {
-        return this.withClient(client => client.searchMessages(request), {
-            hits: [],
-            degraded: true
-        });
-    }
-
     searchMemories(request) {
         return this.withClient(client => client.searchMemories(request), {
             windows: [],
             formattedResult: '',
-            degraded: true
-        });
-    }
-
-    status() {
-        return this.withClient(client => client.status(), {
-            status: 'unavailable',
-            searchAvailable: false,
             degraded: true
         });
     }
@@ -106,6 +80,5 @@ module.exports = {
     ChatDataServiceLifecycle,
     ChatDataServiceClient,
     ChatDataServiceError,
-    PROTOCOL_VERSION,
-    SCHEMA_VERSION
+    PROTOCOL_VERSION
 };

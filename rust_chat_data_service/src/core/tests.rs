@@ -980,15 +980,22 @@ async fn other_writers_change_history_through_the_topic() {
     assert_eq!((rig.ids("t"), &rig.history("t")[1]["content"]), (vec!["m0".to_owned(), "m1".to_owned()], &json!("新")));
     assert!(std::fs::read_to_string(rig.path("t")).unwrap().contains(old), "没改的消息保持原始字节");
     assert_eq!(revision, rig.revision("t"));
-    assert_eq!(changes(&rig.frame(&mut window)), [json!({ "topic": topic("t"), "remove": ["m2"] }), json!({ "topic": topic("t"), "upsert": edited, "after": null })]);
+    assert_eq!(
+        changes(&rig.frame(&mut window)),
+        [
+            json!({ "topic": topic("t"), "remove": ["m2"] }),
+            json!({ "topic": topic("t"), "upsert": edited, "after": null, "ordinal": 1 })
+        ]
+    );
     // 没有的消息插在指定位置。
     rig.edit("t", json!({ "upsert": [{ "id": "n1" }], "after": "m0" })).await.unwrap();
     assert_eq!(rig.ids("t"), ["m0", "n1", "m1"]);
-    assert_eq!(changes(&rig.frame(&mut window))[0]["after"], "m0");
+    let inserted = changes(&rig.frame(&mut window));
+    assert_eq!((&inserted[0]["after"], &inserted[0]["ordinal"]), (&json!("m0"), &json!(1)));
     // 整体替换：版本不符就拒绝，什么都不改。
     let all = json!([{ "a": 100, "id": "m0", "z": 1 }, { "id": "x" }]);
     let stale = rig.edit("t", json!({ "expect": revision, "replace": all })).await;
-    assert!(matches!(stale, Err(ServiceError::Conflict(_))));
+    assert!(matches!(stale, Err(ref err) if err.is_conflict()));
     assert_eq!(rig.ids("t"), ["m0", "n1", "m1"]);
     let current = rig.edit("t", json!({})).await.unwrap();
     assert_eq!(current, rig.revision("t"));
@@ -1017,7 +1024,7 @@ async fn edits_during_a_reply_leave_the_reply_and_its_question_alone() {
     send_all(&feed, &["答"]).await;
     rig.until(id, Phase::Streaming).await;
     for refused in [json!({ "replace": [] }), json!({ "remove": ["u1"] }), json!({ "remove": [id] }), json!({ "upsert": [{ "id": id }] })] {
-        assert!(matches!(rig.edit("t", refused).await, Err(ServiceError::Conflict(_))));
+        assert!(matches!(rig.edit("t", refused).await, Err(ref err) if err.is_conflict()));
     }
     // 其他消息照常可改可删，与回复互不覆盖。
     rig.edit("t", json!({ "upsert": [{ "id": "u1", "role": "user", "content": "改过的提问" }, { "id": "note" }] })).await.unwrap();
