@@ -4,6 +4,7 @@ import { currentAttachmentScope, isMessageBusy } from './messageInteraction.js';
 import { TOOL_RESULT_HIDE_ICON, TOOL_RESULT_SHOW_ICON } from './messageInteraction.js';
 import { ensureAttachmentClientEditUid, mountAttachmentSortable } from './attachmentSortable.js';
 import { ingestPastedClipboard } from './attachmentIngestPipeline.js';
+import { attachAttachmentPeek } from './attachmentPeek.js';
 
 function getAttachmentFileVisualDescriptor(mainRendererReferences, name = '', type = '') {
     const resolver = mainRendererReferences.uiHelper?.resolveAttachmentFileVisual;
@@ -23,6 +24,14 @@ function getAttachmentFileVisualDescriptor(mainRendererReferences, name = '', ty
 const ATTACHMENT_HOLD_VISUAL_DELAY_MS = 180;
 const ATTACHMENT_HOLD_DELETE_MS = 2000;
 const ATTACHMENT_HOLD_RING_SVG = `<svg class="message-attachment-hold-ring" viewBox="0 0 28 28" aria-hidden="true"><circle class="hold-ring-track" cx="14" cy="14" r="12" /><circle class="hold-ring-progress" cx="14" cy="14" r="12" /></svg>`;
+
+/** 附件区可能在气泡里，也可能是用户消息里挂在气泡前面的那一排（message-attachments--above）。 */
+export function findAttachmentsContainer(contentDiv) {
+    const inside = contentDiv?.querySelector?.(':scope > .message-attachments');
+    if (inside) return inside;
+    const before = contentDiv?.previousElementSibling;
+    return before?.classList?.contains('message-attachments') ? before : null;
+}
 
 export function syncAttachmentVisibilityDom(wrapper, eyeBtn, targetHidden) {
     if (!wrapper) return;
@@ -561,6 +570,14 @@ export async function renderAttachments(message, contentDiv, {
             sortableHandle?.destroy();
         };
 
-        contentDiv.appendChild(attachmentsContainer);
+        // 用户消息的附件放在气泡上方，悬停小图时显示大图（attachmentPeek.js）。
+        const bubbleWrapper = contentDiv.parentElement;
+        if (message?.role === 'user' && bubbleWrapper?.classList?.contains('details-and-bubble-wrapper')) {
+            attachmentsContainer.classList.add('message-attachments--above');
+            bubbleWrapper.insertBefore(attachmentsContainer, contentDiv);
+            attachAttachmentPeek(attachmentsContainer);
+        } else {
+            contentDiv.appendChild(attachmentsContainer);
+        }
     }
 }

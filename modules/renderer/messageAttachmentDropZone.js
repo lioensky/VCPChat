@@ -3,6 +3,7 @@ import { getSharedAttachmentTransferCoordinator } from './attachmentTransferCoor
 import { currentAttachmentScope, isMessageBusy } from './messageInteraction.js';
 import { cloneAttachmentForCopy, toMessageAttachment } from './attachmentSortable.js';
 import { carriesExternalFiles, ingestDroppedFiles } from './attachmentIngestPipeline.js';
+import { findAttachmentsContainer } from './messageAttachmentRenderer.js';
 
 export function registerMessageAttachmentDropZone({ mainRendererReferences, streamManager, surfaceId, offscreenWindow, ownRendererListener }) {
     // --- 跨容器附件卡片投递 DropZone（支持所有 user 块含 0 附件空泡、近邻磁吸热区、离屏冷壳唤醒与同会话单事务/跨端先增后删） ---
@@ -278,7 +279,7 @@ export function registerMessageAttachmentDropZone({ mainRendererReferences, stre
         if (canUseUnifiedPipeline) {
             const ownerDoc = messageItem.ownerDocument || document;
             const mountPendingPlaceholders = (descriptors) => {
-                let hostContainer = mdContent.querySelector(':scope > .message-attachments');
+                let hostContainer = findAttachmentsContainer(mdContent);
                 let createdHost = false;
                 if (!hostContainer) {
                     hostContainer = ownerDoc.createElement('div');
