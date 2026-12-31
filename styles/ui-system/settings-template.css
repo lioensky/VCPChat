@@ -2613,6 +2613,125 @@
     z-index: 5;
 }
 
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-token-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-token-field > .vcp-uiux-input-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-inline-actions {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: 6px;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    height: var(--vcp-ui-control-md, 32px);
+    padding: 0 10px;
+    border: 1px solid var(--vcp-ui-border-subtle, var(--vcp-ui-border, rgba(0, 0, 0, 0.12)));
+    border-radius: 8px;
+    background: transparent;
+    color: var(--vcp-ui-text-1, #666666);
+    font-family: var(--vcp-ui-font-family, inherit);
+    font-size: var(--vcp-ui-font-caption, 12px);
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color var(--vcp-ui-transition-fast, 120ms ease), border-color var(--vcp-ui-transition-fast, 120ms ease), color var(--vcp-ui-transition-fast, 120ms ease);
+}
+
+:is(html, html.vcp-global-settings-host) body[data-vcp-theme="dark"] .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-action-btn {
+    border-color: rgba(255, 255, 255, 0.14);
+    color: rgba(255, 255, 255, 0.78);
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-action-btn:hover:not(:disabled) {
+    border-color: var(--vcp-ui-border-strong, rgba(0, 0, 0, 0.24));
+    background: var(--vcp-ui-fill-1, rgba(0, 0, 0, 0.04));
+    color: var(--vcp-ui-text-0, #111111);
+}
+
+:is(html, html.vcp-global-settings-host) body[data-vcp-theme="dark"] .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-action-btn:hover:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.28);
+    background: rgba(255, 255, 255, 0.08);
+    color: #FFFFFF;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-action-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal #mobileHubStatusRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 12px;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-status-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 220px;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-status-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    flex: 0 0 7px;
+    background: var(--vcp-ui-text-3, #8c8c8c);
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-status-dot[data-tone="ready"] {
+    background: #16a34a;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-status-dot[data-tone="warn"] {
+    background: #d97706;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-status-dot[data-tone="error"] {
+    background: #dc2626;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-status-text {
+    color: var(--vcp-ui-text-0);
+    font-size: var(--vcp-ui-font-caption, 12px);
+    line-height: 18px;
+}
+
+:is(html, html.vcp-global-settings-host) .vcp-ui-scope#globalSettingsModal .vcp-mobile-hub-url-preview {
+    font-family: var(--vcp-code-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--vcp-ui-text-2);
+    word-break: break-all;
+}
+
 /* Canonicalized template presentation declarations. Generated from the settings template; no inline style ownership. */
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope #globalSettingsModal [data-vcp-style="1"] { display: block; }
 :is(html, html.vcp-global-settings-host) .vcp-ui-scope #globalSettingsModal [data-vcp-style="2"] { display: none; }

@@ -141,6 +141,14 @@ function initializeTopicLibrary({
             if (!win.isDestroyed()) win.destroy();
         });
     });
+    function notifyOwnerChanged(payload) {
+        if (!payload || typeof payload !== 'object') return;
+        for (const target of [getMainWindow(), window]) {
+            if (target && !target.isDestroyed() && !target.webContents.isDestroyed()) {
+                target.webContents.send('topic-library:owner-changed', payload);
+            }
+        }
+    }
     async function mutateOwner(request, change, kind) {
         const { itemType, itemId } = request;
         await service.loadOwnerConfig({ itemType, itemId });
@@ -154,10 +162,7 @@ function initializeTopicLibrary({
             : await require('../../Groupmodules/groupchat').mutateGroupConfig(itemId, checkedChange);
         if (!result.success) throw new Error(result.error || '话题配置保存失败');
         if (kind === 'classification') return result.config;
-        const payload = { itemType, itemId, kind };
-        for (const target of [getMainWindow(), window]) {
-            if (target && !target.isDestroyed()) target.webContents.send('topic-library:owner-changed', payload);
-        }
+        notifyOwnerChanged({ itemType, itemId, kind });
         return result.config;
     }
     async function changeCategories(request) {
@@ -221,10 +226,7 @@ function initializeTopicLibrary({
         }
         const moved = results.filter(row => row.success).map(row => row.topicId);
         if (moved.length) {
-            const payload = { itemType, itemId, kind: action, topicIds: moved };
-            for (const target of [getMainWindow(), window]) {
-                if (target && !target.isDestroyed()) target.webContents.send('topic-library:owner-changed', payload);
-            }
+            notifyOwnerChanged({ itemType, itemId, kind: action, topicIds: moved });
         }
         return { results };
     }));
@@ -274,6 +276,10 @@ function initializeTopicLibrary({
     ipcMain.handle('topic-library:classification-start', guarded(classification.start));
     ipcMain.handle('topic-library:classification-status', guarded(classification.status));
     ipcMain.handle('topic-library:classification-control', guarded(classification.control));
+
+    return {
+        notifyOwnerChanged,
+    };
 }
 
 module.exports = { initializeTopicLibrary };

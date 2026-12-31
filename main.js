@@ -65,6 +65,7 @@ protocol.registerSchemesAsPrivileged([scriptoriumPages.PRIVILEGE]);
 // backgrounding-occluded-windows）和挂起监视器：那组开关让所有窗口、所有 <webview> 和 GPU 进程在后台
 // 也全速运转，并且让卡死的渲染进程再也不会被发现。流式回复在隐藏页面里的推进由
 // modules/renderer/streamManager.js 自己处理（隐藏时走定时器并整段排空，重新可见时切回 rAF）。
+const os = require('os');
 const path = require('path');
 const fs = require('fs-extra'); // Using fs-extra for convenience
 const bootstrapLaunchProtocol = require('./modules/bootstrap/launch-protocol');
@@ -127,6 +128,7 @@ const { PRELOAD_ROLES, resolveProjectPreload } = require('./modules/services/pre
 const { createEmbeddedAppSessionManager } = require('./modules/services/embeddedAppSessionManager');
 const { SenderTaskRegistry } = require('./modules/services/senderTaskRegistry');
 const { ChatDataServiceFacade } = require('./modules/services/chatDataService');
+const { MobileHubFacade } = require('./modules/services/mobileHub');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
 const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
 let embeddedAppSessions = null;
@@ -192,6 +194,7 @@ let openChildWindows = [];
 let distributedServer = null; // To hold the distributed server instance
 let distributedServerStartPromise = null;
 let chatDataService = null; // 聊天核心（VCP-CDS），必需
+let mobileHub = null; // VCP Mobile 网关中枢（一等主进程托管）
 const { waitForStableTask, runCleanupSteps } = require('./modules/services/mainLifecycle');
 let topicArchiveStartup = Promise.resolve();
 const waitForTopicArchive = () => waitForStableTask(() => topicArchiveStartup);
@@ -277,7 +280,7 @@ async function publishManagedBootstrapReadyAfterRenderer() {
             if (!stillCurrent()) return;
             if (ready) {
                 // 只要渲染进程真实就绪，立即脱离窗口可见性与启动器 20s 超时限制异步拉起分布式服务器。
-                // MobileSync 的首次索引可能包含大量同步 SQLite/哈希工作，放在就绪之后避免争抢首屏主线程。
+                // 分布式插件的发现、初始化与网络监听放在首屏就绪之后，避免争抢主线程。
                 setImmediate(() => {
                     void startDistributedServerAfterRenderer();
                 });
@@ -499,6 +502,7 @@ async function performQuitCleanup() {
             // 先断开镜像和池订阅，避免终端回收通知触发侧栏自动补建。未加载时不激活。
             ['terminal bridge', () => require.cache[TERMINAL_HANDLERS_PATH]?.exports.disposeAll()],
             ['distributed server', () => distributedServer?.stop()],
+            ['mobile hub', () => mobileHub?.stop()],
             ['chat data service', () => chatDataService?.stop()],
             ['Loom', () => loomManager?.shutdown()],
             ['workspaces', () => workspaceHandlers.dispose()],
@@ -508,6 +512,7 @@ async function performQuitCleanup() {
             ['audio engine', stopAudioEngine],
         ]);
         distributedServer = null;
+        mobileHub = null;
         chatDataService = null;
         loomManager = null;
         topicConversationResolver = null;
@@ -1000,7 +1005,7 @@ if (!gotTheLock) {
             logger: console
         });
 
-        const { getArchiveFence } = require('./VCPDistributedServer/Plugin/VCPMobileSync/sync/archiveFence');
+        const { getArchiveFence } = require('./modules/services/archiveFence');
         const { createTopicArchiveHost } = require('./modules/services/topicArchiveHost');
         const archiveFence = getArchiveFence(APP_DATA_ROOT_IN_PROJECT);
         require('./modules/toolRecordReader').configureToolRecordReader({
@@ -1027,6 +1032,40 @@ if (!gotTheLock) {
 
         // 聊天核心（VCP-CDS）是必需的：发送、收流与历史保存都在它里面，没有关掉它的开关。
         // 启动放在后台，数据库恢复不拖住窗口；停着、重启、起不来的现状经 chatCoreHost 告诉窗口。
+        const rankLanIpv4 = (address) => {
+            if (address.startsWith('192.168.')) return 0;
+            if (address.startsWith('10.')) return 1;
+            if (/^172\.(1[6-9]|2\d|3[01])\./.test(address)) return 2;
+            if (address.startsWith('198.18.') || address.startsWith('198.19.')) return 5;
+            if (address.startsWith('169.254.')) return 6;
+            if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address)) return 4;
+            return 3;
+        };
+        const buildMobileHubStatusPayload = () => {
+            const status = mobileHub
+                ? mobileHub.getStatus()
+                : {
+                    enabled: false,
+                    cdsReady: false,
+                    host: '0.0.0.0',
+                    port: 5976,
+                    state: { status: 'stopped', code: null, attempt: 0, retryAt: null },
+                };
+            const lanAddresses = [];
+            const interfaces = os.networkInterfaces();
+            for (const entries of Object.values(interfaces || {})) {
+                for (const entry of entries || []) {
+                    if (!entry || entry.internal) continue;
+                    const isIpv4 = entry.family === 'IPv4' || entry.family === 4;
+                    if (isIpv4 && entry.address && !lanAddresses.includes(entry.address)) {
+                        lanAddresses.push(entry.address);
+                    }
+                }
+            }
+            lanAddresses.sort((a, b) => rankLanIpv4(a) - rankLanIpv4(b));
+            return { success: true, status, lanAddresses };
+        };
+
         {
             const cdsSettings = await appSettingsManager.readSettings().catch(error => {
                 console.error('[Main] 读取设置失败，聊天核心按默认选项启动:', error);
@@ -1044,7 +1083,6 @@ if (!gotTheLock) {
                 requireTopicArchive: true,
                 notifyEnabled: cdsSettings.ChatDataServiceNotifyEnabled !== false,
                 tantivyEnabled: cdsSettings.ChatDataServiceTantivyEnabled !== false,
-                mobileSyncUseCentralIndex: cdsSettings.MobileSyncUseCentralIndex !== false,
                 logger: console
             });
             chatDataService.lifecycle.on('ready', () => {
@@ -1052,6 +1090,20 @@ if (!gotTheLock) {
             });
             chatDataService.lifecycle.on('state', state => chatCoreHost?.serviceState(state));
             topicArchiveStartup = chatDataService.start().then(() => undefined);
+
+            mobileHub = new MobileHubFacade({
+                settingsManager: appSettingsManager,
+                userDataDir: USER_DATA_DIR,
+                getChatDataService: () => chatDataService,
+                logger: console
+            });
+            mobileHub.on('status-changed', () => {
+                sendToMain('mobile-hub:status-changed', buildMobileHubStatusPayload());
+            });
+            mobileHub.attachChatDataService(chatDataService);
+            void mobileHub.start().catch(error => {
+                console.error('[Main] Failed to start Mobile Hub:', error?.message || error);
+            });
         }
 
         appSettingsManager.startCleanupTimer();
@@ -1059,9 +1111,21 @@ if (!gotTheLock) {
         agentConfigManager.startCleanupTimer(); // Start agent config cleanup
 
         settingsHandlers.initialize({ SETTINGS_FILE, USER_AVATAR_FILE, AGENT_DIR, settingsManager: appSettingsManager, agentConfigManager, mainWindow, getMainWindow }); // Initialize settings handlers
-        for (const channel of ['jev:get-status', 'jev:decide']) {
+        for (const channel of ['jev:get-status', 'jev:decide', 'mobile-hub:get-status']) {
             ipcMain.removeHandler(channel);
         }
+        ipcMain.handle('mobile-hub:get-status', async () => {
+            try {
+                return buildMobileHubStatusPayload();
+            } catch (error) {
+                console.error('[MobileHub] Failed to resolve status:', error);
+                return {
+                    success: false,
+                    error: error?.message || String(error),
+                    code: error?.code || 'MOBILE_HUB_STATUS_FAILED',
+                };
+            }
+        });
         ipcMain.handle('jev:get-status', async () => {
             try {
                 return { success: true, status: await globalJevService.getStatus() };
@@ -1220,7 +1284,7 @@ if (!gotTheLock) {
 
         // ⚠️ agentHandlers 必须在 assistantHandlers 之前初始化
         // 因为 assistantHandlers 依赖 getAgentConfigById 函数，该函数需要 AGENT_DIR_CACHE 已被初始化
-        agentHandlers.initialize({
+        const agentActions = agentHandlers.initialize({
             AGENT_DIR,
             USER_DATA_DIR,
             SETTINGS_FILE,
@@ -1230,7 +1294,8 @@ if (!gotTheLock) {
             startSelectionListener: assistantHandlers.startSelectionListener,
             settingsManager: appSettingsManager,
             agentConfigManager,
-            historyMutationQueue
+            historyMutationQueue,
+            chatCore: chatCoreHost,
         });
 
         await assistantHandlers.initialize({ SETTINGS_FILE });
@@ -1260,9 +1325,10 @@ if (!gotTheLock) {
             gameService = new GameService({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
             await gameService.initialize();
         }
-        groupChatHandlers.initialize(mainWindow, {
+        const groupActions = groupChatHandlers.initialize(mainWindow, {
             AGENT_DIR,
             USER_DATA_DIR,
+            getMainWindow,
             getSelectionListenerStatus: assistantHandlers.getSelectionListenerStatus,
             stopSelectionListener: assistantHandlers.stopSelectionListener,
             startSelectionListener: assistantHandlers.startSelectionListener,
@@ -1271,7 +1337,7 @@ if (!gotTheLock) {
             gameService
         });
         regexHandlers.initialize({ AGENT_DIR });
-        chatHandlers.initialize(mainWindow, {
+        const chatActions = chatHandlers.initialize(mainWindow, {
             AGENT_DIR,
             USER_DATA_DIR,
             APP_DATA_ROOT_IN_PROJECT,
@@ -1292,7 +1358,7 @@ if (!gotTheLock) {
             readSettings: () => appSettingsManager.readSettings(),
             getMusicState: musicHandlers.getMusicState
         });
-        require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
+        const topicLibrary = require('./modules/ipc/topicLibraryHandlers').initializeTopicLibrary({
             getMainWindow, agentDir: AGENT_DIR, groupDir: path.join(APP_DATA_ROOT_IN_PROJECT, 'AgentGroups'),
             userAvatarFile: USER_AVATAR_FILE, openChildWindows,
             historyQueue: historyMutationQueue, agentConfigManager, jev: globalJevService,
@@ -1302,29 +1368,27 @@ if (!gotTheLock) {
             } },
             statePath: path.join(APP_DATA_ROOT_IN_PROJECT, 'topic-library', 'outline-batch.json'),
         });
+        mobileHub?.setHostActions({
+            agentDir: AGENT_DIR,
+            groupDir: GROUP_DIR,
+            userDataDir: USER_DATA_DIR,
+            userAvatarFile: USER_AVATAR_FILE,
+            settingsManager: appSettingsManager,
+            archiveHost,
+            waitForTopicArchive,
+            agentConfigManager,
+            groupChat,
+            getMainWindow,
+            notifyTopicLibraryChanged: payload => topicLibrary?.notifyOwnerChanged?.(payload),
+            agentActions,
+            chatActions,
+            groupActions,
+        });
         domainActivator.register('sideChat', {
             allowSender: sidePaneGuard('sideChat'),
             channels: channelsForDomain(preloadApis, 'sideChat'),
             load: () => require('./modules/ipc/sideChatHandlers'), // Workspace Side Chat handlers
             init: (mod, { ipcMain: domainIpc }) => mod.initialize({ ipcMain: domainIpc, USER_DATA_DIR, AGENT_DIR, historyMutationQueue, getMainWindow }),
-        });
-
-        ipcMain.handle('chat-data-service-status', async () => {
-            if (!chatDataService) {
-                return { status: 'unavailable', searchAvailable: false, degraded: true };
-            }
-            return chatDataService.status();
-        });
-
-        ipcMain.handle('chat-data-service-reconcile', async () => {
-            if (!chatDataService?.client) {
-                return { success: false, error: 'VCP-CDS is unavailable.' };
-            }
-            try {
-                return await chatDataService.client.reconcile();
-            } catch (error) {
-                return { success: false, error: error.message, code: error.code };
-            }
         });
 
         sovitsHandlers.initialize(mainWindow, appSettingsManager); // Initialize SovitsTTS handlers
@@ -1480,7 +1544,7 @@ if (!gotTheLock) {
         });
 
         // 分布式服务由渲染器正式就绪点触发；不要在首屏关键路径中启动
-        // VCPMobileSync 索引、插件发现和网络监听。
+        // 分布式插件发现、初始化和网络监听。
 
         app.on('activate', () => {
             // On macOS, re-show the main window when the dock icon is clicked.

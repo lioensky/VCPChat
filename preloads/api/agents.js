@@ -29,6 +29,7 @@ module.exports = {
         getAllItems: invoke('get-all-items'),
         saveAgentOrder: invoke('save-agent-order', 'orderedAgentIds'),
         saveCombinedItemOrder: invoke('save-combined-item-order', 'orderedItemsWithTypes'),
+        onItemsChanged: on('items-changed'),
 
         // 模型列表
         getCachedModels: invoke('get-cached-models'),
