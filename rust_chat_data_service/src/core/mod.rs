@@ -18,7 +18,10 @@ use std::{convert::Infallible, path::PathBuf, sync::Arc, time::Duration};
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{
-        header::{ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, ORIGIN, VARY},
+        header::{
+            ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS,
+            ACCESS_CONTROL_ALLOW_ORIGIN, AUTHORIZATION, ORIGIN, VARY,
+        },
         HeaderValue, Method, StatusCode,
     },
     middleware::{self, Next},
@@ -42,9 +45,9 @@ use crate::{
     search::SearchRuntime,
     storage::Database,
 };
-use topic::{Import, Prepared, StopScope, Submit, Topics};
 pub(crate) use history::{message_id as raw_message_id, HistorySnapshot};
 pub(crate) use topic::{Edit, EditMirrorOutcome};
+use topic::{Import, Prepared, StopScope, Submit, Topics};
 use view::{Cursor, LiveTopicFilter, Scope};
 
 /// 就绪握手里给出的能力清单，主进程照它判断这个程序够不够新（`chatDataService/lifecycle.js` 的 `REQUIRED_CAPABILITIES`）。
@@ -131,7 +134,10 @@ impl ChatCore {
         self.topics.finish().await;
     }
 
-    pub(crate) async fn edit_history_and_mirror(&self, edit: Edit) -> ServiceResult<EditMirrorOutcome> {
+    pub(crate) async fn edit_history_and_mirror(
+        &self,
+        edit: Edit,
+    ) -> ServiceResult<EditMirrorOutcome> {
         self.topics.edit_and_mirror(edit).await
     }
 
@@ -142,11 +148,18 @@ impl ChatCore {
         self.topics.inspect_history_snapshot(topic).await
     }
 
-    pub(crate) async fn waiting_messages(&self, topic: Option<&TopicKey>) -> ServiceResult<Vec<Box<serde_json::value::RawValue>>> {
+    pub(crate) async fn waiting_messages(
+        &self,
+        topic: Option<&TopicKey>,
+    ) -> ServiceResult<Vec<Box<serde_json::value::RawValue>>> {
         self.topics.waiting(topic).await
     }
 
-    pub(crate) async fn resolve_attachments(&self, raw: String, strict_hub: bool) -> ServiceResult<Option<String>> {
+    pub(crate) async fn resolve_attachments(
+        &self,
+        raw: String,
+        strict_hub: bool,
+    ) -> ServiceResult<Option<String>> {
         let root = self.topics.wire().user_data_root();
         let attachments = self.attachments.clone();
         tokio::task::spawn_blocking(move || attachments.resolve_and_check(&raw, &root, strict_hub))
@@ -165,7 +178,9 @@ pub fn command_routes() -> Router<ChatCore> {
         .route("/v1/chat/materials", post(materials))
         .route("/v1/chat/history", post(edit))
         .layer(DefaultBodyLimit::max(MAX_SUBMIT_BYTES));
-    let runtime = Router::new().route("/v1/chat/runtime", post(runtime)).layer(DefaultBodyLimit::max(MAX_RUNTIME_BYTES));
+    let runtime = Router::new()
+        .route("/v1/chat/runtime", post(runtime))
+        .layer(DefaultBodyLimit::max(MAX_RUNTIME_BYTES));
     let small = Router::new()
         .route("/v1/chat/stop", post(stop))
         .route("/v1/chat/discard", post(discard))
@@ -177,13 +192,19 @@ pub fn command_routes() -> Router<ChatCore> {
         .route("/v1/chat/waiting", post(waiting))
         .route("/v1/chat/host", post(host))
         .layer(DefaultBodyLimit::max(MAX_COMMAND_BYTES));
-    large.merge(runtime).merge(small).merge(attachments::routes())
+    large
+        .merge(runtime)
+        .merge(small)
+        .merge(attachments::routes())
 }
 
 /// 窗口直连的只读视图。
 pub fn view_routes(core: ChatCore) -> Router<ChatCore> {
     Router::new()
-        .route("/v1/chat/view", post(view).options(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/v1/chat/view",
+            post(view).options(|| async { StatusCode::NO_CONTENT }),
+        )
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(core, admit_window))
 }
@@ -303,10 +324,17 @@ async fn submit(State(core): State<ChatCore>, Json(mut request): Json<Submit>) -
         let strict_hub = request.options.as_deref().is_some_and(|opts| {
             serde_json::from_str::<serde_json::Value>(opts.get())
                 .ok()
-                .and_then(|value| value.get("surface").filter(|surface| !surface.is_null()).cloned())
+                .and_then(|value| {
+                    value
+                        .get("surface")
+                        .filter(|surface| !surface.is_null())
+                        .cloned()
+                })
                 .is_some()
         });
-        let resolved = core.resolve_attachments(message.get().to_owned(), strict_hub).await;
+        let resolved = core
+            .resolve_attachments(message.get().to_owned(), strict_hub)
+            .await;
         match resolved {
             Ok(Some(updated)) => {
                 request.message = Some(
@@ -317,7 +345,12 @@ async fn submit(State(core): State<ChatCore>, Json(mut request): Json<Submit>) -
             Ok(None) => {}
             Err(absent) => {
                 let id = history::message_id(message).unwrap_or_default();
-                if !core.topics.in_history(&request.topic, id).await.unwrap_or(false) {
+                if !core
+                    .topics
+                    .in_history(&request.topic, id)
+                    .await
+                    .unwrap_or(false)
+                {
                     return Err(absent);
                 }
             }
@@ -350,8 +383,20 @@ async fn submit(State(core): State<ChatCore>, Json(mut request): Json<Submit>) -
 }
 
 async fn stop(State(core): State<ChatCore>, Json(target): Json<Stop>) -> Answer {
-    let stale = core.topics.stop_reply(&target.topic, target.scope, target.retract_within_ms.map(Duration::from_millis), target.reply, target.round).await?;
-    Ok(Json(Accepted { stale: stale.then_some(true), ..OK.0 }))
+    let stale = core
+        .topics
+        .stop_reply(
+            &target.topic,
+            target.scope,
+            target.retract_within_ms.map(Duration::from_millis),
+            target.reply,
+            target.round,
+        )
+        .await?;
+    Ok(Json(Accepted {
+        stale: stale.then_some(true),
+        ..OK.0
+    }))
 }
 
 async fn discard(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
@@ -361,7 +406,10 @@ async fn discard(State(core): State<ChatCore>, Json(target): Json<Target>) -> An
 
 async fn hold(State(core): State<ChatCore>, Json(target): Json<Target>) -> Answer {
     let lease = core.topics.hold(&target.topic).await?;
-    Ok(Json(Accepted { lease: Some(lease), ..OK.0 }))
+    Ok(Json(Accepted {
+        lease: Some(lease),
+        ..OK.0
+    }))
 }
 
 async fn release(State(core): State<ChatCore>, Json(target): Json<Lease>) -> Answer {
@@ -376,12 +424,18 @@ async fn import(State(core): State<ChatCore>, Json(request): Json<Import>) -> An
 
 async fn edit(State(core): State<ChatCore>, Json(request): Json<Edit>) -> Answer {
     let revision = core.topics.edit(request).await?;
-    Ok(Json(Accepted { revision: Some(revision), ..OK.0 }))
+    Ok(Json(Accepted {
+        revision: Some(revision),
+        ..OK.0
+    }))
 }
 
 async fn waiting(State(core): State<ChatCore>, Json(scope): Json<MaybeTarget>) -> Answer {
     let waiting = core.topics.waiting(scope.topic.as_ref()).await?;
-    Ok(Json(Accepted { waiting: Some(waiting), ..OK.0 }))
+    Ok(Json(Accepted {
+        waiting: Some(waiting),
+        ..OK.0
+    }))
 }
 
 async fn withdraw(State(core): State<ChatCore>, Json(target): Json<OneEntry>) -> Answer {
@@ -395,7 +449,9 @@ async fn resume(State(core): State<ChatCore>, Json(target): Json<Target>) -> Ans
 }
 
 async fn confirm_returned(State(core): State<ChatCore>, Json(target): Json<Entries>) -> Answer {
-    core.topics.confirm_returned(&target.topic, target.ids).await?;
+    core.topics
+        .confirm_returned(&target.topic, target.ids)
+        .await?;
     Ok(OK)
 }
 
@@ -407,7 +463,10 @@ async fn prepared(State(core): State<ChatCore>, Json(request): Json<Prepared>) -
 /// 主进程整份推来的运行态：只放在内存里，下次推送整份替换。
 async fn runtime(State(core): State<ChatCore>, body: String) -> Answer {
     let state = context::wire::parse_json(&body).map_err(ServiceError::InvalidRequest)?;
-    core.topics.wire().push(state).map_err(ServiceError::InvalidRequest)?;
+    core.topics
+        .wire()
+        .push(state)
+        .map_err(ServiceError::InvalidRequest)?;
     Ok(OK)
 }
 
@@ -415,21 +474,35 @@ async fn runtime(State(core): State<ChatCore>, body: String) -> Answer {
 async fn materials(State(core): State<ChatCore>, body: String) -> Answer {
     let invalid = |reason: &str| ServiceError::InvalidRequest(reason.into());
     let answer = context::wire::parse_json(&body).map_err(ServiceError::InvalidRequest)?;
-    let text = |value: Option<&reply::js::Value>| value.and_then(|value| value.as_str()).map(String::from_utf16_lossy);
+    let text = |value: Option<&reply::js::Value>| {
+        value
+            .and_then(|value| value.as_str())
+            .map(String::from_utf16_lossy)
+    };
     let mut topic = String::new();
-    context::write_json(&mut topic, answer.get("topic").ok_or_else(|| invalid("缺少 topic"))?);
+    context::write_json(
+        &mut topic,
+        answer.get("topic").ok_or_else(|| invalid("缺少 topic"))?,
+    );
     let answer = topic::MaterialsAnswer {
         topic: serde_json::from_str(&topic).map_err(|_| invalid("无效的 topic"))?,
         id: text(answer.get("id")).ok_or_else(|| invalid("缺少 id"))?,
         ask: text(answer.get("ask")).ok_or_else(|| invalid("缺少 ask"))?,
-        materials: answer.get("materials").and_then(|list| list.as_arr()).map(<[_]>::to_vec),
+        materials: answer
+            .get("materials")
+            .and_then(|list| list.as_arr())
+            .map(<[_]>::to_vec),
         error: text(answer.get("error")),
     };
     core.topics.materials(answer).await?;
     Ok(OK)
 }
 
-type Frames = Sse<axum::response::sse::KeepAliveStream<futures::stream::BoxStream<'static, Result<Event, Infallible>>>>;
+type Frames = Sse<
+    axum::response::sse::KeepAliveStream<
+        futures::stream::BoxStream<'static, Result<Event, Infallible>>,
+    >,
+>;
 
 /// 主进程的事件流：所有话题，另加待组装的请求。
 async fn host(State(core): State<ChatCore>) -> Frames {
@@ -452,11 +525,15 @@ struct Watch {
 async fn view(State(core): State<ChatCore>, Json(watch): Json<Watch>) -> ServiceResult<Frames> {
     let scope = if watch.all {
         if !watch.topics.is_empty() {
-            return Err(ServiceError::InvalidRequest("all 与 topics 不能同时指定".into()));
+            return Err(ServiceError::InvalidRequest(
+                "all 与 topics 不能同时指定".into(),
+            ));
         }
         let db = core.database.clone();
         let groups_dir = core.groups_dir.clone();
-        let _ = tokio::task::spawn_blocking(move || db.warm_group_allow_cache_from_disk(&groups_dir)).await;
+        let _ =
+            tokio::task::spawn_blocking(move || db.warm_group_allow_cache_from_disk(&groups_dir))
+                .await;
         Scope::LiveAll(Some(LiveTopicFilter::new(core.database.clone())))
     } else {
         if watch.topics.len() > MAX_WATCHED_TOPICS {
@@ -464,32 +541,39 @@ async fn view(State(core): State<ChatCore>, Json(watch): Json<Watch>) -> Service
         }
         Scope::Topics(watch.topics)
     };
-    Ok(frames(core, scope, Duration::from_millis(watch.interval_ms.min(1000))))
+    Ok(frames(
+        core,
+        scope,
+        Duration::from_millis(watch.interval_ms.min(1000)),
+    ))
 }
 
 fn frames(core: ChatCore, scope: Scope, interval: Duration) -> Frames {
     let changed = core.topics.views().subscribe();
     let start = (core, Cursor::new(scope), changed, None::<Instant>);
     // 只在连接可写时才被轮询：对方读得慢，内容就留在核心里合并。
-    let frames = futures::stream::unfold(start, move |(core, mut cursor, mut changed, last)| async move {
-        loop {
-            if let Some(last) = last {
+    let frames = futures::stream::unfold(
+        start,
+        move |(core, mut cursor, mut changed, last)| async move {
+            loop {
+                if let Some(last) = last {
+                    tokio::select! {
+                        () = core.closing.cancelled() => {}
+                        () = tokio::time::sleep_until(last + interval) => {}
+                    }
+                }
+                changed.mark_unchanged();
+                if let Some(frame) = core.topics.views().frame(&mut cursor) {
+                    let event = Ok(Event::default().data(frame));
+                    return Some((event, (core, cursor, changed, Some(Instant::now()))));
+                }
                 tokio::select! {
-                    () = core.closing.cancelled() => {}
-                    () = tokio::time::sleep_until(last + interval) => {}
+                    () = core.closing.cancelled() => return None,
+                    changed = changed.changed() => changed.ok()?,
                 }
             }
-            changed.mark_unchanged();
-            if let Some(frame) = core.topics.views().frame(&mut cursor) {
-                let event = Ok(Event::default().data(frame));
-                return Some((event, (core, cursor, changed, Some(Instant::now()))));
-            }
-            tokio::select! {
-                () = core.closing.cancelled() => return None,
-                changed = changed.changed() => changed.ok()?,
-            }
-        }
-    });
+        },
+    );
     Sse::new(frames.boxed()).keep_alive(KeepAlive::default())
 }
 
@@ -501,16 +585,34 @@ async fn admit_window(State(core): State<ChatCore>, request: Request, next: Next
         .filter(|origin| origin.as_bytes() == b"null" || origin.as_bytes().starts_with(b"file://"))
         .cloned();
     let expected = format!("Bearer {}", core.view_token);
-    let supplied = request.headers().get(AUTHORIZATION).map(HeaderValue::as_bytes).unwrap_or_default();
-    let admitted = request.method() == Method::OPTIONS || bool::from(supplied.ct_eq(expected.as_bytes()));
-    let mut response = if admitted { next.run(request).await } else { ServiceError::Unauthorized.into_response() };
+    let supplied = request
+        .headers()
+        .get(AUTHORIZATION)
+        .map(HeaderValue::as_bytes)
+        .unwrap_or_default();
+    let admitted =
+        request.method() == Method::OPTIONS || bool::from(supplied.ct_eq(expected.as_bytes()));
+    let mut response = if admitted {
+        next.run(request).await
+    } else {
+        ServiceError::Unauthorized.into_response()
+    };
     let headers = response.headers_mut();
     headers.insert(VARY, HeaderValue::from_static("origin"));
     if let Some(origin) = origin {
         headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        headers.insert(ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("POST"));
-        headers.insert(ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type"));
-        headers.insert("access-control-allow-private-network", HeaderValue::from_static("true"));
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("POST"),
+        );
+        headers.insert(
+            ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("authorization, content-type"),
+        );
+        headers.insert(
+            "access-control-allow-private-network",
+            HeaderValue::from_static("true"),
+        );
     }
     response
 }

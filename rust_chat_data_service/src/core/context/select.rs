@@ -9,9 +9,15 @@ use crate::core::reply::js::{trim_start, JsStr, Value};
 pub fn is_checkpoint(message: &Value) -> bool {
     let state = message.get("contextCompaction");
     is(message.get("role"), "user")
-        && is(state.and_then(|s| s.get("kind")), "vchat-context-checkpoint")
+        && is(
+            state.and_then(|s| s.get("kind")),
+            "vchat-context-checkpoint",
+        )
         && state.and_then(|s| s.get("version")).and_then(Value::as_num) == Some(1.0)
-        && state.and_then(|s| s.get("checkpoint")).and_then(Value::as_str).is_some()
+        && state
+            .and_then(|s| s.get("checkpoint"))
+            .and_then(Value::as_str)
+            .is_some()
 }
 
 /// 压缩模型失败时留下的快照（`checkpointFailure`）。
@@ -19,27 +25,42 @@ fn broken(message: &Value) -> bool {
     if !is_checkpoint(message) {
         return false;
     }
-    let value = message.get("contextCompaction").and_then(|s| s.get("checkpoint")).and_then(Value::as_str).unwrap();
+    let value = message
+        .get("contextCompaction")
+        .and_then(|s| s.get("checkpoint"))
+        .and_then(Value::as_str)
+        .unwrap();
     let body = trim_start(value);
     if body.is_empty() || starts_ci(body, "[upstream_error]") {
         return true;
     }
     // `upstream_stalled(?=$|[\s:：])`
-    if starts_ci(body, "upstream_stalled") && body.get(16).is_none_or(|&c| ws(c) || c == 58 || c == 0xff1a) {
+    if starts_ci(body, "upstream_stalled")
+        && body
+            .get(16)
+            .is_none_or(|&c| ws(c) || c == 58 || c == 0xff1a)
+    {
         return true;
     }
     // `^\{\s*"error"\s*:`
-    let Some(rest) = body.strip_prefix(&[123]) else { return false };
+    let Some(rest) = body.strip_prefix(&[123]) else {
+        return false;
+    };
     let rest = trim_start(rest);
     starts(rest, "\"error\"") && trim_start(&rest[7..]).first() == Some(&58)
 }
 
 /// 发出的历史从最新的可用快照开始（`effectiveContextHistory`）。
 pub fn effective(history: &[Value]) -> Vec<&Value> {
-    let start = history.iter().rposition(|message| is_checkpoint(message) && !broken(message)).unwrap_or(0);
+    let start = history
+        .iter()
+        .rposition(|message| is_checkpoint(message) && !broken(message))
+        .unwrap_or(0);
     history[start..]
         .iter()
-        .filter(|message| message.truthy() && !truthy(message.get("isThinking")) && !broken(message))
+        .filter(|message| {
+            message.truthy() && !truthy(message.get("isThinking")) && !broken(message)
+        })
         .collect()
 }
 
@@ -64,7 +85,10 @@ pub fn window<'a>(history: Vec<&'a Value>, config: &Value) -> Vec<&'a Value> {
         return history;
     }
     let mut start = history.len() - size as usize;
-    while history.get(start).is_some_and(|m| is(m.get("role"), "tool") || truthy(m.get("tool_call_id"))) {
+    while history
+        .get(start)
+        .is_some_and(|m| is(m.get("role"), "tool") || truthy(m.get("tool_call_id")))
+    {
         start += 1;
     }
     history[start..].to_vec()
@@ -81,12 +105,19 @@ fn leading_receipt(source: &[u16]) -> Option<Receipt> {
     const CLOSE: &str = "<<<[END_ROLE_DIVIDE_USER]>>>";
     let body = trim_start(source);
     let wrapped = starts(body, OPEN);
-    let body = if wrapped { trim_start(&body[OPEN.len()..]) } else { body };
+    let body = if wrapped {
+        trim_start(&body[OPEN.len()..])
+    } else {
+        body
+    };
     let start = source.len() - body.len();
     if !starts(body, "<<<[VCP_TOOL_BATCH_START:") {
         return None;
     }
-    let batch = batches(source).into_iter().next().filter(|batch| batch.closed && batch.start == start)?;
+    let batch = batches(source)
+        .into_iter()
+        .next()
+        .filter(|batch| batch.closed && batch.start == start)?;
     let mut end = batch.end;
     if wrapped {
         // `^\s*<<<[END_ROLE_DIVIDE_USER]>>>[ \t]*(?:\r?\n|$)`，没有 m 标志。
@@ -95,7 +126,10 @@ fn leading_receipt(source: &[u16]) -> Option<Receipt> {
             return None;
         }
         let mut at = source.len() - tail.len() + CLOSE.len();
-        at += source[at..].iter().take_while(|&&c| c == 32 || c == 9).count();
+        at += source[at..]
+            .iter()
+            .take_while(|&&c| c == 32 || c == 9)
+            .count();
         end = match (source.get(at), source.get(at + 1)) {
             (None, _) => at,
             (Some(&10), _) => at + 1,
@@ -103,7 +137,10 @@ fn leading_receipt(source: &[u16]) -> Option<Receipt> {
             _ => return None,
         };
     }
-    Some(Receipt { receipt: source[batch.start..batch.end].to_vec(), rest: source[end..].to_vec() })
+    Some(Receipt {
+        receipt: source[batch.start..batch.end].to_vec(),
+        rest: source[end..].to_vec(),
+    })
 }
 
 struct Turn {
@@ -118,18 +155,27 @@ fn turns(segments: &[Value]) -> Vec<Turn> {
     let mut content: JsStr = Vec::new();
     let mut pending = false;
     for segment in segments {
-        if segment.get("tool_calls").and_then(Value::as_arr).is_some_and(|calls| !calls.is_empty()) {
+        if segment
+            .get("tool_calls")
+            .and_then(Value::as_arr)
+            .is_some_and(|calls| !calls.is_empty())
+        {
             // 上一组调用没等到回执：它前面的正文单独成一轮。调用之前的正文则留给这一组。
             if pending {
                 if !blank(&content) {
-                    out.push(Turn { content: std::mem::take(&mut content), receipt: None });
+                    out.push(Turn {
+                        content: std::mem::take(&mut content),
+                        receipt: None,
+                    });
                 }
                 content.clear();
             }
             pending = true;
             continue;
         }
-        let Some(piece) = segment.get("content").and_then(Value::as_str) else { continue };
+        let Some(piece) = segment.get("content").and_then(Value::as_str) else {
+            continue;
+        };
         if !pending {
             content.extend_from_slice(piece);
             continue;
@@ -137,33 +183,51 @@ fn turns(segments: &[Value]) -> Vec<Turn> {
         pending = false;
         match leading_receipt(piece) {
             Some(sealed) => {
-                out.push(Turn { content: std::mem::replace(&mut content, sealed.rest), receipt: Some(sealed.receipt) });
+                out.push(Turn {
+                    content: std::mem::replace(&mut content, sealed.rest),
+                    receipt: Some(sealed.receipt),
+                });
             }
             None => {
                 if !blank(&content) {
-                    out.push(Turn { content: std::mem::take(&mut content), receipt: None });
+                    out.push(Turn {
+                        content: std::mem::take(&mut content),
+                        receipt: None,
+                    });
                 }
                 // 带角色包裹或批次开头的是没收完的回执，不当作正文重放。
                 let body = trim_start(piece);
-                let partial = starts(body, "<<<[ROLE_DIVIDE_USER") || starts(body, "<<<[VCP_TOOL_BATCH_START");
+                let partial = starts(body, "<<<[ROLE_DIVIDE_USER")
+                    || starts(body, "<<<[VCP_TOOL_BATCH_START");
                 content = if partial { Vec::new() } else { piece.to_vec() };
             }
         }
     }
     if !blank(&content) {
-        out.push(Turn { content, receipt: None });
+        out.push(Turn {
+            content,
+            receipt: None,
+        });
     }
     out
 }
 
 /// 一条分段保存的助手消息展开成“助手正文 / 用户回执”多轮（`expandHostedHistoryMessage`）。
 pub fn expand_hosted(message: &Value) -> Vec<Value> {
-    let Some(segments) = message.get("assistantSegments").and_then(Value::as_arr).filter(|_| is(message.get("role"), "assistant"))
+    let Some(segments) = message
+        .get("assistantSegments")
+        .and_then(Value::as_arr)
+        .filter(|_| is(message.get("role"), "assistant"))
     else {
         return vec![message.clone()];
     };
     let mut base = message.clone();
-    for key in ["assistantSegments", "tool_calls", "tool_call_id", "function_call"] {
+    for key in [
+        "assistantSegments",
+        "tool_calls",
+        "tool_call_id",
+        "function_call",
+    ] {
         remove(&mut base, key);
     }
     let flat: JsStr = segments
@@ -173,7 +237,11 @@ pub fn expand_hosted(message: &Value) -> Vec<Value> {
             some => string_of(some),
         })
         .collect();
-    if base.get("content").and_then(Value::as_str).is_some_and(|content| content != flat) {
+    if base
+        .get("content")
+        .and_then(Value::as_str)
+        .is_some_and(|content| content != flat)
+    {
         return vec![base];
     }
     let with = |content: JsStr, clear: bool| {
@@ -193,7 +261,10 @@ pub fn expand_hosted(message: &Value) -> Vec<Value> {
             has_assistant = true;
         }
         if let Some(receipt) = turn.receipt {
-            projected.push(super::jsx::obj(vec![("role", super::jsx::text("user")), ("content", Value::Str(receipt))]));
+            projected.push(super::jsx::obj(vec![
+                ("role", super::jsx::text("user")),
+                ("content", Value::Str(receipt)),
+            ]));
         }
     }
     if !has_assistant && has_attachments {
@@ -210,7 +281,8 @@ mod tests {
     #[test]
     fn a_receipt_needs_its_closing_line() {
         let batch = "<<<[VCP_TOOL_BATCH_START:a]>>>\nx\n<<<[VCP_TOOL_BATCH_END:a]>>>";
-        let wrapped = format!("\n<<<[ROLE_DIVIDE_USER]>>>\n{batch}\n<<<[END_ROLE_DIVIDE_USER]>>>\n后文");
+        let wrapped =
+            format!("\n<<<[ROLE_DIVIDE_USER]>>>\n{batch}\n<<<[END_ROLE_DIVIDE_USER]>>>\n后文");
         let sealed = leading_receipt(&u(&wrapped)).unwrap();
         assert_eq!(String::from_utf16(&sealed.receipt).unwrap(), batch);
         assert_eq!(String::from_utf16(&sealed.rest).unwrap(), "后文");

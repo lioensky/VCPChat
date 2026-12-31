@@ -73,11 +73,16 @@ impl CallAssembler {
         let mut entries = std::mem::take(&mut self.pending);
         entries.sort_by_key(|(index, _)| *index);
         let calls: Vec<Call> = entries.into_iter().map(|(_, call)| call).collect();
-        let unique = calls.iter().enumerate().all(|(i, a)| calls[..i].iter().all(|b| a.id != b.id));
+        let unique = calls
+            .iter()
+            .enumerate()
+            .all(|(i, a)| calls[..i].iter().all(|b| a.id != b.id));
         let mut valid = !std::mem::take(&mut self.invalid)
             && !calls.is_empty()
             && unique
-            && calls.iter().all(|call| !call.id.is_empty() && eq(&call.kind, "function") && !call.name.is_empty());
+            && calls.iter().all(|call| {
+                !call.id.is_empty() && eq(&call.kind, "function") && !call.name.is_empty()
+            });
         for call in &calls {
             valid = valid
                 && match parse(&call.arguments) {
@@ -98,10 +103,14 @@ impl CallAssembler {
                 self.invalid = true;
                 continue;
             };
-            let at = self.pending.iter().position(|(i, _)| *i == index).unwrap_or_else(|| {
-                self.pending.push((index, Call::default()));
-                self.pending.len() - 1
-            });
+            let at = self
+                .pending
+                .iter()
+                .position(|(i, _)| *i == index)
+                .unwrap_or_else(|| {
+                    self.pending.push((index, Call::default()));
+                    self.pending.len() - 1
+                });
             let call = &mut self.pending[at].1;
             for (key, target) in [("id", &mut call.id), ("type", &mut call.kind)] {
                 match part.get(key) {
@@ -124,23 +133,34 @@ impl CallAssembler {
     pub fn push(&mut self, chunk: &Value) -> Result<Vec<Piece>, Reject> {
         let choices = chunk.get("choices");
         let found = match choices {
-            Some(Value::Arr(items)) => items
-                .iter()
-                .enumerate()
-                .find(|(_, choice)| matches!(nullish(choice.get("index"), None), None | Some(Value::Num(0.0)))),
+            Some(Value::Arr(items)) => items.iter().enumerate().find(|(_, choice)| {
+                matches!(
+                    nullish(choice.get("index"), None),
+                    None | Some(Value::Num(0.0))
+                )
+            }),
             // 对象自带 find 字段时 `choices.find?.()` 是在调用非函数。
-            Some(other) if !matches!(nullish(other.get("find"), None), None) => return Err(Reject::Malformed),
+            Some(other) if !matches!(nullish(other.get("find"), None), None) => {
+                return Err(Reject::Malformed)
+            }
             _ => None,
         };
-        let choice = found.map(|(_, choice)| choice).filter(|choice| choice.truthy());
+        let choice = found
+            .map(|(_, choice)| choice)
+            .filter(|choice| choice.truthy());
         let text = match found {
-            Some((at, _)) if choice.is_some() && at > 0 => get(get(choice, "delta"), "content").and_then(Value::as_str),
+            Some((at, _)) if choice.is_some() && at > 0 => {
+                get(get(choice, "delta"), "content").and_then(Value::as_str)
+            }
             _ if choice.is_none() && choices.is_some_and(Value::length_truthy) => None,
             _ => normalize_chunk(chunk),
         }
         .filter(|text| !text.is_empty());
 
-        let calls = nullish(get(get(choice, "message"), "tool_calls"), get(get(choice, "delta"), "tool_calls"));
+        let calls = nullish(
+            get(get(choice, "message"), "tool_calls"),
+            get(get(choice, "delta"), "tool_calls"),
+        );
         let mut out = Vec::new();
         if let Some(text) = text {
             // 即使上游省略 finish_reason，后续正文也是上一轮调用的边界。
@@ -166,7 +186,10 @@ impl CallAssembler {
 /// `contentRuntime.js` 的 `normalizeStreamChunk`；JS 的空串在这里也可能是 None。
 fn normalize_chunk(chunk: &Value) -> Option<&[u16]> {
     let error = chunk.get("error");
-    if error.and_then(Value::as_str).is_some_and(|e| eq(e, "json_parse_error")) {
+    if error
+        .and_then(Value::as_str)
+        .is_some_and(|e| eq(e, "json_parse_error"))
+    {
         return None;
     }
     let first = chunk.get("choices").and_then(Value::first);
@@ -175,7 +198,12 @@ fn normalize_chunk(chunk: &Value) -> Option<&[u16]> {
         .or_else(|| get(chunk.get("delta"), "content").and_then(Value::as_str))
         .or_else(|| chunk.get("content").and_then(Value::as_str))
         .or_else(|| chunk.as_str())
-        .or_else(|| chunk.get("raw").and_then(Value::as_str).filter(|_| !error.is_some_and(Value::truthy)))
+        .or_else(|| {
+            chunk
+                .get("raw")
+                .and_then(Value::as_str)
+                .filter(|_| !error.is_some_and(Value::truthy))
+        })
 }
 
 #[derive(Default)]
@@ -195,15 +223,29 @@ impl Drafts {
             return self.clear();
         }
         let replace = preview.get("replace").is_some_and(Value::truthy);
-        for part in preview.get("parts").and_then(Value::as_arr).unwrap_or_default() {
-            let Some(index) = slot(part.get("index")) else { continue };
-            let at = self.0.iter().position(|(i, ..)| *i == index).unwrap_or_else(|| {
-                let at = self.0.partition_point(|(i, ..)| *i < index);
-                self.0.insert(at, (index, Vec::new(), Vec::new(), None));
-                at
-            });
+        for part in preview
+            .get("parts")
+            .and_then(Value::as_arr)
+            .unwrap_or_default()
+        {
+            let Some(index) = slot(part.get("index")) else {
+                continue;
+            };
+            let at = self
+                .0
+                .iter()
+                .position(|(i, ..)| *i == index)
+                .unwrap_or_else(|| {
+                    let at = self.0.partition_point(|(i, ..)| *i < index);
+                    self.0.insert(at, (index, Vec::new(), Vec::new(), None));
+                    at
+                });
             let (_, name, arguments, id) = &mut self.0[at];
-            if let Some(value) = part.get("id").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+            if let Some(value) = part
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+            {
                 *id = Some(value.to_vec());
             }
             for (key, target) in [("name", name), ("arguments", arguments)] {
@@ -221,10 +263,20 @@ impl Drafts {
     pub fn packet(preview: &Value) -> String {
         let mut out = String::from(if preview.get("replace").is_some_and(Value::truthy) {
             r#"{"replace":true,"parts":["#
-        } else { r#"{"parts":["# });
-        for part in preview.get("parts").and_then(Value::as_arr).unwrap_or_default() {
-            let Some(index) = slot(part.get("index")) else { continue };
-            if !out.ends_with('[') { out.push(','); }
+        } else {
+            r#"{"parts":["#
+        });
+        for part in preview
+            .get("parts")
+            .and_then(Value::as_arr)
+            .unwrap_or_default()
+        {
+            let Some(index) = slot(part.get("index")) else {
+                continue;
+            };
+            if !out.ends_with('[') {
+                out.push(',');
+            }
             write!(out, "{{\"index\":{index}").unwrap();
             for key in ["id", "name", "arguments"] {
                 if let Some(text) = part.get(key).and_then(Value::as_str) {
@@ -256,7 +308,12 @@ impl Drafts {
     fn write_parts(&self, out: &mut String) {
         out.push('[');
         for (i, (index, name, arguments, id)) in self.0.iter().enumerate() {
-            write!(out, "{}{{\"index\":{index},\"name\":", if i > 0 { "," } else { "" }).unwrap();
+            write!(
+                out,
+                "{}{{\"index\":{index},\"name\":",
+                if i > 0 { "," } else { "" }
+            )
+            .unwrap();
             write_str(out, name);
             out.push_str(",\"arguments\":");
             write_str(out, arguments);

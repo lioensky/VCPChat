@@ -3,7 +3,10 @@
 use super::{
     fc::{write_calls, Call},
     js::{is_ws, trim, u, JsStr},
-    regions::{batch_open_at_end, find, tool_return_boundary, BATCH_END, MARKER_CLOSE, REQUEST_END, RESULT_END, USER_END},
+    regions::{
+        batch_open_at_end, find, tool_return_boundary, BATCH_END, MARKER_CLOSE, REQUEST_END,
+        RESULT_END, USER_END,
+    },
 };
 
 #[derive(Debug, PartialEq)]
@@ -44,15 +47,25 @@ impl Scanner {
         self.calls += calls.len() as u64;
     }
 
-    pub fn over_budget<'a>(&self, pending: impl Iterator<Item = &'a Call>, observed_input: f64) -> bool {
-        let Some((base, limit)) = self.budget else { return false };
+    pub fn over_budget<'a>(
+        &self,
+        pending: impl Iterator<Item = &'a Call>,
+        observed_input: f64,
+    ) -> bool {
+        let Some((base, limit)) = self.budget else {
+            return false;
+        };
         let (mut calls, mut weight) = (self.calls, self.call_weight);
         for call in pending {
             calls += 1;
             weight += call_weight(call);
         }
         // JSON.stringify(calls)：两个方括号加逗号
-        let calls = if calls > 0 { tokens(weight + calls + 1) } else { 0.0 };
+        let calls = if calls > 0 {
+            tokens(weight + calls + 1)
+        } else {
+            0.0
+        };
         // 实报输入已含历轮工具结果，不能再与本地增量相加。
         (base + tokens(self.text_weight) + calls).max(observed_input) >= limit
     }
@@ -62,27 +75,40 @@ impl Scanner {
         if !self.candidate {
             return None;
         }
-        let found = if awaiting { 0 } else { tool_return_boundary(text) };
+        let found = if awaiting {
+            0
+        } else {
+            tool_return_boundary(text)
+        };
         // 不早于最近一个结构化回执。
         let boundary = if found >= receipt_end { found } else { 0 };
         let behind = boundary <= self.last;
         self.masked = behind && !batch_open_at_end(text);
-        let last_end = text.windows(BATCH_END.len()).rposition(|w| w == &BATCH_END[..]);
+        let last_end = text
+            .windows(BATCH_END.len())
+            .rposition(|w| w == &BATCH_END[..]);
         let half = last_end.is_some_and(|at| find(text, &MARKER_CLOSE, at).is_none());
         let tail = &text[text.len().saturating_sub(BATCH_END.len() + 2)..];
-        self.candidate = behind && (half || (self.masked && (awaiting || tail.iter().any(|&c| c == 60 || c == 91 || is_tick(c)))));
+        self.candidate = behind
+            && (half
+                || (self.masked
+                    && (awaiting || tail.iter().any(|&c| c == 60 || c == 91 || is_tick(c)))));
         if behind {
             return None;
         }
         self.last = boundary;
         // 之后只剩角色结束符（或它的一部分）不算接着写。
-        Some(Boundary { continued: !USER_END.starts_with(trim(&text[boundary..])) })
+        Some(Boundary {
+            continued: !USER_END.starts_with(trim(&text[boundary..])),
+        })
     }
 }
 
 pub fn ends_with_request(text: &[u16]) -> bool {
     let end = text.iter().rposition(|&c| !is_ws(c)).map_or(0, |at| at + 1);
-    text[..end].strip_suffix(&[62, 62, 62]).is_some_and(|text| text.ends_with(&REQUEST_END))
+    text[..end]
+        .strip_suffix(&[62, 62, 62])
+        .is_some_and(|text| text.ends_with(&REQUEST_END))
 }
 
 /// 汉字按 2 个字符，其余按 1 个 UTF-16 单元；公式同 `contextCompactionService.estimateTextTokens`。

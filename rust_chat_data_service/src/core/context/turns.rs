@@ -22,8 +22,16 @@ pub fn depths(history: &[Value]) -> Vec<(Value, usize)> {
     let mut out: Vec<(Value, usize)> = Vec::new();
     // 回合从旧到新写入；同一个 id 出现多次时后写的生效。
     for (depth, turn) in turns.iter().enumerate().rev() {
-        for id in turn.iter().flatten().filter_map(|message| message.get("id")).filter(|id| id.truthy()) {
-            match out.iter_mut().find(|(known, _)| same(Some(known), Some(id))) {
+        for id in turn
+            .iter()
+            .flatten()
+            .filter_map(|message| message.get("id"))
+            .filter(|id| id.truthy())
+        {
+            match out
+                .iter_mut()
+                .find(|(known, _)| same(Some(known), Some(id)))
+            {
                 Some(slot) => slot.1 = depth,
                 None => out.push((id.clone(), depth)),
             }
@@ -33,13 +41,17 @@ pub fn depths(history: &[Value]) -> Vec<(Value, usize)> {
 }
 
 pub fn depth_of(depths: &[(Value, usize)], id: Option<&Value>) -> Option<usize> {
-    depths.iter().find(|(known, _)| same(Some(known), id)).map(|(_, depth)| *depth)
+    depths
+        .iter()
+        .find(|(known, _)| same(Some(known), id))
+        .map(|(_, depth)| *depth)
 }
 
 /// `/pattern/flags` 拆成两段；不是这种写法的规则无效。
 fn parts(find: &[u16]) -> Option<(JsStr, JsStr)> {
     let last = find.iter().rposition(|&c| c == 47)?;
-    (find.len() >= 2 && find[0] == 47 && last != 0).then(|| (find[1..last].to_vec(), find[last + 1..].to_vec()))
+    (find.len() >= 2 && find[0] == 47 && last != 0)
+        .then(|| (find[1..last].to_vec(), find[last + 1..].to_vec()))
 }
 
 fn in_depth(rule: &Value, depth: usize) -> bool {
@@ -53,7 +65,9 @@ pub fn apply_rules(text: JsStr, rules: &[Value], role: Option<&Value>, depth: us
     let active = rules.iter().filter(|rule| {
         let roles = match rule.get("applyToRoles") {
             Some(Value::Arr(roles)) => roles.iter().any(|item| same(Some(item), role)),
-            Some(Value::Str(roles)) if !roles.is_empty() => super::jsx::find(roles, &string_of(role), 0).is_some(),
+            Some(Value::Str(roles)) if !roles.is_empty() => {
+                super::jsx::find(roles, &string_of(role), 0).is_some()
+            }
             _ => false,
         };
         rule.truthy()
@@ -64,15 +78,21 @@ pub fn apply_rules(text: JsStr, rules: &[Value], role: Option<&Value>, depth: us
             && in_depth(rule, depth)
     });
     active.fold(text, |text, rule| {
-        let replace = rule.get("replaceWith").filter(|value| value.truthy()).map(|value| string_of(Some(value))).unwrap_or_default();
-        let replaced = str_of(rule.get("findPattern")).and_then(parts).and_then(|(find, flags)| {
-            let rule = Rule {
-                find: String::from_utf16_lossy(&find),
-                flags: String::from_utf16_lossy(&flags),
-                replace: String::from_utf16_lossy(&replace),
-            };
-            apply(&text, &rule)
-        });
+        let replace = rule
+            .get("replaceWith")
+            .filter(|value| value.truthy())
+            .map(|value| string_of(Some(value)))
+            .unwrap_or_default();
+        let replaced = str_of(rule.get("findPattern"))
+            .and_then(parts)
+            .and_then(|(find, flags)| {
+                let rule = Rule {
+                    find: String::from_utf16_lossy(&find),
+                    flags: String::from_utf16_lossy(&flags),
+                    replace: String::from_utf16_lossy(&replace),
+                };
+                apply(&text, &rule)
+            });
         replaced.unwrap_or(text)
     })
 }
@@ -87,6 +107,15 @@ mod tests {
         let history = parse(&u(r#"[{"role":"user","id":"u0"},{"role":"assistant","id":"a1"},{"role":"tool","id":"t"},{"role":"assistant","id":"a2"},{"role":"user","id":"u3"}]"#)).unwrap();
         let depths = depths(history.as_arr().unwrap());
         let depth = |id: &str| depth_of(&depths, Some(&Value::Str(u(id))));
-        assert_eq!([depth("u0"), depth("a1"), depth("a2"), depth("u3"), depth("t")], [Some(2), Some(2), Some(1), Some(0), None]);
+        assert_eq!(
+            [
+                depth("u0"),
+                depth("a1"),
+                depth("a2"),
+                depth("u3"),
+                depth("t")
+            ],
+            [Some(2), Some(2), Some(1), Some(0), None]
+        );
     }
 }

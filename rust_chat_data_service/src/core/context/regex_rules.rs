@@ -59,7 +59,9 @@ fn bounded<T: Send + 'static>(rule: &Rule, job: impl FnOnce() -> T + Send + 'sta
             None => task,
         };
         let (jobs, waiting) = channel::<Job>();
-        let spawned = std::thread::Builder::new().name("chat-core-regex".into()).spawn(move || waiting.into_iter().for_each(|job| job()));
+        let spawned = std::thread::Builder::new()
+            .name("chat-core-regex".into())
+            .spawn(move || waiting.into_iter().for_each(|job| job()));
         *worker = spawned.is_ok().then_some(jobs);
         worker.as_ref().is_some_and(|jobs| jobs.send(task).is_ok())
     });
@@ -229,7 +231,11 @@ impl Compiled {
 /// `new RegExp(source, flags).test(text)`，从头找一次；`None` 表示模式或标志不合法。
 /// 求值超时的也是 `None`。
 pub fn test(text: &[u16], source: &str, flags: &str) -> Option<bool> {
-    let rule = Rule { find: source.to_owned(), flags: flags.to_owned(), replace: String::new() };
+    let rule = Rule {
+        find: source.to_owned(),
+        flags: flags.to_owned(),
+        replace: String::new(),
+    };
     let (compiled, text) = (compile(&rule)?, text.to_vec());
     bounded(&rule, move || compiled.exec(&text, 0).is_some())
 }

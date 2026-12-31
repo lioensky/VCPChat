@@ -174,7 +174,10 @@ pub enum Intent {
     /// 撤回：提问已经记在待退回里，还要从历史里删掉。
     Retract { message: String },
     /// 一次改动同时动了排队里的消息与历史。历史还是 `revision` 那一版就是没改成，排队照 `before` 改回去。
-    Edit { revision: String, before: Vec<Before> },
+    Edit {
+        revision: String,
+        before: Vec<Before>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -200,12 +203,24 @@ pub struct Record {
 
 impl Record {
     pub fn new(topic: TopicKey) -> Self {
-        Self { topic, queue: vec![], returned: vec![], reply: None, receipts: vec![], round: None, intent: None }
+        Self {
+            topic,
+            queue: vec![],
+            returned: vec![],
+            reply: None,
+            receipts: vec![],
+            round: None,
+            intent: None,
+        }
     }
 
     /// 没有进行中的事务。回执不算：只剩回执的话题不需要所有者。
     pub fn is_empty(&self) -> bool {
-        self.queue.is_empty() && self.returned.is_empty() && self.reply.is_none() && self.round.is_none() && self.intent.is_none()
+        self.queue.is_empty()
+            && self.returned.is_empty()
+            && self.reply.is_none()
+            && self.round.is_none()
+            && self.intent.is_none()
     }
 }
 
@@ -282,7 +297,8 @@ impl Store {
     }
 
     pub fn path(&self, topic: &TopicKey) -> PathBuf {
-        self.dir.join(format!("{}.json", sha256_hex(topic_key(topic).as_bytes())))
+        self.dir
+            .join(format!("{}.json", sha256_hex(topic_key(topic).as_bytes())))
     }
 
     /// 空记录即删除文件。
@@ -335,7 +351,9 @@ impl Store {
 
     /// 启动时读全部记录；另给出一时读不了的文件数，它们留在原处，由调用方稍后再读。
     pub fn load_all(&self) -> (Vec<Record>, usize) {
-        let Ok(files) = fs::read_dir(&self.dir) else { return (vec![], 0) };
+        let Ok(files) = fs::read_dir(&self.dir) else {
+            return (vec![], 0);
+        };
         let (mut records, mut blocked) = (vec![], 0);
         for path in files.flatten().map(|file| file.path()) {
             if path.extension().is_none_or(|extension| extension != "json") {

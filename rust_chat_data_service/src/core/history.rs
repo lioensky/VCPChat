@@ -1,7 +1,12 @@
 //! 历史提交：读取、修改、比对来源后原子替换。未改动的消息保持原始字节，不经过重新序列化。
 //! 同一话题的调用由它唯一的所有者串行发出。
 
-use std::{fmt, path::{Path, PathBuf}, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use serde::{
@@ -51,7 +56,9 @@ struct Head {
 }
 
 /// 旧数据里字段类型不一，读不懂就当没有。
-fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
 }
@@ -69,7 +76,9 @@ pub fn message_role(message: &RawValue) -> Option<String> {
 }
 
 pub fn position(messages: &Messages, id: &str) -> Option<usize> {
-    messages.iter().rposition(|message| message_id(message).as_deref() == Some(id))
+    messages
+        .iter()
+        .rposition(|message| message_id(message).as_deref() == Some(id))
 }
 
 /// Computes the dense Hub-visible ordinal of `messages[at]`, or `None` if `messages[at]`
@@ -88,12 +97,18 @@ pub fn hub_ordinal_at(messages: &Messages, at: usize) -> Option<usize> {
 
 /// 入场时间：不早于历史里最晚的一条，保证按时间排序时次序不变。
 pub fn next_timestamp(messages: &Messages) -> i64 {
-    let latest = messages.iter().filter_map(|message| head(message).timestamp).fold(0.0, f64::max);
+    let latest = messages
+        .iter()
+        .filter_map(|message| head(message).timestamp)
+        .fold(0.0, f64::max);
     now_ms().max(latest as i64 + 1)
 }
 
 /// 只改时间戳，其余字段的顺序与写法不变。
-pub fn with_timestamp(message: &RawValue, timestamp: i64) -> Result<Box<RawValue>, serde_json::Error> {
+pub fn with_timestamp(
+    message: &RawValue,
+    timestamp: i64,
+) -> Result<Box<RawValue>, serde_json::Error> {
     set_timestamp(message, RawValue::from_string(timestamp.to_string())?)
 }
 
@@ -104,7 +119,11 @@ pub fn keep_timestamp(old: &RawValue, new: &RawValue) -> Box<RawValue> {
     struct Stamp {
         timestamp: Option<Box<RawValue>>,
     }
-    let stamp = |message: &RawValue| serde_json::from_str::<Stamp>(message.get()).ok().and_then(|stamp| stamp.timestamp);
+    let stamp = |message: &RawValue| {
+        serde_json::from_str::<Stamp>(message.get())
+            .ok()
+            .and_then(|stamp| stamp.timestamp)
+    };
     match (stamp(old), stamp(new)) {
         (Some(kept), given) if given.as_ref().map(|given| given.get()) != Some(kept.get()) => {
             set_timestamp(new, kept).unwrap_or_else(|_| new.to_owned())
@@ -113,7 +132,10 @@ pub fn keep_timestamp(old: &RawValue, new: &RawValue) -> Box<RawValue> {
     }
 }
 
-fn set_timestamp(message: &RawValue, value: Box<RawValue>) -> Result<Box<RawValue>, serde_json::Error> {
+fn set_timestamp(
+    message: &RawValue,
+    value: Box<RawValue>,
+) -> Result<Box<RawValue>, serde_json::Error> {
     struct Fields(Vec<(String, Box<RawValue>)>);
     impl<'de> Deserialize<'de> for Fields {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -158,7 +180,11 @@ pub struct History {
 }
 
 impl History {
-    pub fn new(reconciler: Reconciler, search: Option<SearchRuntime>, _reconcile_lock: Arc<Mutex<()>>) -> Self {
+    pub fn new(
+        reconciler: Reconciler,
+        search: Option<SearchRuntime>,
+        _reconcile_lock: Arc<Mutex<()>>,
+    ) -> Self {
         Self { reconciler, search }
     }
 
@@ -176,12 +202,17 @@ impl History {
 
     fn path(&self, topic: &TopicKey) -> PathBuf {
         let owner = self.reconciler.config().user_data_dir.join(&topic.owner_id);
-        owner.join("topics").join(&topic.topic_id).join("history.json")
+        owner
+            .join("topics")
+            .join(&topic.topic_id)
+            .join("history.json")
     }
 
     pub async fn exists(&self, topic: &TopicKey) -> Result<bool, ServiceError> {
         Self::check(topic)?;
-        tokio::fs::try_exists(self.path(topic)).await.map_err(ServiceError::internal)
+        tokio::fs::try_exists(self.path(topic))
+            .await
+            .map_err(ServiceError::internal)
     }
 
     /// 只读扫描历史消息，不计算文件哈希、不触发落盘或 SQLite 镜像。
@@ -198,8 +229,12 @@ impl History {
         let began = Instant::now();
         let mut pause = Duration::from_millis(20);
         loop {
-            let (owner, topic_id, path, reader) =
-                (owner.clone(), topic_id.clone(), path.clone(), reader.clone());
+            let (owner, topic_id, path, reader) = (
+                owner.clone(),
+                topic_id.clone(),
+                path.clone(),
+                reader.clone(),
+            );
             let attempt = tokio::task::spawn_blocking(move || {
                 refuse_archived(&owner, &topic_id)?;
                 let bytes = match std::fs::read(&path) {
@@ -234,7 +269,10 @@ impl History {
     }
 
     /// 一次性读取 `history.json` 零 DOM 切片、文件版本与 SHA-256，供 CAS 修改路径直接复用。
-    pub async fn inspect_snapshot(&self, topic: &TopicKey) -> Result<HistorySnapshot, ServiceError> {
+    pub async fn inspect_snapshot(
+        &self,
+        topic: &TopicKey,
+    ) -> Result<HistorySnapshot, ServiceError> {
         Self::check(topic)?;
         let owner = self.reconciler.config().user_data_dir.join(&topic.owner_id);
         let topic_id = topic.topic_id.clone();
@@ -243,38 +281,40 @@ impl History {
         let mut pause = Duration::from_millis(20);
         loop {
             let (owner, topic_id, path) = (owner.clone(), topic_id.clone(), path.clone());
-            let attempt = tokio::task::spawn_blocking(move || -> Result<HistorySnapshot, ServiceError> {
-                refuse_archived(&owner, &topic_id)?;
-                let file_version = source_file_version(&path).unwrap_or((0, 0));
-                let bytes = match std::fs::read(&path) {
-                    Ok(bytes) => bytes,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        return Err(ServiceError::NotFound("话题已删除".into()));
-                    }
-                    Err(error) => {
-                        return Err(ServiceError::Internal(
-                            anyhow::Error::new(error).context("读取历史失败"),
-                        ));
-                    }
-                };
-                let verified_version = if file_version.1 == bytes.len() as i64 {
-                    file_version
-                } else {
-                    (0, 0)
-                };
-                let revision = sha256_hex(&bytes);
-                let messages: Messages =
-                    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-                        .context("历史记录已损坏")
-                        .map_err(ServiceError::Internal)?;
-                Ok(HistorySnapshot {
-                    revision,
-                    file_version: verified_version,
-                    messages,
+            let attempt =
+                tokio::task::spawn_blocking(move || -> Result<HistorySnapshot, ServiceError> {
+                    refuse_archived(&owner, &topic_id)?;
+                    let file_version = source_file_version(&path).unwrap_or((0, 0));
+                    let bytes = match std::fs::read(&path) {
+                        Ok(bytes) => bytes,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            return Err(ServiceError::NotFound("话题已删除".into()));
+                        }
+                        Err(error) => {
+                            return Err(ServiceError::Internal(
+                                anyhow::Error::new(error).context("读取历史失败"),
+                            ));
+                        }
+                    };
+                    let verified_version = if file_version.1 == bytes.len() as i64 {
+                        file_version
+                    } else {
+                        (0, 0)
+                    };
+                    let revision = sha256_hex(&bytes);
+                    let messages: Messages = serde_json::from_slice(
+                        bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
+                    )
+                    .context("历史记录已损坏")
+                    .map_err(ServiceError::Internal)?;
+                    Ok(HistorySnapshot {
+                        revision,
+                        file_version: verified_version,
+                        messages,
+                    })
                 })
-            })
-            .await
-            .map_err(ServiceError::internal)?;
+                .await
+                .map_err(ServiceError::internal)?;
             match attempt {
                 Err(ServiceError::Internal(error))
                     if blocked(&error) && began.elapsed() < BLOCKED_FOR =>
@@ -294,7 +334,9 @@ impl History {
         T: Send + 'static,
         F: Fn(&mut Messages) -> Result<T, ServiceError> + Send + Sync + 'static,
     {
-        self.mutate_if(topic, None, change).await.map(|(value, _)| value)
+        self.mutate_if(topic, None, change)
+            .await
+            .map(|(value, _)| value)
     }
 
     /// 历史文件此刻的版本（无需反序列化整份 JSON）。
@@ -363,12 +405,19 @@ impl History {
 
     /// 同 [`mutate`]，另外返回写入后的版本（文件内容的 SHA-256）。
     /// 给了 `expect` 时，只有文件仍是那个版本才修改。
-    pub async fn mutate_if<T, F>(&self, topic: &TopicKey, expect: Option<String>, change: F) -> Result<(T, String), ServiceError>
+    pub async fn mutate_if<T, F>(
+        &self,
+        topic: &TopicKey,
+        expect: Option<String>,
+        change: F,
+    ) -> Result<(T, String), ServiceError>
     where
         T: Send + 'static,
         F: Fn(&mut Messages) -> Result<T, ServiceError> + Send + Sync + 'static,
     {
-        self.mutate_if_with_mirror(topic, expect, change).await.map(|(value, _)| value)
+        self.mutate_if_with_mirror(topic, expect, change)
+            .await
+            .map(|(value, _)| value)
     }
 
     /// 同 [`mutate_if`]，若本次实际落盘并触发了单话题 SQLite 镜像，额外返回可等待的完成句柄。
@@ -407,7 +456,12 @@ impl History {
         let began = Instant::now();
         let (mut stale, mut pause) = (0, Duration::from_millis(20));
         let result = loop {
-            let (owner, topic_id, path, change) = (owner.clone(), topic_id.clone(), path.clone(), change.clone());
+            let (owner, topic_id, path, change) = (
+                owner.clone(),
+                topic_id.clone(),
+                path.clone(),
+                change.clone(),
+            );
             let expect = expect.clone();
             let snapshot = prefetched.take();
             let attempt = tokio::task::spawn_blocking(move || {
@@ -417,8 +471,14 @@ impl History {
             .await
             .map_err(ServiceError::internal)?;
             match attempt {
-                Err(ServiceError::Internal(error)) if error.is::<SnapshotStale>() && stale < STALE_RETRIES => stale += 1,
-                Err(ServiceError::Internal(error)) if blocked(&error) && began.elapsed() < BLOCKED_FOR => {
+                Err(ServiceError::Internal(error))
+                    if error.is::<SnapshotStale>() && stale < STALE_RETRIES =>
+                {
+                    stale += 1
+                }
+                Err(ServiceError::Internal(error))
+                    if blocked(&error) && began.elapsed() < BLOCKED_FOR =>
+                {
                     tokio::time::sleep(pause).await;
                     pause = (pause * 2).min(Duration::from_millis(500));
                 }
@@ -544,7 +604,12 @@ fn commit<T>(
             (source, verified_version, messages)
         }
     };
-    let prints = |messages: &Messages| messages.iter().map(|message| fingerprint(message.get())).collect::<Vec<_>>();
+    let prints = |messages: &Messages| {
+        messages
+            .iter()
+            .map(|message| fingerprint(message.get()))
+            .collect::<Vec<_>>()
+    };
     let before = prints(&messages);
     let value = change(&mut messages)?;
     // 没有改动就不重写：格式与字节都保持原样。
@@ -558,8 +623,9 @@ fn commit<T>(
         format!("[\n  {}\n]\n", items.join(",\n  "))
     };
     let expected_ver = (file_version.0 != 0 && file_version.1 > 0).then_some(file_version);
-    let committed = write_history_atomic_with_version(path, body.as_bytes(), Some(&source), expected_ver)
-        .map_err(ServiceError::Internal)?;
+    let committed =
+        write_history_atomic_with_version(path, body.as_bytes(), Some(&source), expected_ver)
+            .map_err(ServiceError::Internal)?;
     match committed {
         Some(ver) => {
             let new_hash = ver.source_hash;

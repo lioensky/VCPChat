@@ -32,7 +32,10 @@ impl LineReader {
     /// 下一行及其（含换行符的）结束偏移；`end` 时连同没有换行的最后一行。
     pub fn next(&mut self, end: bool) -> Option<(String, u64)> {
         let first = self.offset + self.start as u64 == 0;
-        let found = self.buffer[self.scanned..].iter().position(|&b| b == b'\n').map(|i| self.scanned + i);
+        let found = self.buffer[self.scanned..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|i| self.scanned + i);
         let (to, next) = match found {
             Some(at) => (at, at + 1),
             None if end && self.start < self.buffer.len() => (self.buffer.len(), self.buffer.len()),
@@ -42,8 +45,16 @@ impl LineReader {
             }
         };
         let line = &self.buffer[self.start..to];
-        let line = if found.is_none() { complete(line) } else { line };
-        let line = if first { line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line) } else { line };
+        let line = if found.is_none() {
+            complete(line)
+        } else {
+            line
+        };
+        let line = if first {
+            line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line)
+        } else {
+            line
+        };
         let text = String::from_utf8_lossy(line).into_owned();
         self.start = next;
         self.scanned = next;
@@ -68,5 +79,7 @@ fn complete(line: &[u8]) -> &[u8] {
 /// JS 按行处理，不按 SSE 规范把多行 data 拼成一个事件。
 pub fn data_of(line: &str) -> Option<&str> {
     let is_ws = |c: char| u16::try_from(c as u32).is_ok_and(super::js::is_ws);
-    line.strip_prefix("data: ").map(|data| data.trim_matches(is_ws)).filter(|data| !data.is_empty())
+    line.strip_prefix("data: ")
+        .map(|data| data.trim_matches(is_ws))
+        .filter(|data| !data.is_empty())
 }

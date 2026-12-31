@@ -3,12 +3,22 @@
 use super::*;
 
 fn agent_topic(owner: &str, topic_id: &str) -> TopicKey {
-    TopicKey { owner_type: OwnerType::Agent, owner_id: owner.into(), topic_id: topic_id.into() }
+    TopicKey {
+        owner_type: OwnerType::Agent,
+        owner_id: owner.into(),
+        topic_id: topic_id.into(),
+    }
 }
 
 impl Rig {
     fn hg_path(&self, topic: &TopicKey) -> PathBuf {
-        self.dir.path().join("UserData").join(&topic.owner_id).join("topics").join(&topic.topic_id).join("history.json")
+        self.dir
+            .path()
+            .join("UserData")
+            .join(&topic.owner_id)
+            .join("topics")
+            .join(&topic.topic_id)
+            .join("history.json")
     }
 
     fn write_hg(&self, topic: &TopicKey, content: &str) {
@@ -22,7 +32,11 @@ impl Rig {
     }
 
     async fn paused_hg(&self, topic: &TopicKey) -> String {
-        let reason = || self.frame(&mut Cursor::new(Scope::Topics(vec![topic.clone()])))["queues"][0]["paused"].as_str().map(str::to_owned);
+        let reason = || {
+            self.frame(&mut Cursor::new(Scope::Topics(vec![topic.clone()])))["queues"][0]["paused"]
+                .as_str()
+                .map(str::to_owned)
+        };
         self.wait("暂停并说明原因", || reason().is_some()).await;
         reason().unwrap()
     }
@@ -73,12 +87,21 @@ impl Rig {
 
     async fn submit_hg(&self, topic: &TopicKey, fields: Value) -> ServiceResult<Submitted> {
         let mut value = json!({ "topic": topic });
-        value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-        self.core.topics.submit(serde_json::from_value(value).unwrap()).await
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        self.core
+            .topics
+            .submit(serde_json::from_value(value).unwrap())
+            .await
     }
 
     async fn wait_req(&self, count: usize) -> Value {
-        self.wait("请求到达后端", || self.backend.requests.lock().len() >= count).await;
+        self.wait("请求到达后端", || {
+            self.backend.requests.lock().len() >= count
+        })
+        .await;
         self.backend.requests.lock()[count - 1].clone()
     }
 
@@ -93,7 +116,10 @@ impl Rig {
 }
 
 fn msg_text(message: &Value) -> &str {
-    message["content"].as_str().or_else(|| message["content"][0]["text"].as_str()).unwrap_or_default()
+    message["content"]
+        .as_str()
+        .or_else(|| message["content"][0]["text"].as_str())
+        .unwrap_or_default()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -106,19 +132,70 @@ async fn single_chat_rejects_unauthorized_or_invalid_guest_submissions() {
     };
 
     // 群聊专属字段仍被拒绝。
-    let _ = err(rig.submit_hg(&topic, json!({ "trigger": "reply", "remove": "m1", "speakers": ["yan"] })).await);
-    let _ = err(rig.submit_hg(&topic, json!({ "trigger": "reply", "opening": "random" })).await);
+    let _ = err(rig
+        .submit_hg(
+            &topic,
+            json!({ "trigger": "reply", "remove": "m1", "speakers": ["yan"] }),
+        )
+        .await);
+    let _ = err(rig
+        .submit_hg(&topic, json!({ "trigger": "reply", "opening": "random" }))
+        .await);
     // 空列表与非 reply trigger 被拒绝。
-    let _ = err(rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": [] })).await);
-    let _ = err(rig.submit_hg(&topic, json!({ "trigger": "none", "speakers": ["yan"], "message": message("u0", "user") })).await);
+    let _ = err(rig
+        .submit_hg(&topic, json!({ "trigger": "reply", "speakers": [] }))
+        .await);
+    let _ = err(rig
+        .submit_hg(
+            &topic,
+            json!({ "trigger": "none", "speakers": ["yan"], "message": message("u0", "user") }),
+        )
+        .await);
     // 未列入 allowedGuests、路径穿越、配置不存在、部分非法，均当场拒绝且零落盘。
-    assert_eq!(err(rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["cen"] })).await), "指定的访客未获准进入当前话题");
-    assert_eq!(err(rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["../yan"] })).await), "指定的访客未获准进入当前话题");
-    assert_eq!(err(rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["missing_guest"] })).await), "指定的访客未获准进入当前话题");
-    assert_eq!(err(rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["lin", "cen"] })).await), "指定的访客未获准进入当前话题");
+    assert_eq!(
+        err(rig
+            .submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["cen"] }))
+            .await),
+        "指定的访客未获准进入当前话题"
+    );
+    assert_eq!(
+        err(rig
+            .submit_hg(
+                &topic,
+                json!({ "trigger": "reply", "speakers": ["../yan"] })
+            )
+            .await),
+        "指定的访客未获准进入当前话题"
+    );
+    assert_eq!(
+        err(rig
+            .submit_hg(
+                &topic,
+                json!({ "trigger": "reply", "speakers": ["missing_guest"] })
+            )
+            .await),
+        "指定的访客未获准进入当前话题"
+    );
+    assert_eq!(
+        err(rig
+            .submit_hg(
+                &topic,
+                json!({ "trigger": "reply", "speakers": ["lin", "cen"] })
+            )
+            .await),
+        "指定的访客未获准进入当前话题"
+    );
     // removeFrom 只允许单元素 speakers。
-    rig.write_hg(&topic, r#"[{"id":"g0","role":"assistant","agentId":"yan","isGuestMessage":true,"content":"旧"}]"#);
-    let _ = err(rig.submit_hg(&topic, json!({ "trigger": "reply", "removeFrom": "g0", "speakers": ["yan", "lin"] })).await);
+    rig.write_hg(
+        &topic,
+        r#"[{"id":"g0","role":"assistant","agentId":"yan","isGuestMessage":true,"content":"旧"}]"#,
+    );
+    let _ = err(rig
+        .submit_hg(
+            &topic,
+            json!({ "trigger": "reply", "removeFrom": "g0", "speakers": ["yan", "lin"] }),
+        )
+        .await);
     assert_eq!(rig.history_hg(&topic).len(), 1);
     assert_eq!(rig.backend.requests.lock().len(), 0);
 }
@@ -141,16 +218,29 @@ async fn pure_guest_invite_uses_default_prompt_host_path_and_guest_record_shape(
     rig.frame(&mut host);
 
     let feed = rig.feed();
-    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] })).await.unwrap();
+    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] }))
+        .await
+        .unwrap();
     let req = rig.wait_req(1).await;
     let id = Rig::req_id(&req);
 
     assert_eq!(req["model"], "yan-model");
     let sys = Rig::sys_text(&req);
-    assert!(sys.contains("当前聊天记录文件路径: /d/lin/topics/t1/history.json"), "sys={sys}");
-    assert!(sys.contains("当前会话主场归属: 林（你正作为受邀访客参与本话题会诊，请保持自身身份独立回应）"), "sys={sys}");
+    assert!(
+        sys.contains("当前聊天记录文件路径: /d/lin/topics/t1/history.json"),
+        "sys={sys}"
+    );
+    assert!(
+        sys.contains(
+            "当前会话主场归属: 林（你正作为受邀访客参与本话题会诊，请保持自身身份独立回应）"
+        ),
+        "sys={sys}"
+    );
     assert!(sys.contains("你是砚。"), "sys={sys}");
-    assert!(!sys.contains("【桌宠表情】"), "访客不应继承话题主桌宠追加段落: {sys}");
+    assert!(
+        !sys.contains("【桌宠表情】"),
+        "访客不应继承话题主桌宠追加段落: {sys}"
+    );
 
     let last = req["messages"].as_array().unwrap().last().unwrap();
     assert_eq!(last["role"], "user");
@@ -170,16 +260,30 @@ async fn pure_guest_invite_uses_default_prompt_host_path_and_guest_record_shape(
     );
 
     let sent_frame = rig.frame(&mut host);
-    let turn = sent_frame["turns"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
+    let turn = sent_frame["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap();
     assert_eq!(turn["speaker"], "yan");
     assert_eq!(turn["sent"]["author"]["agentId"], "yan");
     assert_eq!(turn["sent"]["author"]["model"], "yan-model");
     assert_eq!(turn["sent"]["author"]["modelSource"], "agent");
     assert_eq!(turn["sent"]["author"]["avatarColor"], "rgb(10,20,30)");
-    assert!(turn["sent"]["author"]["avatarUrl"].as_str().unwrap().starts_with("file:///a/yan/avatar.png?v="));
+    assert!(turn["sent"]["author"]["avatarUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("file:///a/yan/avatar.png?v="));
 
     send_all(&feed, &["砚的见解"]).await;
-    feed.send(Ok(format!("data: {}\n\n", json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}})).into_bytes())).await.unwrap();
+    feed.send(Ok(format!(
+        "data: {}\n\n",
+        json!({"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":4}})
+    )
+    .into_bytes()))
+        .await
+        .unwrap();
     feed.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&id, Phase::Completed).await;
 
@@ -197,11 +301,17 @@ async fn pure_guest_invite_uses_default_prompt_host_path_and_guest_record_shape(
     assert_eq!(m["model"], "yan-model");
     assert_eq!(m["modelSource"], "agent");
     assert_eq!(m["avatarColor"], "rgb(10,20,30)");
-    assert!(m["avatarUrl"].as_str().unwrap().starts_with("file:///a/yan/avatar.png?v="));
+    assert!(m["avatarUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("file:///a/yan/avatar.png?v="));
     assert_eq!(m["isThinking"], false);
     assert_eq!(m["content"], "[砚的发言]:\n砚的见解");
     assert_eq!(m["finishReason"], "completed");
-    assert_eq!(m["contextUsage"], json!({ "inputTokens": 12, "outputTokens": 4 }));
+    assert_eq!(
+        m["contextUsage"],
+        json!({ "inputTokens": 12, "outputTokens": 4 })
+    );
     assert!(m["timestamp"].is_i64());
 }
 
@@ -291,16 +401,25 @@ async fn sequential_consultation_preserves_roles_and_falls_back_to_host() {
     rig.until(&Rig::req_id(&r3), Phase::Completed).await;
 
     // 4. 下一条普通消息自动回落话题主林。
-    rig.submit_hg(&topic, json!({ "message": { "id": "u2", "role": "user", "content": { "text": "继续" } } })).await.unwrap();
+    rig.submit_hg(
+        &topic,
+        json!({ "message": { "id": "u2", "role": "user", "content": { "text": "继续" } } }),
+    )
+    .await
+    .unwrap();
     let r4 = rig.wait_req(4).await;
     assert_eq!(r4["vcpchatExtensions"]["requestContext"]["agentId"], "lin");
-    assert!(r4["vcpchatExtensions"]["requestContext"].get("isGuestMessage").is_none());
+    assert!(r4["vcpchatExtensions"]["requestContext"]
+        .get("isGuestMessage")
+        .is_none());
     send_all(&f4, &["林继续"]).await;
     f4.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&Rig::req_id(&r4), Phase::Completed).await;
 
     // 所有发言者读取同一份历史，不翻转角色。
-    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] })).await.unwrap();
+    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] }))
+        .await
+        .unwrap();
     let r5 = rig.wait_req(5).await;
     let m5 = r5["messages"].as_array().unwrap();
     assert_eq!(m5[5]["role"], "assistant");
@@ -346,14 +465,22 @@ async fn guest_skips_host_compaction_and_inherits_latest_checkpoint() {
     rig.frame(&mut host);
 
     let feed = rig.feed();
-    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] })).await.unwrap();
+    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] }))
+        .await
+        .unwrap();
     let req = rig.wait_req(1).await;
     let id = Rig::req_id(&req);
 
     let frame = rig.frame(&mut host);
-    assert!(frame.get("prepare").is_none(), "访客轮次严禁触发主场压缩: {frame}");
+    assert!(
+        frame.get("prepare").is_none(),
+        "访客轮次严禁触发主场压缩: {frame}"
+    );
     let body_text = req["messages"].to_string();
-    assert!(!body_text.contains("检查点前的旧消息"), "应从最新检查点截取");
+    assert!(
+        !body_text.contains("检查点前的旧消息"),
+        "应从最新检查点截取"
+    );
     assert!(body_text.contains("摘要：前情提要"), "应继承最新检查点");
 
     send_all(&feed, &["收到"]).await;
@@ -397,10 +524,18 @@ async fn regenerate_guest_reply_with_remove_from_and_single_speaker() {
         .to_string(),
     );
     let feed = rig.feed();
-    rig.submit_hg(&topic, json!({ "trigger": "reply", "removeFrom": "g1", "speakers": ["yan"], "immediate": true })).await.unwrap();
+    rig.submit_hg(
+        &topic,
+        json!({ "trigger": "reply", "removeFrom": "g1", "speakers": ["yan"], "immediate": true }),
+    )
+    .await
+    .unwrap();
     let req = rig.wait_req(1).await;
     let id = Rig::req_id(&req);
-    assert!(!req["messages"].to_string().contains("初版"), "重做时旧访客回复应排除在上下文外");
+    assert!(
+        !req["messages"].to_string().contains("初版"),
+        "重做时旧访客回复应排除在上下文外"
+    );
     send_all(&feed, &["重做版"]).await;
     feed.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(&id, Phase::Completed).await;
@@ -419,11 +554,17 @@ async fn failed_guest_preflight_requeues_instead_of_dropping_the_turn() {
     let rig = rig().await;
     let topic = rig.setup_host_guest(json!(["yan"]));
     rig.settings(json!({ "vcpServerUrl": "" }));
-    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] })).await.unwrap();
+    rig.submit_hg(&topic, json!({ "trigger": "reply", "speakers": ["yan"] }))
+        .await
+        .unwrap();
     let reason = rig.paused_hg(&topic).await;
     assert!(!reason.is_empty());
     let q = rig.frame(&mut Cursor::new(Scope::Topics(vec![topic.clone()])))["queues"][0].clone();
-    assert_eq!(q["queue"].as_array().unwrap().len(), 1, "单聊访客发送前失败应回到队首而非丢弃");
+    assert_eq!(
+        q["queue"].as_array().unwrap().len(),
+        1,
+        "单聊访客发送前失败应回到队首而非丢弃"
+    );
     assert_eq!(q["queue"][0]["speakers"], json!(["yan"]));
 }
 
@@ -442,7 +583,12 @@ async fn fresh_host_turn_keeps_system_and_views_clean() {
     let id = Rig::req_id(&req);
 
     let host_frame = rig.frame(&mut host);
-    let host_turn = host_frame["turns"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
+    let host_turn = host_frame["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap();
     assert!(host_turn.get("inviteCap").is_none());
     assert_eq!(host_turn["questionId"], json!("u_cap"));
     assert!(host_turn.get("speaker").is_none());
@@ -458,8 +604,16 @@ async fn fresh_host_turn_keeps_system_and_views_clean() {
     rig.until(&id, Phase::Completed).await;
 
     let reconnect_host = rig.frame(&mut Cursor::new(Scope::Host));
-    let settled_turn = reconnect_host["turns"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();
-    assert!(settled_turn.get("inviteCap").is_none(), "结束后不得再暴露 inviteCap: {settled_turn}");
+    let settled_turn = reconnect_host["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == id)
+        .unwrap();
+    assert!(
+        settled_turn.get("inviteCap").is_none(),
+        "结束后不得再暴露 inviteCap: {settled_turn}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -469,10 +623,16 @@ async fn invite_cap_is_not_minted_for_guest_heartbeat_assistant_replay_or_group_
     let assert_no_cap = |req: &Value, host_frame: &Value, label: &str| {
         let id = Rig::req_id(req);
         let sys = Rig::sys_text(req);
-        assert!(!sys.contains("[Host-Guest Turn Token]"), "{label} 不得注入 token: {sys}");
+        assert!(
+            !sys.contains("[Host-Guest Turn Token]"),
+            "{label} 不得注入 token: {sys}"
+        );
         let turns = host_frame["turns"].as_array().cloned().unwrap_or_default();
         if let Some(turn) = turns.iter().find(|t| t["id"] == id) {
-            assert!(turn.get("inviteCap").is_none(), "{label} 不得签发 inviteCap: {turn}");
+            assert!(
+                turn.get("inviteCap").is_none(),
+                "{label} 不得签发 inviteCap: {turn}"
+            );
         }
     };
 
@@ -489,7 +649,12 @@ async fn invite_cap_is_not_minted_for_guest_heartbeat_assistant_replay_or_group_
 
     // 2. 无 message（Flowlock 心跳）
     let f2 = rig.feed();
-    rig.submit_hg(&topic, json!({ "trigger": "reply", "prompt": "[系统提示:] 请继续", "immediate": true })).await.unwrap();
+    rig.submit_hg(
+        &topic,
+        json!({ "trigger": "reply", "prompt": "[系统提示:] 请继续", "immediate": true }),
+    )
+    .await
+    .unwrap();
     let r2 = rig.wait_req(2).await;
     let h2 = rig.frame(&mut host);
     assert_no_cap(&r2, &h2, "Flowlock心跳");
@@ -517,17 +682,26 @@ async fn invite_cap_is_not_minted_for_guest_heartbeat_assistant_replay_or_group_
     let seed = json!([
         { "id": "u_old", "role": "user", "content": "旧问题", "timestamp": 1 },
         { "id": "a_old", "role": "assistant", "content": "旧答复", "timestamp": 2 },
-    ]).to_string();
+    ])
+    .to_string();
     rig.write_hg(&topic2, &seed);
     rig.write_hg(&topic3, &seed);
     rig.submit_hg(&topic2, json!({ "trigger": "reply", "removeFrom": "a_old", "message": { "id": "u_old", "role": "user", "content": "旧问题" } })).await.unwrap();
-    rig.wait("重复用户消息替换完成且不发请求", || rig.history_hg(&topic2).len() == 1).await;
+    rig.wait("重复用户消息替换完成且不发请求", || {
+        rig.history_hg(&topic2).len() == 1
+    })
+    .await;
     assert_eq!(rig.backend.requests.lock().len(), 3);
 
     let mut host2 = Cursor::new(Scope::Host);
     rig.frame(&mut host2);
     let f4 = rig.feed();
-    rig.submit_hg(&topic3, json!({ "trigger": "reply", "removeFrom": "a_old" })).await.unwrap();
+    rig.submit_hg(
+        &topic3,
+        json!({ "trigger": "reply", "removeFrom": "a_old" }),
+    )
+    .await
+    .unwrap();
     let r4 = rig.wait_req(4).await;
     let h4 = rig.frame(&mut host2);
     assert_no_cap(&r4, &h4, "removeFrom重做旧用户轮次");
@@ -541,7 +715,11 @@ async fn invite_cap_is_not_minted_for_guest_heartbeat_assistant_replay_or_group_
     let g_hist = rig.dir.path().join("UserData/g1/topics/gt1/history.json");
     std::fs::create_dir_all(g_hist.parent().unwrap()).unwrap();
     std::fs::write(g_hist, "[]").unwrap();
-    let g_topic = TopicKey { owner_type: OwnerType::Group, owner_id: "g1".into(), topic_id: "gt1".into() };
+    let g_topic = TopicKey {
+        owner_type: OwnerType::Group,
+        owner_id: "g1".into(),
+        topic_id: "gt1".into(),
+    };
     let f5 = rig.feed();
     rig.submit_hg(&g_topic, json!({ "message": { "id": "gu1", "role": "user", "content": { "text": "大家好" } }, "speakers": ["lin"] })).await.unwrap();
     let r5 = rig.wait_req(5).await;

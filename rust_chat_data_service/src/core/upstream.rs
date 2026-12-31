@@ -39,7 +39,9 @@ impl fmt::Debug for Transport {
 
 impl Transport {
     pub fn validate(&self) -> ServiceResult<()> {
-        let valid = |url: &str| reqwest::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
+        let valid = |url: &str| {
+            reqwest::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+        };
         if valid(&self.url) && valid(&self.interrupt_url) {
             Ok(())
         } else {
@@ -48,7 +50,8 @@ impl Transport {
     }
 
     fn headers(&self) -> HeaderMap {
-        let mut headers = HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("application/json"))]);
+        let mut headers =
+            HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("application/json"))]);
         if let Ok(mut key) = HeaderValue::from_str(&format!("Bearer {}", self.api_key)) {
             key.set_sensitive(true);
             headers.insert(AUTHORIZATION, key);
@@ -82,11 +85,16 @@ pub struct NetworkTiming {
 
 impl NetworkTiming {
     fn new() -> Self {
-        Self { start: Instant::now(), samples: Arc::default() }
+        Self {
+            start: Instant::now(),
+            samples: Arc::default(),
+        }
     }
 
     fn received(&self, length: usize) {
-        if length == 0 { return; }
+        if length == 0 {
+            return;
+        }
         let at = self.start.elapsed();
         let mut s = self.samples.lock();
         if s.chunks == 0 {
@@ -116,13 +124,27 @@ pub struct Upstream(reqwest::Client);
 impl Upstream {
     pub fn new() -> anyhow::Result<Self> {
         // 与 Electron 主进程的 fetch 一致：不读取系统代理。
-        Ok(Self(reqwest::Client::builder().no_proxy().connect_timeout(CONNECT_TIMEOUT).build()?))
+        Ok(Self(
+            reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(CONNECT_TIMEOUT)
+                .build()?,
+        ))
     }
 
-    pub fn open(&self, tasks: &TaskTracker, transport: &Transport, body: Box<RawValue>) -> (mpsc::Receiver<Incoming>, DropGuard, NetworkTiming) {
+    pub fn open(
+        &self,
+        tasks: &TaskTracker,
+        transport: &Transport,
+        body: Box<RawValue>,
+    ) -> (mpsc::Receiver<Incoming>, DropGuard, NetworkTiming) {
         let (send, receive) = mpsc::channel(BACKLOG);
         let cancel = CancellationToken::new();
-        let request = self.0.post(&transport.url).headers(transport.headers()).body(String::from(Box::<str>::from(body)));
+        let request = self
+            .0
+            .post(&transport.url)
+            .headers(transport.headers())
+            .body(String::from(Box::<str>::from(body)));
         let stop = cancel.clone();
         let timing = NetworkTiming::new();
         let reader_timing = timing.clone();
@@ -141,7 +163,11 @@ impl Upstream {
     }
 
     /// 一条请求的让出预约与撤销：逐个发送，前一个有了答复才发下一个。发送端丢弃后，已排上的仍会送完。
-    pub fn in_order(&self, tasks: &TaskTracker, transport: &Transport) -> mpsc::UnboundedSender<serde_json::Value> {
+    pub fn in_order(
+        &self,
+        tasks: &TaskTracker,
+        transport: &Transport,
+    ) -> mpsc::UnboundedSender<serde_json::Value> {
         let (send, mut receive) = mpsc::unbounded_channel();
         let (client, transport) = (self.0.clone(), transport.clone());
         tasks.spawn(async move {
@@ -154,26 +180,39 @@ impl Upstream {
 }
 
 async fn control(client: reqwest::Client, transport: Transport, body: serde_json::Value) {
-    let request = client.post(&transport.interrupt_url).headers(transport.headers()).timeout(CONTROL_TIMEOUT).body(body.to_string());
+    let request = client
+        .post(&transport.interrupt_url)
+        .headers(transport.headers())
+        .timeout(CONTROL_TIMEOUT)
+        .body(body.to_string());
     if let Err(error) = request.send().await {
         tracing::warn!(error = %error.without_url(), "control notice failed");
     }
 }
 
-async fn read(request: reqwest::RequestBuilder, send: mpsc::Sender<Incoming>, timing: NetworkTiming) {
+async fn read(
+    request: reqwest::RequestBuilder,
+    send: mpsc::Sender<Incoming>,
+    timing: NetworkTiming,
+) {
     let result = async {
         let mut response = request.send().await.map_err(describe)?;
         if !response.status().is_success() {
             let status = response.status().as_u16();
             let mut text = vec![];
-            while let (true, Ok(Some(bytes))) = (text.len() < MAX_ERROR_BODY, response.chunk().await) {
+            while let (true, Ok(Some(bytes))) =
+                (text.len() < MAX_ERROR_BODY, response.chunk().await)
+            {
                 timing.received(bytes.len());
                 text.extend_from_slice(&bytes);
             }
             let payload = js::parse(&js::u(&String::from_utf8_lossy(&text))).ok();
             return Err(describe_error(payload.as_ref(), Some(status)));
         }
-        let handoff = response.headers().get("x-vcp-tool-loop-handoff").is_some_and(|value| value == "1");
+        let handoff = response
+            .headers()
+            .get("x-vcp-tool-loop-handoff")
+            .is_some_and(|value| value == "1");
         let _ = send.send(Incoming::Open { handoff }).await;
         while let Some(bytes) = response.chunk().await.map_err(describe)? {
             timing.received(bytes.len());
@@ -221,7 +260,10 @@ async fn byte_clock_separates_first_gap_and_tail() {
     tokio::time::advance(Duration::from_millis(11)).await;
     timing.received(4);
     tokio::time::advance(Duration::from_millis(57)).await;
-    assert_eq!(snapshot(), serde_json::json!({
-        "firstByteMs": 110, "maxGapMs": 31, "tailIdleMs": 57, "bytes": 20, "byteChunks": 3
-    }));
+    assert_eq!(
+        snapshot(),
+        serde_json::json!({
+            "firstByteMs": 110, "maxGapMs": 31, "tailIdleMs": 57, "bytes": 20, "byteChunks": 3
+        })
+    );
 }

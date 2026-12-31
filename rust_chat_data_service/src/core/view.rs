@@ -84,7 +84,10 @@ pub enum Phase {
 
 impl Phase {
     pub fn settled(self) -> bool {
-        matches!(self, Self::Completed | Self::Cancelled | Self::Failed | Self::Retracted)
+        matches!(
+            self,
+            Self::Completed | Self::Cancelled | Self::Failed | Self::Retracted
+        )
     }
 }
 
@@ -125,7 +128,6 @@ struct Preview {
 }
 
 impl Preview {
-
     fn push(&mut self, packet: Option<super::reply::js::Value>) {
         let json = if let Some(value) = packet {
             self.state.update(&value);
@@ -142,7 +144,9 @@ impl Preview {
         }
     }
 
-    fn base(&self) -> u64 { self.revision - self.tail.len() as u64 }
+    fn base(&self) -> u64 {
+        self.revision - self.tail.len() as u64
+    }
 }
 
 /// 与回复一起发布，窗口首帧就可以按标识接管气泡。
@@ -282,7 +286,10 @@ impl Cursor {
                 false,
                 false,
                 None,
-                topics.into_iter().map(|topic| (topic_key(&topic), topic)).collect(),
+                topics
+                    .into_iter()
+                    .map(|topic| (topic_key(&topic), topic))
+                    .collect(),
             ),
             Scope::LiveAll(filter) => (false, true, filter, vec![]),
             Scope::Host => (true, false, None, vec![]),
@@ -325,7 +332,10 @@ pub struct Views {
 
 impl Default for Views {
     fn default() -> Self {
-        Self { board: Mutex::default(), changed: watch::Sender::new(0) }
+        Self {
+            board: Mutex::default(),
+            changed: watch::Sender::new(0),
+        }
     }
 }
 
@@ -360,7 +370,8 @@ impl Views {
                     facts: None,
                     entry: origin.entry,
                     question: origin.question,
-                    replaces: (!origin.replaces.is_empty()).then(|| serde_json::to_string(&origin.replaces).unwrap_or_default()),
+                    replaces: (!origin.replaces.is_empty())
+                        .then(|| serde_json::to_string(&origin.replaces).unwrap_or_default()),
                     sent: None,
                     sent_given: None,
                     speaker: speaker.map(str::to_owned),
@@ -373,7 +384,12 @@ impl Views {
 
     #[cfg(test)]
     pub fn phase(&self, id: &str) -> Option<Phase> {
-        self.board.lock().turns.iter().find(|(open, _)| open == id).map(|(_, turn)| turn.phase)
+        self.board
+            .lock()
+            .turns
+            .iter()
+            .find(|(open, _)| open == id)
+            .map(|(_, turn)| turn.phase)
     }
 
     pub fn set_phase(&self, id: &str, phase: Phase, error: Option<String>) {
@@ -389,14 +405,28 @@ impl Views {
     }
 
     /// 历史新增或替换了一条消息。
-    pub fn upserted(&self, topic: &TopicKey, message: &RawValue, after: Option<&str>, ordinal: Option<usize>) {
+    pub fn upserted(
+        &self,
+        topic: &TopicKey,
+        message: &RawValue,
+        after: Option<&str>,
+        ordinal: Option<usize>,
+    ) {
         self.changed(topic, vec![upsert(message, after, ordinal)]);
     }
 
     /// 一条回复的结局，连同它引起的历史改动，一步给出：订阅者要么都还没看到，要么在同一帧里一起看到。
     /// 分两步的话，恰在其间订阅的窗口会把改动当作“已在历史里”跳过，随后只收到结局。
     #[cfg(test)]
-    pub fn finish(&self, id: &str, topic: &TopicKey, changes: Vec<String>, facts: Option<String>, phase: Phase, error: Option<String>) {
+    pub fn finish(
+        &self,
+        id: &str,
+        topic: &TopicKey,
+        changes: Vec<String>,
+        facts: Option<String>,
+        phase: Phase,
+        error: Option<String>,
+    ) {
         self.finish_with_watermark(id, topic, changes, facts, phase, error, None);
     }
 
@@ -466,12 +496,15 @@ impl Views {
 
     pub fn set_queue(&self, topic: &TopicKey, json: String) {
         self.update(|board| {
-            let queue = board.queues.entry(topic_key(topic)).or_insert_with(|| Queue {
-                topic: topic.clone(),
-                revision: 0,
-                json: String::new(),
-                retired: None,
-            });
+            let queue = board
+                .queues
+                .entry(topic_key(topic))
+                .or_insert_with(|| Queue {
+                    topic: topic.clone(),
+                    revision: 0,
+                    json: String::new(),
+                    retired: None,
+                });
             queue.retired = None;
             if queue.json != json {
                 // 用全局的序号：清除后重建的排队不会与订阅者记得的版本撞上。
@@ -501,7 +534,12 @@ impl Views {
     pub fn ask_prepare(&self, id: &str, json: String) {
         self.update(|board| {
             board.serial += 1;
-            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json, materials: false });
+            board.prepares.push(Prepare {
+                serial: board.serial,
+                id: id.to_owned(),
+                json,
+                materials: false,
+            });
         });
     }
 
@@ -509,8 +547,15 @@ impl Views {
     pub fn ask_materials(&self, id: &str, json: String) {
         self.update(|board| {
             board.serial += 1;
-            board.prepares.retain(|prepare| !(prepare.materials && prepare.id == id));
-            board.prepares.push(Prepare { serial: board.serial, id: id.to_owned(), json, materials: true });
+            board
+                .prepares
+                .retain(|prepare| !(prepare.materials && prepare.id == id));
+            board.prepares.push(Prepare {
+                serial: board.serial,
+                id: id.to_owned(),
+                json,
+                materials: true,
+            });
         });
     }
 
@@ -525,7 +570,13 @@ impl Views {
         self.turn(id, |turn| {
             // 只有读数（例如正文之前的存档通知）不算开始生成。
             if events.iter().any(|event| {
-                !matches!(event, Event::Usage { .. } | Event::RoundUsage { .. } | Event::InputAudit(_) | Event::Checkpoint(_))
+                !matches!(
+                    event,
+                    Event::Usage { .. }
+                        | Event::RoundUsage { .. }
+                        | Event::InputAudit(_)
+                        | Event::Checkpoint(_)
+                )
             }) {
                 turn.phase = Phase::Streaming;
             }
@@ -553,21 +604,35 @@ impl Views {
                             turn.parts.push(Part::Preview(end));
                         }
                     }
-                    Event::Usage { input, output, at } => turn.notes[USAGE].set(Some(usage_json(input, output, Some(at)))),
+                    Event::Usage { input, output, at } => {
+                        turn.notes[USAGE].set(Some(usage_json(input, output, Some(at))))
+                    }
                     Event::RoundUsage { round, usage } => {
                         let (part, offset) = match turn.parts.last() {
-                            Some(Part::Text(text)) | Some(Part::Reasoning(text)) => (turn.parts.len() - 1, text.len()),
+                            Some(Part::Text(text)) | Some(Part::Reasoning(text)) => {
+                                (turn.parts.len() - 1, text.len())
+                            }
                             _ => (turn.parts.len(), 0),
                         };
                         let mut json = String::new();
                         usage.write(&mut json);
-                        if let Some(slot) = turn.host_usages.iter_mut().find(|entry| entry.round == round) {
+                        if let Some(slot) = turn
+                            .host_usages
+                            .iter_mut()
+                            .find(|entry| entry.round == round)
+                        {
                             slot.rev += 1;
                             slot.part = part;
                             slot.offset = offset;
                             slot.json = json;
                         } else {
-                            turn.host_usages.push(HostUsage { round, rev: 1, part, offset, json });
+                            turn.host_usages.push(HostUsage {
+                                round,
+                                rev: 1,
+                                part,
+                                offset,
+                                json,
+                            });
                         }
                     }
                     Event::InputAudit(audit) => turn.notes[INPUT_AUDIT].set(audit),
@@ -600,8 +665,7 @@ impl Views {
             .changes
             .iter()
             .filter(|change| {
-                change.serial > cursor.changes
-                    && cursor.watches(&change.key, &change.topic_key)
+                change.serial > cursor.changes && cursor.watches(&change.key, &change.topic_key)
             })
             .map(|change| change.json.as_str())
             .collect();
@@ -610,10 +674,7 @@ impl Views {
         }
         let mut reread = vec![];
         for (key, (serial, topic, topic_key_val, _)) in &board.purged {
-            if !first
-                && *serial > cursor.changes
-                && cursor.watches(key, topic_key_val)
-            {
+            if !first && *serial > cursor.changes && cursor.watches(key, topic_key_val) {
                 reread.push(topic.as_str());
             }
         }
@@ -625,7 +686,10 @@ impl Views {
         let mut queues = vec![];
         // 空闲已久的话题不留排队。还没看到它空了的订阅者（刚订阅的窗口、落后的连接）补一份空的。
         if first {
-            let unlisted = cursor.topics.iter().filter(|(key, _)| !board.queues.contains_key(key));
+            let unlisted = cursor
+                .topics
+                .iter()
+                .filter(|(key, _)| !board.queues.contains_key(key));
             queues.extend(unlisted.map(|(_, topic)| inject_topic_field(topic, idle_queue(topic))));
         }
         cursor.queues.retain(|key, seen| {
@@ -640,7 +704,14 @@ impl Views {
                 && cursor.queues.get(key).map(|seen| seen.revision) != Some(queue.revision)
             {
                 let idle = queue.json == idle_queue(&queue.topic);
-                cursor.queues.insert(key.clone(), SeenQueue { revision: queue.revision, topic: queue.topic.clone(), idle });
+                cursor.queues.insert(
+                    key.clone(),
+                    SeenQueue {
+                        revision: queue.revision,
+                        topic: queue.topic.clone(),
+                        idle,
+                    },
+                );
                 queues.push(inject_topic_field(&queue.topic, &queue.json));
             }
         }
@@ -691,8 +762,12 @@ impl Views {
         }
 
         if cursor.host {
-            let fresh = board.prepares.iter().filter(|prepare| prepare.serial > cursor.prepares);
-            let (materials, prepares): (Vec<_>, Vec<_>) = fresh.partition(|prepare| prepare.materials);
+            let fresh = board
+                .prepares
+                .iter()
+                .filter(|prepare| prepare.serial > cursor.prepares);
+            let (materials, prepares): (Vec<_>, Vec<_>) =
+                fresh.partition(|prepare| prepare.materials);
             for (name, asks) in [("prepare", prepares), ("materials", materials)] {
                 if !asks.is_empty() {
                     let asks: Vec<_> = asks.iter().map(|ask| ask.json.as_str()).collect();
@@ -732,17 +807,34 @@ impl Board {
     }
 
     fn purge(&mut self) {
-        self.turns.retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
+        self.turns
+            .retain(|(_, turn)| turn.settled_at.is_none_or(|at| at.elapsed() < RETAIN));
         for (_, turn) in &mut self.turns {
             if turn.sent_given.is_some_and(|at| at.elapsed() >= RETAIN) {
                 turn.sent = None;
             }
         }
-        self.queues.retain(|_, queue| queue.retired.is_none_or(|at| at.elapsed() < RETAIN) || queue.json != idle_queue(&queue.topic));
-        self.purged.retain(|_, (_, _, _, at)| at.elapsed() < RETAIN_PURGED);
-        let expired = self.changes.iter().take_while(|change| change.at.elapsed() >= RETAIN).count();
+        self.queues.retain(|_, queue| {
+            queue.retired.is_none_or(|at| at.elapsed() < RETAIN)
+                || queue.json != idle_queue(&queue.topic)
+        });
+        self.purged
+            .retain(|_, (_, _, _, at)| at.elapsed() < RETAIN_PURGED);
+        let expired = self
+            .changes
+            .iter()
+            .take_while(|change| change.at.elapsed() >= RETAIN)
+            .count();
         for change in self.changes.drain(..expired) {
-            self.purged.insert(change.key, (change.serial, change.topic, change.topic_key, Instant::now()));
+            self.purged.insert(
+                change.key,
+                (
+                    change.serial,
+                    change.topic,
+                    change.topic_key,
+                    Instant::now(),
+                ),
+            );
         }
     }
 
@@ -760,7 +852,12 @@ impl Board {
             .turns
             .iter()
             .filter(|(_, turn)| !turn.phase.settled() && include(turn))
-            .map(|(id, turn)| Item { id, topic: &turn.topic, speaker: turn.speaker.as_deref(), phase: turn.phase })
+            .map(|(id, turn)| Item {
+                id,
+                topic: &turn.topic,
+                speaker: turn.speaker.as_deref(),
+                phase: turn.phase,
+            })
             .collect();
         serde_json::to_string(&items).unwrap_or_else(|_| "[]".into())
     }
@@ -776,7 +873,14 @@ impl Turn {
         }
     }
 
-    fn frame(&mut self, id: &str, seen: &mut Seen, host: bool, all_topics: bool, first: bool) -> Option<String> {
+    fn frame(
+        &mut self,
+        id: &str,
+        seen: &mut Seen,
+        host: bool,
+        all_topics: bool,
+        first: bool,
+    ) -> Option<String> {
         let mut out = format!("{{\"id\":{}", quote(id));
         let empty = out.len();
         if seen.phase.is_none() {
@@ -787,7 +891,11 @@ impl Turn {
                 out.push_str(&quote(&self.entry));
             }
             if let Some((id, at)) = &self.question {
-                out.push_str(&format!(",\"questionId\":{},\"questionAgeMs\":{}", quote(id), at.elapsed().as_millis()));
+                out.push_str(&format!(
+                    ",\"questionId\":{},\"questionAgeMs\":{}",
+                    quote(id),
+                    at.elapsed().as_millis()
+                ));
             }
             if let Some(speaker) = &self.speaker {
                 out.push_str(",\"speaker\":");
@@ -806,7 +914,9 @@ impl Turn {
             self.sent_given.get_or_insert_with(Instant::now);
         }
         let recover = !host && (first || seen.draft < self.preview.base());
-        if host || recover { seen.draft = self.preview.revision; }
+        if host || recover {
+            seen.draft = self.preview.revision;
+        }
         self.append(&mut out, seen, host);
         for (index, note) in self.notes.iter().enumerate() {
             if std::mem::replace(&mut seen.notes[index], note.revision) != note.revision {
@@ -831,7 +941,9 @@ impl Turn {
                 out.push_str(",\"settled\":");
                 out.push_str(facts);
             }
-            if let (true, false, true, Some(wm)) = (all_topics, host, self.phase.settled(), &self.watermark) {
+            if let (true, false, true, Some(wm)) =
+                (all_topics, host, self.phase.settled(), &self.watermark)
+            {
                 out.push_str(&format!(
                     ",\"hubEpoch\":{},\"historyResetSeq\":{},\"topicSeq\":{},\"remoteMsgCount\":{}",
                     quote(&wm.hub_epoch),
@@ -851,9 +963,18 @@ impl Turn {
                 return;
             }
             seen.mark_usage(entry.round, entry.rev);
-            items.push(format!("{{\"round\":{},\"rev\":{},\"usage\":{}}}", entry.round, entry.rev, entry.json));
+            items.push(format!(
+                "{{\"round\":{},\"rev\":{},\"usage\":{}}}",
+                entry.round, entry.rev, entry.json
+            ));
         };
-        let push_text_slice = |items: &mut Vec<String>, part: usize, kind: &str, text: &[u16], start: usize, end: usize, with_offset: bool| {
+        let push_text_slice = |items: &mut Vec<String>,
+                               part: usize,
+                               kind: &str,
+                               text: &[u16],
+                               start: usize,
+                               end: usize,
+                               with_offset: bool| {
             if end <= start {
                 return;
             }
@@ -888,11 +1009,14 @@ impl Turn {
                         }
                     }
                     while seen.draft < *end {
-                        let packet = &self.preview.tail[(seen.draft - self.preview.base()) as usize];
+                        let packet =
+                            &self.preview.tail[(seen.draft - self.preview.base()) as usize];
                         items.push(format!("{{\"preview\":{packet}}}"));
                         seen.draft += 1;
                     }
-                    if last { break; }
+                    if last {
+                        break;
+                    }
                     seen.part += 1;
                     seen.offset = 0;
                     continue;
@@ -925,7 +1049,12 @@ impl Turn {
                 tail_held = true;
             }
             let hold_tail_usage = tail_held && !self.phase.settled();
-            if host && self.host_usages.iter().any(|entry| entry.part == seen.part && seen.usage_rev(entry.round) < entry.rev) {
+            if host
+                && self
+                    .host_usages
+                    .iter()
+                    .any(|entry| entry.part == seen.part && seen.usage_rev(entry.round) < entry.rev)
+            {
                 for entry in &self.host_usages {
                     if entry.part != seen.part || seen.usage_rev(entry.round) >= entry.rev {
                         continue;
@@ -934,7 +1063,10 @@ impl Turn {
                         continue;
                     }
                     let mut cut = entry.offset.min(end);
-                    if cut > seen.offset && cut < text.len() && (0xd800..0xdc00).contains(&text[cut - 1]) {
+                    if cut > seen.offset
+                        && cut < text.len()
+                        && (0xd800..0xdc00).contains(&text[cut - 1])
+                    {
                         cut -= 1;
                     }
                     if cut > seen.offset {
@@ -1074,14 +1206,28 @@ mod tests {
         frame(&views, &mut fast);
         frame(&views, &mut slow);
         views.open("r", &topic("t"), None, Default::default());
-        views.apply("r", vec![draft(r#"{"parts":[{"index":0,"id":"c1","name":"f","arguments":"a"}]}"#)]);
-        assert_eq!(frame(&views, &mut fast)["turns"][0]["append"][0]["preview"]["parts"][0]["id"], "c1");
+        views.apply(
+            "r",
+            vec![draft(
+                r#"{"parts":[{"index":0,"id":"c1","name":"f","arguments":"a"}]}"#,
+            )],
+        );
+        assert_eq!(
+            frame(&views, &mut fast)["turns"][0]["append"][0]["preview"]["parts"][0]["id"],
+            "c1"
+        );
         for _ in 0..520 {
-            views.apply("r", vec![draft(r#"{"parts":[{"index":0,"arguments":"b"}]}"#)]);
+            views.apply(
+                "r",
+                vec![draft(r#"{"parts":[{"index":0,"arguments":"b"}]}"#)],
+            );
             let f = frame(&views, &mut fast);
             let turn = &f["turns"][0];
             assert!(turn.get("draft").is_none());
-            assert_eq!(turn["append"][0]["preview"], serde_json::json!({"parts":[{"index":0,"arguments":"b"}]}));
+            assert_eq!(
+                turn["append"][0]["preview"],
+                serde_json::json!({"parts":[{"index":0,"arguments":"b"}]})
+            );
         }
         for mut cursor in [slow, open()] {
             let f = frame(&views, &mut cursor);
@@ -1090,7 +1236,15 @@ mod tests {
             assert_eq!(snap["id"], "c1");
             assert!(f["turns"][0].get("append").is_none());
         }
-        views.apply("r", vec![draft(r#"{"replace":true,"parts":[{"index":0,"arguments":"z"}]}"#), Event::Calls("[]".into()), Event::Text(vec![65]), Event::Draft(None)]);
+        views.apply(
+            "r",
+            vec![
+                draft(r#"{"replace":true,"parts":[{"index":0,"arguments":"z"}]}"#),
+                Event::Calls("[]".into()),
+                Event::Text(vec![65]),
+                Event::Draft(None),
+            ],
+        );
         let f = frame(&views, &mut fast);
         let items = &f["turns"][0]["append"];
         assert_eq!(items[0]["preview"]["replace"], true);
@@ -1100,39 +1254,74 @@ mod tests {
     }
 
     fn topic(id: &str) -> TopicKey {
-        TopicKey { owner_type: OwnerType::Agent, owner_id: "a1".into(), topic_id: id.into() }
+        TopicKey {
+            owner_type: OwnerType::Agent,
+            owner_id: "a1".into(),
+            topic_id: id.into(),
+        }
     }
 
     fn frame(views: &Views, cursor: &mut Cursor) -> serde_json::Value {
-        views.frame(cursor).map_or(serde_json::Value::Null, |frame| serde_json::from_str(&frame).unwrap())
+        views
+            .frame(cursor)
+            .map_or(serde_json::Value::Null, |frame| {
+                serde_json::from_str(&frame).unwrap()
+            })
     }
 
-    const BUSY: &str = r#"{"queue":[{"id":"e1","continuation":false}],"returned":[],"paused":null}"#;
+    const BUSY: &str =
+        r#"{"queue":[{"id":"e1","continuation":false}],"returned":[],"paused":null}"#;
 
     #[tokio::test(start_paused = true)]
     async fn an_idle_topics_queue_is_dropped_and_nobody_is_left_showing_it() {
         let views = Views::default();
-        let (mut host, mut window) = (Cursor::new(Scope::Host), Cursor::new(Scope::Topics(vec![topic("t")])));
+        let (mut host, mut window) = (
+            Cursor::new(Scope::Host),
+            Cursor::new(Scope::Topics(vec![topic("t")])),
+        );
         views.set_queue(&topic("t"), BUSY.into());
-        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"][0]["id"], "e1");
-        assert_eq!(frame(&views, &mut window)["queues"][0]["queue"][0]["id"], "e1");
+        assert_eq!(
+            frame(&views, &mut host)["queues"][0]["queue"][0]["id"],
+            "e1"
+        );
+        assert_eq!(
+            frame(&views, &mut window)["queues"][0]["queue"][0]["id"],
+            "e1"
+        );
         // 排队空了、所有者退出；主进程看到了，窗口那条连接一直没来取。
         views.set_queue(&topic("t"), idle_queue(&topic("t")).into());
         views.retire(&topic("t"), false);
-        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"], serde_json::json!([]));
+        assert_eq!(
+            frame(&views, &mut host)["queues"][0]["queue"],
+            serde_json::json!([])
+        );
         tokio::time::advance(RETAIN + Duration::from_secs(1)).await;
-        assert!(frame(&views, &mut host).get("queues").is_none(), "看到过空排队的不必再说一遍");
+        assert!(
+            frame(&views, &mut host).get("queues").is_none(),
+            "看到过空排队的不必再说一遍"
+        );
         assert_eq!(views.board.lock().queues.len(), 0);
         let empty = serde_json::json!([{ "topic": topic("t"), "queue": [], "returned": [], "paused": null }]);
         assert_eq!(frame(&views, &mut window)["queues"], empty);
         assert!(frame(&views, &mut window).get("queues").is_none());
         // 刚订阅的窗口也得知是空的；主进程的第一帧不为没记着的话题多说什么。
-        assert_eq!(frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["queues"], empty);
-        assert!(frame(&views, &mut Cursor::new(Scope::Host)).get("queues").is_none());
+        assert_eq!(
+            frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["queues"],
+            empty
+        );
+        assert!(frame(&views, &mut Cursor::new(Scope::Host))
+            .get("queues")
+            .is_none());
         // 话题又有了排队：版本不与订阅者记得的撞上。
         views.set_queue(&topic("t"), BUSY.into());
-        assert_eq!(frame(&views, &mut host)["queues"][0]["queue"][0]["id"], "e1");
-        assert_eq!(frame(&views, &mut window)["queues"][0]["queue"][0]["id"], "e1");
+        assert_eq!(
+            frame(&views, &mut host)["queues"][0]["queue"][0]["id"],
+            "e1"
+        );
+        assert_eq!(
+            frame(&views, &mut window)["queues"][0]["queue"][0]["id"],
+            "e1"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1149,7 +1338,10 @@ mod tests {
         views.retire(&topic("t"), true);
         {
             let board = views.board.lock();
-            assert_eq!((board.queues.len(), board.purged.len(), board.changes.len()), (1, 1, 0));
+            assert_eq!(
+                (board.queues.len(), board.purged.len(), board.changes.len()),
+                (1, 1, 0)
+            );
         }
         // 还有排队（暂停着）的话题不因所有者退出而清掉。
         views.retire(&topic("kept"), false);
@@ -1164,18 +1356,42 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_saved_message_and_the_ending_reach_subscribers_in_one_step() {
         let views = Views::default();
-        let message = RawValue::from_string(r#"{"id":"r1","role":"assistant","content":"好"}"#.into()).unwrap();
+        let message =
+            RawValue::from_string(r#"{"id":"r1","role":"assistant","content":"好"}"#.into())
+                .unwrap();
         views.open("r1", &topic("t"), None, Default::default());
         views.apply("r1", vec![Event::Text("好".encode_utf16().collect())]);
         let mut early = Cursor::new(Scope::Topics(vec![topic("t")]));
-        assert_eq!(frame(&views, &mut early)["turns"][0]["append"][0]["text"], "好");
+        assert_eq!(
+            frame(&views, &mut early)["turns"][0]["append"][0]["text"],
+            "好"
+        );
         let version = *views.subscribe().borrow();
-        views.finish("r1", &topic("t"), vec![upsert(&message, Some("u1"), Some(1))], Some("{}".into()), Phase::Completed, None);
-        assert_eq!(*views.subscribe().borrow(), version + 1, "一步，中间没有别人能看到的状态");
+        views.finish(
+            "r1",
+            &topic("t"),
+            vec![upsert(&message, Some("u1"), Some(1))],
+            Some("{}".into()),
+            Phase::Completed,
+            None,
+        );
+        assert_eq!(
+            *views.subscribe().borrow(),
+            version + 1,
+            "一步，中间没有别人能看到的状态"
+        );
         let last = frame(&views, &mut early);
         assert_eq!(
-            (&last["changes"][0]["upsert"]["id"], &last["changes"][0]["ordinal"], &last["turns"][0]["phase"]),
-            (&serde_json::json!("r1"), &serde_json::json!(1), &serde_json::json!("completed"))
+            (
+                &last["changes"][0]["upsert"]["id"],
+                &last["changes"][0]["ordinal"],
+                &last["turns"][0]["phase"]
+            ),
+            (
+                &serde_json::json!("r1"),
+                &serde_json::json!(1),
+                &serde_json::json!("completed")
+            )
         );
         // 此后才订阅的：回复已结束，改动也算在历史里，什么都不必给。
         let late = frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])));
@@ -1183,9 +1399,19 @@ mod tests {
         // 撤回同理：删掉提问与“已撤回”一起到。
         views.open("r2", &topic("t"), None, Default::default());
         frame(&views, &mut early);
-        views.finish("r2", &topic("t"), vec![removal(&["u2".into()])], None, Phase::Retracted, None);
+        views.finish(
+            "r2",
+            &topic("t"),
+            vec![removal(&["u2".into()])],
+            None,
+            Phase::Retracted,
+            None,
+        );
         let last = frame(&views, &mut early);
-        assert_eq!((&last["changes"][0]["remove"][0], &last["turns"][0]["phase"]), (&serde_json::json!("u2"), &serde_json::json!("retracted")));
+        assert_eq!(
+            (&last["changes"][0]["remove"][0], &last["turns"][0]["phase"]),
+            (&serde_json::json!("u2"), &serde_json::json!("retracted"))
+        );
     }
 
     /// 没有任何订阅者来取帧，结束的回复与历史改动也会过期清掉。
@@ -1195,8 +1421,18 @@ mod tests {
         for n in 0..50 {
             let id = format!("r{n}");
             views.open(&id, &topic("t"), None, Default::default());
-            views.apply(&id, vec![Event::Text("很长的正文".encode_utf16().collect())]);
-            views.finish(&id, &topic("t"), vec![removal(&[id.clone()])], None, Phase::Completed, None);
+            views.apply(
+                &id,
+                vec![Event::Text("很长的正文".encode_utf16().collect())],
+            );
+            views.finish(
+                &id,
+                &topic("t"),
+                vec![removal(&[id.clone()])],
+                None,
+                Phase::Completed,
+                None,
+            );
         }
         views.open("live", &topic("t"), None, Default::default());
         assert_eq!(views.held(), (51, 50));
@@ -1216,8 +1452,15 @@ mod tests {
         assert_eq!(frame(&views, &mut host)["turns"][0]["sent"]["name"], "砚");
         // 取走之后短时间内重连的还能再拿到，窗口始终没有。
         tokio::time::advance(RETAIN / 2).await;
-        assert_eq!(frame(&views, &mut Cursor::new(Scope::Host))["turns"][0]["sent"]["name"], "砚");
-        assert!(frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["turns"][0].get("sent").is_none());
+        assert_eq!(
+            frame(&views, &mut Cursor::new(Scope::Host))["turns"][0]["sent"]["name"],
+            "砚"
+        );
+        assert!(
+            frame(&views, &mut Cursor::new(Scope::Topics(vec![topic("t")])))["turns"][0]
+                .get("sent")
+                .is_none()
+        );
         tokio::time::advance(RETAIN).await;
         let late = frame(&views, &mut Cursor::new(Scope::Host));
         assert!(late["turns"][0]["id"] == "r1" && late["turns"][0].get("sent").is_none());
@@ -1233,7 +1476,14 @@ mod tests {
 
         // Pre-settled turn before subscription must NOT replay on first frame.
         views.open("old", &t1, None, Default::default());
-        views.finish("old", &t1, vec![], Some(r#"{"tokens":1}"#.into()), Phase::Completed, None);
+        views.finish(
+            "old",
+            &t1,
+            vec![],
+            Some(r#"{"tokens":1}"#.into()),
+            Phase::Completed,
+            None,
+        );
 
         // Active turns across normal + sidechat topics + host-only prepares/materials/sent.
         views.open("r1", &t1, None, Default::default());
@@ -1256,11 +1506,26 @@ mod tests {
 
         // Subsequent turn on a brand-new topic t2 arrives automatically without re-subscribing,
         // while settled facts remain hidden and sidechat changes remain excluded.
-        let msg = RawValue::from_string(r#"{"id":"r2","role":"assistant","content":"ok"}"#.into()).unwrap();
+        let msg = RawValue::from_string(r#"{"id":"r2","role":"assistant","content":"ok"}"#.into())
+            .unwrap();
         views.open("r2", &t2, None, Default::default());
         views.apply("r2", vec![Event::Text("ok".encode_utf16().collect())]);
-        views.finish("r2", &t2, vec![upsert(&msg, None, Some(0))], Some(r#"{"tokens":2}"#.into()), Phase::Completed, None);
-        views.finish("rs", &side, vec![upsert(&msg, None, Some(0))], None, Phase::Completed, None);
+        views.finish(
+            "r2",
+            &t2,
+            vec![upsert(&msg, None, Some(0))],
+            Some(r#"{"tokens":2}"#.into()),
+            Phase::Completed,
+            None,
+        );
+        views.finish(
+            "rs",
+            &side,
+            vec![upsert(&msg, None, Some(0))],
+            None,
+            Phase::Completed,
+            None,
+        );
 
         let next = frame(&views, &mut live);
         assert!(next.get("prepare").is_none() && next.get("materials").is_none());
@@ -1280,11 +1545,29 @@ mod tests {
         let views = Views::default();
         views.open("r1", &topic("t"), None, Default::default());
 
-        let u0 = Usage { input: Some(100.0), output: Some(20.0), total: 120.0, cached: Some(60.0), reasoning: Some(5.0) };
-        let u1 = Usage { input: Some(250.0), output: Some(30.0), total: 280.0, cached: Some(180.0), reasoning: None };
+        let u0 = Usage {
+            input: Some(100.0),
+            output: Some(20.0),
+            total: 120.0,
+            cached: Some(60.0),
+            reasoning: Some(5.0),
+        };
+        let u1 = Usage {
+            input: Some(250.0),
+            output: Some(30.0),
+            total: 280.0,
+            cached: Some(180.0),
+            reasoning: None,
+        };
 
         // 仅 RoundUsage 不触发 Phase::Streaming
-        views.apply("r1", vec![Event::RoundUsage { round: 0, usage: u0.clone() }]);
+        views.apply(
+            "r1",
+            vec![Event::RoundUsage {
+                round: 0,
+                usage: u0.clone(),
+            }],
+        );
         assert_eq!(views.phase("r1"), Some(Phase::Waiting));
 
         // 文本工具循环路径：首轮正文 -> 首轮 usage 更新 -> 批次文本（同 Part::Text 内） -> 次轮 usage
@@ -1292,10 +1575,20 @@ mod tests {
             "r1",
             vec![
                 Event::Text("你好".encode_utf16().collect()),
-                Event::RoundUsage { round: 0, usage: Usage { output: Some(25.0), total: 125.0, ..u0 } },
+                Event::RoundUsage {
+                    round: 0,
+                    usage: Usage {
+                        output: Some(25.0),
+                        total: 125.0,
+                        ..u0
+                    },
+                },
                 Event::Text("\n<<<[VCP_TOOL_BATCH_START:1]>>>".encode_utf16().collect()),
                 Event::Calls(r#"[{"id":"c1"}]"#.into()),
-                Event::RoundUsage { round: 1, usage: u1 },
+                Event::RoundUsage {
+                    round: 1,
+                    usage: u1,
+                },
             ],
         );
 
@@ -1316,11 +1609,40 @@ mod tests {
         let hf = frame(&views, &mut host);
         let h_append = hf["turns"][0]["append"].as_array().unwrap();
         assert_eq!(h_append.len(), 5);
-        assert_eq!((&h_append[0]["part"], &h_append[0]["offset"], &h_append[0]["text"]), (&0.into(), &0.into(), &"你好".into()));
-        assert_eq!((&h_append[1]["round"], &h_append[1]["rev"], &h_append[1]["usage"]["outputTokens"], &h_append[1]["usage"]["cachedInputTokens"]), (&0.into(), &2.into(), &25.into(), &60.into()));
-        assert_eq!((&h_append[2]["part"], &h_append[2]["offset"], &h_append[2]["text"]), (&0.into(), &2.into(), &"\n<<<[VCP_TOOL_BATCH_START:1]>>>".into()));
+        assert_eq!(
+            (
+                &h_append[0]["part"],
+                &h_append[0]["offset"],
+                &h_append[0]["text"]
+            ),
+            (&0.into(), &0.into(), &"你好".into())
+        );
+        assert_eq!(
+            (
+                &h_append[1]["round"],
+                &h_append[1]["rev"],
+                &h_append[1]["usage"]["outputTokens"],
+                &h_append[1]["usage"]["cachedInputTokens"]
+            ),
+            (&0.into(), &2.into(), &25.into(), &60.into())
+        );
+        assert_eq!(
+            (
+                &h_append[2]["part"],
+                &h_append[2]["offset"],
+                &h_append[2]["text"]
+            ),
+            (
+                &0.into(),
+                &2.into(),
+                &"\n<<<[VCP_TOOL_BATCH_START:1]>>>".into()
+            )
+        );
         assert!(h_append[3].get("calls").is_some());
-        assert_eq!((&h_append[4]["round"], &h_append[4]["usage"]["inputTokens"]), (&1.into(), &250.into()));
+        assert_eq!(
+            (&h_append[4]["round"], &h_append[4]["usage"]["inputTokens"]),
+            (&1.into(), &250.into())
+        );
 
         // 无新事件时不再重复吐出 usage
         assert!(views.frame(&mut host).is_none());
@@ -1331,12 +1653,27 @@ mod tests {
         use super::super::reply::Usage;
         let views = Views::default();
         views.open("r-sur", &topic("t"), None, Default::default());
-        let u0 = Usage { input: Some(120.0), output: Some(15.0), total: 135.0, cached: None, reasoning: None };
+        let u0 = Usage {
+            input: Some(120.0),
+            output: Some(15.0),
+            total: 135.0,
+            cached: None,
+            reasoning: None,
+        };
         let mut units: Vec<u16> = "你好".encode_utf16().collect();
         units.push(0xD83D); // 孤立高代理
 
         let mut host = Cursor::new(Scope::Host);
-        views.apply("r-sur", vec![Event::Text(units), Event::RoundUsage { round: 0, usage: u0 }]);
+        views.apply(
+            "r-sur",
+            vec![
+                Event::Text(units),
+                Event::RoundUsage {
+                    round: 0,
+                    usage: u0,
+                },
+            ],
+        );
         // 流式未结束前，末尾孤立高代理暂缓锚定在其后的 usage
         let streaming = frame(&views, &mut host);
         let s_append = streaming["turns"][0]["append"].as_array().unwrap();
@@ -1344,10 +1681,20 @@ mod tests {
         assert_eq!(s_append[0]["text"], "你好");
 
         // 结束落定后，不得因孤立高代理永久阻塞末尾 HostUsage
-        views.finish("r-sur", &topic("t"), vec![], Some(r#"{"finishReason":"stop"}"#.into()), Phase::Completed, None);
+        views.finish(
+            "r-sur",
+            &topic("t"),
+            vec![],
+            Some(r#"{"finishReason":"stop"}"#.into()),
+            Phase::Completed,
+            None,
+        );
         let settled = frame(&views, &mut host);
         let f_append = settled["turns"][0]["append"].as_array().unwrap();
         assert_eq!(f_append.len(), 1);
-        assert_eq!((&f_append[0]["round"], &f_append[0]["usage"]["inputTokens"]), (&0.into(), &120.into()));
+        assert_eq!(
+            (&f_append[0]["round"], &f_append[0]["usage"]["inputTokens"]),
+            (&0.into(), &120.into())
+        );
     }
 }

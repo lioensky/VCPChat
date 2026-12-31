@@ -11,7 +11,9 @@ pub fn find(text: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     }
     let mut at = from;
     while at + needle.len() <= text.len() {
-        at += text[at..=text.len() - needle.len()].iter().position(|&c| c == needle[0])?;
+        at += text[at..=text.len() - needle.len()]
+            .iter()
+            .position(|&c| c == needle[0])?;
         if text[at..].starts_with(needle) {
             return Some(at);
         }
@@ -21,7 +23,9 @@ pub fn find(text: &[u16], needle: &[u16], from: usize) -> Option<usize> {
 }
 
 pub fn rfind(text: &[u16], needle: &[u16]) -> Option<usize> {
-    (0..=text.len().checked_sub(needle.len())?).rev().find(|&at| text[at..].starts_with(needle))
+    (0..=text.len().checked_sub(needle.len())?)
+        .rev()
+        .find(|&at| text[at..].starts_with(needle))
 }
 
 pub fn has(text: &[u16], needle: &str) -> bool {
@@ -44,7 +48,9 @@ fn lower(c: u16) -> u16 {
 /// 不带 u 标志的 i：只有 ASCII 字母互相匹配。`needle` 须为小写。
 pub fn starts_ci(text: &[u16], needle: &str) -> bool {
     let mut rest = text.iter();
-    needle.encode_utf16().all(|n| rest.next().is_some_and(|&c| lower(c) == n))
+    needle
+        .encode_utf16()
+        .all(|n| rest.next().is_some_and(|&c| lower(c) == n))
 }
 
 pub fn starts(text: &[u16], needle: &str) -> bool {
@@ -85,7 +91,9 @@ pub fn same(a: Option<&Value>, b: Option<&Value>) -> bool {
 }
 
 pub fn is(value: Option<&Value>, text: &str) -> bool {
-    value.and_then(Value::as_str).is_some_and(|s| crate::core::reply::js::eq(s, text))
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|s| crate::core::reply::js::eq(s, text))
 }
 
 pub fn is_true(value: Option<&Value>) -> bool {
@@ -141,7 +149,9 @@ pub fn number_of(value: Option<&Value>) -> f64 {
 }
 
 fn ascii(text: &[u16]) -> Option<String> {
-    text.iter().map(|&c| u8::try_from(c).ok().filter(u8::is_ascii).map(char::from)).collect()
+    text.iter()
+        .map(|&c| u8::try_from(c).ok().filter(u8::is_ascii).map(char::from))
+        .collect()
 }
 
 /// 十进制字面量的最长前缀，整理成 Rust 能解析的写法。`whole` 要求用完全部字符。
@@ -163,7 +173,12 @@ fn decimal_prefix(text: &str, whole: bool) -> Option<f64> {
     if text[at..].starts_with("Infinity") {
         return (!whole || at + 8 == bytes.len()).then_some(sign * f64::INFINITY);
     }
-    let digits = |from: usize| bytes[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let digits = |from: usize| {
+        bytes[from..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+    };
     let int = digits(at);
     let mut end = at + int;
     let mut frac = 0;
@@ -206,12 +221,24 @@ pub fn number_of_str(text: &[u16]) -> f64 {
     if text.is_empty() {
         return 0.0;
     }
-    let Some(text) = ascii(text) else { return f64::NAN };
-    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+    let Some(text) = ascii(text) else {
+        return f64::NAN;
+    };
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
         if let Some(digits) = text.strip_prefix(prefix) {
             return digits
                 .chars()
-                .try_fold(0.0, |n, c| c.to_digit(radix).map(|d| n * f64::from(radix) + f64::from(d)))
+                .try_fold(0.0, |n, c| {
+                    c.to_digit(radix)
+                        .map(|d| n * f64::from(radix) + f64::from(d))
+                })
                 .filter(|_| !digits.is_empty())
                 .unwrap_or(f64::NAN);
         }
@@ -221,7 +248,9 @@ pub fn number_of_str(text: &[u16]) -> f64 {
 
 fn leading(text: &[u16]) -> String {
     let text = crate::core::reply::js::trim_start(text);
-    text.iter().map_while(|&c| u8::try_from(c).ok().filter(u8::is_ascii).map(char::from)).collect()
+    text.iter()
+        .map_while(|&c| u8::try_from(c).ok().filter(u8::is_ascii).map(char::from))
+        .collect()
 }
 
 /// `Number.parseFloat(value)`
@@ -250,7 +279,11 @@ pub fn number_text(n: f64) -> String {
         return "NaN".into();
     }
     if n.is_infinite() {
-        return if n > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+        return if n > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
     }
     if n == 0.0 {
         return "0".into();
@@ -264,7 +297,11 @@ pub fn number_text(n: f64) -> String {
     let body = if size <= point && point <= 21 {
         format!("{digits}{}", "0".repeat((point - size) as usize))
     } else if 0 < point && point <= 21 {
-        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+        format!(
+            "{}.{}",
+            &digits[..point as usize],
+            &digits[point as usize..]
+        )
     } else if -6 < point && point <= 0 {
         format!("0.{}{digits}", "0".repeat((-point) as usize))
     } else {
@@ -317,7 +354,12 @@ pub fn write_value(out: &mut String, value: &Value) {
 }
 
 pub fn obj(entries: Vec<(&str, Value)>) -> Value {
-    Value::Obj(entries.into_iter().map(|(key, value)| (u(key), value)).collect())
+    Value::Obj(
+        entries
+            .into_iter()
+            .map(|(key, value)| (u(key), value))
+            .collect(),
+    )
 }
 
 pub fn text(value: &str) -> Value {
@@ -345,8 +387,16 @@ pub fn remove(object: &mut Value, key: &str) {
 pub fn spread(value: Option<&Value>) -> Vec<(JsStr, Value)> {
     match value {
         Some(Value::Obj(entries)) => entries.clone(),
-        Some(Value::Arr(items)) => items.iter().enumerate().map(|(i, v)| (u(&i.to_string()), v.clone())).collect(),
-        Some(Value::Str(s)) => s.iter().enumerate().map(|(i, &c)| (u(&i.to_string()), Value::Str(vec![c]))).collect(),
+        Some(Value::Arr(items)) => items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (u(&i.to_string()), v.clone()))
+            .collect(),
+        Some(Value::Str(s)) => s
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| (u(&i.to_string()), Value::Str(vec![c])))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -354,7 +404,9 @@ pub fn spread(value: Option<&Value>) -> Vec<(JsStr, Value)> {
 /// `{ ...a, ...b }`
 pub fn merge(a: Vec<(JsStr, Value)>, b: Vec<(JsStr, Value)>) -> Value {
     let mut out = Value::Obj(a);
-    let Value::Obj(entries) = &mut out else { unreachable!() };
+    let Value::Obj(entries) = &mut out else {
+        unreachable!()
+    };
     for (key, value) in b {
         match entries.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = value,
@@ -437,7 +489,15 @@ pub fn fields(time: f64) -> Fields {
     let days = (time / DAY).floor();
     let rest = (time - days * DAY) as u32;
     let (year, month, day) = civil(days as i64);
-    Fields { year, month, day, hour: rest / 3_600_000, minute: rest / 60_000 % 60, second: rest / 1000 % 60, milli: rest % 1000 }
+    Fields {
+        year,
+        month,
+        day,
+        hour: rest / 3_600_000,
+        minute: rest / 60_000 % 60,
+        second: rest / 1000 % 60,
+        milli: rest % 1000,
+    }
 }
 
 /// `new Date(ms).toISOString()`；无效日期在 JS 里抛错。
@@ -448,7 +508,10 @@ pub fn iso_string(ms: f64) -> Option<String> {
     } else {
         format!("{}{:06}", if f.year < 0 { '-' } else { '+' }, f.year.abs())
     };
-    Some(format!("{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", f.month, f.day, f.hour, f.minute, f.second, f.milli))
+    Some(format!(
+        "{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        f.month, f.day, f.hour, f.minute, f.second, f.milli
+    ))
 }
 
 /// 日期字符串里的一个词：月份名、上下午、时区名、`T` 分隔符，其余都是无关的词。
@@ -598,7 +661,9 @@ fn date_keyword(prefix: [u16; 3], size: usize) -> (DateWord, i64) {
     ];
     TABLE
         .iter()
-        .find(|(key, word, _)| (0..3).all(|i| u16::from(key[i]) == prefix[i]) && (size <= 3 || *word == Month))
+        .find(|(key, word, _)| {
+            (0..3).all(|i| u16::from(key[i]) == prefix[i]) && (size <= 3 || *word == Month)
+        })
         .map_or((DateWord::Other, 0), |&(_, word, value)| (word, value))
 }
 
@@ -687,7 +752,9 @@ fn parse_es5_date(scan: &mut DateScanner, parts: &mut DateParts) -> Option<DateT
     };
     if let DateToken::Symbol(sign @ (b'+' | b'-')) = scan.peek() {
         let sign_token = scan.next();
-        let Some(year) = fixed(scan.peek(), 6) else { return Some(sign_token) };
+        let Some(year) = fixed(scan.peek(), 6) else {
+            return Some(sign_token);
+        };
         scan.next();
         if sign == b'-' && year == 0 {
             return Some(sign_token);
@@ -700,11 +767,15 @@ fn parse_es5_date(scan: &mut DateScanner, parts: &mut DateParts) -> Option<DateT
         return Some(scan.next());
     }
     if scan.skip(b'-') {
-        let Some(month) = fixed(scan.peek(), 2).filter(|month| (1..=12).contains(month)) else { return Some(scan.next()) };
+        let Some(month) = fixed(scan.peek(), 2).filter(|month| (1..=12).contains(month)) else {
+            return Some(scan.next());
+        };
         scan.next();
         parts.add_day(month);
         if scan.skip(b'-') {
-            let Some(day) = fixed(scan.peek(), 2).filter(|day| (1..=31).contains(day)) else { return Some(scan.next()) };
+            let Some(day) = fixed(scan.peek(), 2).filter(|day| (1..=31).contains(day)) else {
+                return Some(scan.next());
+            };
             scan.next();
             parts.add_day(day);
         }
@@ -731,7 +802,9 @@ fn parse_es5_date(scan: &mut DateScanner, parts: &mut DateParts) -> Option<DateT
             scan.next();
             parts.add_time(second);
             if scan.skip(b'.') {
-                let DateToken::Number(fraction, size) = scan.peek() else { return None };
+                let DateToken::Number(fraction, size) = scan.peek() else {
+                    return None;
+                };
                 if hour == 24 && fraction > 0 {
                     return None;
                 }
@@ -780,7 +853,11 @@ fn parse_es5_date(scan: &mut DateScanner, parts: &mut DateParts) -> Option<DateT
 /// `Date.prototype.toString()` 的输出等）。纯数字的毫秒串在 JS 里同样无效。
 /// 没写时区的按本机时间解释，`offset` 给出某一时刻本机时间比 UTC 快的分钟数。
 pub fn parse_iso(text: &[u16], offset: &dyn Fn(f64) -> i32) -> Option<f64> {
-    let mut scan = DateScanner { text, at: 0, ahead: DateToken::End };
+    let mut scan = DateScanner {
+        text,
+        at: 0,
+        ahead: DateToken::End,
+    };
     scan.ahead = scan.scan();
     let mut parts = DateParts::default();
     let mut token = parse_es5_date(&mut scan, &mut parts)?;
@@ -807,7 +884,9 @@ pub fn parse_iso(text: &[u16], offset: &dyn Fn(f64) -> i32) -> Option<f64> {
                     }
                 } else if scan.skip(b'.') && parts.time_expects(n) {
                     parts.add_time(n);
-                    let DateToken::Number(fraction, size) = scan.peek() else { return None };
+                    let DateToken::Number(fraction, size) = scan.peek() else {
+                        return None;
+                    };
                     scan.next();
                     parts.add_last_time(date_millis(fraction, size));
                 } else if parts.zone_expects(n) {
@@ -816,7 +895,11 @@ pub fn parse_iso(text: &[u16], offset: &dyn Fn(f64) -> i32) -> Option<f64> {
                     parts.add_last_time(n);
                     // 时间读完后只能是结尾、空白、Z 或正负号。
                     let after = scan.peek();
-                    if !matches!(after, DateToken::End | DateToken::Space | DateToken::Symbol(b'+' | b'-')) && !is_zulu(after) {
+                    if !matches!(
+                        after,
+                        DateToken::End | DateToken::Space | DateToken::Symbol(b'+' | b'-')
+                    ) && !is_zulu(after)
+                    {
                         return None;
                     }
                 } else {
@@ -887,21 +970,26 @@ pub fn parse_iso(text: &[u16], offset: &dyn Fn(f64) -> i32) -> Option<f64> {
     }
 
     parts.time.resize(4, 0);
-    let (mut hour, minute, second, milli) = (parts.time[0], parts.time[1], parts.time[2], parts.time[3]);
+    let (mut hour, minute, second, milli) =
+        (parts.time[0], parts.time[1], parts.time[2], parts.time[3]);
     if let Some(shift) = parts.hour_offset {
         if !(0..=12).contains(&hour) {
             return None;
         }
         hour = hour % 12 + shift;
     }
-    let in_range = (0..=23).contains(&hour) && (0..=59).contains(&minute) && (0..=59).contains(&second) && (0..=999).contains(&milli);
+    let in_range = (0..=23).contains(&hour)
+        && (0..=59).contains(&minute)
+        && (0..=59).contains(&second)
+        && (0..=999).contains(&milli);
     if !in_range && (hour, minute, second, milli) != (24, 0, 0, 0) {
         return None;
     }
 
     // 日超出当月天数时顺延到下个月（`MakeDay`）。
     let days = days_from_civil(year, month, 1) + day - 1;
-    let local = days as f64 * DAY + (hour * 3_600_000 + minute * 60_000 + second * 1000 + milli) as f64;
+    let local =
+        days as f64 * DAY + (hour * 3_600_000 + minute * 60_000 + second * 1000 + milli) as f64;
     let time = match parts.sign {
         Some(sign) => {
             let seconds = parts.zone_hour.unwrap_or(0) * 3600 + parts.zone_minute.unwrap_or(0) * 60;
@@ -961,22 +1049,39 @@ mod tests {
 
     #[test]
     fn dates() {
-        assert_eq!(iso_string(1790000100000.0).unwrap(), "2026-09-21T14:15:00.000Z");
+        assert_eq!(
+            iso_string(1790000100000.0).unwrap(),
+            "2026-09-21T14:15:00.000Z"
+        );
         assert_eq!(iso_string(-1.0).unwrap(), "1969-12-31T23:59:59.999Z");
         assert!(iso_string(9e15).is_none());
         let utc = |_: f64| 0;
-        assert_eq!(parse_iso(&u("2026-09-21T14:15:00.000Z"), &utc), Some(1790000100000.0));
-        assert_eq!(parse_iso(&u("2026-09-21T22:15:00+08:00"), &utc), Some(1790000100000.0));
-        assert_eq!(parse_iso(&u("2026-09-21T22:15"), &|_| 480), Some(1790000100000.0));
+        assert_eq!(
+            parse_iso(&u("2026-09-21T14:15:00.000Z"), &utc),
+            Some(1790000100000.0)
+        );
+        assert_eq!(
+            parse_iso(&u("2026-09-21T22:15:00+08:00"), &utc),
+            Some(1790000100000.0)
+        );
+        assert_eq!(
+            parse_iso(&u("2026-09-21T22:15"), &|_| 480),
+            Some(1790000100000.0)
+        );
         assert_eq!(parse_iso(&u("1790000000000"), &utc), None);
     }
 
     /// `tests/core-request/date-parse.json` 是 Node（V8）对一千多种写法给出的时间值，逐条相同才算数。
     #[test]
     fn dates_parse_as_in_v8() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/core-request/date-parse.json");
-        let corpus = crate::core::reply::js::parse(&u(&std::fs::read_to_string(path).unwrap())).unwrap();
-        let minutes = corpus.get("utcOffsetMinutes").and_then(Value::as_num).unwrap() as i32;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/core-request/date-parse.json");
+        let corpus =
+            crate::core::reply::js::parse(&u(&std::fs::read_to_string(path).unwrap())).unwrap();
+        let minutes = corpus
+            .get("utcOffsetMinutes")
+            .and_then(Value::as_num)
+            .unwrap() as i32;
         let cases = corpus.get("cases").and_then(Value::as_arr).unwrap();
         assert!(cases.len() > 1000);
         let mut wrong = Vec::new();
@@ -985,9 +1090,17 @@ mod tests {
             let (text, expected) = (pair[0].as_str().unwrap(), pair[1].as_num());
             let actual = parse_iso(text, &|_| minutes);
             if actual != expected {
-                wrong.push(format!("{:?}: V8 {expected:?}，这里 {actual:?}", String::from_utf16_lossy(text)));
+                wrong.push(format!(
+                    "{:?}: V8 {expected:?}，这里 {actual:?}",
+                    String::from_utf16_lossy(text)
+                ));
             }
         }
-        assert!(wrong.is_empty(), "{} 条与 V8 不同：\n{}", wrong.len(), wrong.join("\n"));
+        assert!(
+            wrong.is_empty(),
+            "{} 条与 V8 不同：\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
     }
 }

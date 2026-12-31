@@ -16,13 +16,21 @@ pub fn roster(app_data: &Path, agents_dir: &Path, group_id: &str) -> io::Result<
     if !valid_segment(group_id) {
         return Err(io::Error::new(io::ErrorKind::NotFound, "无效的群标识"));
     }
-    let config = read_json(&app_data.join("AgentGroups").join(group_id).join("config.json"))?;
+    let config = read_json(
+        &app_data
+            .join("AgentGroups")
+            .join(group_id)
+            .join("config.json"),
+    )?;
     let mode = match config["mode"].as_str() {
         Some("sequential") => Mode::Sequential,
         Some("naturerandom") => Mode::Naturerandom,
         Some("jev") => Mode::Jev,
         Some("game") => {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "游戏会话请通过游戏界面提交操作与发言。"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "游戏会话请通过游戏界面提交操作与发言。",
+            ));
         }
         // 未知模式与没写模式一样，不自动发言。
         _ => Mode::InviteOnly,
@@ -36,7 +44,10 @@ pub fn roster(app_data: &Path, agents_dir: &Path, group_id: &str) -> io::Result<
         .filter_map(|id| {
             let member = read_json(&agents_dir.join(id).join("config.json")).ok()?;
             let name = member["name"].as_str().unwrap_or_default().to_owned();
-            member.is_object().then(|| Member { id: id.clone(), name })
+            member.is_object().then(|| Member {
+                id: id.clone(),
+                name,
+            })
         })
         .collect();
 
@@ -81,7 +92,12 @@ fn read_json(path: &Path) -> io::Result<Value> {
 
 fn unique_strings(value: &Value) -> Vec<String> {
     let mut unique: Vec<String> = Vec::new();
-    for item in value.as_array().into_iter().flatten().filter_map(Value::as_str) {
+    for item in value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
         if !item.trim().is_empty() && !unique.iter().any(|seen| seen == item) {
             unique.push(item.to_owned());
         }
@@ -99,7 +115,11 @@ fn max_autonomous(value: Option<&Value>) -> u32 {
         Some(Value::Null) => Some(0.0),
         _ => None,
     };
-    parsed.filter(|n: &f64| n.is_finite()).unwrap_or(DEFAULT_MAX_AUTONOMOUS).clamp(1.0, 100.0).round() as u32
+    parsed
+        .filter(|n: &f64| n.is_finite())
+        .unwrap_or(DEFAULT_MAX_AUTONOMOUS)
+        .clamp(1.0, 100.0)
+        .round() as u32
 }
 
 #[cfg(test)]
@@ -116,12 +136,18 @@ mod tests {
 
     fn setup(group: Value) -> TempDir {
         let temp = tempfile::tempdir().unwrap();
-        write(&temp.path().join("AgentGroups/g/config.json"), &group.to_string());
+        write(
+            &temp.path().join("AgentGroups/g/config.json"),
+            &group.to_string(),
+        );
         temp
     }
 
     fn agent(temp: &TempDir, id: &str, text: &str) {
-        write(&temp.path().join("Agents").join(id).join("config.json"), text);
+        write(
+            &temp.path().join("Agents").join(id).join("config.json"),
+            text,
+        );
     }
 
     fn load(temp: &TempDir) -> io::Result<Roster> {
@@ -129,12 +155,18 @@ mod tests {
     }
 
     fn names(roster: &Roster) -> Vec<(&str, &str)> {
-        roster.members.iter().map(|m| (m.id.as_str(), m.name.as_str())).collect()
+        roster
+            .members
+            .iter()
+            .map(|m| (m.id.as_str(), m.name.as_str()))
+            .collect()
     }
 
     #[test]
     fn keeps_readable_members_in_group_order() {
-        let temp = setup(json!({"mode": "sequential", "members": ["b", "gone", "a", "b", "", 7, "broken"]}));
+        let temp = setup(
+            json!({"mode": "sequential", "members": ["b", "gone", "a", "b", "", 7, "broken"]}),
+        );
         agent(&temp, "a", r#"{"name":"阿一","systemPrompt":"x"}"#);
         agent(&temp, "b", "\u{feff}{\"name\":\"阿二\"}");
         agent(&temp, "broken", "{");
@@ -148,13 +180,28 @@ mod tests {
 
     #[test]
     fn member_ids_that_are_not_a_single_path_segment_are_not_read() {
-        let temp = setup(json!({"mode": "sequential", "members": ["a", "../Outside", "sub/b", "con"]}));
+        let temp =
+            setup(json!({"mode": "sequential", "members": ["a", "../Outside", "sub/b", "con"]}));
         agent(&temp, "a", r#"{"name":"阿一"}"#);
-        write(&temp.path().join("Outside/config.json"), r#"{"name":"外人"}"#);
-        write(&temp.path().join("Agents/sub/b/config.json"), r#"{"name":"深处"}"#);
+        write(
+            &temp.path().join("Outside/config.json"),
+            r#"{"name":"外人"}"#,
+        );
+        write(
+            &temp.path().join("Agents/sub/b/config.json"),
+            r#"{"name":"深处"}"#,
+        );
         assert_eq!(names(&load(&temp).unwrap()), [("a", "阿一")]);
-        write(&temp.path().join("AgentGroups/config.json"), r#"{"mode":"sequential","members":["a"]}"#);
-        assert_eq!(roster(temp.path(), &temp.path().join("Agents"), "..").unwrap_err().kind(), io::ErrorKind::NotFound);
+        write(
+            &temp.path().join("AgentGroups/config.json"),
+            r#"{"mode":"sequential","members":["a"]}"#,
+        );
+        assert_eq!(
+            roster(temp.path(), &temp.path().join("Agents"), "..")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]
@@ -173,7 +220,13 @@ mod tests {
         }));
         let roster = load(&temp).unwrap();
         assert_eq!(roster.order, ["b", "a", "c"]);
-        assert_eq!(roster.tags, HashMap::from([("a".to_owned(), "新".to_owned()), ("b".to_owned(), "留".to_owned())]));
+        assert_eq!(
+            roster.tags,
+            HashMap::from([
+                ("a".to_owned(), "新".to_owned()),
+                ("b".to_owned(), "留".to_owned())
+            ])
+        );
         // 与旧归一规则一致：任一处写了 natural 就算。
         assert!(roster.natural);
         assert_eq!(roster.max_autonomous, 7);
@@ -181,7 +234,9 @@ mod tests {
 
     #[test]
     fn legacy_only_config() {
-        let temp = setup(json!({"mode": "jev", "members": ["a", "b"], "sequentialSpeakerOrder": ["b"], "memberTags": {"a": "猫"}}));
+        let temp = setup(
+            json!({"mode": "jev", "members": ["a", "b"], "sequentialSpeakerOrder": ["b"], "memberTags": {"a": "猫"}}),
+        );
         let roster = load(&temp).unwrap();
         assert_eq!(roster.mode, Mode::Jev);
         assert_eq!(roster.order, ["b", "a"]);
@@ -191,7 +246,13 @@ mod tests {
 
     #[test]
     fn autonomous_limit_is_clamped() {
-        for (value, expected) in [(json!(0), 1), (json!(250), 100), (json!(2.5), 3), (json!("abc"), 12), (json!(null), 1)] {
+        for (value, expected) in [
+            (json!(0), 1),
+            (json!(250), 100),
+            (json!(2.5), 3),
+            (json!("abc"), 12),
+            (json!(null), 1),
+        ] {
             assert_eq!(max_autonomous(Some(&value)), expected, "{value}");
         }
         assert_eq!(max_autonomous(None), 12);
@@ -199,9 +260,21 @@ mod tests {
 
     #[test]
     fn unknown_game_and_missing_groups() {
-        assert_eq!(load(&setup(json!({"mode": "whatever"}))).unwrap().mode, Mode::InviteOnly);
-        assert_eq!(load(&setup(json!({"mode": "invite_only"}))).unwrap().mode, Mode::InviteOnly);
-        assert_eq!(load(&setup(json!({"mode": "game"}))).unwrap_err().kind(), io::ErrorKind::Unsupported);
-        assert_eq!(load(&tempfile::tempdir().unwrap()).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            load(&setup(json!({"mode": "whatever"}))).unwrap().mode,
+            Mode::InviteOnly
+        );
+        assert_eq!(
+            load(&setup(json!({"mode": "invite_only"}))).unwrap().mode,
+            Mode::InviteOnly
+        );
+        assert_eq!(
+            load(&setup(json!({"mode": "game"}))).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            load(&tempfile::tempdir().unwrap()).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 }
