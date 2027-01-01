@@ -27,6 +27,7 @@ export function createMainChatSendOwner({
     getGroupRound = () => null, // 群话题进行中的一轮（聊天核心的 queues.round），没有时为 null
     getRetractWindowMs = () => 3000, // 发出后这段时间内按停止，连同提问撤回到输入框
     now = () => Date.now(),
+    continueReply = null, // 主动停止后输入框为空时点发送，接着被停下的回复继续；返回 false 表示未续写
 }) {
     const defaultButtonHtml = button?.innerHTML || '';
     const composerCard = button?.closest?.('.chat-input-card');
@@ -41,6 +42,17 @@ export function createMainChatSendOwner({
     const stoppingMessageIds = new Set();
     const inFlightInterruptIds = new Set();
     let stoppingQueueScopeKey = null;
+    // 用户主动停下的那条回复。它仍是话题里最后一条时，空输入框点发送就接着它继续。
+    let stoppedReply = null;
+    const topicKeyOf = (ownerId, topicId) => `${ownerId || ''}/${topicId || ''}`;
+    const resumableReply = () => {
+        if (!stoppedReply || typeof continueReply !== 'function') return null;
+        if (topicKeyOf(selectedItemRef.get()?.id, topicIdRef.get()) !== stoppedReply.key) return null;
+        const history = historyRef?.get?.() || [];
+        const last = history[history.length - 1];
+        // 撤回时这条回复已不在话题里；之后又发过消息或续写过，最后一条也不是它
+        return last?.id === stoppedReply.id && last.role === 'assistant' ? stoppedReply : null;
+    };
 
     const isFocusTargetButton = target => Boolean(
         target && button && (target === button || button.contains?.(target))
@@ -230,6 +242,7 @@ export function createMainChatSendOwner({
             const preview = getChatManager()?.preview;
             const result = await (preview ? preview.stop(body) : chatAPI.chatCoreCommand('stop', body));
             if (!result?.success && !disposed) notify?.(`中止未确认：${result?.error || '未知错误'}`, 'error');
+            if (result?.success && selected?.type !== 'group') stoppedReply = { id, key: topicKeyOf(topic.ownerId, topic.topicId) };
             return Boolean(result?.success);
         } catch (error) {
             if (!disposed) notify?.(`中止未确认：${error.message}`, 'error');
@@ -376,6 +389,12 @@ export function createMainChatSendOwner({
             );
             preservingButtonClick = false;
             if (shouldInterrupt) return interrupt();
+            const resumable = !hasDraft() ? resumableReply() : null;
+            stoppedReply = null;
+            if (resumable && await continueReply() !== false) {
+                if (!disposed) update();
+                return true;
+            }
             await getChatManager()?.handleSendMessage?.();
             if (!disposed && !hasDraft()) {
                 inputEngaged = isFocusTargetInput(inputElement?.ownerDocument?.activeElement);

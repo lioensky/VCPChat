@@ -373,6 +373,11 @@ const mainChatSendOwner = createMainChatSendOwner({
         const seconds = Number(mainChatSettingsOwner.get()?.stopRetractSeconds);
         return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 3000;
     },
+    // 主动停止后空输入框点发送，走现有续写；心流锁开着时不续写，按普通发送处理
+    continueReply: () => {
+        if (window.flowlockManager?.isAgentLocked?.(currentSelectedItemRef.get()?.id)) return false;
+        return window.handleContinueWriting?.('') ?? false;
+    },
 });
 const mainChatSettingsPresentationOwner = createMainChatSettingsPresentationOwner({
     documentRef: document,

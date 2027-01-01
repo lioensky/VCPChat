@@ -13,7 +13,7 @@ const button = () => {
     };
 };
 
-function harness({ history = [], item = { id: 'agent-a', type: 'agent' }, element = null } = {}) {
+function harness({ history = [], item = { id: 'agent-a', type: 'agent' }, element = null, continueReply = undefined } = {}) {
     const sendButton = button();
     const historyRef = ref(history);
     const calls = [];
@@ -37,6 +37,7 @@ function harness({ history = [], item = { id: 'agent-a', type: 'agent' }, elemen
         getChatManager: () => ({ handleSendMessage: async () => calls.push(['send']) }),
         messageRenderer: { removeMessageById: (id, persist) => calls.push(['remove', id, persist]) },
         notify: (message, type) => calls.push(['notify', message, type]),
+        ...(continueReply ? { continueReply: () => continueReply(calls) } : {}),
     });
     return { owner, sendButton, historyRef, calls };
 }
@@ -68,6 +69,32 @@ test('send owner projects interrupt mode and dispatches the matching agent reque
     assert.deepEqual(calls, [
         ['core', 'stop', { topic: { ownerType: 'agent', ownerId: 'agent-a', topicId: 'topic-a' }, reply: 'message-a', retractWithinMs: 3000 }],
     ]);
+});
+
+// 主动停下回复后，空输入框点发送接着那条回复继续；之后再点或回复已不是最后一条就照常发送。
+test('after a user Stop, an empty send continues the stopped reply once', async () => {
+    const message = { id: 'message-a', role: 'assistant', isThinking: true };
+    const element = { isConnected: true, classList: { contains: () => false } };
+    const { owner, historyRef, calls } = harness({ history: [message], element, continueReply: c => c.push(['continue']) });
+    await owner.handleAction(); // 停止
+    historyRef.set([{ id: 'message-a', role: 'assistant' }]); // 停下后这条回复留在话题末尾
+    calls.length = 0;
+    await owner.handleAction();
+    assert.deepEqual(calls, [['continue']]);
+    calls.length = 0;
+    await owner.handleAction();
+    assert.deepEqual(calls, [['send']], '只接续一次');
+});
+
+test('an empty send does not continue when the stopped reply is no longer last (retracted or followed up)', async () => {
+    const message = { id: 'message-a', role: 'assistant', isThinking: true };
+    const element = { isConnected: true, classList: { contains: () => false } };
+    const { owner, historyRef, calls } = harness({ history: [message], element, continueReply: c => c.push(['continue']) });
+    await owner.handleAction();
+    historyRef.set([{ id: 'user-1', role: 'user' }]); // 撤回后只剩提问，或者已经发了别的
+    calls.length = 0;
+    await owner.handleAction();
+    assert.deepEqual(calls, [['send']]);
 });
 
 function groupOwner({ history = [], element = null, round = null, command }) {
