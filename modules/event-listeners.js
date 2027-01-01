@@ -6,6 +6,7 @@ import { handleSaveGlobalSettings } from './global-settings-manager.js';
 import { syncDependentRows } from './ui-system/settings/dependent-rows.js';
 import { shouldCompactContext, assertContextWithinLimit } from './chat/contextCompactionService.js';
 import { installAppFeatures } from './renderer/appFeatures.js';
+import { attachLongPress } from './renderer/longPressAction.js';
 import './shared/oversize-file-modal.js';
 import './shared/source-link-helper.js';
 
@@ -194,6 +195,24 @@ export function setupEventListeners(deps) {
     // 导出到window对象供Flowlock使用
     window.handleContinueWriting = handleContinueWriting;
 
+    // 中键点输入框、长按发送按钮共用：输入框里的字作为续写提示
+    async function continueFromComposer(source) {
+        const currentSelectedItem = refs.currentSelectedItem.get();
+        // 只限制当前 Agent；其他 Agent 的后台心流不影响本界面手动续写。
+        if (window.flowlockManager?.isAgentLocked?.(currentSelectedItem?.id)) {
+            uiHelperFunctions.showToastNotification('当前 Agent 已启用心流锁，无法手动续写', 'warning');
+            return;
+        }
+        if (!currentSelectedItem?.id || !refs.currentTopicId.get()) {
+            uiHelperFunctions.showToastNotification('请先选择一个项目和话题', 'warning');
+            return;
+        }
+        const currentInputText = messageInput.value.trim();
+        await handleContinueWriting(currentInputText).catch(error => {
+            console.error(`[ContinueWriting] ${source} request failed`, error);
+        });
+    }
+
     if (chatMessagesDiv) {
         addListener(chatMessagesDiv, 'click', (event) => {
             // Stop TTS playback when clicking a speaking avatar
@@ -238,7 +257,16 @@ export function setupEventListeners(deps) {
         console.error('[Renderer] chatMessagesDiv not found during setupEventListeners.');
     }
 
+    // 长按发送按钮续写，和中键点输入框一样；给没有中键的触控板和触摸屏用。
+    // 只在按钮是“发送”时生效：回复进行中按钮是“停止”，长按不续写。
+    const sendLongPress = sendMessageBtn ? attachLongPress(sendMessageBtn, {
+        canStart: () => !['interrupt', 'compacting'].includes(sendMessageBtn.dataset.mode) && !sendMessageBtn.disabled,
+        onLongPress: () => { void continueFromComposer('long-press'); },
+    }) : null;
+    if (sendLongPress) listenerOwner?.own?.(sendLongPress);
+
     addListener(sendMessageBtn, 'click', async () => {
+        if (sendLongPress?.consumeClick()) return;
         if (typeof sendButtonAction === 'function') {
             await sendButtonAction();
             return;
@@ -268,24 +296,7 @@ export function setupEventListeners(deps) {
         if (e.button === 1) { // 中键
             e.preventDefault();
             e.stopPropagation();
-
-            const currentSelectedItem = refs.currentSelectedItem.get();
-
-            // 只限制当前 Agent；其他 Agent 的后台心流不影响本界面手动续写。
-            if (window.flowlockManager?.isAgentLocked?.(currentSelectedItem?.id)) {
-                uiHelperFunctions.showToastNotification('当前 Agent 已启用心流锁，无法手动续写', 'warning');
-                return;
-            }
-            const currentTopicId = refs.currentTopicId.get();
-            if (!currentSelectedItem.id || !currentTopicId) {
-                uiHelperFunctions.showToastNotification('请先选择一个项目和话题', 'warning');
-                return;
-            }
-
-            const currentInputText = messageInput.value.trim();
-            await handleContinueWriting(currentInputText).catch(error => {
-                console.error('[ContinueWriting] button request failed', error);
-            });
+            await continueFromComposer('middle-click');
         }
     });
 
