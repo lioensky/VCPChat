@@ -1,13 +1,22 @@
 'use strict';
 const fsp = require('fs/promises');
 const { normalizeVcpServerUrl } = require('./utils/vcpServerRoutes');
-const DEFAULT_MAX_TEXT_CHARS = 500_000;
+const DEFAULT_MAX_CHARS = 500_000;
 const TOOL_RECORD_ID_RE = /^tcr-[a-zA-Z0-9_-]{1,124}$/;
 
 function isValidToolRecordId(id) {
     return typeof id === 'string' && TOOL_RECORD_ID_RE.test(id);
 }
-function sanitizeValueForDisplay(value, state, maxTextChars, depth = 0, keyName = '') {
+
+function normalizeMaxChars(value, fallback = DEFAULT_MAX_CHARS) {
+    if (value === undefined || value === null) return fallback;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+        throw Error('工具记录截断长度参数无效');
+    }
+    return value;
+}
+
+function sanitizeValueForDisplay(value, state, depth = 0, keyName = '') {
     if (value == null) return value;
     if (depth > 32) {
         state.sanitized = true;
@@ -35,15 +44,11 @@ function sanitizeValueForDisplay(value, state, maxTextChars, depth = 0, keyName 
             const approxKb = Math.max(1, Math.round((processed.length * 3) / 4 / 1024));
             return `[已省略二进制/Base64载荷: 约 ${approxKb} KB]`;
         }
-        if (processed.length > maxTextChars) {
-            state.sanitized = true;
-            return `${processed.slice(0, maxTextChars)}\n...[已按 ${Math.round(maxTextChars / 1024)}KB 展示上限截断，原长 ${processed.length} 字符]`;
-        }
         return processed;
     }
 
     if (Array.isArray(value)) {
-        return value.map((item) => sanitizeValueForDisplay(item, state, maxTextChars, depth + 1, ''));
+        return value.map((item) => sanitizeValueForDisplay(item, state, depth + 1, ''));
     }
 
     if (typeof value === 'object') {
@@ -58,7 +63,7 @@ function sanitizeValueForDisplay(value, state, maxTextChars, depth = 0, keyName 
         }
         const out = {};
         for (const [k, v] of Object.entries(value)) {
-            out[k] = sanitizeValueForDisplay(v, state, maxTextChars, depth + 1, k);
+            out[k] = sanitizeValueForDisplay(v, state, depth + 1, k);
         }
         return out;
     }
@@ -66,12 +71,12 @@ function sanitizeValueForDisplay(value, state, maxTextChars, depth = 0, keyName 
     return value;
 }
 
-function sanitizeToolRecordForDisplay(rawRecord, maxTextChars = DEFAULT_MAX_TEXT_CHARS) {
+function sanitizeToolRecordForDisplay(rawRecord) {
     if (!rawRecord || typeof rawRecord !== 'object' || !rawRecord.id) return null;
     const state = { sanitized: false };
-    const callContent = sanitizeValueForDisplay(rawRecord.callContent, state, maxTextChars, 0, 'callContent');
-    const returnContent = sanitizeValueForDisplay(rawRecord.returnContent, state, maxTextChars, 0, 'returnContent');
-    const errorText = sanitizeValueForDisplay(rawRecord.errorText ?? null, state, maxTextChars, 0, 'errorText');
+    const callContent = sanitizeValueForDisplay(rawRecord.callContent, state, 0, 'callContent');
+    const returnContent = sanitizeValueForDisplay(rawRecord.returnContent, state, 0, 'returnContent');
+    const errorText = sanitizeValueForDisplay(rawRecord.errorText ?? null, state, 0, 'errorText');
 
     return {
         id: String(rawRecord.id),
@@ -87,13 +92,14 @@ function sanitizeToolRecordForDisplay(rawRecord, maxTextChars = DEFAULT_MAX_TEXT
         errorText,
         callContent,
         returnContent,
-        sanitized: state.sanitized,
+        sanitized: state.sanitized || rawRecord.sanitized === true,
         truncated: rawRecord.truncated === true
     };
 }
 
 
-function createToolRecordReader({settingsFile, forumConfigFile, fetchFn = globalThis.fetch, timeoutMs = 15000} = {}) {
+function createToolRecordReader({settingsFile, forumConfigFile, fetchFn = globalThis.fetch, timeoutMs = 15000, maxChars = DEFAULT_MAX_CHARS} = {}) {
+    const defaultMaxChars = normalizeMaxChars(maxChars, DEFAULT_MAX_CHARS);
     const pending = new Map();
     let blockedAuthFingerprint = null;
     async function readJsonFileWithStat(filePath) {
@@ -133,13 +139,12 @@ function createToolRecordReader({settingsFile, forumConfigFile, fetchFn = global
         return { ok: true, origin, authHeader, fingerprint };
     }
 
-
-    async function read(id, view) {
+    async function read(id, resolvedMaxChars) {
         const empty = {records:{}, missingIds:[id]};
         const conn = await readConnectionConfig();
         if (!conn.ok) return {...empty, authStatus:conn.authStatus, errorMessage:conn.errorMessage};
         try {
-            const url = conn.origin + '/admin_api/tool-call-records/' + encodeURIComponent(id) + '?view=' + view;
+            const url = conn.origin + '/admin_api/tool-call-records/' + encodeURIComponent(id) + '?maxChars=' + resolvedMaxChars;
             const resp = await fetchFn(url, {headers:{Authorization:conn.authHeader, Accept:'application/json'}, redirect:'error', signal:AbortSignal.timeout(timeoutMs)});
             if ([401,403].includes(resp.status)) {
                 blockedAuthFingerprint = conn.fingerprint;
@@ -154,21 +159,21 @@ function createToolRecordReader({settingsFile, forumConfigFile, fetchFn = global
             return {...empty, authStatus:'network-error', errorMessage:err.message};
         }
     }
-    function getRecords({ids = [], view = 'detail'} = {}) {
+    function getRecords({ids = [], maxChars: reqMaxChars} = {}) {
         if (!Array.isArray(ids)) throw Error('记录 ID 列表参数无效');
         if (!ids.length) return Promise.resolve({records:{}, missingIds:[], authStatus:'ok'});
         if (ids.length !== 1) throw Error('仅支持单条工具记录');
         const [id] = ids;
         if (!isValidToolRecordId(id)) throw Error('工具记录 ID 格式无效');
-        if (view !== 'summary' && view !== 'detail') throw Error('工具记录视图参数无效');
-        const key = view + ':' + id;
-        if (!pending.has(key)) pending.set(key, read(id, view).finally(() => pending.delete(key)));
+        const resolvedMaxChars = normalizeMaxChars(reqMaxChars, defaultMaxChars);
+        const key = `${resolvedMaxChars}:${id}`;
+        if (!pending.has(key)) pending.set(key, read(id, resolvedMaxChars).finally(() => pending.delete(key)));
         return pending.get(key);
     }
     return {getRecords};
 }
 let shared;
-module.exports = {createToolRecordReader, sanitizeToolRecordForDisplay, isValidToolRecordId,
+module.exports = {DEFAULT_MAX_CHARS, createToolRecordReader, sanitizeToolRecordForDisplay, isValidToolRecordId,
     configureToolRecordReader(options) { shared = createToolRecordReader(options); },
     getToolRecordReader() { return shared; }
 };

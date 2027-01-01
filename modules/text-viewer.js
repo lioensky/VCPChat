@@ -1204,9 +1204,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const messageShellEl = contentDiv?.closest?.('.message-item') || null;
     const readerToolRecordsBridge = typeof viewerAPI?.getTextViewerToolRecords === 'function'
         ? {
-            modelTrajectoryGetToolRecords: async (_sessionKey, ids = [], options = {}) => viewerAPI.getTextViewerToolRecords({
+            modelTrajectoryGetToolRecords: async (_sessionKey, ids = []) => viewerAPI.getTextViewerToolRecords({
                 ids: Array.isArray(ids) ? ids : [],
-                view: options?.view === 'summary' ? 'summary' : 'detail',
             }),
         }
         : null;

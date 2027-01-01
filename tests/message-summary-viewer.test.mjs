@@ -390,7 +390,7 @@ test('bubble summary chips open frosted micro-card with hljs JSON input, +100 li
         assert.equal(modal.querySelectorAll('.tcr-viewer-rail-divider').length, 0);
         assert.equal(modal.querySelectorAll('.tcr-viewer-rail-item').length, 3);
         assert.equal(modal.querySelector('.tcr-viewer-status-banner').hidden, true);
-        assert.deepEqual(fetchCalls.map(x => x.view), ['summary','summary','detail']);
+        assert.deepEqual(fetchCalls.map(x => [x.ids, x.view]), [[['tcr-shell-220'], undefined], [['tcr-file-fail'], undefined], [['tcr-file-fail'], undefined]]);
 
         // 5. 再次点击当前胶囊收起微卡；keyboard Enter 打开、Escape 收起
         chips[2].click();
@@ -401,7 +401,7 @@ test('bubble summary chips open frosted micro-card with hljs JSON input, +100 li
         await new Promise(r => setTimeout(r, 15));
         const reopened = msgItem.querySelector('.vcp-tool-summary-microcard');
         assert.ok(reopened);
-        assert.deepEqual(fetchCalls.map(x => x.view), ['summary','summary','detail','summary']);
+        assert.deepEqual(fetchCalls.map(x => [x.ids, x.view]), [[['tcr-shell-220'], undefined], [['tcr-file-fail'], undefined], [['tcr-file-fail'], undefined], [['tcr-shell-220'], undefined]]);
 
         reopened.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         assert.equal(msgItem.querySelector('.vcp-tool-summary-microcard'), null);

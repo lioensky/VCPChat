@@ -1343,15 +1343,14 @@ test('text-viewer:get-tool-records enforces reader window guard, single-ID contr
         const viewerUrl = pathToFileURL(path.join(ROOT, 'modules/text-viewer.html')).href;
         viewerWin.webContents.mainFrame.url = viewerUrl;
 
-        // 2. Real toolRecordReader single-ID read with dedup + summary view
+        // 2. Real toolRecordReader single-ID read with dedup + unified maxChars=500000
         const okResp = await getToolRecords(env.makeEvent(viewerUrl, viewerWin.webContents), {
             ids: [' tcr-1 ', 'tcr-1', ''],
-            view: 'summary',
         });
         assert.equal(okResp.success, true);
         assert.equal(okResp.data.records['tcr-1'].returnContent, 'output:tcr-1');
         assert.equal(fetchUrls.length, 1);
-        assert.ok(fetchUrls[0].endsWith('/admin_api/tool-call-records/tcr-1?view=summary'));
+        assert.ok(fetchUrls[0].endsWith('/admin_api/tool-call-records/tcr-1?maxChars=500000'));
 
         // 3. Invalid inputs fail cleanly with INVALID_ARGS (never hit backend / INTERNAL_ERROR)
         const nonArrayResp = await getToolRecords(env.makeEvent(viewerUrl, viewerWin.webContents), { ids: 'tcr-1' });
