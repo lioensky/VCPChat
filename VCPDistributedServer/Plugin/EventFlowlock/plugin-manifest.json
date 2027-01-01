@@ -1,0 +1,36 @@
+{
+  "name": "EventFlowlock",
+  "displayName": "事件驱动 Flowlock 总控",
+  "version": "4.5.0-p1",
+  "description": "事件心流锁：指定施工人用 AgentAssistant 异步委托 → Track 自动建单，仅在宿主支持直投且已配置本机任务时用 StartJob，均不查账。指定施工人时首个调用必须是 AgentAssistant（task_delegation=true），不要另开子话题。回执自动唤醒，审查通过自动结案。",
+  "author": "harirayugudaabbas-ui",
+  "license": "CC BY-NC-SA 4.0",
+  "pluginType": "hybridservice",
+  "communication": { "protocol": "direct", "timeout": 30000 },
+  "entryPoint": { "type": "nodejs", "script": "index.js" },
+  "configSchema": {
+    "EVENT_FLOWLOCK_PROFILES_PATH": { "type": "string", "default": "", "description": "本机授权任务配置，默认在账本同目录 jobs.profiles.json；无配置时不启用自执行。" },
+    "EVENT_FLOWLOCK_LEDGER_PATH": { "type": "string", "default": "", "description": "旧账本路径，默认 AppData/EventFlowlock/ledger.json；首次只读导入，v4 数据库在该路径后追加 .v4.sqlite。" },
+    "EVENT_FLOWLOCK_DEFAULT_SENDER": { "type": "string", "default": "Nova", "description": "通过 TopicSponsor 唤醒话题时默认使用的已注册 Agent 署名。" }
+  },
+  "capabilities": {
+    "invocationCommands": [
+      { "command": "Track", "description": "指定施工人异步派工固定两步，不调用 TopicSponsor，不开子话题，不查 ListAgents / Status / ListPending。①第一步直接调用 AgentAssistant，agent_name=指定施工人，task_delegation=true，prompt=任务及验收要求。②从返回的占位符读取 aa-delegation-…，只调用本工具一次：command=Track，source=AgentAssistant，delegationId=上述委托号，topicId=当前话题，coordinatorAgent=你自己，workerAgent=施工人，taskGoal=用户目标。双角色自动建单，无需 taskId。登记成功立即结束本轮。回执自动唤醒，审查通过自动结案，直接向用户交付，不再调用工具。也可仅登记普通单据，必需 id（或 delegationId / projectId）和 topicId（支持 group_topic_*）；可选 source（AgentAssistant|TopicSponsor|ProjectForge|FileSignal|Webhook，缺省推断）、agentName（统筹别名）、senderName（群聊默认独立中继）、taskId、requireFinalAcceptance（仅用户明确要求人工验收设 true，默认 false）、requireDeliveryConfirm（群聊默认 true，与任务验收独立）、projectId、childTopicId、maxRetries、timeoutMs。" },
+      { "command": "StartJob", "description": "仅限宿主支持直投（jobs.direct=true）且本机已授权的后台程序。必须已知 profile，传 profile、当前 topicId、input（JSON 对象）。没有配置时不调用，不猜名称。一次登记后立即结束，不查账、不轮询、不唤醒模型，结果和文件自动回原话题。" },
+      { "command": "CancelJob", "description": "用户要求停止自执行任务时传 jobId。cancel_requested 仅表示已请求，只有 cancelled 才表示已取消。" },
+      { "command": "Status", "description": "仅用户主动查询或排障时查看全局开关、账本和本机任务配置名称；传 jobId 可查看自执行任务的执行和投递状态；仅在用户明确要求修复后补核时加 reconcile=true，不重跑已启动任务。派工和交付都不要调用。" },
+      { "command": "ListPending", "description": "仅用户主动查询或排障时列出待办。不用于派工前检查、等待回执或交付确认。" },
+      { "command": "Untrack", "description": "取消追踪指定单据（标记为 cancelled，不再自动唤醒）。必需 id（或 delegationId / projectId），可选 reason。" },
+      { "command": "MarkDelivered", "description": "已自动结案的任务不要调用。手动标记委托已交付，不代替任务验收，将状态由 worker_completed/review_pending 流转为 delivered（幂等）。必需 id（或 delegationId / projectId），可选 deliveredBy、note。" },
+      { "command": "RouterReceipt", "description": "提交指定 TaskID 的施工/审查交卷回执，由物理实景传感器与 JEV 端到端路由驱动自动流转（无需文本状态牌）。必需 taskId、delegationId、stepSeq、receiptId 与 text（或 receipt），可选 fromAgent、timeout、error。" },
+      { "command": "SetRoutingMode", "description": "一键切换端到端路由模式（jev 端到端智能决策 / rules 本地实景规则保底）。必需 routingMode。" },
+      { "command": "HandleHumanIntervention", "description": "捕获主人在绑定 topicId 下的自然语言干预原话，暂停流转、注入物理实景快照后交由 JEV 重决策下一跳并落黑匣子。必需 text（或 reply），可选 topicId。" },
+      { "command": "HandleUserReply", "description": "处理主人自然语言干预或最终验收回复（兼容 HandleHumanIntervention）。必需 text（或 reply），可选 topicId。" },
+      { "command": "AcceptTask", "description": "仅人工验收模式：主人明确确认通过后关闭待验收任务。必需 taskId，可选 finalOutcome。" },
+      { "command": "SetShadowMode", "description": "开启或关闭只读影子模式（仅记录将发现与将唤醒事件，不触发真实投递）。可选 enabled（boolean）。" },
+      { "command": "ShadowReport", "description": "查询当前只读影子模式状态与最近记录的拟发现/拟唤醒日志。" },
+      { "command": "ArchiveTerminals", "description": "滚动归档多余终态记录至 ledger.archive.json 并保留最小去重 tombstone。可选 maxTerminalEntries（默认 100）。" },
+      { "command": "ToggleGlobal", "description": "切换全局事件处理开关。" }
+    ]
+  }
+}
