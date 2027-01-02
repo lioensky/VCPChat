@@ -528,13 +528,16 @@ async function assembleRequestMessages({
         const agentName = agentConfig.name || context.agentName || context.agentId;
         const baseSystemPrompt = normalizeText(agentConfig.systemPrompt)
             .replace(/\{\{AgentName\}\}/g, agentName);
-        const prefix = systemPromptPrefix === undefined
-            ? buildConversationSystemPrefix(agentConfig, context.topicId) : systemPromptPrefix;
+        const explicitPrefix = systemPromptPrefix === undefined ? '' : systemPromptPrefix;
+        const conversationMeta = systemPromptPrefix === undefined
+            ? buildConversationSystemPrefix(agentConfig, context.topicId) : '';
         const append = systemPromptAppend === undefined
             ? await resolveRequestEmotionPrompt(electronAPI, context.agentId, agentConfig) : systemPromptAppend;
+        // 将静态 baseSystemPrompt 置于第 0 字节，每话题变化的路径与创建时间放至其后，保护跨话题上游 KV 前缀缓存。
         const systemParts = [
-            normalizeText(prefix).trim(),
+            normalizeText(explicitPrefix).trim(),
             baseSystemPrompt.trim(),
+            normalizeText(conversationMeta).trim(),
             normalizeText(append).trim(),
         ].filter(Boolean);
         // 先追加 Tavern system_suffix，再展开工作区占位符，使预设规则中的占位符同样生效。

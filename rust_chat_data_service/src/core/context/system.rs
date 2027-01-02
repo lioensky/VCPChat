@@ -134,8 +134,9 @@ pub fn base_prompt_for(
         &u("{{AgentName}}"),
         &name,
     );
-    let prefix = prefix(config, host_id, topic_id, runtime, guest_host);
-    let parts: Vec<JsStr> = [trim(&prefix), trim(&body)]
+    let meta = prefix(config, host_id, topic_id, runtime, guest_host);
+    // 将静态 body 置于第 0 字节，每话题变化的元数据后置，保护跨话题上游 KV 前缀缓存。
+    let parts: Vec<JsStr> = [trim(&body), trim(&meta)]
         .into_iter()
         .filter(|part| !part.is_empty())
         .map(<[u16]>::to_vec)

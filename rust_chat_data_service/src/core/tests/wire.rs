@@ -91,7 +91,7 @@ async fn a_plain_request_is_built_and_sent_with_nobody_connected() {
     let id = request["requestId"].as_str().unwrap().to_owned();
     assert_eq!(
         system_of(&request),
-        "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。"
+        "你是独。\n\n当前聊天记录文件路径: /d/solo/topics/t/history.json"
     );
     let sent: Vec<_> = request["messages"].as_array().unwrap()[1..]
         .iter()
@@ -142,7 +142,7 @@ async fn missing_materials_are_asked_for_on_the_host_stream_and_the_request_foll
     rig.send("t", "u1").await;
     let ask = rig.asked("t").await;
     let id = ask["id"].as_str().unwrap();
-    let prompt = format!("当前聊天记录文件路径: /d/a1/topics/t/history.json\n\n{PROMPT}");
+    let prompt = format!("{PROMPT}\n\n当前聊天记录文件路径: /d/a1/topics/t/history.json");
     let expected = json!([{ "topic": topic("t"), "id": id, "ask": ask["ask"], "needs": [{ "kind": "workspace", "text": prompt }] }]);
     assert!(ask["ask"]
         .as_str()
@@ -225,7 +225,7 @@ async fn materials_that_fail_or_cannot_be_used_pause_the_topic_with_the_reason()
         .await
         .unwrap();
     let request = rig.request(1).await;
-    assert!(system_of(&request).ends_with(PROMPT), "展开失败时保留原文");
+    assert!(system_of(&request).starts_with(PROMPT), "展开失败时保留原文");
     drop(feed);
     assert_eq!((rig.ids("t").len(), rig.host_asks()), (1, (vec![], vec![])));
 }
@@ -417,7 +417,7 @@ async fn the_pushed_runtime_decides_what_is_appended_to_the_system_prompt() {
                 { "text": "【甲】", "unless": { "source": "你是\\s*独", "flags": "i" } },
                 { "text": "【乙】", "unless": { "source": "<!--\\s*emo\\s*[:：]", "flags": "i" } },
                 { "text": "【丙】", "unless": null },
-                { "text": "【丁】", "unless": { "source": "^当前", "flags": "" } },
+                { "text": "【丁】", "unless": { "source": "^你是", "flags": "" } },
             ],
             "a1": [{ "text": "别的 Agent", "unless": null }],
         },
@@ -455,7 +455,7 @@ async fn the_pushed_runtime_decides_what_is_appended_to_the_system_prompt() {
         .await;
     let request = rig.request(1).await;
     // 条件对此刻的系统提示词求值：匹配的不加，其余按顺序用换行连起来。
-    assert_eq!(system_of(&request), "当前聊天记录文件路径: H:\\数据\\UserData\\solo\\topics\\t\\history.json\n\n你是独。\n\n【乙】\n【丙】");
+    assert_eq!(system_of(&request), "你是独。\n\n当前聊天记录文件路径: H:\\数据\\UserData\\solo\\topics\\t\\history.json\n\n【乙】\n【丙】");
     assert_eq!(
         request["vcpchatExtensions"]["projectHome"],
         json!({ "projectId": "p1", "content": "首页" })
@@ -566,7 +566,7 @@ async fn options_given_with_the_submit_reach_the_request() {
         ),
         (&json!("side-model"), &json!(true), &json!(0.3))
     );
-    assert_eq!(system_of(&request), "当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n你是独。\n\n当前处于语音模式中\n\n【情绪说明】");
+    assert_eq!(system_of(&request), "你是独。\n\n当前聊天记录文件路径: /d/solo/topics/t/history.json\n\n当前处于语音模式中\n\n【情绪说明】");
     assert_eq!(request["messages"].as_array().unwrap().len(), 2);
     feed.send(Ok(DONE.to_vec())).await.unwrap();
     rig.until(request["requestId"].as_str().unwrap(), Phase::Completed)
@@ -585,7 +585,8 @@ async fn options_given_with_the_submit_reach_the_request() {
         (&request["model"], &request["stream"]),
         (&json!("own-model"), &json!(false))
     );
-    assert!(system_of(&request).ends_with("你是独。\n\n【情绪说明】"));
+    assert!(system_of(&request).starts_with("你是独。"));
+    assert!(system_of(&request).ends_with("【情绪说明】"));
     drop(feed);
 }
 
