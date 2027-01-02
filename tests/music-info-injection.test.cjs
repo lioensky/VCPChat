@@ -69,28 +69,25 @@ test('failed persistence does not falsely publish a disabled state', async () =>
     assert.equal((await handles.get('music-capsule-get-state')()).musicInfoInjectionEnabled, true);
 });
 
-test('actual request injection block gates current music but preserves system prompt and AI controls', async () => {
-    const source = read('modules/ipc/chatHandlers.js');
-    const block = source.slice(source.indexOf('            // --- Agent Music Control Injection ---'),
-        source.indexOf('            // --- VCP Thought Chain Stripping ---'));
-    assert.ok(block.length > 100);
+test('actual request injection block gates current music but preserves system prompt and AI controls', async t => {
+    const { buildChatRequestBody } = require('../modules/chat/chatRequestBody');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vchat-music-req-body-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(dir, 'songlist.json'), JSON.stringify([{ title: '列表曲目' }]));
+
     for (const enabled of [undefined, true, false]) {
         for (const control of [true, false]) {
-            const messages = [{ role: 'system', content: '专心工作' }, { role: 'user', content: '继续' }];
-            const context = vm.createContext({
-                messages, settings: { musicInfoInjectionEnabled: enabled, agentMusicControl: control },
+            const { messages } = await buildChatRequestBody({
+                messages: [{ role: 'system', content: '专心工作' }, { role: 'user', content: '继续' }],
+                modelConfig: { model: 'test-model' },
+                requestId: 'req-music-check',
+                settings: { musicInfoInjectionEnabled: enabled, agentMusicControl: control },
                 getMusicState: () => ({ currentSongInfo: { title: '歌曲', artist: '艺术家', album: '专辑' } }),
-                fs: { pathExists: async () => true, readJson: async () => [{ title: '列表曲目' }] },
-                require: (name) => {
-                    assert.equal(name, '../musicPlaylistPrompt');
-                    return { playlistPrompt: async () => require('../modules/musicPlaylistPrompt').formatPlaylistPrompt([{ title: '列表曲目' }]) };
-                },
-                path, APP_DATA_ROOT_IN_PROJECT: os.tmpdir(), console
+                appDataRoot: dir,
             });
-            await vm.runInContext(`(async () => { ${block} })()`, context);
             assert.equal(messages[0].content.includes('当前播放音乐'), enabled !== false);
             assert.equal(messages[0].content.includes('VCPMusicController'), control);
-            assert.equal(messages[0].content.includes('播放列表'), control);
+            assert.equal(messages[0].content.includes('列表曲目'), control);
             assert.ok(messages[0].content.includes('专心工作'));
             assert.equal(messages[1].content, '继续');
         }

@@ -442,7 +442,11 @@ test('Batch 117: archive-wall/grid cover-bucket fast path & tileProto, archive-l
         const wExact = [{ text: 'hello ', startTime: 0, endTime: 1 }, { text: 'world', startTime: 1, endTime: 2 }];
         assert.equal(wordsOf({ text: 'hello world', words: wExact }), wExact, 'exact match returns words directly');
         const wWs = [{ text: 'hello', startTime: 0, endTime: 1 }, { text: 'world', startTime: 1, endTime: 2 }];
-        assert.equal(wordsOf({ text: 'hello   world', words: wWs }), wWs, 'whitespace-collapsed fallback still matches');
+        assert.deepEqual(
+            JSON.parse(JSON.stringify(wordsOf({ text: 'hello   world', words: wWs }))),
+            [{ text: 'hello   ', startTime: 0, endTime: 1 }, { text: 'world', startTime: 1, endTime: 2 }],
+            'whitespace-collapsed fallback borrows inter-word spacing while preserving timings'
+        );
         assert.equal(wordsOf({ text: 'mismatch', words: wWs }), null);
         app.currentLyrics = [{ time: 1, text: '<A & "B">' }];
         ly.sync();

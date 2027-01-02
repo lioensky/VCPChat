@@ -1133,7 +1133,7 @@ test('歌单管理：目录的歌单分类里新建、重命名、删除（要�
     f.close();
 });
 
-test('把歌拖到歌单上：拖起一行时目录下方出现歌单架，松在歌单上加入（已有的不重复），松在「新建歌单」上新建', () => {
+test('把歌拖到歌单上：拖起一行时目录下方出现歌单架，松在歌单上加入（已有的不重复），松在「新建歌单」上新建', async () => {
     const toasts = [];
     const f = fixture({ setup: (w, app) => { app.saveCustomPlaylists = () => {}; w.MusicToast = { show: (t) => toasts.push(t) }; } });
     const el = f.view.list.el;
@@ -1171,15 +1171,19 @@ test('把歌拖到歌单上：拖起一行时目录下方出现歌单架，松�
     ev('drop', shelf.querySelector('[data-drop-new]'));
     assert.equal(f.app.customPlaylists.length, 2);
     assert.equal(f.app.customPlaylists[1].tracks.join(), '/m/4');
-    // 没松在歌单上：什么都不变
+    // 没松在歌单上：什么都不变（等 swallowClick 的同帧吃点击守卫在下一宏任务自然释放）
     ev('dragstart', rowOf('Song 4'));
     ev('dragend', rowOf('Song 4'));
     assert.equal(shelf.hidden, true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     // 歌单分类里，歌单标题本身也能接
     el.querySelector('[data-kind="playlist"]').click();
-    el.querySelector('[data-pl-toggle]').click();
+    const plToggle = el.querySelector('[data-pl-toggle]');
+    if (plToggle?.getAttribute('aria-expanded') === 'false') plToggle.click();
     const head = [...el.querySelectorAll('.archive-list-group')].find((n) => n.textContent.includes('夜间散步'));
-    ev('dragstart', el.querySelector('.archive-list-row'));
+    const playlistRow = el.querySelector('.archive-list-row');
+    assert.ok(playlistRow, 'playlist rows should be mounted when expanded');
+    ev('dragstart', playlistRow);
     assert.equal(ev('dragover', head).defaultPrevented, true);
     f.close();
 });
