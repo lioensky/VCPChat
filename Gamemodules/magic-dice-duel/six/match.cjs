@@ -20,7 +20,8 @@ function view(s,seat) {
 const stance = f => f.attack ? '攻击' : '防御';
 function preview(p,order) {
   const {f,target,candidates} = plan(p,order);
-  const labels = candidates.map(({name,pending}) =>
+  const labels = candidates.map(({name,pending,effect}) =>
+    effect.cleanse ? `${name}候选 · ${describe(effect)}` :
     Object.keys(pending).length ? `${name}候选 · ${describe(pending)}` : name);
   const next = p.roles[target];
   if (next) labels.push(!next.hp ? '目标已阵亡' : target===p.active ? '留场' : `换至${next.name} · ${field(p.roles[p.active],next).name}`);
@@ -45,7 +46,7 @@ function bot(p,rng) {
     let score = rng(100) + (preferAttack===f.attack ? 90 : 0);
     if (swap && target===1-p.active) score += 240;
     for (const {effect} of candidates) {
-      if (effect.clear && p.dots.length) score += 200;
+      if ((effect.clear || effect.cleanse) && (p.dots.length || p.preDots?.length)) score += 200;
       if (effect.state || effect.dot || effect.weaken) score += 35;
     }
     if (score>best) { best=score; choice=order; }
@@ -127,11 +128,11 @@ function resolve(s,rng) {
     p.weak = mods[1-i].weaken;
     if (!f.attack) {
       p.charge = balance.charge;
-      return {direct:f.against ? base*balance.counter+m.counter : 0, theory:0};
+      return {direct:f.against ? base*balance.counter+m.counter : 0};
     }
     const power = base*(1+p.charge)*(1-weak);
     p.charge = 0;
-    return m.dot ? {direct:0,dot:{left:m.dot.left,damage:Math.round(power*m.dot.ratio)},theory:power} : {direct:power,theory:power};
+    return m.dot ? {direct:0,dot:{left:m.dot.left,damage:Math.round(power*m.dot.ratio)}} : {direct:power};
   });
   // Both outgoing hits are final before either seat loses HP.
   const rows = players.map((p,i) => {
@@ -162,8 +163,7 @@ function resolve(s,rng) {
     if (!role.hp) applyFatal(p,f,notes);
     if (!role.hp && total(p)) p.active = 1-p.active;
     if (m.ambush) {
-      const basis = f.attack ? shots[i].theory : direct;
-      const ambushDmg = Math.ceil(basis * m.ambush.ratio);
+      const ambushDmg = Math.round(s.maxHp / 2 * m.ambush.ratio);
       if (ambushDmg > 0) {
         players[1-i].preDots = players[1-i].preDots || [];
         players[1-i].preDots.push({left:m.ambush.rounds, damage:ambushDmg});
@@ -175,6 +175,8 @@ function resolve(s,rng) {
       preDot:preDotTaken[i],preRole:preRoles[i].name,
       stance:stance(f),direct,dot:dot+preDotTaken[i],heal,hp:role.hp,notes};
   });
+  // Both seats must finish planting before either clears pending pre-roll damage.
+  players.forEach((p,i) => { if (mods[i].clear) p.preDots = []; });
   s.history.push({round,sky:sky.name,states:{...s.states},rows});
   for (const key of Object.keys(s.states)) if (--s.states[key]===0) delete s.states[key];
   s.orders = [null,null];

@@ -189,21 +189,45 @@ test('同契·悯心：防切回复260，按原始直攻回复后台两轮，侵
   assert.deepEqual([two.roles[0].hp,two.pact],[p.roles[0].hp+94,0]);
   assert.equal(turn(one,def,'影杯启灯石寂').players[0].roles[0].hp,p.roles[0].hp);
 });
-test('同契·暗伏：首轮带影防切按直伤，两轮投前各跳，净蚀不清',()=>{
-  let s=turn(orange('同契'),swapDef,atk);
-  const damage=Math.ceil(s.history[0].rows[0].direct*.3);
-  assert.ok(damage>0);
-  assert.deepEqual(s.players[1].preDots,[{left:2,damage}]);
-  for (const n of [1,2,2]) {
-    s=turn(s,def,'寂灯石杯影启');
-    assert.equal(s.players[1].roles[0].hp,s.history[0].rows[1].hp-n*damage);
+test('暗伏：双防也按单角色上限，两轮投前跳伤，半净不免疫',()=>{
+  for (const [hp,damage] of [[8000,220],[10000,275]]) {
+    let s=orange('同契');
+    s.maxHp=hp;
+    for (const p of s.players) for (const r of p.roles) r.hp=hp/2;
+    s=turn(s,swapDef,def);
+    assert.deepEqual(s.players[1].preDots,[{left:2,damage}]);
+    for (const n of [1,2,2]) {
+      s=turn(s,def,'寂灯石杯影启');
+      assert.equal(s.players[1].roles[0].hp,hp/2-n*damage);
+    }
+  }
+});
+test('净蚀：7 半净、8 全净，双方换座均可清当轮新暗伏，不追溯投前伤害',()=>{
+  for (const seat of [0,1]) for (const full of [false,true]) {
+    const s=orange('同契');
+    if (!seat) s.players.reverse();
+    const p=s.players[seat];
+    p.dots=[{left:3,damage:650}];
+    p.preDots=[{left:2,damage:100}];
+    p.weak=.26;
+    const orders=[swapDef,swapDef];
+    orders[seat]='寂石灯杯影启';
+    const dice=[4,1,full?4:3,1,1,1];
+    const rolls=seat ? [1,1,1,1,1,1,...dice] : dice;
+    const end=move(move(s,0,orders[0]),1,orders[1],()=> (rolls.shift()??1)-1);
+    const q=end.players[seat], row=end.history[0].rows[seat];
+    assert.ok(row.notes.includes(full?'全净蚀':'半净蚀'));
+    assert.equal(row.preDot,100);
+    assert.equal(row.dot,full?100:250);
+    assert.equal(q.dots.length,full?0:1);
+    assert.equal(q.preDots.length,full?0:2);
   }
 });
 test('同契：首轮双防仍满血，可次轮攻切暗伏；无影照扣次数',()=>{
   const first=turn(orange('同契'),swapDef,def);
-  assert.deepEqual(first.players[1].preDots,[]);
+  assert.deepEqual(first.players[1].preDots,[{left:2,damage:275}]);
   const second=turn(first,'影杯启寂灯石',def);
-  assert.deepEqual(second.players[1].preDots,[{left:2,damage:Math.ceil(312*1.1*1.24*.3)}]);
+  assert.deepEqual(second.players[1].preDots,[{left:1,damage:275},{left:2,damage:275}]);
   const miss=turn(orange('同契'),'灯石寂启影杯',atk);
   assert.equal(miss.players[0].build[0].left,2);
   assert.deepEqual(miss.players[1].preDots,[]);

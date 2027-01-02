@@ -45,11 +45,15 @@ for (const key of ['main','aux','against','changed','repeat','run','mainAttack',
   tests[key] = (f,v) => f[key]===v;
 const modifiers = ['boost','guard','counter','ward','heal'];
 const phases = {order:['target'],roll:['axis','weights'],fatal:['survive','ghostMark','retreat'],
-  battle:[...modifiers,'state','extraDie','amplifier','bonus','unlock','chance','dot','ticks','clear','weaken','share','pact','ambush','sanction','mirrorCounter','mirrorDie']};
+  battle:[...modifiers,'state','extraDie','amplifier','bonus','unlock','chance','dot','ticks','clear','cleanse','weaken','share','pact','ambush','sanction','mirrorCounter','mirrorDie']};
 function validate(rule) {
   const {phase='battle',when={},effect:e,name} = rule;
   const known = phase==='battle' ? tests : early;
   const keys = Object.keys(e);
+  const c = e.cleanse;
+  if (c !== undefined && (typeof c?.axes !== 'string' || c.axes.length !== 2 || new Set(c.axes).size !== 2 ||
+      ![...c.axes].every(x => when.set?.includes(x)) || !Number.isInteger(c.min) || c.min<2 || c.min>12 ||
+      !Number.isSafeInteger(c.halfWard) || c.halfWard<0)) throw Error(`无效规则: ${name}`);
   const alt = when.frontFaceOrSum;
   const validRate = v => Number.isSafeInteger(v.rounds) && v.rounds>0 && Number.isFinite(v.ratio) && v.ratio>=0;
   if ((alt!==undefined && (!Number.isInteger(alt?.face) || alt.face<1 || alt.face>6 ||
@@ -177,7 +181,13 @@ function effects(p,f,rng) {
       } else out.notes.push(rule.name);
       continue;
     }
-    out.notes.push(rule.name);
+    if (e.cleanse) {
+      const {axes:pair,min,halfWard} = e.cleanse;
+      const full = sum([...pair].map(x => f.dice[f.front.indexOf(x)])) >= min;
+      if (full) out.clear = true;
+      else out.ward += halfWard;
+      out.notes.push(`${full?'全':'半'}${rule.name}`);
+    } else out.notes.push(rule.name);
     add(out,e);
     if (e.state) out.states.push(e.state);
     if (e.dot) out.dot = {ratio:e.dot,left:e.ticks};

@@ -35,7 +35,8 @@ function describe(values = {}) {
     if (k==='frontFaceOrSum') return `前三有${v.face}或前三${[...v.axes].join('+')}≥${v.min}`;
     if (k==='sanction') return v.map((n,i)=>`+${Math.round(n*100)}%持续${v.length-i}轮`).join(' → ');
     if (k==='pact') return `全队未满血且防御换人：悯心${v.rounds}轮，后台回复敌方直攻原始威力的${Math.round(100*v.ratio)}%（向上取整）`;
-    if (k==='ambush') return `全队满血换人且前三含${v.axis}：暗伏，随后${v.rounds}轮投前敌方各受我方理论攻击威力或防御直伤承伤的${Math.round(100*v.ratio)}%（向上取整）`;
+    if (k==='ambush') return `全队满血换人且前三含${v.axis}：暗伏，随后${v.rounds}轮投前敌方各受单角色生命上限的${Number((100*v.ratio).toFixed(3))}%（四舍五入）`;
+    if (k==='cleanse') return `${[...v.axes].join('+')}≥${v.min}全清常规侵蚀和待跳暗伏，否则本轮常规侵蚀减免${v.halfWard}`;
     if (k==='state') {
       const s = table.states[v];
       return `${v}：双方直伤×${s.direct}，${s.rounds}轮`;
