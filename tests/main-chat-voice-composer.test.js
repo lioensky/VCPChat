@@ -693,6 +693,17 @@ test('AudioRecorder & ChatVoiceComposer: 拦截全零静音死轨不落盘，并
         assert.equal(overRes.success, false);
         assert.equal(overRes.oversize, true);
         assert.match(overRes.error, /oversize_inline_media/);
+
+        // 群聊链路 fileManager.getFileAsBase64 同构护栏验证
+        const fileManager = require('../modules/fileManager');
+        const fmOk = await fileManager.getFileAsBase64(`file://${smallWav}`);
+        assert.equal(fmOk.success, true);
+        assert.equal(fmOk.base64Frames.length, 1);
+        const fmOver = await fileManager.getFileAsBase64(`file://${hugeWav}`);
+        assert.equal(fmOver.success, false);
+        assert.equal(fmOver.oversize, true);
+        assert.deepEqual(fmOver.base64Frames, []);
+        assert.match(fmOver.error, /oversize_inline_media/);
     } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
     }
