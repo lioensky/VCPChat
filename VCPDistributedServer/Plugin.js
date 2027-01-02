@@ -418,11 +418,13 @@ class PluginManager {
         });
     }
     // 初始化 service / hybridservice direct 模块并注入共享运行时依赖。
-    async initializeServices(app, adminApiRouter, projectBasePath, services = {}, { shouldStop = () => false } = {}) {
+    async initializeServices(app, adminApiRouter, projectBasePath, services = {}, { shouldStop = () => false, registerApplication } = {}) {
         if (!app) {
             console.error('[DistPluginManager] Cannot initialize services without Express app instance.');
             return;
         }
+        this.clearApplications();
+        const generation = this.applicationDisposers;
         console.log('[DistPluginManager] Initializing service plugins...');
         let profileOrder = 0;
         for (const [name, manifest] of this.plugins) {
@@ -462,6 +464,10 @@ class PluginManager {
                     // 已开始监听，但插件路由尚未挂载，客户端会在启动窗口收到 404。
                     await bootProfile.measureAsync(`${profileLabel}:registerRoutes`,
                         () => serviceData.module.registerRoutes(app, pluginConfig, projectBasePath, services));
+                }
+                if (!shouldStop() && generation === this.applicationDisposers && manifest.application && typeof serviceData.module?.openApplication === 'function') {
+                    const revoke = registerApplication?.(manifest.application, () => serviceData.module.openApplication());
+                    if (revoke) generation.push(revoke);
                 }
             } catch (e) {
                 console.error(`[DistPluginManager] Error initializing service plugin ${name}:`, e);
@@ -712,7 +718,14 @@ class PluginManager {
     }
 
     // 关闭所有插件：停止定时任务，并释放 direct service / hybridservice 资源。
+    clearApplications() {
+        const previous = this.applicationDisposers;
+        this.applicationDisposers = [];
+        for (const revoke of previous || []) revoke();
+    }
+
     async shutdownAllPlugins() {
+        this.clearApplications();
         console.log('[DistPluginManager] Shutting down all plugins...');
         for (const job of this.scheduledJobs.values()) {
             job.cancel();

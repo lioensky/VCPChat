@@ -59,6 +59,7 @@ class DistributedServer {
         this.handleDesktopRemoteControl = config.handleDesktopRemoteControl; // Inject the desktop remote control handler
         this.chatDataService = config.chatDataService || null; // Shared VCP-CDS facade owned by Electron.
         this.appDataRoot = config.appDataRoot || null;
+        this.registerApplication = config.registerLocalApplication;
         this.loomManager = config.loomManager || null; // Shared VCP Loom manager owned by Electron.
         this.scriptoriumAgentControl = config.scriptoriumAgentControl || null;
         this.scholarAgent = config.scholarAgent || null;
@@ -183,7 +184,7 @@ class DistributedServer {
             chartService: this.chartService,
             gameService: this.gameService,
             workspaceService: this.workspaceService,
-        }, startupOptions);
+        }, { ...startupOptions, registerApplication: this.registerApplication });
         if (this.stopped) return;
         this.registerDiagnosticRoutes();
 
@@ -474,7 +475,11 @@ class DistributedServer {
     }
 
     registerTools() {
-        const manifests = pluginManager.getAllPluginManifests();
+        const manifests = pluginManager.getAllPluginManifests().map(manifest => {
+            const tool = { ...manifest };
+            delete tool.application;
+            return tool;
+        });
 
         // On the very first successful connection, send a notification about loaded plugins.
         if (this.initialConnection && manifests.length > 0) {

@@ -250,8 +250,11 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
             .slice(0, RECOMMENDED_LIMIT)
             .map(app => toLauncherApp(app, recommendedIcons));
     };
+    const refreshApps = () => controller.setLauncherAppsProvider(getLauncherApps);
+    refreshApps();
+    win.addEventListener('next-ui-apps-changed', refreshApps);
+    subscriptions.add({ dispose: () => win.removeEventListener('next-ui-apps-changed', refreshApps) });
     if (win.trayManager?.getApps) {
-        controller.setLauncherAppsProvider(getLauncherApps);
         controller.setLauncherRecommendedProvider(getLauncherRecommended, {
             onSettings: win.trayManager.openSettings ? () => win.trayManager.openSettings() : null
         });

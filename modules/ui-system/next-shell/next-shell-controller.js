@@ -246,6 +246,7 @@
         if (!mounted) return;
         const app = window.nextUiApps?.get(appId);
         if (!app) return;
+        if (app.windowOnly) return app.openWindow();
         const viewId = `app:${app.id}`;
         if (appTabHost.views.has(viewId)) {
             setView(viewId);
@@ -539,7 +540,7 @@
                         unresolved.push(descriptor);
                         continue;
                     }
-                    openInternalApp(descriptor.id);
+                    if (!window.nextUiApps.get(descriptor.id)?.windowOnly) openInternalApp(descriptor.id);
                     continue;
                 }
                 const app = window.trayManager?.getApps?.().find(candidate => candidate.id === descriptor.id && candidate.embed);
