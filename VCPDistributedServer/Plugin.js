@@ -418,13 +418,13 @@ class PluginManager {
         });
     }
     // 初始化 service / hybridservice direct 模块并注入共享运行时依赖。
-    async initializeServices(app, adminApiRouter, projectBasePath, services = {}, { shouldStop = () => false, registerApplication } = {}) {
+    async initializeServices(app, adminApiRouter, projectBasePath, services = {}, { shouldStop = () => false, bindNativeView } = {}) {
         if (!app) {
             console.error('[DistPluginManager] Cannot initialize services without Express app instance.');
             return;
         }
-        this.clearApplications();
-        const generation = this.applicationDisposers;
+        this.releaseNativeViews();
+        const generation = this.nativeViewDisposers;
         console.log('[DistPluginManager] Initializing service plugins...');
         let profileOrder = 0;
         for (const [name, manifest] of this.plugins) {
@@ -465,12 +465,9 @@ class PluginManager {
                     await bootProfile.measureAsync(`${profileLabel}:registerRoutes`,
                         () => serviceData.module.registerRoutes(app, pluginConfig, projectBasePath, services));
                 }
-                if (!shouldStop() && generation === this.applicationDisposers && manifest.application) {
-                    const mod = serviceData.module;
-                    const open = typeof mod?.openApplication === 'function' ? () => mod.openApplication() : null;
-                    const attach = typeof mod?.attachApplication === 'function' ? wc => mod.attachApplication(wc) : null;
-                    const revoke = registerApplication?.(manifest.application, open, manifest.basePath, attach);
-                    if (revoke) generation.push(revoke);
+                if (!shouldStop() && generation === this.nativeViewDisposers && serviceData.module?.nativeView) {
+                    const release = bindNativeView?.(name, manifest.basePath, serviceData.module.nativeView);
+                    if (release) generation.push(release);
                 }
             } catch (e) {
                 console.error(`[DistPluginManager] Error initializing service plugin ${name}:`, e);
@@ -721,14 +718,14 @@ class PluginManager {
     }
 
     // 关闭所有插件：停止定时任务，并释放 direct service / hybridservice 资源。
-    clearApplications() {
-        const previous = this.applicationDisposers;
-        this.applicationDisposers = [];
-        for (const revoke of previous || []) revoke();
+    releaseNativeViews() {
+        const previous = this.nativeViewDisposers;
+        this.nativeViewDisposers = [];
+        for (const release of previous || []) release();
     }
 
     async shutdownAllPlugins() {
-        this.clearApplications();
+        this.releaseNativeViews();
         console.log('[DistPluginManager] Shutting down all plugins...');
         for (const job of this.scheduledJobs.values()) {
             job.cancel();

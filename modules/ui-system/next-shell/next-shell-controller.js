@@ -247,7 +247,8 @@
         const app = window.nextUiApps?.get(appId);
         if (!app) return;
         if (app.windowOnly) return app.openWindow();
-        if (app.embeddedPlugin) return openEmbeddedApp(app.embeddedPlugin);
+        const native = nativeDescriptor(app);
+        if (native && embeddedAppController?.supported) return openEmbeddedApp(native);
         const viewId = `app:${app.id}`;
         if (appTabHost.views.has(viewId)) {
             setView(viewId);
@@ -347,6 +348,12 @@
             releaseUp = bind(tab, 'pointerup', up, { once: true });
             releaseCancel = bind(tab, 'pointercancel', cancel, { once: true });
         });
+    }
+
+    function nativeDescriptor(app) {
+        if (typeof app?.nativeView !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(app.nativeView)) return null;
+        return { id: app.id, name: app.title, icon: app.launchpadIcon, embed: true,
+            action: `native-${app.nativeView}`, detachable: typeof app.openWindow === 'function' };
     }
 
     async function openEmbeddedAppInternal(app) {
@@ -544,7 +551,7 @@
                     if (!window.nextUiApps.get(descriptor.id)?.windowOnly) openInternalApp(descriptor.id);
                     continue;
                 }
-                const app = window.nextUiApps?.get?.(descriptor.id)?.embeddedPlugin ||
+                const app = nativeDescriptor(window.nextUiApps?.get?.(descriptor.id)) ||
                     window.trayManager?.getApps?.().find(candidate => candidate.id === descriptor.id && candidate.embed);
                 if (!app) {
                     unresolved.push(descriptor);

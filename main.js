@@ -132,7 +132,9 @@ const { MobileHubFacade } = require('./modules/services/mobileHub');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
 const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
 let embeddedAppSessions = null;
-const embeddedPlugins = new Map();
+const nativeViews = require('./modules/services/nativeViews').createNativeViews({
+    projectRoot: __dirname, getMainWindow, close: action => embeddedAppSessions?.close(action),
+});
 let embeddedAppTasks = null;
 // --- Configuration Paths ---
 // Data storage will be within the project's 'AppData' directory
@@ -143,7 +145,6 @@ const APP_DATA_ROOT_IN_PROJECT = isolatedAppDataRoot
     ? path.resolve(isolatedAppDataRoot)
     : path.join(PROJECT_ROOT, 'AppData');
 // 应用功能模块：停用的不加载；它们声明的自定义协议必须在 app ready 之前登记
-let registerLocalApplication;
 const appFeatures = createAppFeatures({ projectRoot: PROJECT_ROOT, appDataRoot: APP_DATA_ROOT_IN_PROJECT });
 appFeatures.registerSchemes(protocol);
 appFeatures.installIpc(ipcMain);
@@ -407,7 +408,7 @@ function startDistributedServerAfterRenderer() {
             console.log('[Main] Renderer is ready. Initializing distributed server in the background...');
             const DistributedServer = require('./VCPDistributedServer/VCPDistributedServer.js');
             server = new DistributedServer({
-                registerLocalApplication: (...args) => registerLocalApplication?.(...args),
+                bindNativeView: nativeViews.bind,
                 mainServerUrl: settings.vcpLogUrl,
                 vcpKey: settings.vcpLogKey,
                 serverName: 'VCPChat-Desktop-Client-Distributed-Server',
@@ -1433,7 +1434,7 @@ if (!gotTheLock) {
         embeddedAppTasks?.dispose('main-window-reinitialized');
         embeddedAppTasks = new SenderTaskRegistry({ label: 'embedded-app-tasks' });
         embeddedAppSessions = createEmbeddedAppSessionManager({
-            embeddedPlugins,
+            embeddedPlugins: nativeViews.embedded,
             mainWindow,
             powerMonitor,
             launchStandalone: desktopHandlers.launchVchatApp,
@@ -1527,9 +1528,6 @@ if (!gotTheLock) {
         localSttHandlers.initialize({ appDataRoot: APP_DATA_ROOT_IN_PROJECT });
         // 应用功能模块拿到的宿主能力（modules/appFeatures.js 的 register(host)）
         appFeatures.registerAll({
-            getMainWindow,
-            setApplicationRegistrar: fn => { registerLocalApplication = fn; },
-            embeddedPlugins, closePluginTab: action => embeddedAppSessions?.close(action),
             hooks: hostHooks,
             tts: sovitsHandlers,
             stt: localSttHandlers,
