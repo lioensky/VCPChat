@@ -16,11 +16,11 @@
   "build":{
     "橙":[
       {"name":"孤狼","uses":2,"when":{"any":[1,5]},"effect":{"extraDie":1,"chance":50,"bonus":20,"amplifier":"启","unlock":1}},
-      {"name":"归途","uses":1,"phase":"fatal","effect":{"survive":1}},
-      {"name":"星火","uses":3,"when":{"attack":true,"frontFace":6},"effect":{"boost":0.32}},
-      {"name":"同契","uses":3,"when":{"changed":true},"effect":{"heal":260}},
-      {"name":"圣裁","uses":3,"when":{"attack":true,"against":false},"effect":{"boost":0.30}},
-      {"name":"镜甲","uses":3,"when":{"attack":false,"against":true},"effect":{"counter":320}}
+      {"name":"归途","uses":2,"phase":"fatal","effect":{"survive":1,"ghostMark":true,"retreat":true}},
+      {"name":"星火","uses":3,"when":{"attack":true,"frontFaceOrSum":{"face":6,"axes":"灯石","min":6}},"effect":{"boost":0.32}},
+      {"name":"同契","uses":3,"when":{"changed":true},"effect":{"heal":260,"pact":{"rounds":2,"ratio":0.3},"ambush":{"rounds":2,"ratio":0.3,"axis":"影"}}},
+      {"name":"圣裁","uses":3,"when":{"attack":true,"against":false},"effect":{"sanction":[0.15,0.30,0.45]}},
+      {"name":"镜甲","uses":3,"when":{"attack":false},"effect":{"mirrorCounter":320,"mirrorDie":1}}
     ],
     "紫":[
       {"name":"幻梦","uses":1,"when":{"set":"影启石","attack":false,"main":"影","aux":"启"},"effect":{"state":"梦境"}},

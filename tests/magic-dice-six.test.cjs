@@ -127,3 +127,104 @@ test('DLC session restores hidden orders, rejects other seats and preserves live
   assert.equal(resume(null,{...move,round:2,action:'resign'}).result,1);
   assert.equal(resume(null,{action:'start',hp:8000}).maxHp,8000);
 });
+
+// Fixed rolls: isolate orange triggers from random identities and other cards.
+const atk='灯杯启影寂石', def='影石灯杯启寂', swapDef='影石寂启灯杯';
+function orange(name) {
+  const s=blank(), p=s.players[0];
+  p.build=[{name,left:table.build.橙.find(c=>c.name===name).uses}];
+  p.roles.forEach(r=>{r.pair='灯灯';});
+  return s;
+}
+test('星火：前排六点或前排灯石和，须攻击',()=>{
+  const p=orange('星火').players[0];
+  const hit=(order,a)=>effects(p,facts(order,a.concat([6,6,6])),()=>0).boost;
+  assert.equal(hit(atk,[5,1,1]),0);
+  assert.equal(hit(def,[6,6,6]),0);
+  assert.equal(hit('石灯杯影寂启',[2,3,1]),0);
+  assert.equal(hit('石灯杯影寂启',[2,4,1]),.32);
+  assert.equal(hit(atk,[1,6,1]),.32);
+  assert.equal(p.build[0].left,1);
+});
+test('镜甲：双防上限一枚，反击不释放，次数用尽后仍可追骰',()=>{
+  const p=orange('镜甲').players[0];
+  const use=(order,against)=>effects(p,{...facts(order,[1,1,1,1,1,1]),against},()=>4);
+  use(def,false); use(def,false);
+  assert.equal(use(def,true).counter,320);
+  assert.deepEqual([p.extraNext,p.build[0].left],[1,0]);
+  assert.equal(use(atk,true).extra,5);
+  assert.equal(use(atk,true).extra,0);
+});
+test('圣裁：三二一轮跨姿态维持，窗口内不重复扣次',()=>{
+  let s=orange('圣裁');
+  for (const [a,b,pct,left,uses] of [[atk,def,15,2,2],[def,atk,15,1,2],[atk,def,15,0,2],[atk,def,30,1,1],[atk,atk,30,0,1],[atk,def,45,0,0],[atk,def,0,0,0]]) {
+    s=turn(s,a,b);
+    const p=s.players[0], notes=s.history.at(-1).rows[0].notes;
+    assert.deepEqual([p.sanction?.left??0,p.build[0].left],[left,uses]);
+    assert.deepEqual(notes.filter(n=>n.startsWith('圣裁')),pct?[`圣裁+${pct}%`]:[]);
+  }
+});
+test('归途：鬼印逐人限次，退场生成完整场地，战报仍归承伤者',()=>{
+  let s=orange('归途');
+  s.players[0].roles[0].hp=1;
+  s=turn(s,atk,atk);
+  const p=s.players[0];
+  assert.deepEqual([p.active,p.roles[0].hp,p.roles[0].ghostMark,p.field.left],[1,1,true,2]);
+  assert.equal(s.history[0].rows[0].role,p.roles[0].name);
+  s=turn(s,'灯杯启寂石影',atk);
+  assert.equal(s.players[0].roles[0].hp,0);
+  s.players[0].roles[1].hp=1;
+  s=turn(s,atk,atk);
+  assert.deepEqual([s.players[0].active,s.players[0].roles[1].hp,s.players[0].build[0].left],[1,1,0]);
+  assert.equal(turn(s,atk,atk).result,1);
+});
+test('同契·悯心：防切回复260，按原始直攻回复后台两轮，侵蚀除外',()=>{
+  const s=orange('同契');
+  s.players[0].roles.forEach(r=>{r.hp=4000;});
+  // Avoid 反震; all three front dice tie, so 灯 receives 1/3 of the weather bonus.
+  const one=turn(s,'灯石寂启影杯',atk), p=one.players[0];
+  assert.equal(p.roles[1].hp,4260-one.history[0].rows[0].direct);
+  assert.deepEqual([p.roles[0].hp,p.pact],[4000+Math.ceil(312*1.12*.3),1]);
+  const two=turn(one,def,atk).players[0];
+  assert.deepEqual([two.roles[0].hp,two.pact],[p.roles[0].hp+94,0]);
+  assert.equal(turn(one,def,'影杯启灯石寂').players[0].roles[0].hp,p.roles[0].hp);
+});
+test('同契·暗伏：首轮带影防切按直伤，两轮投前各跳，净蚀不清',()=>{
+  let s=turn(orange('同契'),swapDef,atk);
+  const damage=Math.ceil(s.history[0].rows[0].direct*.3);
+  assert.ok(damage>0);
+  assert.deepEqual(s.players[1].preDots,[{left:2,damage}]);
+  for (const n of [1,2,2]) {
+    s=turn(s,def,'寂灯石杯影启');
+    assert.equal(s.players[1].roles[0].hp,s.history[0].rows[1].hp-n*damage);
+  }
+});
+test('同契：首轮双防仍满血，可次轮攻切暗伏；无影照扣次数',()=>{
+  const first=turn(orange('同契'),swapDef,def);
+  assert.deepEqual(first.players[1].preDots,[]);
+  const second=turn(first,'影杯启寂灯石',def);
+  assert.deepEqual(second.players[1].preDots,[{left:2,damage:Math.ceil(312*1.1*1.24*.3)}]);
+  const miss=turn(orange('同契'),'灯石寂启影杯',atk);
+  assert.equal(miss.players[0].build[0].left,2);
+  assert.deepEqual(miss.players[1].preDots,[]);
+});
+test('暗伏投前双杀：不消耗骰子，不伪造骰面',()=>{
+  const s=blank();
+  for (const p of s.players) {p.roles[1].hp=0;p.preDots=[{left:1,damage:5000}];}
+  const end=move(move(s,0,atk),1,atk,()=>assert.fail('unexpected roll'));
+  assert.equal(end.result,-1);
+  assert.deepEqual(end.history[0].rows.map(r=>r.dice),[[],[]]);
+});
+test('配置变动同步星火判定与旧存档投影，不重置剩余次数', t=>{
+  const s=orange('星火'), p=s.players[0], card=p.build[0];
+  const cond=table.build.橙.find(c=>c.name===card.name).when.frontFaceOrSum;
+  const old=cond.min;
+  t.after(()=>{cond.min=old;});
+  card.text='旧说明'; card.left=1;
+  cond.min=7;
+  const shown=view(s,0).players[0].build[0];
+  assert.match(shown.text,/灯\+石≥7/);
+  assert.equal(shown.left,1);
+  assert.equal(effects(p,facts('石灯杯影寂启',[2,4,1,6,6,6]),()=>0).boost,0);
+  assert.equal(card.left,1);
+});

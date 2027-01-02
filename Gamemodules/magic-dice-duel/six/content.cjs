@@ -26,10 +26,16 @@ const labels = {boost:'威力', guard:'减伤', heal:'回复', counter:'防御�
   set:'前排集合', top:'最高含', any:'任一骰命中', frontFace:'前三有', firstMin:'首骰≥', lastMax:'尾骰≤',
   repeat:'前三同点', run:'前三连续', distinct:'不同骰面数', balanced:'前后等和', middleEqual:'三四同点',
   backMin:'后三和≥', frontAxis:'前排含', backAxis:'后排含', axisMin:'指定蛊及下限', survive:'致命保留HP',
+  ghostMark:'附加鬼印限1次', retreat:'切至后排',
+  mirrorCounter:'对手攻击时反击+', mirrorDie:'双防时储骰（下次攻击释放，最多一枚）+',
   axis:'灵性', weights:'骰面权重', extraDie:'追加骰', chance:'概率%', bonus:'最高加成百分点', amplifier:'攻势增幅蛊', unlock:'独高追加次数'};
 function describe(values = {}) {
   return Object.entries(values).map(([k,v]) => {
     if (k==='scale') return '按后三奇数个数倍增';
+    if (k==='frontFaceOrSum') return `前三有${v.face}或前三${[...v.axes].join('+')}≥${v.min}`;
+    if (k==='sanction') return v.map((n,i)=>`+${Math.round(n*100)}%持续${v.length-i}轮`).join(' → ');
+    if (k==='pact') return `全队未满血且防御换人：悯心${v.rounds}轮，后台回复敌方直攻原始威力的${Math.round(100*v.ratio)}%（向上取整）`;
+    if (k==='ambush') return `全队满血换人且前三含${v.axis}：暗伏，随后${v.rounds}轮投前敌方各受我方理论攻击威力或防御直伤承伤的${Math.round(100*v.ratio)}%（向上取整）`;
     if (k==='state') {
       const s = table.states[v];
       return `${v}：双方直伤×${s.direct}，${s.rounds}轮`;
@@ -50,12 +56,16 @@ function sample(pool, n, rng) {
   const left = [...pool];
   return Array.from({length:n}, () => left.splice(rng(left.length), 1)[0]);
 }
+function cardText(rule) {
+  return [describe(rule.when),describe(rule.effect)].filter(Boolean).join(' → ');
+}
 function deal(hp, rng) {
-  const roles = sample(identities, 2, rng).map(r => ({...r, hp:hp/2}));
+  const roles = sample(identities, 2, rng).map(r => ({...r, hp:hp/2, ghostMark:false}));
   const build = tiers.flatMap((tier,i) => sample(tier,i+1,rng).map(rule => ({
     name:rule.name, tier:'橙紫蓝'[i], left:rule.uses ?? null,
-    text:[describe(rule.when),describe(rule.effect)].filter(Boolean).join(' → ')
+    text:cardText(rule)
   })));
-  return {roles, build, active:0, dots:[], weak:0, charge:0, field:null};
+  return {roles, build, active:0, dots:[], preDots:[], weak:0, charge:0, field:null,
+    pact:0, sanction:null, sanctionStep:0, extraNext:0};
 }
-module.exports = {axes, identities, field, deal, tiers, table, catalog, describe};
+module.exports = {axes, identities, field, deal, tiers, table, catalog, describe, cardText};
