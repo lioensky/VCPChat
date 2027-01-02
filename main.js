@@ -132,6 +132,7 @@ const { MobileHubFacade } = require('./modules/services/mobileHub');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
 const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
 let embeddedAppSessions = null;
+const embeddedPlugins = new Map();
 let embeddedAppTasks = null;
 // --- Configuration Paths ---
 // Data storage will be within the project's 'AppData' directory
@@ -1432,6 +1433,7 @@ if (!gotTheLock) {
         embeddedAppTasks?.dispose('main-window-reinitialized');
         embeddedAppTasks = new SenderTaskRegistry({ label: 'embedded-app-tasks' });
         embeddedAppSessions = createEmbeddedAppSessionManager({
+            embeddedPlugins,
             mainWindow,
             powerMonitor,
             launchStandalone: desktopHandlers.launchVchatApp,
@@ -1527,6 +1529,7 @@ if (!gotTheLock) {
         appFeatures.registerAll({
             getMainWindow,
             setApplicationRegistrar: fn => { registerLocalApplication = fn; },
+            embeddedPlugins, closePluginTab: action => embeddedAppSessions?.close(action),
             hooks: hostHooks,
             tts: sovitsHandlers,
             stt: localSttHandlers,

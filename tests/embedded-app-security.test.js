@@ -46,7 +46,7 @@ test('embedded session manager bounds its view pool and preserves the active nat
     }
     class FakeView {
         static instances = [];
-        constructor() { this.webContents = new FakeWebContents(); this.visible = false; FakeView.instances.push(this); }
+        constructor(options) { this.prefs = options.webPreferences; this.webContents = new FakeWebContents(); this.visible = false; FakeView.instances.push(this); }
         setBackgroundColor() {}
         setVisible(value) { this.visible = value; nativeCalls.push(['visible', this, value]); }
         setBounds(bounds) { this.bounds = { ...bounds }; }
@@ -77,7 +77,9 @@ test('embedded session manager bounds its view pool and preserves the active nat
         };
         const { createEmbeddedAppSessionManager, MAX_EMBEDDED_SESSIONS } = require(modulePath);
         const powerMonitor = new EventEmitter();
+        const embeddedPlugins = new Map();
         manager = createEmbeddedAppSessionManager({
+            embeddedPlugins,
             mainWindow,
             powerMonitor,
             launchStandalone: async () => ({ success: true }),
@@ -120,6 +122,19 @@ test('embedded session manager bounds its view pool and preserves the active nat
         assert.equal(FakeView.instances[0].visible, false);
         powerMonitor.emit('resume');
         assert.equal(FakeView.instances[0].visible, true);
+        await manager.closeAll();
+        let released = 0;
+        const key = 'plugin-sample';
+        const entry = { url: 'file:///sample.html', preload: 'sample.js', attach: () => () => released++ };
+        embeddedPlugins.set(key, entry);
+        assert.equal((await manager.create(key)).success, true);
+        assert.equal(FakeView.instances.at(-1).prefs.sandbox, true);
+        assert.equal((await manager.create(key)).reused, true);
+        assert.equal((await manager.detach(key, { x: 1, y: 2 })).success, false);
+        assert.equal(released, 0);
+        entry.open = () => true;
+        assert.equal((await manager.detach(key, { x: 1, y: 2 })).success, true);
+        assert.equal(released, 1);
     } finally {
         mainWindow?.emit('closed');
         await manager?.closeAll();

@@ -465,8 +465,11 @@ class PluginManager {
                     await bootProfile.measureAsync(`${profileLabel}:registerRoutes`,
                         () => serviceData.module.registerRoutes(app, pluginConfig, projectBasePath, services));
                 }
-                if (!shouldStop() && generation === this.applicationDisposers && manifest.application && typeof serviceData.module?.openApplication === 'function') {
-                    const revoke = registerApplication?.(manifest.application, () => serviceData.module.openApplication());
+                if (!shouldStop() && generation === this.applicationDisposers && manifest.application) {
+                    const mod = serviceData.module;
+                    const open = typeof mod?.openApplication === 'function' ? () => mod.openApplication() : null;
+                    const attach = typeof mod?.attachApplication === 'function' ? wc => mod.attachApplication(wc) : null;
+                    const revoke = registerApplication?.(manifest.application, open, manifest.basePath, attach);
                     if (revoke) generation.push(revoke);
                 }
             } catch (e) {

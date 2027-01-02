@@ -8,17 +8,37 @@ function register(host, ipcMain = require('electron').ipcMain) {
     function notify() {
         try { contents()?.send('plugin-apps:changed'); } catch { /* window closing */ }
     }
-    function add(meta, open) {
+    function add(meta, open, base, attach) {
         const { id, title, icon = 'plugin', mode } = meta;
-        if (mode !== 'window' || typeof id !== 'string' || !/^[a-z][a-z0-9-]{1,79}$/.test(id)
+        if (!['window','tab','hybrid'].includes(mode) || typeof id !== 'string' || !/^[a-z][a-z0-9-]{1,79}$/.test(id)
             || typeof title !== 'string' || !title.trim() || title.length > 64 || /[<>]/.test(title)
-            || !['plugin', 'widgets'].includes(icon) || apps.has(id) || typeof open !== 'function') return;
-        const item = { info: { id, title: title.trim(), icon }, open };
+            || !['plugin', 'widgets'].includes(icon) || apps.has(id) || (mode !== 'tab' && typeof open !== 'function')) return;
+        const action = `plugin-${id}`;
+        if (mode !== 'window') {
+            if (!host.embeddedPlugins || typeof attach !== 'function') return;
+            const path = require('node:path');
+            const { realpathSync } = require('node:fs');
+            try {
+                const root = realpathSync(path.join(host.projectRoot, 'VCPDistributedServer/Plugin'));
+                const dir = realpathSync(base);
+                if (path.dirname(dir) !== root) return;
+                const page = path.join(dir, 'ui/index.html');
+                const preload = path.join(dir, 'preload.js');
+                if (realpathSync(page) !== page || realpathSync(preload) !== preload) return;
+                host.embeddedPlugins.set(action, { url: require('node:url').pathToFileURL(page).href + '?vcpEmbedded=1',
+                    preload, attach, open: mode === 'hybrid' ? open : null });
+            } catch { return; }
+        }
+        const item = { info: { id, title: title.trim(), icon, mode }, open: mode === 'tab' ? null : open };
         apps.set(id, item);
         notify();
-        return () => {
+        return item.revoke = () => {
             if (apps.get(id) !== item) return;
             apps.delete(id);
+            if (mode !== 'window') {
+                void host.closePluginTab(action);
+                host.embeddedPlugins.delete(action);
+            }
             notify();
         };
     }
@@ -30,7 +50,7 @@ function register(host, ipcMain = require('electron').ipcMain) {
     host.setApplicationRegistrar(add);
     return { dispose() {
         host.setApplicationRegistrar(null);
-        apps.clear();
+        for (const item of apps.values()) item.revoke();
         ipcMain.removeHandler('plugin-apps:list');
         ipcMain.removeHandler('plugin-apps:open');
     } };

@@ -247,6 +247,7 @@
         const app = window.nextUiApps?.get(appId);
         if (!app) return;
         if (app.windowOnly) return app.openWindow();
+        if (app.embeddedPlugin) return openEmbeddedApp(app.embeddedPlugin);
         const viewId = `app:${app.id}`;
         if (appTabHost.views.has(viewId)) {
             setView(viewId);
@@ -406,7 +407,7 @@
         appTabHost.register(viewId, view);
         if (resizeObserver && viewScope) viewScope.observe(resizeObserver, container, undefined, `embedded-resize:${app.id}`);
         else resizeObserver?.observe(container);
-        installDetachDrag(tab, viewId, viewScope);
+        if (app.detachable !== false) installDetachDrag(tab, viewId, viewScope);
         setView(viewId);
 
         try {
@@ -543,7 +544,8 @@
                     if (!window.nextUiApps.get(descriptor.id)?.windowOnly) openInternalApp(descriptor.id);
                     continue;
                 }
-                const app = window.trayManager?.getApps?.().find(candidate => candidate.id === descriptor.id && candidate.embed);
+                const app = window.nextUiApps?.get?.(descriptor.id)?.embeddedPlugin ||
+                    window.trayManager?.getApps?.().find(candidate => candidate.id === descriptor.id && candidate.embed);
                 if (!app) {
                     unresolved.push(descriptor);
                     continue;

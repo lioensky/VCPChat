@@ -11,7 +11,7 @@ export function install({ chatAPI: api }, win = window) {
             const next = new Map(rows.map(row => [`plugin-${row.id}`, row]));
             for (const [id, app] of owned) {
                 const row = next.get(id);
-                if (row && row.title === app.title && row.icon === app.launchpadIcon) continue;
+                if (row && row.mode === app.pluginMode && row.title === app.title && row.icon === app.launchpadIcon) continue;
                 apps.unregister(id, app);
                 owned.delete(id);
             }
@@ -21,7 +21,9 @@ export function install({ chatAPI: api }, win = window) {
                     try { return await api.openPluginApplication(row.id); } catch { return false; }
                 };
                 owned.set(id, apps.register({ id, title: row.title, launchpadIcon: row.icon,
-                    kind: 'internal', windowOnly: true, openWindow, mount() {} }));
+                    kind: 'internal', pluginMode: row.mode, windowOnly: row.mode === 'window',
+                    embeddedPlugin: row.mode === 'window' ? null : { id, name: row.title, icon: row.icon, action: id, embed: true, detachable: row.mode === 'hybrid' },
+                    openWindow: row.mode === 'tab' ? undefined : openWindow, mount() {} }));
             }
         } catch { console.warn('[PluginApplications] Directory unavailable'); }
     };
