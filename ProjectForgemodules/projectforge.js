@@ -269,15 +269,6 @@ async function selectProject(projectId, { keepTab = false } = {}) {
 function renderHeader() {
     const { project } = state.detail;
     const ri = project.rootInfo || {};
-    const topics = Array.isArray(state.detail.workTopics)
-        ? state.detail.workTopics
-        : (Array.isArray(project.work_topics) ? project.work_topics : []);
-    const topicsHtml = topics.length ? `<div class="pf-topic-strip">${topics.map(wt => {
-        const tid = String(wt.topic_id || '').trim();
-        const isVirtual = tid.startsWith('vtopic_');
-        const shortId = tid.length > 22 ? `${tid.slice(0, 12)}…${tid.slice(-6)}` : tid;
-        return `<button type="button" class="pf-topic-pill${isVirtual ? ' virtual' : ''}" data-copy-topic="${escapeHtml(tid)}" title="点击复制施工话题 ID：${escapeHtml(tid)}（登记于 ${escapeHtml(fmtTime(wt.registered_at))}）">${state.detail.home?.mainTopicIds?.includes(tid) ? '主工作 · ' : ''}${isVirtual ? '📡 外部会话' : '💬 施工话题'} ${maidHtml(wt.maid)} <code>${escapeHtml(shortId)}</code></button>`;
-    }).join('')}</div>` : '';
     $('project-header').innerHTML = `
         <div class="pf-header-bar">
             <h2>${escapeHtml(project.name)} ${statusBadge(project)}</h2>
@@ -292,7 +283,6 @@ function renderHeader() {
             <span>创建者 ${maidHtml(project.created_by)}</span>
             <span>创建于 ${escapeHtml(fmtTime(project.created_at))}</span>
         </div>
-        ${topicsHtml}
         <div id="write-impact-drawer" class="pf-impact-drawer" hidden></div>
         ${ri.writable === false ? `<div class="warn-line">⚠ ${escapeHtml(ri.blockedReason || '工程只读')}（无法回退）</div>` : ''}
         ${project.deleted_at ? `<div class="warn-line">⚠ 工程已被 ${escapeHtml(project.deleted_by ? '@' + project.deleted_by : '')} 删除（仅数据库记录）</div>` : ''}`;
@@ -364,6 +354,18 @@ function renderOverview() {
             <span class="muted" style="margin-left:auto;font-size:12px;white-space:nowrap">${t.updated_by ? maidHtml(t.updated_by) : ''} ${escapeHtml(fmtTime(t.updated_at))}</span>
         </li>`).join('')}</ul>` : '<p class="muted">暂无 todo</p>';
 
+    const topics = Array.isArray(state.detail.workTopics)
+        ? state.detail.workTopics
+        : (Array.isArray(project.work_topics) ? project.work_topics : []);
+    const topicsSectionHtml = topics.length ? `
+        <div class="section-title">施工话题</div>
+        <div class="pf-topic-strip">${topics.map(wt => {
+            const tid = String(wt.topic_id || '').trim();
+            const isVirtual = tid.startsWith('vtopic_');
+            const shortId = tid.length > 22 ? `${tid.slice(0, 12)}…${tid.slice(-6)}` : tid;
+            return `<button type="button" class="pf-topic-pill${isVirtual ? ' virtual' : ''}" data-copy-topic="${escapeHtml(tid)}" title="点击复制施工话题 ID：${escapeHtml(tid)}（登记于 ${escapeHtml(fmtTime(wt.registered_at))}）">${state.detail.home?.mainTopicIds?.includes(tid) ? '主工作 · ' : ''}${isVirtual ? '📡 外部会话' : '💬 施工话题'} ${maidHtml(wt.maid)} <code>${escapeHtml(shortId)}</code></button>`;
+        }).join('')}</div>` : '';
+
     const roleHtml = contributors.length ? `<table class="grid"><thead><tr><th>施工角色</th><th>批次</th><th>增删</th><th>最近活动</th><th></th></tr></thead><tbody>${contributors.map(c => `
         <tr>
             <td>${maidHtml(c.maid, c.maid ? null : 'external')}</td>
@@ -384,7 +386,7 @@ function renderOverview() {
             <div class="stat"><div class="v" style="font-size:14px">${escapeHtml(fmtTime(st.lastAt))}</div><div class="k">最近变动</div></div>
         </div>
         <div class="section-title">Todo</div>
-        ${todoHtml}
+        ${todoHtml}${topicsSectionHtml}
         <div class="section-title">施工角色</div>
         ${roleHtml}`;
 }
@@ -1031,9 +1033,17 @@ function bindEvents() {
         if (row) historyByFilters({ file: row.dataset.file });
     });
 
-    $('pane-overview').addEventListener('click', e => {
+    $('pane-overview').addEventListener('click', async e => {
         const btn = e.target.closest('[data-history-maid]');
-        if (btn) historyByFilters({ byMaid: btn.dataset.historyMaid });
+        if (btn) { historyByFilters({ byMaid: btn.dataset.historyMaid }); return; }
+        const topicPill = e.target.closest('[data-copy-topic]');
+        if (topicPill) {
+            const tid = topicPill.dataset.copyTopic || '';
+            if (tid) {
+                try { await navigator.clipboard.writeText(tid); toast(`已复制施工话题 ID：${tid}`, 'info'); }
+                catch (_e) { toast(`施工话题 ID：${tid}`, 'info'); }
+            }
+        }
     });
 
     $('history-form').addEventListener('submit', e => {
@@ -1047,19 +1057,11 @@ function bindEvents() {
         if (row) openNode(row.dataset.node);
     });
 
-    $('project-header').addEventListener('click', async e => {
+    $('project-header').addEventListener('click', e => {
         const scanBtn = e.target.closest('[data-scan-impact]');
         if (scanBtn) { void runWriteImpactScan(); return; }
         const closeBtn = e.target.closest('[data-close-impact]');
-        if (closeBtn && $('write-impact-drawer')) { $('write-impact-drawer').hidden = true; return; }
-        const topicPill = e.target.closest('[data-copy-topic]');
-        if (topicPill) {
-            const tid = topicPill.dataset.copyTopic || '';
-            if (tid) {
-                try { await navigator.clipboard.writeText(tid); toast(`已复制施工话题 ID：${tid}`, 'info'); }
-                catch (_e) { toast(`施工话题 ID：${tid}`, 'info'); }
-            }
-        }
+        if (closeBtn && $('write-impact-drawer')) { $('write-impact-drawer').hidden = true; }
     });
 
     $('node-modal').addEventListener('click', e => {

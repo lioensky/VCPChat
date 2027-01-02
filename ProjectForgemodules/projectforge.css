@@ -1172,7 +1172,6 @@ body.light-theme .bp-dyn { --bp-op-mix: 45%; }
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-    margin-top: 6px;
 }
 .pf-topic-pill {
     display: inline-flex;
