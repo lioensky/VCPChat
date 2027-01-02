@@ -1,0 +1,41 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createNativeViews } from '../modules/services/nativeViews.js';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+test('native presentation: service opt-in, fixed files, main frame, revocation', async t => {
+    const projectRoot = realpathSync(mkdtempSync(join(tmpdir(), 'native-view-')));
+    t.after(() => rmSync(projectRoot, { recursive: true, force: true }));
+    const base = join(projectRoot, 'VCPDistributedServer/Plugin/Sample');
+    mkdirSync(join(base, 'ui'), { recursive: true });
+    const url = pathToFileURL(join(projectRoot, 'main.html')).href;
+    const sender = { mainFrame: { url }, getURL: () => url, getType: () => 'window', isDestroyed: () => false, send() {} };
+    const event = { sender, senderFrame: sender.mainFrame };
+    const handlers = new Map(), closed = [];
+    const { bind, embedded } = createNativeViews({ projectRoot, getMainWindow: () => ({ webContents: sender }),
+        close: action => closed.push(action) }, { handle: (key, fn) => handlers.set(key, fn) });
+    const ready = handlers.get('native-view:ready'), open = handlers.get('native-view:open');
+    let calls = 0;
+    const view = { attach: () => () => {}, open: () => ++calls === 1 };
+    assert.equal(bind('Sample', base, view), undefined);
+    for (const file of ['ui/index.html', 'preload.js']) writeFileSync(join(base, file), '');
+    assert.equal(bind('Other', base, view), undefined);
+    const release = bind('Sample', base, view);
+    assert.equal(ready(event, 'Sample'), true);
+    assert.equal(embedded.get('native-Sample').preload, join(base, 'preload.js'));
+    assert.equal(await open({ sender, senderFrame: { url } }, 'Sample'), false);
+    assert.equal(await open(event, 'Sample'), true);
+    release();
+    assert.equal(embedded.size, 0);
+    assert.equal(ready(event, 'Sample'), false);
+    const stop = bind('Sample', base, { attach: view.attach });
+    release();
+    assert.equal(ready(event, 'Sample'), true);
+    assert.equal(await open(event, 'Sample'), false);
+    stop();
+    assert.deepEqual(closed, ['native-Sample', 'native-Sample']);
+    assert.equal(calls, 1);
+});

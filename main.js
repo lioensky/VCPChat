@@ -132,6 +132,9 @@ const { MobileHubFacade } = require('./modules/services/mobileHub');
 const { HistoryMutationQueue } = require('./modules/services/historyMutationQueue');
 const { PluginAgentOperationService } = require('./modules/services/pluginAgentOperationService');
 let embeddedAppSessions = null;
+const nativeViews = require('./modules/services/nativeViews').createNativeViews({
+    projectRoot: __dirname, getMainWindow, close: action => embeddedAppSessions?.close(action),
+});
 let embeddedAppTasks = null;
 // --- Configuration Paths ---
 // Data storage will be within the project's 'AppData' directory
@@ -405,6 +408,7 @@ function startDistributedServerAfterRenderer() {
             console.log('[Main] Renderer is ready. Initializing distributed server in the background...');
             const DistributedServer = require('./VCPDistributedServer/VCPDistributedServer.js');
             server = new DistributedServer({
+                bindNativeView: nativeViews.bind,
                 mainServerUrl: settings.vcpLogUrl,
                 vcpKey: settings.vcpLogKey,
                 serverName: 'VCPChat-Desktop-Client-Distributed-Server',
@@ -1430,6 +1434,7 @@ if (!gotTheLock) {
         embeddedAppTasks?.dispose('main-window-reinitialized');
         embeddedAppTasks = new SenderTaskRegistry({ label: 'embedded-app-tasks' });
         embeddedAppSessions = createEmbeddedAppSessionManager({
+            embeddedPlugins: nativeViews.embedded,
             mainWindow,
             powerMonitor,
             launchStandalone: desktopHandlers.launchVchatApp,

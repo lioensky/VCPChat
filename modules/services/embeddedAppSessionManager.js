@@ -93,14 +93,18 @@ function normalizeDetachPoint(point) {
     return { x: Math.round(x), y: Math.round(y) };
 }
 
-function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMonitor = null }) {
+const normalizeBuiltin = normalizeEmbeddedAction;
+function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMonitor = null, embeddedPlugins = new Map() }) {
+    const normalizeEmbeddedAction = (key, options) => embeddedPlugins.has(key) ? key : normalizeBuiltin(key, options);
     const sessions = new Map();
     const closingSessions = new Map();
     const appRoot = app.getAppPath();
     let activeAction = null;
 
     function assertMainRenderer(event) {
-        if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) {
+        if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+            !event.senderFrame || event.senderFrame !== event.sender.mainFrame || event.senderFrame.detached ||
+            !require('../ipc/applicationSender').isApplicationPageUrl(event.senderFrame.url, ['main.html'], appRoot)) {
             throw new Error('Embedded application sessions can only be controlled by the main renderer.');
         }
     }
@@ -152,7 +156,8 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
         catch (error) { return { success: false, embeddable: false, error: error.message }; }
         const signal = options.signal || null;
         if (signal?.aborted) return cancelledResult();
-        if (!embeddedAppAllowlist.isEmbeddable(appAction)) {
+        const plugin = embeddedPlugins.get(appAction);
+        if (!plugin && !embeddedAppAllowlist.isEmbeddable(appAction)) {
             return { success: false, embeddable: false, error: '此应用需要在独立窗口中运行。' };
         }
         const pendingClose = closingSessions.get(appAction);
@@ -166,12 +171,16 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
             return { success: false, embeddable: true, error: `最多同时打开 ${MAX_EMBEDDED_SESSIONS} 个内嵌应用。` };
         }
 
-        const descriptor = await resolveDescriptor(appAction, appRoot);
+        if (plugin && embeddedPlugins.get(appAction) !== plugin) return cancelledResult();
+        const descriptor = plugin || await resolveDescriptor(appAction, appRoot);
         if (signal?.aborted) return cancelledResult();
         if (!descriptor) return { success: false, embeddable: false, error: '没有可用的内嵌应用描述。' };
 
         const view = new WebContentsView({
-            webPreferences: {
+            webPreferences: plugin ? {
+                preload: plugin.preload, sandbox: true, contextIsolation: true, nodeIntegration: false,
+                webSecurity: true, webviewTag: false, devTools: false,
+            } : {
                 preload: resolveAppPreload(appRoot, PRELOAD_ROLES.UTILITY),
                 sandbox: false, // preloads/* 需要 require 本地模块，见 preloads/README.md
                 contextIsolation: true,
@@ -201,7 +210,7 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
         view.setVisible(false);
         view.setBounds(session.bounds);
         view.webContents.setWindowOpenHandler(({ url }) => {
-            if (/^https?:/i.test(url)) shell.openExternal(url).catch(() => {});
+            if (!plugin && /^https?:/i.test(url)) shell.openExternal(url).catch(() => {});
             return { action: 'deny' };
         });
         view.webContents.on('render-process-gone', (_event, details) => {
@@ -219,21 +228,29 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
         });
 
         const abortLoad = () => {
+            if (sessions.get(appAction) !== session) return;
             try { view.webContents.stop(); } catch (_error) { /* already destroyed */ }
             void close(appAction);
         };
         signal?.addEventListener('abort', abortLoad, { once: true });
 
         try {
+            if (plugin) {
+                const wc = view.webContents;
+                for (const name of ['will-navigate','will-frame-navigate','will-redirect','will-attach-webview']) wc.on(name, event => event.preventDefault());
+                session.release = plugin.attach(wc);
+                if (typeof session.release !== 'function') throw Error('Plugin view not ready');
+                wc.once('destroyed', () => { session.release?.(); session.release = null; });
+            }
             await view.webContents.loadURL(descriptor.url);
             if (signal?.aborted || sessions.get(appAction)?.view !== view) {
-                await close(appAction);
+                if (sessions.get(appAction) === session) await close(appAction);
                 return cancelledResult();
             }
             notify(appAction, 'ready');
             return { success: true, embeddable: true, action: appAction };
         } catch (error) {
-            await close(appAction);
+            if (sessions.get(appAction) === session) await close(appAction);
             if (signal?.aborted) return cancelledResult();
             return { success: false, embeddable: true, error: error.message };
         } finally {
@@ -331,6 +348,10 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
         const session = sessions.get(appAction);
         if (!session) return Promise.resolve({ success: true });
         sessions.delete(appAction);
+        if (typeof session.release === 'function') {
+            try { session.release(); } catch { /* continue destroying the view */ }
+        }
+        session.release = null;
         if (activeAction === appAction) activeAction = null;
         try { mainWindow.contentView.removeChildView(session.view); } catch (_error) { /* already detached */ }
         const closing = new Promise(resolve => {
@@ -375,6 +396,15 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
         if (!normalizedPoint) return { success: false, error: '标签拖出坐标无效。' };
         if (options.signal?.aborted) return { success: false, cancelled: true, error: '操作已取消。' };
         if (!sessions.has(appAction)) return { success: false, error: '内嵌应用会话不存在。' };
+        const plugin = embeddedPlugins.get(appAction);
+        if (plugin) {
+            const original = sessions.get(appAction);
+            try {
+                if (await plugin.open?.() !== true || sessions.get(appAction) !== original) return { success: false };
+                await close(appAction);
+                return { success: true, detached: true };
+            } catch { return { success: false }; }
+        }
         // Closing the embedded view is the detach commit point. Once it has
         // started we always finish launching the standalone window so a late
         // cancellation cannot make the user's application disappear.
@@ -423,7 +453,7 @@ function createEmbeddedAppSessionManager({ mainWindow, launchStandalone, powerMo
     });
 
     return {
-        isEmbeddable: appAction => embeddedAppAllowlist.isEmbeddable(appAction),
+        isEmbeddable: appAction => embeddedPlugins.has(appAction) || embeddedAppAllowlist.isEmbeddable(appAction),
         list,
         suspend,
         resume,

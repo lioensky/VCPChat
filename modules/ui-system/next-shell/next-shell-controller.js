@@ -246,6 +246,9 @@
         if (!mounted) return;
         const app = window.nextUiApps?.get(appId);
         if (!app) return;
+        if (app.windowOnly) return app.openWindow();
+        const native = nativeDescriptor(app);
+        if (native && embeddedAppController?.supported) return openEmbeddedApp(native);
         const viewId = `app:${app.id}`;
         if (appTabHost.views.has(viewId)) {
             setView(viewId);
@@ -347,6 +350,12 @@
         });
     }
 
+    function nativeDescriptor(app) {
+        if (typeof app?.nativeView !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,79}$/.test(app.nativeView)) return null;
+        return { id: app.id, name: app.title, icon: app.launchpadIcon, embed: true,
+            action: `native-${app.nativeView}`, detachable: typeof app.openWindow === 'function' };
+    }
+
     async function openEmbeddedAppInternal(app) {
         if (!mounted) return;
         const generation = mountGeneration;
@@ -405,7 +414,7 @@
         appTabHost.register(viewId, view);
         if (resizeObserver && viewScope) viewScope.observe(resizeObserver, container, undefined, `embedded-resize:${app.id}`);
         else resizeObserver?.observe(container);
-        installDetachDrag(tab, viewId, viewScope);
+        if (app.detachable !== false) installDetachDrag(tab, viewId, viewScope);
         setView(viewId);
 
         try {
@@ -539,10 +548,11 @@
                         unresolved.push(descriptor);
                         continue;
                     }
-                    openInternalApp(descriptor.id);
+                    if (!window.nextUiApps.get(descriptor.id)?.windowOnly) openInternalApp(descriptor.id);
                     continue;
                 }
-                const app = window.trayManager?.getApps?.().find(candidate => candidate.id === descriptor.id && candidate.embed);
+                const app = nativeDescriptor(window.nextUiApps?.get?.(descriptor.id)) ||
+                    window.trayManager?.getApps?.().find(candidate => candidate.id === descriptor.id && candidate.embed);
                 if (!app) {
                     unresolved.push(descriptor);
                     continue;
