@@ -7,7 +7,7 @@
         'open-forum-window': 'forum', 'open-rag-observer-window': 'rag',
         'open-dice-window': 'dice', 'open-canvas-window': 'canvas',
         'open-translator-window': 'translator', 'open-music-window': 'music',
-        'open-themes-window': 'themes', 'open-loom-manager': 'loom',
+        'open-themes-window': 'themes', 'open-loom-manager': 'loom', 'open-browser-window': 'browser',
         'launch-human-toolbox': 'toolbox', 'launch-vchat-manager': 'database',
         'open-note-mini-window': 'noteMini', 'open-scriptorium-window': 'scriptorium',
         'open-log-window': 'log', 'open-task-window': 'task',

@@ -1,8 +1,9 @@
 'use strict';
 const path=require('node:path');
+const crypto=require('node:crypto');
 const {app,BrowserWindow,WebContentsView,Menu,shell,clipboard}=require('electron');
 const {transferViews}=require('./browserTransfer');
-const {BrowserProfile,safeURL}=require('./browserProfile');
+const {BrowserProfile,safeURL,normalizeFolderPath}=require('./browserProfile');
 const {createApplicationSenderGuard}=require('../ipc/applicationSender');
 const file='Loommodules/browser.html';
 const tabs=new Map(),downloads=new Map();
@@ -32,6 +33,22 @@ async function openWindow(){
  let timer;
  const ready=new Promise((resolve,reject)=>{signalReady=resolve;timer=setTimeout(()=>reject(Error('浏览器窗口初始化超时')),8000)});
  opening=Promise.all([ready,win.loadFile(path.resolve(__dirname,'../..',file))]).then(()=>win).catch(e=>{if(!win.isDestroyed())win.destroy();throw e}).finally(()=>{clearTimeout(timer);opening=null;signalReady=null});return opening;
+}
+async function openDesktop(rawUrl){
+ const url=safeURL(rawUrl)||undefined;
+ const existed=Boolean(desktop&&!desktop.isDestroyed());
+ const dest=await openWindow();
+ if(!dest||dest.isDestroyed())throw Error('窗口未就绪');
+ if(!existed||url){
+  dest.webContents.send('browser:receive',[{id:'browser:'+crypto.randomUUID(),kind:'browser',title:'浏览器',closable:true,icon:'public',scopeMode:'global',payload:{url}}]);
+ }
+ if(dest.isMinimized())dest.restore();
+ dest.show();dest.focus();
+ return true;
+}
+function notifyProfileChanged(env){
+ const targets=new Set([env?.main?.()?.webContents,desktop?.webContents]);
+ for(const wc of targets)if(wc&&!wc.isDestroyed())wc.send('browser:view-event',{name:'profile-changed'});
 }
 function release(t){
  if(tabs.get(t.id)!==t)return;
@@ -77,10 +94,10 @@ function wire(t){
  });
 }
 const editors=new WeakMap();
-async function editBookmark(parent,raw,title){
+async function editBookmark(parent,raw,title,defaultFolder='',env){
  const url=safeURL(raw);if(!url)throw Error('不保存含凭据或登录回调的地址');
  if(editors.has(parent)){editors.get(parent).focus();return false}
- const modal=new BrowserWindow({parent,modal:true,show:false,frame:false,resizable:false,minimizable:false,maximizable:false,width:416,height:340,useContentSize:true,webPreferences:{preload:path.resolve(__dirname,'../../preloads/loomBookmark.js'),nodeIntegration:false,sandbox:true,contextIsolation:true}});
+ const modal=new BrowserWindow({parent,modal:true,show:false,frame:false,resizable:false,minimizable:false,maximizable:false,width:430,height:392,useContentSize:true,webPreferences:{preload:path.resolve(__dirname,'../../preloads/loomBookmark.js'),nodeIntegration:false,sandbox:true,contextIsolation:true}});
  editors.set(parent,modal);
  const wc=modal.webContents;
  wc.setWindowOpenHandler(()=>({action:'deny'}));wc.on('will-navigate',e=>e.preventDefault());
@@ -89,23 +106,71 @@ async function editBookmark(parent,raw,title){
  let result;
  const closed=new Promise(resolve=>modal.once('closed',()=>{editors.delete(parent);parent.off('closed',close);resolve()}));
  try{
-  const [saved]=await Promise.all([store().run({op:'lookup',url}),modal.loadFile(path.resolve(__dirname,'../../Loommodules/bookmark.html'))]);
+  const [saved,tree]=await Promise.all([store().run({op:'lookup',url}),store().run({op:'tree'}),modal.loadFile(path.resolve(__dirname,'../../Loommodules/bookmark.html'))]);
   if(modal.isDestroyed())return false;
   wc.ipc.once('loom:bookmark-result',(event,data)=>{
    if(event.senderFrame===wc.mainFrame&&(data?.action==='mark'||(saved&&data?.action==='remove')))result={op:data.action,url,title:data.title,folder:data.folder};
    close();
   });
-  wc.send('loom:bookmark-init',{host:new URL(url).host,title:saved?.title||String(title||new URL(url).hostname).slice(0,256),folder:saved?.folder||'',saved:!!saved});
+  const initialFolder=saved?saved.folder:normalizeFolderPath(defaultFolder,{lenient:true});
+  wc.send('loom:bookmark-init',{host:new URL(url).host,title:saved?.title||String(title||new URL(url).hostname).slice(0,256),folder:initialFolder||'',folders:tree?.folders||[],saved:!!saved});
   modal.show();await closed;
   if(!result||parent.isDestroyed())return false;
-  await store().run(result,parent);return true;
+  await store().run(result,parent);notifyProfileChanged(env);return true;
  }finally{close()}
 }
+const PROFILE_MUTATION_OPS=new Set(['mark','remove','moveBookmark','createFolder','renameFolder','moveFolder','deleteFolder','import']);
+async function popupFolderMenu(win,sender,p){
+ const root=normalizeFolderPath(p.folder);
+ if(!root||![p.x,p.y].every(Number.isFinite))throw Error('菜单参数无效');
+ const data=store().subtree(root,450);
+ const byParent=new Map(),byDir=new Map();
+ for(const f of data.folders){
+  if(f===root)continue;
+  const idx=f.lastIndexOf('/'),par=idx<0?'':f.slice(0,idx),leaf=idx<0?f:f.slice(idx+1);
+  let list=byParent.get(par);if(!list){list=[];byParent.set(par,list)}
+  list.push({path:f,name:leaf});
+ }
+ for(const b of data.bookmarks){
+  let list=byDir.get(b.folder);if(!list){list=[];byDir.set(b.folder,list)}
+  list.push(b);
+ }
+ const escLabel=s=>String(s||'').slice(0,72).replaceAll('&','&&');
+ const z=sender.getZoomFactor(),point=win.contentView.getBounds();
+ const at=(n,limit)=>Math.max(0,Math.min(limit,Math.round(n*z)));
+ return new Promise(resolve=>{
+  let settled=false;
+  const pick=val=>{if(!settled){settled=true;resolve(val)}};
+  const build=(dir,depth=0)=>{
+   const tpl=[],subs=byParent.get(dir)||[],bms=byDir.get(dir)||[];
+   if(depth<8){
+    for(const sub of subs)tpl.push({label:'📁 '+escLabel(sub.name),submenu:build(sub.path,depth+1)});
+   }
+   if(subs.length&&bms.length)tpl.push({type:'separator'});
+   for(const bm of bms){
+    tpl.push({label:escLabel(bm.title||bm.url),click:(_item,_w,ev)=>pick({action:(ev?.ctrlKey||ev?.metaKey||ev?.shiftKey)?'open-new':'navigate',url:bm.url})});
+   }
+   if(!subs.length&&!bms.length)tpl.push({label:'（空文件夹）',enabled:false});
+   tpl.push({type:'separator'});
+   if(bms.length>1){
+    const urls=bms.slice(0,25).map(b=>b.url);
+    tpl.push({label:`全部在新标签页打开 (${urls.length})`,click:()=>pick({action:'open-batch',urls})});
+   }
+   tpl.push({label:'新建子文件夹…',click:()=>pick({action:'new-subfolder',folder:dir})});
+   tpl.push({label:'在收藏夹面板中管理…',click:()=>pick({action:'manage',folder:dir})});
+   if(depth===0&&data.truncated)tpl.push({label:'书签较多，打开面板查看全部…',click:()=>pick({action:'manage',folder:root})});
+   return tpl;
+  };
+  Menu.buildFromTemplate(build(root,0)).popup({window:win,x:at(p.x,Math.max(0,point.width-32)),y:at(p.y,point.height),callback:()=>setTimeout(()=>pick(null),30)});
+ });
+}
 async function dispatch(sender,p,env){
+ if(p?.op==='openDesktop')return openDesktop(p.url);
  const win=BrowserWindow.fromWebContents(sender),desk=win===desktop;
  if(!win||win.isDestroyed())throw Error('宿主已关闭');
  if(p.op==='ready'&&desk){signalReady?.();return true}
- if(p.op==='editBookmark')return editBookmark(win,p.url,p.title);
+ if(p.op==='editBookmark')return editBookmark(win,p.url,p.title,p.folder,env);
+ if(p.op==='folderMenu')return popupFolderMenu(win,sender,p);
  if(p.op==='homeTheme'&&desk){
   const source=env.main()?.webContents;if(!source||source.isDestroyed()||source.isLoadingMainFrame())return null;
   return source.executeJavaScript("(()=>{const mode=document.body.dataset.vcpTheme==='light'?'light':'dark';return {mode,image:getComputedStyle(document.body).getPropertyValue('--chat-wallpaper-'+mode).trim()}})()");
@@ -136,7 +201,11 @@ async function dispatch(sender,p,env){
   return response===1?'confirm-clear-data':null;
  }
  if(p.op==='profile'&&p.data.op==='restore'&&desk)return win.loomPrevious;
- if(p.op==='profile')return store().run(p.data,win);
+ if(p.op==='profile'){
+  const res=await store().run(p.data,win);
+  if(PROFILE_MUTATION_OPS.has(p.data?.op)&&res)notifyProfileChanged(env);
+  return res;
+ }
  if(p.op==='workspace'&&desk)return store().workspace(p.rows);
  if(p.op==='downloads')return [...downloads.values()].reverse().map(d=>({id:d.id,filename:d.filename,state:d.state,received:d.item?.getReceivedBytes(),total:d.item?.getTotalBytes()}));
  if(p.op==='download'){const d=downloads.get(p.n);if(d?.item)d.item.cancel();else if(d?.state==='completed'&&d.path)shell.showItemInFolder(d.path);return}
@@ -190,4 +259,4 @@ async function dispatch(sender,p,env){
  }
  return true;
 }
-module.exports={dispatch,isDesktop,track};
+module.exports={dispatch,isDesktop,track,openDesktop};

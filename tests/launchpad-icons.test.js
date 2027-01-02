@@ -157,3 +157,16 @@ test('game app mounts its shared Canvas artwork', () => {
     assert.equal(f.frames.size, 0);
     f.dom.window.close();
 });
+test('browser app mounts its shared Canvas artwork and animates cleanly on hover', () => {
+    const f = fixture();
+    assert.equal(LAUNCHPAD_ICON_ACCENTS.browser, '#7ce7d4');
+    assert.equal(f.icons.attach(f.button, f.host, 'browser'), true);
+    assert.equal(f.host.firstChild.tagName, 'CANVAS');
+    f.icons.setActive(true);
+    f.button.dispatchEvent(new f.w.Event('pointerenter'));
+    f.step();
+    assert.equal(f.frames.size, 1);
+    f.icons.dispose();
+    assert.equal(f.frames.size, 0);
+    f.dom.window.close();
+});

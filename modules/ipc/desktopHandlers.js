@@ -964,6 +964,11 @@ async function launchVchatApp(appAction) {
             return { success: true };
         }
 
+        if (appAction === 'open-browser-window') {
+            await require('../loom/browserCore').openDesktop();
+            return { success: true };
+        }
+
         if (appAction === 'launch-vchat-manager') {
             return await launchStandaloneElectronApp('VchatManager', 'VchatManager');
         }

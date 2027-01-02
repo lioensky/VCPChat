@@ -4,7 +4,7 @@ import { hasPortraitVariants } from '../emotion/portraitVariants.js';
 import { createAgentEmotionFeed } from './agentEmotionFeed.js';
 import { PORTRAIT_EXPRESSIONS_ENABLED, visiblePortraits } from '../ui-system/side-pane/portrait-features.js';
 
-export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl }) {
+export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, uiHelper, selectedItemRef, controller, openNewsUrl, openBrowserTab }) {
     const owners = [];
     let disposed = false;
     const subscriptions = { add: owner => owners.push(owner) };
@@ -175,7 +175,11 @@ export function createSidePaneLauncherWiring({ doc, win, chatAPI, chatManager, u
             return { mountTab: (_tab, view) => mountNewsPanel(view, chatAPI || win.electronAPI, false, openNewsUrl) };
         },
     }) });
-    const paneActions = new Map([['open-mijia-window', openMijiaTab], ['open-news-window', openNewsTab]]);
+    const paneActions = new Map([
+        ['open-mijia-window', openMijiaTab],
+        ['open-news-window', openNewsTab],
+        ...(typeof openBrowserTab === 'function' ? [['open-browser-window', openBrowserTab]] : []),
+    ]);
 
     // 「应用」列表复用托盘目录，米家在右侧工作区内打开。
     // 应用页和「推荐」各自一套动态图标，重画一处不会把另一处的画布停掉
