@@ -27,7 +27,7 @@ function setup() {
         ['electron', { ipcMain, dialog: {}, BrowserWindow: {} }],
         ['fs-extra', fse], ['path', path], ['crypto', require('node:crypto')],
         ['../modelTrajectory', require('../modules/modelTrajectory.js')],
-        ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
+        ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}], ['../../Groupmodules/groupchat', {}],
         ['../services/historyMutationQueue', { HistoryMutationQueue }], ['./workspaceHandlers', {}], ['./sideChatHandlers', sideChatHandlers],
         ['../chatRequestError', require('../modules/chatRequestError.js')],
         ['../utils/vcpServerRoutes', require('../modules/utils/vcpServerRoutes.js')],

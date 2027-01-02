@@ -23,7 +23,7 @@ function route(fetchResponse, { settings = null, abortSignal = AbortSignal } = {
         ['../shared/topicUnread', require('../modules/shared/topicUnread.js')],
         ['../shared/topicTitleInput', require('../modules/shared/topicTitleInput.js')],
         ['../services/agentTopicTitle', { createAgentTopicTitleSaver: () => async () => ({ success: false }) }],
-        ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}],
+        ['../services/attachmentDialogState', {}], ['../../Groupmodules/topicTitleManager', {}], ['../../Groupmodules/groupchat', {}],
         ['../services/historyMutationQueue', {}], ['./workspaceHandlers', {}], ['./sideChatHandlers', {}],
         ['../chatRequestError', require('../modules/chatRequestError.js')],
         ['../utils/vcpServerRoutes', require('../modules/utils/vcpServerRoutes.js')],

@@ -1490,7 +1490,7 @@ test('hidden-load scroll restoration and inactive-tab visibility isolation work 
 
 test('renders per-round duration and per-row distinct timestamps instead of repeating call.startedAt everywhere', async (t) => {
     fakeTimers(t);
-    const t0 = new Date('2026-12-16T09:00:00.000+08:00').getTime();
+    const t0 = new Date(2026, 11, 16, 9, 0, 0, 0).getTime();
     const rec = {
         id: 'call_times_ui',
         requestId: 'req_times_ui',
