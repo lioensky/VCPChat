@@ -3,7 +3,7 @@
 
 const { beginTrajectoryCall, sessionKeyFromContext, sourceFromContext } = require('../modules/modelTrajectory');
 const { vcpChatUrl } = require('../modules/utils/vcpServerRoutes');
-const { boundBubbleText, isUntitled } = require('../modules/shared/topicTitleInput');
+const { boundBubbleText, cleanGeneratedTopicTitle, isUntitled } = require('../modules/shared/topicTitleInput');
 
 // 话题总结相关常量
 const MIN_MESSAGES_FOR_SUMMARY = 4;
@@ -63,20 +63,7 @@ function buildFallbackTopicTitle(groupHistory) {
  * @returns {string} 清理后的标题
  */
 function cleanSummarizedTitle(rawTitle) {
-    if (!rawTitle || typeof rawTitle !== 'string') return "AI总结话题";
-
-    let cleanedTitle = rawTitle.split('\n')[0].trim(); // 取第一行
-    // 移除常见标点、数字编号、特定前后缀
-    cleanedTitle = cleanedTitle.replace(/[^\u4e00-\u9fa5a-zA-Z0-9\s（）()-]/g, ''); // 保留一些常用括号
-    cleanedTitle = cleanedTitle.replace(/^\s*[\d①②③④⑤⑥⑦⑧⑨⑩❶❷❸❹❺❻❼❽❾❿一二三四五六七八九十]+\s*[\.\uff0e\s、]\s*/, ''); // 移除 "1. ", "①. " 等
-    cleanedTitle = cleanedTitle.replace(/^(话题|标题|总结|Topic|Title|Summary)[:：\s]*/i, '');
-    cleanedTitle = cleanedTitle.replace(/[。？！，、；：""''（）《》〈〉【】「」『』]/g, ''); // 移除特定标点
-    cleanedTitle = cleanedTitle.replace(/\s+/g, ' ').trim(); // 合并多个空格为一个，并去除首尾空格
-
-    if (cleanedTitle.length > 15) { // 限制长度
-        cleanedTitle = cleanedTitle.substring(0, 15);
-    }
-    return cleanedTitle || "AI总结话题"; // 如果清理后为空，返回默认
+    return cleanGeneratedTopicTitle(rawTitle, { maxCodePoints: 15, itemType: 'group' }) || "AI总结话题";
 }
 
 /**

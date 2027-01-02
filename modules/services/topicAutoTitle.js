@@ -3,7 +3,7 @@
 // 单聊话题的自动命名：回复完成后，仍是默认名且已有两轮对话的话题请模型起一个标题。
 // 在主进程里做（由聊天核心的结束帧触发），不需要窗口。存的时候只在标题仍是默认名时才写，
 // 所以重复触发没有副作用；失败的按话题记次数，避免每条回复都去试。
-const { boundBubbleText, isUntitled } = require('../shared/topicTitleInput');
+const { boundBubbleText, cleanGeneratedTopicTitle, isUntitled } = require('../shared/topicTitleInput');
 const { isContextCheckpoint } = require('../shared/topicUnread');
 
 const MIN_MESSAGES = 4;
@@ -33,23 +33,9 @@ function buildSummaryContent(messages, agentName, userName) {
     }).join('\n');
 }
 
-/** 模型的原始回答清成标题：去思考块，取首个非空行，去编号、前缀与标点，至多 12 个字符。无效时为 null。 */
+/** 模型的原始回答清成标题：复用共享标题清洗单真源，至多 12 个码点。无效时为 null。 */
 function cleanTitle(raw) {
-    if (typeof raw !== 'string') return null;
-    const firstLine = raw
-        .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
-        .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
-        .split(/\r?\n/).map(line => line.trim()).find(Boolean) || '';
-    if (!firstLine || isUntitled(firstLine, 'agent')) return null;
-    const stripped = firstLine
-        .replace(/^\s*(?:\d+|[①②③④⑤⑥⑦⑧⑨⑩一二三四五六七八九十]+)\s*[\.\uff0e、:：\)\）]\s*/, '')
-        .replace(/^(?:话题|标题|总结|Topic|Title|Summary)\s*[:：\-]\s*/i, '')
-        .trim();
-    if (!stripped || isUntitled(stripped, 'agent')) return null;
-    // 留下各种文字与数字，去掉标点和空白；按码点截断，不切开代理对。
-    const title = Array.from(stripped.replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ''))
-        .slice(0, TITLE_CODE_POINTS).join('');
-    return title && !isUntitled(title, 'agent') ? title : null;
+    return cleanGeneratedTopicTitle(raw, { maxCodePoints: TITLE_CODE_POINTS, itemType: 'agent' });
 }
 
 /**
