@@ -16,7 +16,13 @@ export async function compactForCore({ request, api, compact }) {
     if (!Array.isArray(history)) throw new Error(history?.error || '无法读取目标话题');
     if (typeof compact !== 'function') throw new Error('上下文需要先压缩，但当前窗口无法压缩');
     try {
-        await compact({ agentId, topicId, history: readableHistory(history, request), throughMessageId: request.through ?? null });
+        await compact({
+            agentId,
+            topicId,
+            history: readableHistory(history, request),
+            throughMessageId: request.through ?? null,
+            replaces: Array.isArray(request?.replaces) ? [...request.replaces] : [],
+        });
     } catch (error) {
         throw new Error(`自动压缩失败：${error.message}`, { cause: error });
     }

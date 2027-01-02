@@ -194,9 +194,11 @@ export function createChatCoreClient({
                 if (invited) unnamed.add(entry.speakers[0]); // 每次都再问一遍：名字、头像中途改过也跟得上
                 return {
                     entryId: entry.id, core: true, scope, topic: item.topic, committed: false, deferred: true,
+                    continuation: Boolean(entry.continuation),
                     state: item.paused && index === 0 ? 'failed' : 'queued', error: item.paused || '',
                     message: invited ? { id: entry.messageId, name: invited.name || '成员', avatarUrl: invited.avatarUrl, content: invited.content }
                         : { id: entry.messageId, role: entry.role, content: entry.preview || (entry.continuation ? '继续未完成的任务' : ''),
+                            ...(!entry.preview && entry.continuation && !entry.name ? { name: '系统接续' } : {}),
                             ...(entry.name ? { name: entry.name } : {}),
                             ...(entry.mergedSubmitIds?.length ? { _mergedSubmitIds: entry.mergedSubmitIds } : {}) },
                 };

@@ -434,14 +434,14 @@ export const chatManager = (() => {
     }
 
     // 聊天核心组装请求前判断上下文需要先压缩时调用。话题不在前台也能压缩；在前台时随后按文件刷新画面。
-    async function compactForCoreReply({ agentId, topicId, history, throughMessageId = null }) {
+    async function compactForCoreReply({ agentId, topicId, history, throughMessageId = null, replaces = [] }) {
         const scope = { itemId: agentId, itemType: 'agent', topicId };
         const selected = currentSelectedItemRef.get();
         if (selected?.id === agentId && selected.type === 'agent' && currentTopicIdRef.get() === topicId) {
             uiHelper?.showToastNotification?.('上下文接近容量，自动压缩中', 'warning');
         }
         return contextCompactionService.compact({
-            scope, history, settings: globalSettingsRef.get(), throughMessageId,
+            scope, history, settings: globalSettingsRef.get(), throughMessageId, excludeMessageIds: replaces,
             onCommitted: () => syncHistoryFromFile(agentId, 'agent', topicId),
         });
     }
@@ -726,6 +726,7 @@ export const chatManager = (() => {
         compactionFlowlock = config.flowlockManager || null;
         contextCompactionService = createContextCompactionService({
             historyMutationAuthority,
+            retryDelaysMs: [2000, 5000],
             flowlock: {
                 suspendForContextCompaction: (...args) => compactionFlowlock?.suspendForContextCompaction?.(...args),
                 resumeAfterContextCompaction: lease => compactionFlowlock?.resumeAfterContextCompaction?.(lease),

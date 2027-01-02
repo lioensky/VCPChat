@@ -276,9 +276,9 @@ test('排队项映射：暂停时首行标记失败，续写项有说明文字',
     await until(() => h.of('queue').length === 1);
     const [scope, entries] = h.of('queue')[0];
     assert.deepEqual(scope, scopeA);
-    assert.deepEqual(entries.map(e => [e.entryId, e.state, e.error, e.message.id, e.message.content]), [
-        ['e1', 'failed', '上游错误', 'm1', '第一条'],
-        ['e2', 'queued', '上游错误', 'm2', '继续未完成的任务'],
+    assert.deepEqual(entries.map(e => [e.entryId, e.state, e.error, e.continuation, e.message.id, e.message.name, e.message.content]), [
+        ['e1', 'failed', '上游错误', false, 'm1', undefined, '第一条'],
+        ['e2', 'queued', '上游错误', true, 'm2', '系统接续', '继续未完成的任务'],
     ]);
     assert.ok(entries.every(e => e.core && e.deferred && !e.committed && e.scope === scope));
     assert.equal(h.of('reconcile')[0][0], entries);

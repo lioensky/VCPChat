@@ -15,8 +15,8 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
 .topic-admission-row{display:flex;align-items:center;gap:8px;padding:6px;font-size:12px}
 .topic-admission-avatar{width:24px;height:24px;border-radius:50%;object-fit:cover}
 .topic-admission-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.topic-admission-status{color:var(--secondary-text);font-size:11px}
-.topic-admission-action{border:0;border-radius:6px;background:rgba(127,127,127,.12);color:inherit;cursor:pointer;padding:3px 7px}
+.topic-admission-status{color:var(--secondary-text);font-size:11px;flex:0 1 auto;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.topic-admission-action{border:0;border-radius:6px;background:rgba(127,127,127,.12);color:inherit;cursor:pointer;padding:3px 7px;flex:none}
 .topic-admission-action:disabled{opacity:.45;cursor:wait}
 .topic-admission-notice{flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}`;
     root.append(style);
@@ -102,12 +102,16 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
             label.className = 'topic-admission-label';
             const content = typeof entry.message.content === 'string'
                 ? entry.message.content : entry.message.content?.text || '';
-            label.textContent = `${entry.message.name || '用户'}：${content || '附件消息'}`;
+            const sender = entry.message.name || (entry.continuation ? '系统接续' : '用户');
+            label.textContent = `${sender}：${content || '附件消息'}`;
             label.title = label.textContent;
             const status = doc.createElement('span');
             status.className = 'topic-admission-status';
-            status.textContent = labels[entry.state] || entry.state;
-            status.title = entry.error || status.textContent;
+            const baseStatus = labels[entry.state] || entry.state;
+            status.textContent = entry.state === 'failed' && entry.error
+                ? `${baseStatus}：${entry.error}`
+                : baseStatus;
+            status.title = entry.error || baseStatus;
             row.append(label, status);
             if (entry.state === 'failed') {
                 const resume = doc.createElement('button');
@@ -122,7 +126,7 @@ export function createTopicAdmissionQueueView({ parent, before = null, api, getS
             cancel.type = 'button';
             cancel.className = 'topic-admission-action';
             cancel.textContent = '×';
-            cancel.title = entry.round ? '结束这一轮发言' : entry.message.role === 'user' ? '撤回并放回输入框' : '撤回暂挂消息';
+            cancel.title = entry.round ? '结束这一轮发言' : entry.message.role === 'user' ? '撤回并放回输入框' : entry.continuation ? '取消续写任务' : '撤回暂挂消息';
             cancel.setAttribute('aria-label', cancel.title);
             cancel.disabled = pending.has(entry.entryId);
             cancel.addEventListener('click', () => { void act(entry, false); });

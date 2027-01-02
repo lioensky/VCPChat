@@ -18,8 +18,8 @@ function fixture({ stored = history, fail = null, compacts = true, acknowledged 
         async chatCoreCompacted(...args) { state.compacted.push(args); return acknowledged; },
         async chatCorePrepareFailed(...args) { state.failures.push(args); },
     };
-    const compact = compacts ? async ({ agentId, topicId, history: given, throughMessageId }) => {
-        state.compactions.push({ agentId, topicId, throughMessageId, ids: given.map(message => message.id) });
+    const compact = compacts ? async ({ agentId, topicId, history: given, throughMessageId, replaces }) => {
+        state.compactions.push({ agentId, topicId, throughMessageId, replaces, ids: given.map(message => message.id) });
         if (fail) throw new Error(fail);
     } : undefined;
     const answer = createCorePrepareResponder({
@@ -34,7 +34,7 @@ test('压缩到核心指定的消息为止：思考占位不算，做完告诉�
     const { state, answer } = fixture();
     await answer({ topic, id: 'reply_1', kind: 'compact', through: 'r1', replaces: [] });
     assert.deepEqual(state.read, ['a', 't']);
-    assert.deepEqual(state.compactions, [{ agentId: 'a', topicId: 't', throughMessageId: 'r1', ids: ['u1', 'r1', 'u2'] }]);
+    assert.deepEqual(state.compactions, [{ agentId: 'a', topicId: 't', throughMessageId: 'r1', replaces: [], ids: ['u1', 'r1', 'u2'] }]);
     assert.deepEqual(state.compacted, [[topic, 'reply_1']]);
     assert.deepEqual(state.failures, []);
 });
@@ -53,6 +53,7 @@ test('重新回复要换掉的消息当作不存在', async () => {
     await answer({ topic, id: 'reply_1', kind: 'compact', through: 'u1', replaces: ['r1', 'u2'] });
     assert.deepEqual(state.compactions[0].ids, ['u1']);
     assert.equal(state.compactions[0].throughMessageId, 'u1');
+    assert.deepEqual(state.compactions[0].replaces, ['r1', 'u2']);
 });
 
 test('压缩失败：原因报给核心，不说压缩好了', async () => {
