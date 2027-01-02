@@ -91,44 +91,15 @@ async function summarizeTopicFromMessages(messages, agentName) {
         if (timeoutId !== null) clearTimeout(timeoutId);
     }
     if (typeof vcpSummaryResponse?.choices?.[0]?.message?.content === 'string') {
-        // 剥除推理模型的 <think>...</think> 思考块（含未闭合截断块），防止把 "think" 误作标题写盘
-        const withoutThink = vcpSummaryResponse.choices[0].message.content
-            .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
-            .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
-            .trim();
-
-        // 提取首个非空行作为候选标题
-        const rawTitle = withoutThink
-            .split(/\r?\n/)
-            .map(line => line.trim())
-            .find(Boolean) || '';
-
-        if (rawTitle && !globalThis.topicTitleInput.isUntitled(rawTitle, 'agent')) {
-            // 先剥除编号和常见前缀，再清理标点，避免保留数字时残留前缀编号或把 "新话题 12:00:00" 压成无法识别的串
-            const strippedPrefix = rawTitle
-                .replace(/^\s*(?:\d+|[①②③④⑤⑥⑦⑧⑨⑩一二三四五六七八九十]+)\s*[\.\uff0e、:：\)\）]\s*/, '')
-                .replace(/^(?:话题|标题|总结|Topic|Title|Summary)\s*[:：\-]\s*/i, '')
-                .trim();
-
-            if (strippedPrefix && !globalThis.topicTitleInput.isUntitled(strippedPrefix, 'agent')) {
-                // 保留所有 Unicode 字母与数字（涵盖中/英/日/韩/俄/扩展汉字及数字代号），去除标点与空白
-                let cleanedTitle = strippedPrefix
-                    .replace(/[^\p{L}\p{N}\s]/gu, '')
-                    .replace(/\s+/g, '');
-
-                // 按 Unicode 码点安全截断到 12 个字符，避免截断高位代理对
-                const codePoints = Array.from(cleanedTitle);
-                if (codePoints.length > 12) {
-                    cleanedTitle = codePoints.slice(0, 12).join('');
-                }
-
-                console.log('[TopicSummarizer] AI 原始返回:', rawTitle);
-                console.log('[TopicSummarizer] 清理并截断后的标题:', cleanedTitle);
-
-                if (cleanedTitle && !globalThis.topicTitleInput.isUntitled(cleanedTitle, 'agent')) {
-                    return cleanedTitle;
-                }
-            }
+        const rawContent = vcpSummaryResponse.choices[0].message.content;
+        const cleanedTitle = globalThis.topicTitleInput.cleanGeneratedTopicTitle(rawContent, {
+            maxCodePoints: 12,
+            itemType: 'agent',
+        });
+        console.log('[TopicSummarizer] AI 原始返回:', rawContent);
+        console.log('[TopicSummarizer] 清理并截断后的标题:', cleanedTitle);
+        if (cleanedTitle) {
+            return cleanedTitle;
         }
     }
     // ---------------------------------------------

@@ -2,8 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { boundBubbleText, isUntitled } = require('../modules/shared/topicTitleInput');
-const { generateTitleForHistory } = require('../Groupmodules/topicTitleManager');
+const { boundBubbleText, cleanGeneratedTopicTitle, isUntitled } = require('../modules/shared/topicTitleInput');
+const { cleanTitle } = require('../modules/services/topicAutoTitle');
+const { cleanSummarizedTitle, generateTitleForHistory } = require('../Groupmodules/topicTitleManager');
 
 test('bubble budget preserves exact limits and Unicode code points', () => {
     assert.equal(boundBubbleText('😀'.repeat(500)), '😀'.repeat(500));
@@ -43,4 +44,34 @@ test('group title request bounds each bubble and shares the budget with attachme
         `丙: ${attachmentIntro}${'丙'.repeat(499 - attachmentIntro.length)}…`,
         '丁: 原样',
     ].join('\n\n'));
+});
+
+test('unified title sanitizer preserves technical symbols, version numbers, spaces, and prefix-like words across auto and manual flows (#628)', () => {
+    const cases = [
+        ['C++ 入门', 'C++ 入门'],
+        ['C# 入门', 'C# 入门'],
+        ['VS Code 设置', 'VS Code 设置'],
+        ['1.2.3 版本排查', '1.2.3 版本排查'],
+        ['标题生成异常排查', '标题生成异常排查'],
+        ['TitleCase 修复', 'TitleCase 修复'],
+        ['标题：缓存排查', '缓存排查'],
+        ['1. 标题：“C++20 / C# 异步”！', 'C++20 / C# 异'],
+        ['<think>1. C# 还是 C++</think>\n2. Node.js 18.2 升级。\n补充说明', 'Node.js 18.2'],
+        ['.NET 8 迁移实战.', '.NET 8 迁移实战'],
+        ['```\nUTF-8 编码修复\n```', 'UTF-8 编码修复'],
+    ];
+    for (const [raw, expectedAuto] of cases) {
+        assert.equal(cleanTitle(raw), expectedAuto, `auto cleanTitle(${JSON.stringify(raw)})`);
+    }
+    // Same semantics across auto-naming and manual regenerate for non-truncated titles
+    for (const [raw, expected] of cases.slice(0, 7)) {
+        assert.equal(cleanSummarizedTitle(raw), expected, `manual cleanSummarizedTitle(${JSON.stringify(raw)})`);
+    }
+    assert.equal(cleanTitle('---'), null);
+    assert.equal(cleanSummarizedTitle('---'), 'AI总结话题');
+    // chatHandlers 单聊手动重生成标题复用 generateTitleForHistory -> cleanSummarizedTitle：单聊/群聊默认占位词均须拦截
+    assert.equal(cleanSummarizedTitle('主要对话'), 'AI总结话题');
+    assert.equal(cleanSummarizedTitle('标题：主要对话'), 'AI总结话题');
+    assert.equal(cleanTitle('主要群聊'), null);
+    assert.equal(cleanGeneratedTopicTitle('<think>未闭合思考块', { maxCodePoints: 15 }), null);
 });

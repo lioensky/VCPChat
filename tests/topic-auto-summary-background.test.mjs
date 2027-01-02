@@ -325,7 +325,7 @@ test('main-process auto title backs off after failures and gives up after three'
 test('main-process title cleaning keeps letters and digits of any script and truncates by code point', () => {
     const { cleanTitle } = require('../modules/services/topicAutoTitle.js');
     assert.equal(cleanTitle('  \n标题: 架构重构方案。\n解释'), '架构重构方案');
-    assert.equal(cleanTitle('アニメ感想 2026!'), 'アニメ感想2026');
+    assert.equal(cleanTitle('アニメ感想 2026!'), 'アニメ感想 2026');
     assert.equal(Array.from(cleanTitle('𠮷'.repeat(20))).length, 12);
     assert.equal(cleanTitle('<think>只有思考'), null);
     assert.equal(cleanTitle('新话题 12:00:00'), null);
