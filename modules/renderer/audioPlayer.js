@@ -108,12 +108,23 @@ export function enhanceAudioPlayers(container, playbackRoot = null) {
         volume.value = String(audio.volume);
         volume.setAttribute('aria-label', '音量');
 
+        const resolveAudioSource = () => audio.currentSrc || audio.getAttribute('src') || audio.querySelector('source')?.src || '';
         const download = ownerDocument.createElement('a');
         download.className = 'vcp-audio-button vcp-audio-download';
-        download.href = audio.currentSrc || audio.getAttribute('src') || audio.querySelector('source')?.src || '#';
-        download.download = title.textContent;
-        download.target = '_blank';
-        download.rel = 'noopener noreferrer';
+        const syncDownloadLink = () => {
+            const src = resolveAudioSource();
+            const currentName = getAudioDisplayName(audio);
+            download.href = src || '#';
+            download.download = currentName;
+            if (/^https?:/i.test(src)) {
+                download.target = '_blank';
+                download.rel = 'noopener noreferrer';
+            } else {
+                download.removeAttribute('target');
+                download.removeAttribute('rel');
+            }
+        };
+        syncDownloadLink();
         download.setAttribute('aria-label', '下载音频');
         download.title = '下载音频';
         download.innerHTML = downloadIcon;
@@ -237,11 +248,22 @@ export function enhanceAudioPlayers(container, playbackRoot = null) {
             try { audio.load(); } catch { /* detached media may already be closed */ }
         };
 
+        const onDownloadClick = (event) => {
+            syncDownloadLink();
+            if (!resolveAudioSource()) {
+                event.preventDefault();
+            }
+        };
+
         listen(playButton, 'click', onPlayControl);
+        listen(download, 'click', onDownloadClick);
         listen(progress, 'input', onProgressInput);
         listen(muteButton, 'click', onMute);
         listen(volume, 'input', onVolumeInput);
-        listen(audio, 'loadedmetadata', updateProgress);
+        listen(audio, 'loadedmetadata', () => {
+            syncDownloadLink();
+            updateProgress();
+        });
         listen(audio, 'durationchange', updateProgress);
         listen(audio, 'timeupdate', updateProgress);
         listen(audio, 'play', updatePlaybackState);

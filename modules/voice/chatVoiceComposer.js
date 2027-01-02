@@ -966,9 +966,10 @@ class ChatVoiceComposer {
 				await this.attachWavAudioFile(wavBlob);
 				this.transitionTo(COMPOSER_STATE.IDLE);
 			} else {
+				const emptySignal = Boolean(this.recorder?.lastDecodeEmpty);
 				this.transitionTo(COMPOSER_STATE.FEEDBACK, {
 					mode: 'audio-record',
-					message: '未识别到有效语音',
+					message: emptySignal ? '未检测到麦克风输入信号，请检查麦克风设备' : '未识别到有效语音',
 				});
 			}
 		} catch (error) {
