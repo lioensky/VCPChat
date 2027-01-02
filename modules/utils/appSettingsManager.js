@@ -291,6 +291,18 @@ class SettingsValidator {
             hasIssues = true;
         }
 
+        const parsedStopRetract = Number(validated.stopRetractSeconds);
+        if (!Number.isFinite(parsedStopRetract)) {
+            validated.stopRetractSeconds = 3;
+            hasIssues = true;
+        } else {
+            const clampedStopRetract = Math.min(30, Math.max(0, parsedStopRetract));
+            if (clampedStopRetract !== validated.stopRetractSeconds) {
+                validated.stopRetractSeconds = clampedStopRetract;
+                hasIssues = true;
+            }
+        }
+
         return { validated, hasIssues };
     }
 }
@@ -441,6 +453,7 @@ class SettingsManager extends EventEmitter {
             enableVcpToolInjection: false,
             enableThoughtChainInjection: false,
             enableDesktopTaskNotification: false,
+            stopRetractSeconds: 3,
             ragOverlaySettings: {
                 enabled: true,
                 passThrough: true,
