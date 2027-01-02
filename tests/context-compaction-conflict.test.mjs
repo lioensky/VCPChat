@@ -9,7 +9,7 @@ import { ensureAttachmentClientEditUid } from '../modules/renderer/attachmentSor
 const scope = { itemId: 'agent', itemType: 'agent', topicId: 'topic' };
 const settings = { enableContextCompaction: true, contextCompactionModel: 'compressor' };
 
-async function run({ stored, visible = stored, change = () => {} }) {
+async function run({ stored, visible = stored, change = () => {}, throughMessageId = null, excludeMessageIds = [] }) {
     let durable = structuredClone(stored);
     let saves = 0;
     const service = createContextCompactionService({
@@ -30,7 +30,7 @@ async function run({ stored, visible = stored, change = () => {} }) {
         },
     });
     try {
-        const result = await service.compact({ scope, history: visible, settings });
+        const result = await service.compact({ scope, history: visible, settings, throughMessageId, excludeMessageIds });
         return { result, durable, saves };
     } finally {
         service.dispose();
@@ -132,4 +132,23 @@ test('host-retained diaries remain part of the conflict boundary', async () => {
     await assert.rejects(run({ stored: [saved], change: history => {
         history[0].contextCompaction.diaries[0].content = '已更新日记';
     } }), /历史已变化/);
+});
+
+test('excludeMessageIds aligns conflict check with readable history and inserts checkpoint before replaced tail', async () => {
+    const stored = [
+        { id: 'u1', role: 'user', content: '第一问' },
+        { id: 'r1', role: 'assistant', content: '旧回答' },
+        { id: 'u2', role: 'user', content: '第二问' },
+        { id: 'r2', role: 'assistant', content: '待重生成的末尾回答' },
+    ];
+    const visible = stored.filter(message => message.id !== 'r2');
+    const { durable, saves } = await run({ stored, visible, excludeMessageIds: ['r2'] });
+    assert.equal(saves, 1);
+    assert.deepEqual(durable.map(item => item.contextCompaction ? 'cp' : item.id), ['u1', 'r1', 'u2', 'cp', 'r2']);
+    assert.equal(durable[3].contextCompaction.checkpoint, '压缩报告');
+
+    await assert.rejects(run({
+        stored, visible, excludeMessageIds: ['r2'],
+        change: history => { history[0].content = '非替换消息在压缩期间被修改'; },
+    }), /历史已变化/);
 });

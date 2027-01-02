@@ -28,6 +28,8 @@ function fixture(options = {}) {
     let writes = 0;
     const service = createContextCompactionService({
         timeoutMs: options.timeoutMs ?? 1000,
+        idleTimeoutMs: options.idleTimeoutMs,
+        retryDelaysMs: options.retryDelaysMs,
         historyMutationAuthority: {
             async mutate(_scope, callback) {
                 writes++;
@@ -191,4 +193,121 @@ test('legacy bad checkpoints do not hide preceding context or leak into actual r
         assert.ok(!wire.includes('[UPSTREAM_ERROR]'));
         assert.deepEqual(history, before);
     }
+});
+
+test('idle timeout aborts stalled attempt and switches to backup; SSE heartbeat resets idle timer', async () => {
+    const encoder = new TextEncoder();
+    const stalledAttempts = [];
+    const stalled = fixture({
+        timeoutMs: 2000,
+        idleTimeoutMs: 25,
+        request(attempt) {
+            stalledAttempts.push(attempt);
+            if (stalledAttempts.length === 1) {
+                return requestContextCompaction({
+                    ...attempt,
+                    fetchImpl: async () => new Promise(() => {}),
+                });
+            }
+            return requestContextCompaction({
+                ...attempt,
+                fetchImpl: async () => sse(report),
+            });
+        },
+    });
+    const stalledResult = await stalled.run();
+    assert.equal(stalledResult.message.contextCompaction.checkpoint, report);
+    assert.equal(stalledAttempts.length, 2);
+    assert.equal(stalledAttempts[0].signal.aborted, true);
+    assert.deepEqual(stalled.interrupts, [stalledAttempts[0].requestId]);
+    assert.equal(stalled.writes(), 1);
+
+    // Keepalive comments sent faster than idleTimeoutMs must prevent premature abort.
+    let heartbeatTimer;
+    const alive = fixture({
+        timeoutMs: 2000,
+        idleTimeoutMs: 40,
+        request(attempt) {
+            return requestContextCompaction({
+                ...attempt,
+                fetchImpl: async () => new Response(new ReadableStream({
+                    start(controller) {
+                        let ticks = 0;
+                        heartbeatTimer = setInterval(() => {
+                            ticks++;
+                            if (ticks <= 4) {
+                                controller.enqueue(encoder.encode(': keep-alive\n\n'));
+                                return;
+                            }
+                            clearInterval(heartbeatTimer);
+                            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: report } }] })}\n\n`));
+                            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`));
+                            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                            controller.close();
+                        }, 15);
+                    },
+                    cancel() { clearInterval(heartbeatTimer); },
+                }), { headers: { 'Content-Type': 'text/event-stream' } }),
+            });
+        },
+    });
+    const aliveResult = await alive.run({ ...settings, contextCompactionFallbackModel: '' });
+    assert.equal(aliveResult.message.contextCompaction.checkpoint, report);
+    assert.equal(alive.interrupts.length, 0);
+    assert.equal(alive.writes(), 1);
+});
+
+test('backoff retries recover transient failures, skip non-retryable 400 on same model, and honor cancel', async () => {
+    // 1) Primary gets transient 503 then recovers on round 2.
+    let singleCalls = 0;
+    const single = fixture({
+        retryDelaysMs: [5],
+        reply: () => (++singleCalls === 1 ? new Response(null, { status: 503 }) : sse(report)),
+    });
+    const singleResult = await single.run({ ...settings, contextCompactionFallbackModel: '' });
+    assert.equal(singleResult.message.contextCompaction.checkpoint, report);
+    assert.equal(single.calls.length, 2);
+
+    // 2) Round 1: primary 400 (non-retryable on same model), backup 503 (retryable).
+    //    Round 2: only backup is retried and succeeds.
+    const mixed = fixture({
+        retryDelaysMs: [5, 5],
+        reply(body) {
+            if (body.model === 'primary') return new Response(null, { status: 400 });
+            const backupHits = mixed.calls.filter(call => call.model === 'backup').length;
+            return backupHits === 1 ? new Response(null, { status: 503 }) : sse(report);
+        },
+    });
+    const mixedResult = await mixed.run();
+    assert.equal(mixedResult.message.contextCompaction.checkpoint, report);
+    assert.deepEqual(mixed.calls.map(call => call.model), ['primary', 'backup', 'backup']);
+
+    // 3) Exhausting retry rounds includes retry count summary.
+    const exhausted = fixture({
+        retryDelaysMs: [1],
+        reply: () => new Response(null, { status: 503 }),
+    });
+    await assert.rejects(exhausted.run({ ...settings, contextCompactionFallbackModel: '' }), error => {
+        assert.ok(error instanceof AggregateError);
+        assert.match(error.message, /重试 2 次均失败/);
+        return true;
+    });
+    assert.equal(exhausted.calls.length, 2);
+
+    // 4) Cancelling during retry backoff stops immediately without issuing another request.
+    let attemptCount = 0;
+    const cancelled = fixture({
+        retryDelaysMs: [500],
+        request: async () => {
+            attemptCount++;
+            throw new Error('temporary network error');
+        },
+    });
+    const pending = cancelled.run({ ...settings, contextCompactionFallbackModel: '' });
+    const rejected = assert.rejects(pending, /已取消/);
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(cancelled.service.cancel(scope), true);
+    await rejected;
+    assert.equal(attemptCount, 1);
+    assert.equal(cancelled.writes(), 0);
 });

@@ -215,7 +215,7 @@ export function assertContextWithinLimit(history, agentConfig, pendingText = '')
     }
 }
 
-export async function requestContextCompaction({ settings, state, signal, requestId, fetchImpl = globalThis.fetch, onResponse = () => {} }) {
+export async function requestContextCompaction({ settings, state, signal, requestId, fetchImpl = globalThis.fetch, onResponse = () => {}, onActivity = () => {} }) {
     const config = compactionSettings(settings);
     let url;
     let messages;
@@ -243,14 +243,33 @@ export async function requestContextCompaction({ settings, state, signal, reques
         }),
         signal,
     });
+    onActivity();
     if (!response.ok) {
         // Do not leave the failed attempt's response body running.
         void response.body?.cancel?.().catch(() => {});
         throw Object.assign(new Error(`上下文压缩请求失败（HTTP ${response.status}）`), {
             compactionNoFallback: response.status === 401 || response.status === 403,
+            compactionNoRetry: response.status >= 400 && response.status < 500
+                && response.status !== 408 && response.status !== 429,
         });
     }
-    return readCompactionResponse(response, { signal, model: config.model, onResponse });
+    return readCompactionResponse(response, { signal, model: config.model, onResponse, onActivity });
+}
+
+function waitForRetry(delayMs, signal) {
+    if (signal?.aborted) return Promise.reject(new Error('上下文压缩已取消'));
+    if (!(delayMs > 0)) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(new Error('上下文压缩已取消'));
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, delayMs);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 /** Topic-owned busy state; commit and UI projection remain explicit injected capabilities. */
@@ -259,6 +278,8 @@ export function createContextCompactionService({
     request = requestContextCompaction,
     onBusyChanged = () => {},
     timeoutMs = 600000,
+    idleTimeoutMs = 120000,
+    retryDelaysMs = [],
     flowlock = null,
     interruptRequest = null,
 } = {}) {
@@ -295,19 +316,37 @@ export function createContextCompactionService({
         const requestId = `compaction_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
         controller.requestId = requestId;
         let timer;
+        let idleTimer;
         let cancelAttempt;
+        let armIdle = () => {};
         let active = true;
+        const idleLimitMs = Number.isFinite(idleTimeoutMs) && idleTimeoutMs > 0 ? idleTimeoutMs : 0;
         const deadline = new Promise((_, reject) => {
+            const abortWith = message => {
+                if (!active) return;
+                active = false;
+                clearTimeout(timer);
+                clearTimeout(idleTimer);
+                reject(new Error(message));
+                attempt.abort();
+                interrupt(requestId);
+            };
+            armIdle = () => {
+                if (!active || !idleLimitMs) return;
+                clearTimeout(idleTimer);
+                idleTimer = setTimeout(() => abortWith('上下文压缩长时间无响应，请重试'), idleLimitMs);
+            };
             cancelAttempt = () => {
+                if (!active) return;
+                active = false;
+                clearTimeout(timer);
+                clearTimeout(idleTimer);
                 reject(new Error('上下文压缩已取消'));
                 attempt.abort();
             };
             controller.signal.addEventListener('abort', cancelAttempt, { once: true });
-            timer = setTimeout(() => {
-                reject(new Error('上下文压缩超时，请重试'));
-                attempt.abort();
-                interrupt(requestId);
-            }, timeoutMs);
+            timer = setTimeout(() => abortWith('上下文压缩超时，请重试'), timeoutMs);
+            armIdle();
         });
         let response;
         try {
@@ -316,11 +355,13 @@ export function createContextCompactionService({
                 (async () => request({
                     settings, state, signal: attempt.signal, requestId,
                     onResponse: diagnostic => { if (active && !attempt.signal.aborted) record.diagnostic = diagnostic; },
+                    onActivity: () => { if (active && !attempt.signal.aborted) armIdle(); },
                 }))(),
             ]);
         } finally {
             active = false;
             clearTimeout(timer);
+            clearTimeout(idleTimer);
             controller.signal.removeEventListener('abort', cancelAttempt);
             controller.requestId = null;
         }
@@ -329,7 +370,7 @@ export function createContextCompactionService({
         return createCheckpointMessage(state, response, settings);
     }
 
-    async function compact({ scope, history, settings, throughMessageId = null, onCommitted = () => {} }) {
+    async function compact({ scope, history, settings, throughMessageId = null, excludeMessageIds = [], retryDelaysMs: callRetryDelaysMs, onCommitted = () => {} }) {
         if (disposed) throw new Error('压缩服务已关闭');
         if (scope?.itemType !== 'agent') throw new Error('上下文压缩仅支持单聊');
         if (!historyMutationAuthority?.mutate) throw new Error('上下文压缩缺少历史写入权限');
@@ -339,6 +380,8 @@ export function createContextCompactionService({
         if (isBusy(scope)) throw new Error('当前话题正在压缩上下文');
         if (history.some(message => message?.isThinking)) throw new Error('请等待当前回复结束后再压缩');
         const snapshot = structuredClone(history);
+        const excluded = new Set(Array.isArray(excludeMessageIds) ? excludeMessageIds.filter(Boolean) : []);
+        const withoutExcluded = entries => (excluded.size ? entries.filter(message => !excluded.has(message?.id)) : entries);
         // Resolve the boundary before selecting the previous checkpoint: a later
         // checkpoint must never leak future knowledge into an earlier floor.
         const prefixThrough = entries => {
@@ -348,10 +391,13 @@ export function createContextCompactionService({
             if (entries[index].isThinking) throw new Error('请等待当前回复结束后再压缩');
             return entries.slice(0, index + 1);
         };
-        const state = prepareCompactionState(prefixThrough(snapshot));
+        const state = prepareCompactionState(prefixThrough(withoutExcluded(snapshot)));
         if (!state.sourceCount) throw new Error('当前没有可压缩的上下文');
         const original = serializeCompactionState(state);
         const controller = new AbortController();
+        const delays = Array.isArray(callRetryDelaysMs)
+            ? callRetryDelaysMs
+            : (Array.isArray(retryDelaysMs) ? retryDelaysMs : []);
 
         const key = scopeKey(scope);
         pending.set(key, controller);
@@ -365,25 +411,43 @@ export function createContextCompactionService({
             flowlockLease = flowlock?.suspendForContextCompaction?.(scope.itemId, scope.topicId) || null;
             notifyBusy(true);
             let message;
-            for (const attemptedModel of models) {
-                if (controller.signal.aborted) throw new Error('上下文压缩已取消');
-                const record = { model: attemptedModel };
-                attempts.push(record);
-                try {
-                    message = await attemptCheckpoint({
-                        controller, state, record,
-                        settings: { ...settings, contextCompactionModel: attemptedModel },
-                    });
-                    break;
-                } catch (error) {
-                    record.error = error;
+            let activeModels = [...models];
+            for (let round = 0; !message; round++) {
+                if (round > 0) await waitForRetry(delays[round - 1], controller.signal);
+                const retryableNextRound = [];
+                for (const attemptedModel of activeModels) {
                     if (controller.signal.aborted) throw new Error('上下文压缩已取消');
-                    if (error.compactionNoFallback || attempts.length === models.length) {
-                        if (attempts.length === 1) throw error;
-                        throw new AggregateError(attempts.map(entry => entry.error),
-                            `主备模型压缩均失败：${attempts.map(entry => `${entry.model}：${entry.error.message}`).join('；')}`);
+                    const record = { model: attemptedModel };
+                    attempts.push(record);
+                    try {
+                        message = await attemptCheckpoint({
+                            controller, state, record,
+                            settings: { ...settings, contextCompactionModel: attemptedModel },
+                        });
+                        break;
+                    } catch (error) {
+                        record.error = error;
+                        if (controller.signal.aborted) throw new Error('上下文压缩已取消');
+                        if (error.compactionNoFallback) {
+                            if (attempts.length === 1) throw error;
+                            throw new AggregateError(attempts.map(entry => entry.error),
+                                `主备模型压缩均失败：${attempts.map(entry => `${entry.model}：${entry.error.message}`).join('；')}`);
+                        }
+                        if (!error.compactionNoRetry) retryableNextRound.push(attemptedModel);
                     }
                 }
+                if (message) break;
+                if (round < delays.length && retryableNextRound.length > 0) {
+                    activeModels = retryableNextRound;
+                    console.warn(`[ContextCompaction] Round ${round + 1} failed; retrying in ${delays[round]}ms:`, retryableNextRound);
+                    continue;
+                }
+                if (attempts.length === 1) throw attempts[0].error;
+                const uniqueModels = new Set(attempts.map(entry => entry.model));
+                const summary = uniqueModels.size === attempts.length
+                    ? `主备模型压缩均失败：${attempts.map(entry => `${entry.model}：${entry.error.message}`).join('；')}`
+                    : `上下文压缩重试 ${attempts.length} 次均失败：${attempts.map((entry, index) => `第${index + 1}次(${entry.model})：${entry.error.message}`).join('；')}`;
+                throw new AggregateError(attempts.map(entry => entry.error), summary);
             }
             if (controller.signal.aborted) throw new Error('上下文压缩已取消');
 
@@ -391,17 +455,35 @@ export function createContextCompactionService({
                 ...scope, category: 'context-compaction',
             }, current => {
                 if (disposed || controller.signal.aborted) throw new Error('上下文压缩已取消');
-                const prefix = prefixThrough(current);
+                const effectiveCurrent = withoutExcluded(current);
+                const prefix = prefixThrough(effectiveCurrent);
                 if (current.some(message => message?.isThinking)
                     || serializeCompactionState(prepareCompactionState(prefix)) !== original) {
                     throw new Error('压缩期间历史已变化，请重新压缩');
+                }
+                let insertAt;
+                if (throughMessageId !== null) {
+                    const boundaryIndex = current.findIndex(entry => entry?.id === throughMessageId);
+                    if (boundaryIndex < 0) throw new Error('压缩截止楼层不存在或已变化，请重新压缩');
+                    insertAt = boundaryIndex + 1;
+                } else if (excluded.size > 0) {
+                    let lastKeptIndex = -1;
+                    for (let index = current.length - 1; index >= 0; index--) {
+                        if (!excluded.has(current[index]?.id)) {
+                            lastKeptIndex = index;
+                            break;
+                        }
+                    }
+                    insertAt = lastKeptIndex + 1;
+                } else {
+                    insertAt = current.length;
                 }
                 // Once the mutation has handed off to durable storage it cannot
                 // safely be rolled back by aborting the network request.
                 controller.committing = true;
                 // Keep durable source messages and every later checkpoint intact.
                 // Effective context is owned by the last checkpoint in floor order.
-                return [...prefix, message, ...current.slice(prefix.length)];
+                return [...current.slice(0, insertAt), message, ...current.slice(insertAt)];
             });
             // Durable success, not UI rendering, determines whether the heartbeat can resume.
             flowlock?.resumeAfterContextCompaction?.(flowlockLease);

@@ -98,3 +98,26 @@ test('停着的排队有“继续”；停着的一轮群聊可以继续，也�
     // 结束的是这一行说的那一轮
     assert.deepEqual(calls, [['resume', { topic }], ['resume', { topic }], ['stop', { topic, round: 'r1' }]]);
 });
+
+test('系统接续项不显示为“用户”，失败原因直接可见且撤回文案区分续写任务', async t => {
+    const { createTopicAdmissionQueueView } = await import('../modules/renderer/topicAdmissionQueueView.js');
+    const dom = new JSDOM('<main></main>');
+    t.after(() => dom.window.close());
+    const scope = { itemType: 'agent', itemId: 'a', topicId: 't' };
+    const view = createTopicAdmissionQueueView({
+        parent: dom.window.document.querySelector('main'), getScope: () => scope,
+        api: { chatCoreCommand: async () => ({ success: true }) },
+    });
+    t.after(() => view.dispose());
+    const root = dom.window.document.querySelector('.topic-admission-queue');
+    view.setCore(scope, [row('cont-1', scope, {
+        continuation: true,
+        state: 'failed',
+        error: '自动压缩失败：上游 503',
+        message: { content: '继续未完成的任务' },
+    })]);
+    assert.ok(root.textContent.includes('系统接续：继续未完成的任务'));
+    assert.ok(!root.textContent.includes('用户：继续未完成的任务'));
+    assert.ok(root.textContent.includes('已暂停：自动压缩失败：上游 503'));
+    assert.equal(root.querySelector('[aria-label="取消续写任务"]') !== null, true);
+});

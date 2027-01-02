@@ -1,5 +1,6 @@
 // Compression is a side request: never execute tools or substitute reasoning for content.
-export async function readCompactionResponse(response, { signal, model, onResponse }) {
+export async function readCompactionResponse(response, { signal, model, onResponse, onActivity = () => {} }) {
+    onActivity();
     if (!response.body?.getReader || response.headers?.get('content-type')?.includes('application/json')) {
         const data = await response.json();
         if (data?.error) throw new Error('压缩服务器返回错误，未生成快照，请检查模型配置或服务端日志');
@@ -87,6 +88,7 @@ export async function readCompactionResponse(response, { signal, model, onRespon
                 consumeLines(true);
                 break;
             }
+            onActivity();
             receivedBytes += value.byteLength;
             if (receivedBytes > 32 * 1024 * 1024) throw new Error('上下文压缩流超过32MiB安全上限');
             buffer += decoder.decode(value, { stream: true });
