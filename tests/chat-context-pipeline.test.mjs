@@ -41,8 +41,8 @@ test('normal adapter and alternate entry intents produce identical messages and 
         assert.deepEqual(result.messagesForVCP, normal.messages);
     }
     assert.equal(f.calls.filter(([kind]) => kind === 'expand').length, 4);
-    assert.match(normal.messages[0].content, /当前聊天记录文件路径: H:\\Agents\\a\\topics\\t\\history.json/);
-    assert.match(normal.messages[0].content, /You are Kerr\. TREE\n\nSUFFIX TREE/);
+    assert.ok(normal.messages[0].content.startsWith('You are Kerr. TREE\n\n当前聊天记录文件路径: H:\\Agents\\a\\topics\\t\\history.json'));
+    assert.match(normal.messages[0].content, /当前话题创建于: 2026-11-03 00:00\n\nSUFFIX TREE/);
     assert.deepEqual(history, before);
 });
 
