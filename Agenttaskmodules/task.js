@@ -1153,7 +1153,7 @@ function openTaskModal(task, index) {
             </div>
             <div class="form-group" data-mode="once" style="display:${task.schedule?.mode === 'once' ? 'block' : 'none'}">
                 <label>执行时间</label>
-                <input type="datetime-local" data-keypath="schedule.runAt" value="${task.schedule?.runAt ? new Date(task.schedule.runAt).toISOString().slice(0, 16) : ''}">
+                <input type="datetime-local" data-keypath="schedule.runAt" value="${toDatetimeLocalValue(task.schedule?.runAt)}">
             </div>
         </div>
 
@@ -1263,6 +1263,7 @@ function openTaskModal(task, index) {
 
             let val = el.type === 'checkbox' ? el.checked : el.value;
             if (el.type === 'number') val = Number(val);
+            if (el.type === 'datetime-local') val = fromDatetimeLocalValue(val);
             if (keyPath === 'targets.agents') {
                 val = val.split(',').map(s=>s.trim()).filter(Boolean);
             }
@@ -1324,6 +1325,18 @@ window.toggleGlobalScheduler = async (enabled) => {
 };
 
 // Utilities
+// datetime-local 输入框使用本地时间，服务器保存的是带时区的 ISO 时间
+function toDatetimeLocalValue(isoString) {
+    const date = new Date(isoString || NaN);
+    if (Number.isNaN(date.getTime())) return '';
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function fromDatetimeLocalValue(value) {
+    const date = new Date(value || NaN);
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 function escapeHtml(unsafe) {
     if (typeof unsafe !== 'string') return unsafe;
     return unsafe
