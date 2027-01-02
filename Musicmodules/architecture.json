@@ -223,7 +223,8 @@
         "tests/music-archive/shots.cjs",
         "tests/music-archive/real-window.cjs",
         "tests/music-archive/measure.cjs",
-        "tests/music-archive/timing.cjs"
+        "tests/music-archive/timing.cjs",
+        "tests/music-prism-lyric-follow-smoke.cjs"
       ]
     },
     {
@@ -409,25 +410,27 @@
   },
   "sizeBudgetBytes": 65536,
   "sizeBaseline": {
-    "Musicmodules/music-archive/archive-list.js": 129115,
-    "Musicmodules/music-archive/archive-scene.js": 100013,
-    "Musicmodules/music-archive/archive-view.js": 154429,
-    "Musicmodules/music-archive/archive-wall.js": 69010,
-    "Musicmodules/music-dock/music-dock.js": 142985,
-    "Musicmodules/music-player.js": 75554,
-    "Musicmodules/music-stage/modes/diorama-world.js": 397621,
-    "Musicmodules/music-stage/modes/fogpane-manager.js": 80444,
-    "Musicmodules/music-stage/modes/hanabi-manager.js": 92423,
-    "Musicmodules/music-stage/modes/inkdraft-figures.js": 84766,
-    "Musicmodules/music-stage/modes/inkdraft-manager.js": 136721,
-    "Musicmodules/music-stage/modes/kowloon-alley.js": 132265,
-    "Musicmodules/music-stage/modes/kowloon-signs.js": 127405,
-    "Musicmodules/music-stage/modes/stage-mode-utils.js": 77121,
-    "Musicmodules/music-stage/modes/stage-pixi-effects.js": 79277,
-    "Musicmodules/music-stage/modes/tunnel-manager.js": 286561,
-    "Musicmodules/music-stage/music-stage-host.js": 105320,
-    "Musicmodules/music.html": 66437,
-    "Musicmodules/music.js": 87932
+    "Musicmodules/music-archive/archive-list.js": 133682,
+    "Musicmodules/music-archive/archive-scene.js": 106218,
+    "Musicmodules/music-archive/archive-view.js": 156626,
+    "Musicmodules/music-archive/archive-wall.js": 75559,
+    "Musicmodules/music-dock/music-dock.js": 147292,
+    "Musicmodules/music-player.js": 83028,
+    "Musicmodules/music-stage/modes/clockwork-manager.js": 67798,
+    "Musicmodules/music-stage/modes/diorama-world.js": 400838,
+    "Musicmodules/music-stage/modes/fogpane-manager.js": 82199,
+    "Musicmodules/music-stage/modes/hanabi-manager.js": 93230,
+    "Musicmodules/music-stage/modes/inkdraft-figures.js": 85593,
+    "Musicmodules/music-stage/modes/inkdraft-manager.js": 141878,
+    "Musicmodules/music-stage/modes/kowloon-alley.js": 133296,
+    "Musicmodules/music-stage/modes/kowloon-signs.js": 135599,
+    "Musicmodules/music-stage/modes/orbit-manager.js": 74233,
+    "Musicmodules/music-stage/modes/stage-mode-utils.js": 79237,
+    "Musicmodules/music-stage/modes/stage-pixi-effects.js": 82578,
+    "Musicmodules/music-stage/modes/tunnel-manager.js": 290763,
+    "Musicmodules/music-stage/music-stage-host.js": 115847,
+    "Musicmodules/music.html": 68249,
+    "Musicmodules/music.js": 95907
   },
   "appWriterBaseline": {
     "_gaplessSwitchTimer": [
@@ -520,8 +523,6 @@
     "customPlaylists": [
       "Musicmodules/music-archive/archive-list.js",
       "Musicmodules/music-dock/music-dock-queue.js",
-      "Musicmodules/music-dock/music-dock-drawer-width.js",
-      "Musicmodules/music-dupes.js",
       "Musicmodules/music-likes.js",
       "Musicmodules/music-m3u.js",
       "Musicmodules/music-sidebar.js",
