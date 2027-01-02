@@ -69,5 +69,9 @@ test('unified title sanitizer preserves technical symbols, version numbers, spac
     }
     assert.equal(cleanTitle('---'), null);
     assert.equal(cleanSummarizedTitle('---'), 'AI总结话题');
+    // chatHandlers 单聊手动重生成标题复用 generateTitleForHistory -> cleanSummarizedTitle：单聊/群聊默认占位词均须拦截
+    assert.equal(cleanSummarizedTitle('主要对话'), 'AI总结话题');
+    assert.equal(cleanSummarizedTitle('标题：主要对话'), 'AI总结话题');
+    assert.equal(cleanTitle('主要群聊'), null);
     assert.equal(cleanGeneratedTopicTitle('<think>未闭合思考块', { maxCodePoints: 15 }), null);
 });

@@ -71,20 +71,24 @@
      */
     function cleanGeneratedTopicTitle(raw, { maxCodePoints = 15, itemType = 'agent' } = {}) {
         if (typeof raw !== 'string') return null;
+        const isPlaceholder = text => text === 'AI总结话题'
+            || isUntitled(text, itemType)
+            || isUntitled(text, 'agent')
+            || isUntitled(text, 'group');
         const firstLine = raw
             .replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '')
             .replace(/<think\b[^>]*>[\s\S]*$/gi, '')
             .split(/\r?\n/)
             .map(line => line.trim())
             .find(line => line && !/^`{3,}/.test(line)) || '';
-        if (!firstLine || isUntitled(firstLine, itemType)) return null;
+        if (!firstLine || isPlaceholder(firstLine)) return null;
 
         let stripped = stripOuterWrappers(firstLine.replace(/^#{1,6}\s+/, ''));
         stripped = stripped.replace(LIST_PREFIX_RE, '');
         stripped = stripOuterWrappers(stripped);
         stripped = stripped.replace(LABEL_PREFIX_RE, '');
         stripped = stripOuterWrappers(stripped);
-        if (!stripped || isUntitled(stripped, itemType)) return null;
+        if (!stripped || isPlaceholder(stripped)) return null;
 
         const cleaned = stripped
             .replace(/[^\p{L}\p{N}\p{M}\s+#.\-_\/&@%]/gu, '')
@@ -98,7 +102,7 @@
             .slice(0, limit)
             .join('')
             .replace(/[.\-\/\s]+$/gu, '');
-        if (!truncated || !/[\p{L}\p{N}]/u.test(truncated) || truncated === 'AI总结话题' || isUntitled(truncated, itemType)) {
+        if (!truncated || !/[\p{L}\p{N}]/u.test(truncated) || isPlaceholder(truncated)) {
             return null;
         }
         return truncated;
