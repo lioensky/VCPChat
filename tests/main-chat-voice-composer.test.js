@@ -586,3 +586,137 @@ test('ChatVoiceComposer: 本地资源包未安装时给出安装提示且不转�
     assert.equal(transcribed, false);
     assert.equal(composer.messageInput.value, '');
 });
+
+test('AudioRecorder & ChatVoiceComposer: 拦截全零静音死轨不落盘，并将 48kHz 原声录音降采样至 16kHz (#650)', async () => {
+    const os = require('node:os');
+    const { JSDOM } = require('jsdom');
+    const {
+        AudioRecorder,
+        hasEffectiveAudioSignal,
+        resampleAudioBuffer,
+        DEFAULT_ATTACHMENT_MAX_SAMPLE_RATE,
+    } = require('../modules/voice/audioRecorder');
+    const { readFileAsBase64Frames, MAX_INLINE_NON_IMAGE_BYTES } = require('../modules/services/attachmentFrames');
+
+    assert.equal(DEFAULT_ATTACHMENT_MAX_SAMPLE_RATE, 16000);
+    assert.equal(hasEffectiveAudioSignal(new Float32Array(48000)), false);
+    const tone48k = new Float32Array(48000);
+    for (let i = 0; i < tone48k.length; i++) {
+        tone48k[i] = 0.25 * Math.sin((2 * Math.PI * 440 * i) / 48000);
+    }
+    assert.equal(hasEffectiveAudioSignal(tone48k), true);
+
+    const resampled = await resampleAudioBuffer({
+        sampleRate: 48000,
+        duration: 1,
+        getChannelData: () => tone48k,
+    }, 16000);
+    assert.equal(resampled.sampleRate, 16000);
+    assert.equal(resampled.samples.length, 16000);
+    assert.equal(hasEffectiveAudioSignal(resampled.samples), true);
+
+    // Mock window.AudioContext decoding an all-zero buffer vs a 48kHz sine tone
+    const prevWindow = global.window;
+    let nextPcm = new Float32Array(48000); // all zeros
+    global.window = {
+        AudioContext: class {
+            async decodeAudioData() {
+                return {
+                    sampleRate: 48000,
+                    duration: nextPcm.length / 48000,
+                    getChannelData: () => nextPcm,
+                };
+            }
+            async close() {}
+        },
+        VcpVoice: { encodeWav },
+    };
+    try {
+        // 1. 全零静音轨：返回 null + lastDecodeEmpty=true，ChatVoiceComposer 提示设备无输入信号且不附加空 WAV
+        const recorder = new AudioRecorder();
+        recorder.isRecording = true;
+        recorder.recordedBlobs = [new Blob([new Uint8Array([1, 2, 3, 4])])];
+        const silentResult = await recorder.stop({ speech: false });
+        assert.equal(silentResult, null);
+        assert.equal(recorder.lastDecodeEmpty, true);
+
+        const composer = new ChatVoiceComposer();
+        let attached = false;
+        let feedbackMsg = '';
+        composer.attachWavAudioFile = async () => { attached = true; return true; };
+        composer.transitionTo = (state, opts) => {
+            composer.state = state;
+            if (opts?.message) feedbackMsg = opts.message;
+        };
+        composer.state = 'audio_recording';
+        composer.audioRecordPurpose = 'attach';
+        composer.recorder = {
+            lastDecodeEmpty: false,
+            async stop() {
+                this.lastDecodeEmpty = true;
+                return null;
+            },
+        };
+        await composer.stopAudioRecording();
+        assert.equal(attached, false);
+        assert.equal(composer.state, 'feedback');
+        assert.match(feedbackMsg, /未检测到麦克风输入信号/);
+
+        // 2. 48kHz 正常人声轨：speech:false 默认降采样至 16000Hz，WAV 采样率头为 16000 且体积约为 1/3
+        nextPcm = tone48k;
+        const recorder2 = new AudioRecorder();
+        recorder2.isRecording = true;
+        recorder2.recordedBlobs = [new Blob([new Uint8Array([1, 2, 3, 4])])];
+        const wavBlob = await recorder2.stop({ speech: false });
+        assert.ok(wavBlob);
+        assert.equal(recorder2.lastDecodeEmpty, false);
+        const wavBuf = Buffer.from(await wavBlob.arrayBuffer());
+        assert.equal(wavBuf.toString('ascii', 0, 4), 'RIFF');
+        assert.equal(wavBuf.readUInt32LE(24), 16000, 'WAV header sampleRate must be downsampled to 16000 Hz');
+        assert.ok(wavBuf.length <= 33000, `expected <=33KB for 1s 16kHz mono PCM16, got ${wavBuf.length}`);
+    } finally {
+        global.window = prevWindow;
+    }
+
+    // 3. 非图片内联 Base64 体积护栏：小 WAV 正常内联，超限 (>4.5MB) WAV 免读短路返回 oversize
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-inline-guard-'));
+    try {
+        const smallWav = path.join(tmpDir, 'small.wav');
+        fs.writeFileSync(smallWav, Buffer.alloc(1024, 0x55));
+        const okRes = await readFileAsBase64Frames(`file://${smallWav}`);
+        assert.equal(okRes.success, true);
+        assert.equal(okRes.base64Frames.length, 1);
+
+        const hugeWav = path.join(tmpDir, 'huge.wav');
+        fs.writeFileSync(hugeWav, Buffer.alloc(MAX_INLINE_NON_IMAGE_BYTES + 1024, 0));
+        const overRes = await readFileAsBase64Frames(`file://${hugeWav}`);
+        assert.equal(overRes.success, false);
+        assert.equal(overRes.oversize, true);
+        assert.match(overRes.error, /oversize_inline_media/);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 4. 音频播放器本地 file:// 下载链接不挂载 target="_blank"，且聊天链接拦截器放行本地 <a download>
+    const { enhanceAudioPlayers } = await import('../modules/renderer/audioPlayer.js');
+    const dom = new JSDOM(`
+        <div id="chat">
+            <audio controls src="file:///D:/VCP/audio_record_20270102.wav"></audio>
+            <audio controls src="https://example.com/demo.mp3"></audio>
+        </div>
+    `, { url: 'file:///D:/VCP/main.html' });
+    try {
+        const chat = dom.window.document.getElementById('chat');
+        enhanceAudioPlayers(chat, chat);
+        const links = [...chat.querySelectorAll('a.vcp-audio-download')];
+        assert.equal(links.length, 2);
+        assert.equal(links[0].getAttribute('target'), null, 'local file:// download link must not force target=_blank');
+        assert.equal(links[0].getAttribute('download'), 'audio_record_20270102.wav');
+        assert.equal(links[1].getAttribute('target'), '_blank', 'remote https:// audio link keeps target=_blank');
+
+        const listenersSrc = fs.readFileSync(path.join(__dirname, '../modules/event-listeners.js'), 'utf8');
+        assert.match(listenersSrc, /target\.hasAttribute\('download'\)\s*&&\s*\/\^\(\?:file\|blob\|data\):\/i\.test\(href\)/);
+    } finally {
+        dom.window.close();
+    }
+});

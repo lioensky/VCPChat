@@ -1,3 +1,53 @@
+const DEFAULT_ATTACHMENT_MAX_SAMPLE_RATE = 16000;
+const SILENCE_PEAK_THRESHOLD = 1e-4;
+
+function hasEffectiveAudioSignal(samples, threshold = SILENCE_PEAK_THRESHOLD) {
+    if (!samples || samples.length === 0) return false;
+    for (let i = 0; i < samples.length; i++) {
+        const v = samples[i];
+        if (Number.isFinite(v) && Math.abs(v) >= threshold) return true;
+    }
+    return false;
+}
+
+async function resampleAudioBuffer(audioBuffer, targetRate, maxSeconds = 0) {
+    const srcRate = audioBuffer.sampleRate;
+    const srcData = audioBuffer.getChannelData(0);
+    const maxSrcSamples = maxSeconds > 0
+        ? Math.min(srcData.length, Math.max(1, Math.floor(maxSeconds * srcRate)))
+        : srcData.length;
+    if (!targetRate || targetRate >= srcRate) {
+        return {
+            samples: maxSrcSamples < srcData.length ? srcData.subarray(0, maxSrcSamples) : srcData,
+            sampleRate: srcRate,
+        };
+    }
+    const OfflineClass = typeof window !== 'undefined'
+        ? (window.OfflineAudioContext || window.webkitOfflineAudioContext)
+        : null;
+    const durationSec = maxSrcSamples / srcRate;
+    const targetLength = Math.max(1, Math.floor(durationSec * targetRate));
+    if (typeof OfflineClass === 'function') {
+        const offline = new OfflineClass(1, targetLength, targetRate);
+        const source = offline.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(offline.destination);
+        source.start();
+        const rendered = await offline.startRendering();
+        return { samples: rendered.getChannelData(0), sampleRate: targetRate };
+    }
+    const out = new Float32Array(targetLength);
+    const ratio = srcRate / targetRate;
+    for (let i = 0; i < targetLength; i++) {
+        const start = Math.floor(i * ratio);
+        const end = Math.min(maxSrcSamples, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+        let sum = 0;
+        for (let j = start; j < end; j++) sum += srcData[j];
+        out[i] = sum / (end - start);
+    }
+    return { samples: out, sampleRate: targetRate };
+}
+
 function getEncodeWav() {
     if (typeof window !== 'undefined' && window.VcpVoice?.encodeWav) {
         return window.VcpVoice.encodeWav;
@@ -331,9 +381,10 @@ class AudioRecorder {
         this.amplitudeSamples = null;
     }
 
-    // speech: true 时OfflineAudioContext 原生重采样为 16kHz 单声道 PCM16 WAV，
-    // 不做高通/静音裁剪/噪声门（识别模型自带 VAD，预处理反而会改变输入分布）。maxSeconds 截断计时器超时的多余部分。
-    async stop({ speech = false, maxSeconds = 0 } = {}) {
+    // speech: true 时原生重采样为 16kHz 单声道 PCM16 WAV，不做高通/静音裁剪/噪声门；
+    // speech: false（聊天语音附件）同样拦截全零静音死轨并默认将采样率上限收敛至 16kHz，避免 48kHz 长录音 Base64 打爆上游网关。
+    async stop({ speech = false, maxSeconds = 0, maxSampleRate = DEFAULT_ATTACHMENT_MAX_SAMPLE_RATE } = {}) {
+        this.lastDecodeEmpty = false;
         if (!this.isRecording) return null;
         this.isRecording = false;
 
@@ -386,26 +437,30 @@ class AudioRecorder {
         }
 
         if (!pcmData || pcmData.length === 0) return null;
-
-        if (speech) {
-            const encodeSpeech = getEncodeWav();
-            if (!encodeSpeech) return null;
-            const OfflineClass = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-            const seconds = maxSeconds > 0 ? Math.min(audioBuffer.duration, maxSeconds) : audioBuffer.duration;
-            const offline = new OfflineClass(1, Math.max(1, Math.floor(seconds * 16000)), 16000);
-            const source = offline.createBufferSource();
-            source.buffer = audioBuffer;
-            source.connect(offline.destination);
-            source.start();
-            const rendered = await offline.startRendering();
-            return encodeSpeech(rendered.getChannelData(0), 16000, 1);
+        if (!hasEffectiveAudioSignal(pcmData)) {
+            this.lastDecodeEmpty = true;
+            console.warn('[AudioRecorder] 未检测到有效麦克风输入信号（全零/静音空轨），跳过 WAV 生成');
+            return null;
         }
 
-        const filteredPcm = applyHighpassFilter(pcmData, sampleRate, 80);
-        const cleanSamples = trimSilenceAndFade(filteredPcm, sampleRate);
         const encodeWavFn = getEncodeWav();
         if (!encodeWavFn) return null;
-        return encodeWavFn(cleanSamples, sampleRate, 1);
+
+        if (speech) {
+            const resampled = await resampleAudioBuffer(audioBuffer, 16000, maxSeconds);
+            return encodeWavFn(resampled.samples, resampled.sampleRate, 1);
+        }
+
+        const targetRate = maxSampleRate > 0 ? Math.min(sampleRate, maxSampleRate) : sampleRate;
+        const resampled = await resampleAudioBuffer(audioBuffer, targetRate, maxSeconds);
+        const filteredPcm = applyHighpassFilter(resampled.samples, resampled.sampleRate, 80);
+        const cleanSamples = trimSilenceAndFade(filteredPcm, resampled.sampleRate);
+        if (!hasEffectiveAudioSignal(cleanSamples)) {
+            this.lastDecodeEmpty = true;
+            console.warn('[AudioRecorder] 滤波裁剪后无有效语音信号，跳过 WAV 生成');
+            return null;
+        }
+        return encodeWavFn(cleanSamples, resampled.sampleRate, 1);
     }
 
     dispose() {
@@ -431,15 +486,21 @@ if (typeof window !== 'undefined') {
         applyHighpassFilter,
         applySoftNoiseGate,
         trimSilenceAndFade,
+        hasEffectiveAudioSignal,
+        resampleAudioBuffer,
         AudioRecorder,
     });
 }
 
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
+        DEFAULT_ATTACHMENT_MAX_SAMPLE_RATE,
+        SILENCE_PEAK_THRESHOLD,
         applyHighpassFilter,
         applySoftNoiseGate,
         trimSilenceAndFade,
+        hasEffectiveAudioSignal,
+        resampleAudioBuffer,
         AudioRecorder,
     };
 }

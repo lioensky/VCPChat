@@ -573,6 +573,21 @@ async function getFileAsBase64(internalPath) {
             console.error(`[Main - get-file-as-base64] File not found at path: ${cleanPath}`);
             throw new Error(`文件未找到: ${cleanPath}`);
         }
+        const { MAX_INLINE_NON_IMAGE_BYTES } = require('./services/attachmentFrames');
+        const ext = path.extname(cleanPath).toLowerCase();
+        const isImage = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff', '.svg'].includes(ext);
+        if (!isImage) {
+            const stat = await fs.stat(cleanPath);
+            if (stat.size > MAX_INLINE_NON_IMAGE_BYTES) {
+                console.warn(`[FileManager - get-file-as-base64] Non-image file exceeds inline limit (${stat.size} > ${MAX_INLINE_NON_IMAGE_BYTES} bytes): ${cleanPath}`);
+                return {
+                    success: false,
+                    oversize: true,
+                    error: `oversize_inline_media: File size (${stat.size} bytes) exceeds inline limit (${MAX_INLINE_NON_IMAGE_BYTES} bytes)`,
+                    base64Frames: [],
+                };
+            }
+        }
         const fileBuffer = await fs.readFile(cleanPath);
         const base64Data = fileBuffer.toString('base64');
         

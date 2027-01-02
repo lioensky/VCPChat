@@ -5,6 +5,10 @@
 const fs = require('fs-extra');
 const path = require('path');
 
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff', '.svg']);
+// 非图片二进制内联上限 4.5 MiB（Base64 约 6 MiB）：超限时免读内存，交由上下文层优雅降级为本地路径文本供工具按需读取。
+const MAX_INLINE_NON_IMAGE_BYTES = Math.floor(4.5 * 1024 * 1024);
+
 async function readFileAsBase64Frames(filePath) {
     try {
         console.log(`[Main - get-file-as-base64] ===== REQUEST START ===== Received raw filePath: "${filePath}"`);
@@ -21,9 +25,23 @@ async function readFileAsBase64Frames(filePath) {
             return { success: false, error: `File not found at path: ${cleanPath}` };
         }
 
-        let originalFileBuffer = await fs.readFile(cleanPath);
         const fileExtension = path.extname(cleanPath).toLowerCase();
-        const isImage = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff', '.svg'].includes(fileExtension);
+        const isImage = IMAGE_EXTENSIONS.has(fileExtension);
+        if (!isImage) {
+            const stat = await fs.stat(cleanPath);
+            if (stat.size > MAX_INLINE_NON_IMAGE_BYTES) {
+                console.warn(`[Main - get-file-as-base64] Non-image file exceeds inline limit (${stat.size} > ${MAX_INLINE_NON_IMAGE_BYTES} bytes): ${cleanPath}`);
+                return {
+                    success: false,
+                    oversize: true,
+                    byteLength: stat.size,
+                    maxBytes: MAX_INLINE_NON_IMAGE_BYTES,
+                    error: `oversize_inline_media: File size (${stat.size} bytes) exceeds inline limit (${MAX_INLINE_NON_IMAGE_BYTES} bytes)`,
+                };
+            }
+        }
+
+        let originalFileBuffer = await fs.readFile(cleanPath);
 
         if (isImage) {
             const MAX_DIMENSION = 800;
@@ -127,4 +145,4 @@ async function readFileAsBase64Frames(filePath) {
     }
 }
 
-module.exports = { readFileAsBase64Frames };
+module.exports = { readFileAsBase64Frames, MAX_INLINE_NON_IMAGE_BYTES };

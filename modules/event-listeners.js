@@ -232,6 +232,10 @@ export function setupEventListeners(deps) {
             const target = event.target.closest('a');
             if (target && target.href) {
                 const href = target.href;
+                // 本地/内存音频等显式带 download 属性的链接放行给 Electron 原生下载另存流程，避免被拦截为 shell.openExternal
+                if (target.hasAttribute('download') && /^(?:file|blob|data):/i.test(href)) {
+                    return;
+                }
                 event.preventDefault(); // Prevent default navigation for all links within chat
 
                 if (href.startsWith('#')) { // Internal page anchors
