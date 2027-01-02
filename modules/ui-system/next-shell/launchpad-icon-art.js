@@ -238,6 +238,41 @@ box(c,37,32,64,10,2,'#385475');
 box(c,37,49,29,24,3,'#df785c');
 for(const y of [49,59,69]) box(c,72,y,29,4,2,'#8196ac');
 for(const y of [80,89]) box(c,37,y,64,4,2,'#8196ac');
+}else if(type==='browser'){
+// Enamel browser viewport with a floating aurora-mint globe and compass needle.
+c.save();c.translate(58,56);c.rotate(-.07-b*.02);
+box(c,-40,-31,82,66,13,'#3e6c8e');
+box(c,-41,-34,82,65,13,gradient(c,-41,-34,41,31,['#eefcff','#9ad7ee','#578ebb']));
+c.shadowBlur=0;c.shadowOffsetY=0;
+for(let i=0;i<3;i++)circle(c,-30+i*7,-24,2.1,['#ff9b8e','#ffd984','#82e8c8'][i]);
+box(c,-9,-27,42,6,3,'#ffffffcc');box(c,-6,-25.5,18+Math.sin(t*2.4)*e*4,3,1.5,'#5db5b0');
+box(c,-35,-16,70,41,8,gradient(c,-35,-16,35,25,['#1a334d','#264c69']));
+box(c,-29,-9,28,13,4,'#7de2c538');
+for(let i=0;i<3;i++)box(c,-29,9+i*5,36-i*7,2.6,1.3,'#b6deee55');
+c.restore();
+const gx=82+s.x*e*2.4,gy=77+b*2.5;
+c.save();c.translate(gx,gy);
+circle(c,0,2,25,'#234c6366');
+circle(c,0,0,25,gradient(c,-19,-21,20,21,['#fff6d6','#8ce8d3','#3b8d99']));
+circle(c,0,0,21.5,gradient(c,-15,-17,16,18,['#bffaee','#3fa9a3','#1d4d6b']));
+c.save();c.beginPath();c.arc(0,0,21.5,0,Math.PI*2);c.clip();
+line(c,[[-23,0],[23,0]],'#e6fff966',1.5);
+line(c,[[0,-23],[0,23]],'#e6fff955',1.4);
+for(const k of [-1,1]){
+    const rx=Math.max(2,Math.abs(11*Math.cos(t*1.4*e+(k>0?0:1.1))));
+    c.beginPath();c.ellipse(0,0,rx,21.5,0,0,Math.PI*2);
+    c.strokeStyle='#eafff970';c.lineWidth=1.5;c.stroke();
+}
+c.beginPath();c.arc(0,-27,22,.45,Math.PI-.45);c.strokeStyle='#e6fff955';c.lineWidth=1.3;c.stroke();
+c.beginPath();c.arc(0,27,22,Math.PI+.45,Math.PI*2-.45);c.strokeStyle='#e6fff955';c.lineWidth=1.3;c.stroke();
+c.restore();
+c.save();c.rotate(-.68+Math.sin(t*2.6)*e*.2+s.x*e*.14);
+c.beginPath();c.moveTo(0,-15);c.lineTo(4.2,0);c.lineTo(-4.2,0);c.closePath();c.fillStyle='#ff9a85';c.fill();
+c.beginPath();c.moveTo(0,15);c.lineTo(4.2,0);c.lineTo(-4.2,0);c.closePath();c.fillStyle='#effcff';c.fill();
+circle(c,0,0,3.2,'#fff3c9');circle(c,0,0,1.4,'#3c7682');
+c.restore();
+c.beginPath();c.arc(0,0,17.5,-2.7,-1.55);c.strokeStyle='#ffffffaa';c.lineWidth=2;c.stroke();
+c.restore();
 }else if(type==='mijia'){
 // Ceramic smart home: beveled teal roof and a warm window.
 box(c,30,53,68,49,10,'#578b89');

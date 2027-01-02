@@ -94,6 +94,25 @@ if(!require('./helpers/electron-test-entry.cjs').runFromNode(__filename)){
   assert.equal(await profile({op:'import'}),1);assert.equal((await profile({op:'lookup',url})).url,url);
   assert.equal((await profile({op:'list',kind:'history'})).length,1);
   const core=require('../modules/loom/browserCore');
+  await profile({op:'createFolder',folder:'研发/前端/Vue'});
+  await profile({op:'mark',url:url+'nested',title:'Nested Vue',folder:'研发/前端/Vue'});
+  await wait(()=>exec(b,`[...document.querySelectorAll('main>section:not([hidden]) .loom-bar-folder')].some(n=>n.textContent.includes('研发'))`),'top folder in desktop bar');
+  await click(b,'.loom-star');await wait(()=>childModal(),'bookmark modal with tree');
+  assert.ok(await exec(childModal(),`[...document.querySelector('select[name=tree]').options].some(o=>o.value==='研发/前端/Vue') && document.querySelector('footer').getBoundingClientRect().bottom<=innerHeight`));
+  await click(childModal(),'footer [data-close]');await wait(()=>!childModal(),'dismiss tree modal');
+  let nestedNav=false;
+  Menu.prototype.popup=function(options){
+   const l1=this.items.find(i=>i.label.includes('前端'));
+   const l2=l1?.submenu?.items?.find(i=>i.label.includes('Vue'));
+   const leaf=l2?.submenu?.items?.find(i=>i.label.includes('Nested Vue'));
+   if(leaf){nestedNav=true;options.callback()}
+  };
+  try{
+   await exec(b,`document.querySelector('main>section:not([hidden]) .loom-bar-folder').click()`);
+   await wait(()=>nestedNav,'3-level native cascading folder menu');
+   assert.ok(v.getVisible(),'WebContentsView stays visible during native folder menu');
+  }finally{Menu.prototype.popup=popup}
+  await profile({op:'deleteFolder',folder:'研发'});
   const item=()=>Object.assign(new (require('node:events').EventEmitter)(),{getSavePath:()=>html,getReceivedBytes:()=>5,getTotalBytes:()=>10,cancel(){this.emit('done',{},'cancelled')}});
   const first=item();core.track(first,'local.txt');const dl=()=>exec(b,`window.loom.browserView({op:'downloads'})`);
   const d1=(await dl())[0];assert.equal(d1.received,5);await exec(b,`window.loom.browserView({op:'download',n:${d1.id}})`);assert.equal((await dl())[0].state,'cancelled');
@@ -119,8 +138,13 @@ if(!require('./helpers/electron-test-entry.cjs').runFromNode(__filename)){
   await choose(d,'最近关闭');await act('.loom-panel>button');await wait(()=>d.contentView.children.length===2,'reopen');
   await wait(()=>exec(d,`document.querySelectorAll('nav>div').length===2`),'desktop tabs');
   await new Promise(r=>setTimeout(r,400));d.close();await wait(()=>!desktop(),'desktop closed');
+  await core.openDesktop();
+  await wait(()=>desktop()&&exec(desktop(),`document.querySelectorAll('nav>div').length===1&&!!document.querySelector('.loom-home')`),'cold launch openDesktop from app launcher');
+  desktop().close();await wait(()=>!desktop(),'cold-launched desktop closed');
   await run(`provider.openBrowserTab({forceNew:true}).then(()=>true)`);assert.ok(await run(`!!document.querySelector('.loom-search input') && getComputedStyle(document.querySelector('.loom-home').parentElement).backgroundImage.includes('wallpaper')`));await click(a,'.loom-start button:nth-child(3)');
   await wait(()=>desktop()&&desktop().contentView.children.length===1,'restore');assert.equal(await exec(desktop(),`document.querySelectorAll('nav>div').length`),2);
+  await exec(desktop(),`window.loom.browserView({op:'profile',data:{op:'createFolder',folder:'跨窗同步/子夹'}})`);
+  await wait(()=>run(`[...document.querySelectorAll('main>section:not([hidden]) .loom-bar-folder')].some(n=>n.textContent.includes('跨窗同步'))`),'dual-host live profile broadcast');
   await run(`(()=>{const f=document.querySelector('main>section:not([hidden]) .loom-search');f.querySelector('input').value=${JSON.stringify(url)};f.requestSubmit()})()`);
   await wait(()=>a.contentView.children.some(item=>item.getVisible()&&item.webContents.getURL()===url),'home navigation');
   desktop().destroy();a.destroy();server.close();app.exit(0);

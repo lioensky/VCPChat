@@ -324,6 +324,16 @@
             appAction: 'open-themes-window',
         },
         {
+            id: 'vchat-app-browser',
+            name: '浏览器',
+            icon: null,
+            animatedIcon: null,
+            svgIcon: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="18" rx="2.5"/><path d="M2 8h20M6 5.5h.01M9 5.5h.01"/><circle cx="12" cy="14.5" r="4"/><path d="M8.2 14.5h7.6M12 10.5c1.3 1.2 1.3 6.8 0 8M12 10.5c-1.3 1.2-1.3 6.8 0 8"/></svg>',
+            emoji: '🧭',
+            description: '打开 Loom 独立浏览器视窗',
+            appAction: 'open-browser-window',
+        },
+        {
             id: 'vchat-app-loom-manager',
             name: 'VCP Loom',
             icon: null,

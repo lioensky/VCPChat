@@ -400,12 +400,19 @@ html .loom-panel {position:absolute;inset:46px 6px auto auto;width:min(410px,cal
 html :is(.loom-panel,.loom-favorites,.loom-start,.loom-find) button {font:inherit;text-align:left;cursor:pointer;background:transparent;border:none;border-radius:7px;color:inherit;padding:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 html :is(.loom-panel,.loom-favorites,.loom-start,.loom-find) button:hover {background:color-mix(in srgb,currentColor 10%,transparent)}
 html :is(.loom-panel,.loom-find) input {color:inherit;background:color-mix(in srgb,currentColor 6%,transparent);border:1px solid #8885;border-radius:8px;min-width:0;width:100%;padding:8px;box-sizing:border-box;margin:4px 0}
-html :is(.loom-line,.loom-find,.loom-favorites) {display:flex;align-items:center;gap:5px;padding-inline:6px}
+html :is(.loom-line,.loom-find,.loom-favorites,.loom-crumbs):where(.vcp-ui-scope, .vcp-ui-scope *) {display:flex;align-items:center;gap:5px;padding-inline:6px}
+html :is(.loom-tools,.loom-crumbs):where(.vcp-ui-scope, .vcp-ui-scope *) {flex-wrap:wrap;padding-block:3px}
+html .loom-crumbs:where(.vcp-ui-scope, .vcp-ui-scope *) {font-size:.86em;border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent);margin-bottom:4px}
+html .loom-crumbs button.is-current:where(.vcp-ui-scope, .vcp-ui-scope *) {font-weight:600;background:color-mix(in srgb,var(--vcp-ui-accent,currentColor) 14%,transparent)}
+html .loom-crumb-sep:where(.vcp-ui-scope, .vcp-ui-scope *) {opacity:.45;user-select:none}
+html .loom-folder-row:where(.vcp-ui-scope, .vcp-ui-scope *) {background:color-mix(in srgb,currentColor 4%,transparent);border-radius:8px;margin-block:2px}
+html :is(.loom-panel,.loom-favorites) .is-drop-target:where(.vcp-ui-scope, .vcp-ui-scope *) {outline:1.5px dashed var(--vcp-ui-accent,currentColor);background:color-mix(in srgb,var(--vcp-ui-accent,currentColor) 14%,transparent)}
 html .loom-line>:first-child {flex:1;min-width:0}
 html .loom-panel small {display:block;opacity:.65;overflow:hidden;text-overflow:ellipsis}
 html .loom-panel>button,html .loom-start button {display:block;max-width:100%}
-html .loom-favorites {overflow:auto;scrollbar-width:thin;flex:none;font-size:12px}
-html .loom-favorites button {max-width:155px;flex:none}
+html .loom-favorites {overflow:auto;scrollbar-width:thin;flex:none;font-size:12px;border-bottom:1px solid color-mix(in srgb,currentColor 7%,transparent)}
+html .loom-favorites button {max-width:168px;flex:none}
+html .loom-favorites .loom-bar-folder {font-weight:500}
 html .side-browser-empty:has(.loom-home) {
     --loom-wall:var(--chat-wallpaper-dark,url('../../assets/wallpaper/vcp_industrial_core_dark.jpg'));
     --loom-glass:rgba(15,24,34,.65);
