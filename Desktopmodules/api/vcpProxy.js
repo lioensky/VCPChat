@@ -9,6 +9,24 @@
     const desktopApi = window.desktopAPI || window.electronAPI;
     let _vcpCredentials = null; // 缓存凭据（admin API: Basic Auth）
     let _vcpApiCredentials = null; // 缓存凭据（VCP Chat API: Bearer Token）
+    let _seq = 0;
+
+    function withTask(prefix, options, runtime, fn) {
+        const requestId = `${prefix}_${Date.now()}_${++_seq}`;
+        let settled = false;
+        runtime?.onBusyChange?.(1);
+        const cancel = () => { if (!settled) { settled = true; try { desktopApi?.desktopTaskCancel?.(requestId); } catch { /* ignore */ } } };
+        const owned = runtime?.scope?.active && runtime.scope.own ? runtime.scope.own(cancel, `ipc:${requestId}`, 'ipc-task') : null;
+        const sig = options?.signal;
+        if (sig) { if (sig.aborted) cancel(); else sig.addEventListener('abort', cancel, { once: true }); }
+        return Promise.resolve().then(() => fn(requestId)).finally(() => {
+            settled = true;
+            if (sig) { try { sig.removeEventListener('abort', cancel); } catch { /* ignore */ } }
+            if (owned?.forget) { try { owned.forget(); } catch { /* ignore */ } }
+            runtime?.onBusyChange?.(-1);
+        });
+    }
+    const cleanOpts = (o) => { if (!o || typeof o !== 'object') return {}; const c = { ...o }; delete c.signal; delete c.onEvent; return c; };
 
     /**
      * 初始化 vcpAPI 凭据
@@ -24,25 +42,26 @@
             if (result?.success && result.apiBaseUrl) {
                 _vcpCredentials = {
                     apiBaseUrl: result.apiBaseUrl,
-                    auth: btoa(result.username + ':' + result.password),
+                    hasToolAuth: Boolean(result.hasToolAuth),
                 };
                 console.log('[VCPdesktop] vcpAPI credentials loaded, base:', _vcpCredentials.apiBaseUrl);
 
                 // 加载 VCP Chat API 凭据（Bearer Token 方式，用于 OpenAI 兼容接口）
-                if (result.vcpChatUrl && result.vcpApiKey) {
+                if (result.vcpChatUrl && result.hasChatAuth) {
                     _vcpApiCredentials = {
                         vcpChatUrl: result.vcpChatUrl,
-                        vcpApiKey: result.vcpApiKey,
                         // 可选，来自 AppData/settings.json 的 desktopWidgetModel
                         defaultModel: typeof result.desktopWidgetModel === 'string' ? result.desktopWidgetModel : '',
                     };
                     console.log('[VCPdesktop] VCP Chat API credentials loaded');
                 } else {
+                    _vcpApiCredentials = null;
                     console.warn('[VCPdesktop] VCP Chat API credentials not available (vcpChatUrl or vcpApiKey missing)');
                 }
 
                 return true;
             } else {
+                _vcpCredentials = null; _vcpApiCredentials = null;
                 console.warn('[VCPdesktop] vcpAPI credentials not available');
                 return false;
             }
@@ -59,19 +78,13 @@
      * @param {object} [options] - fetch 选项
      * @returns {Promise<any>} JSON 响应
      */
-    async function proxyFetch(endpoint, options = {}) {
-        if (!_vcpCredentials) {
-            throw new Error('vcpAPI not initialized - credentials not available');
-        }
-        const url = _vcpCredentials.apiBaseUrl + endpoint;
-        const response = await fetch(url, {
-            ...options,
-            headers: {
-                'Authorization': `Basic ${_vcpCredentials.auth}`,
-                ...(options.headers || {}),
-            },
+    async function proxyFetch(endpoint, options = {}, runtime = {}) {
+        if (!desktopApi?.desktopProxyFetch) throw new Error('desktopProxyFetch not available');
+        return withTask('pf', options, runtime, async (requestId) => {
+            const res = await desktopApi.desktopProxyFetch(endpoint, { ...cleanOpts(options), widgetId: runtime.widgetId, trustedHost: Boolean(runtime.trustedHost), requestId });
+            if (!res?.success) throw new Error(res?.error || `Proxy fetch failed: ${endpoint}`);
+            return res.data;
         });
-        return response.json();
     }
 
     /**
@@ -93,70 +106,66 @@
      *   - raw: 原始响应对象（成功时）
      *   - error: 错误信息（失败时）
      */
-    async function vcpPost(messages, options = {}) {
-        if (!_vcpApiCredentials) {
-            throw new Error('VCP Chat API not initialized - vcpChatUrl or vcpApiKey not available');
-        }
+    async function vcpPost(messages, options = {}, runtime = {}) {
+        if (!desktopApi?.desktopProxyPost) return { success: false, error: 'desktopProxyPost not available' };
+        return withTask('pp', options, runtime, async (requestId) => {
+            const res = await desktopApi.desktopProxyPost(messages, { ...cleanOpts(options), widgetId: runtime.widgetId, trustedHost: Boolean(runtime.trustedHost), requestId });
+            return res?.success ? { success: true, content: res.content || '', usage: res.usage || null, raw: res.raw ?? null } : { success: false, error: res?.error || 'VCP post failed', ...(res?.code ? { code: res.code } : {}) };
+        }).catch(err => ({ success: false, error: err.message }));
+    }
 
-        const { model, temperature, max_tokens, ...extraOptions } = options;
+    function toolExecute(toolName, args = {}, options = {}, runtime = {}) {
+        const exec = desktopApi?.htExecuteTool || desktopApi?.desktopToolExecute;
+        if (!exec) return Promise.resolve({ ok: false, success: false, status: 'failed', text: 'htExecuteTool unavailable', data: null, media: [] });
+        return withTask('wt', options, runtime, async (requestId) => {
+            const res = await exec({ widgetId: runtime.widgetId || undefined, toolName, args: (args && typeof args === 'object') ? args : {}, requestId });
+            return res?.normalized ? { ...res.normalized, success: Boolean(res.success), ...(res.code ? { code: res.code } : {}), ...(res.error ? { error: res.error } : {}) } : { ok: Boolean(res?.success), success: Boolean(res?.success), status: res?.success ? 'succeeded' : 'failed', text: res?.error || '', data: res?.raw ?? null, media: [], ...(res?.code ? { code: res.code } : {}) };
+        }).catch(err => ({ ok: false, success: false, status: 'failed', text: err.message, error: err.message, data: null, media: [] }));
+    }
 
-        const requestBody = {
-            messages: messages,
-            stream: false, // widget 场景下默认使用非流式
-        };
+    function workflowRun(idOrDef, inputs = {}, options = {}, runtime = {}) {
+        const startWf = desktopApi?.htStartWorkflowRun || desktopApi?.desktopWorkflowRun;
+        if (!startWf) return Promise.resolve({ success: false, status: 'failed', error: 'htStartWorkflowRun unavailable' });
+        return withTask('wwf', options, runtime, async (requestId) => {
+            const sub = desktopApi?.onHtWorkflowEvent || desktopApi?.onDesktopWorkflowEvent, isId = typeof idOrDef === 'string';
+            const unsub = (typeof options?.onEvent === 'function' && typeof sub === 'function') ? sub((e) => { const p = e?.packet && e?.requestId ? (e.requestId === requestId ? e.packet : null) : (e?._requestId === requestId ? e : null); if (p) { try { options.onEvent(p); } catch { /* ignore */ } } }) : null;
+            try { return await startWf({ widgetId: runtime.widgetId || undefined, workflowId: isId ? idOrDef : '_inline', ...(isId ? {} : { definition: idOrDef?.definition || idOrDef }), inputs: (inputs && typeof inputs === 'object') ? inputs : {}, pinnedSteps: options?.pinnedSteps, maid: options?.maid, requestId }); }
+            finally { if (typeof unsub === 'function') { try { unsub(); } catch { /* ignore */ } } }
+        }).catch(err => ({ success: false, status: 'failed', error: err.message }));
+    }
 
-        // 仅在用户指定时添加可选参数
-        const finalModel = model || _vcpApiCredentials.defaultModel || '';
-        if (finalModel) requestBody.model = finalModel;
-        if (temperature !== undefined) requestBody.temperature = temperature;
-        if (max_tokens !== undefined) requestBody.max_tokens = max_tokens;
+    async function toolSchema(toolName = null, options = {}) {
+        const res = await (desktopApi?.desktopToolCatalog || desktopApi?.htFetchCatalog)?.(Boolean(options?.forceRefresh));
+        if (!res?.success) return null;
+        const t = typeof toolName === 'string' ? toolName.trim().toLowerCase() : '';
+        return t ? ((res.data?.tools || res.data?.items || []).find(i => String(i?.name || i?.id || '').toLowerCase() === t) || null) : (res.data || null);
+    }
 
-        // 合并用户自定义的额外参数
-        Object.assign(requestBody, extraOptions);
-        // 本函数只解析非流式响应，消息体也以第一个参数为准
-        requestBody.messages = messages;
-        requestBody.stream = false;
+    function recordsQuery(query = {}, options = {}, runtime = {}) {
+        return withTask('wrec', options, runtime, async (requestId) => {
+            const recId = typeof query === 'string' ? query.trim() : (typeof query?.recordId === 'string' ? query.recordId.trim() : '');
+            const getDet = desktopApi?.desktopGetRecordDetail || desktopApi?.htGetRecordDetail, qryRec = desktopApi?.desktopQueryRecords || desktopApi?.htQueryRecords;
+            return (recId && getDet) ? getDet(recId, { widgetId: runtime.widgetId || undefined, requestId }) : (qryRec ? qryRec({ ...(typeof query === 'object' ? query : {}), widgetId: runtime.widgetId || undefined, requestId }) : { success: false, error: 'recordsQuery unavailable' });
+        });
+    }
 
-        try {
-            const response = await fetch(_vcpApiCredentials.vcpChatUrl, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${_vcpApiCredentials.vcpApiKey}`,
-                },
-                body: JSON.stringify(requestBody),
-            });
+    function cdsRead(payload = {}, options = {}, runtime = {}) {
+        if (!desktopApi?.desktopCdsRead) return Promise.resolve({ success: false, error: 'desktopCdsRead unavailable' });
+        return withTask('wcds', options, runtime, (requestId) => desktopApi.desktopCdsRead({ ...(payload || {}), widgetId: runtime.widgetId || undefined, requestId }));
+    }
 
-            if (!response.ok) {
-                let errorMsg = `HTTP ${response.status}`;
-                try {
-                    const errorData = await response.json();
-                    errorMsg = errorData.error?.message || errorData.message || errorData.error || errorMsg;
-                } catch (e) {
-                    const errorText = await response.text();
-                    if (errorText) errorMsg += ': ' + errorText.substring(0, 200);
-                }
-                if (!finalModel) {
-                    errorMsg += '（未指定模型：请在 options.model 传入，或在 V桌面设置 / 全局设置「高级功能」中配置挂件默认模型）';
-                }
-                return { success: false, error: errorMsg };
-            }
+    function makeCdsApi(getRuntime) {
+        const fn = (p, o) => cdsRead(p, o, getRuntime());
+        fn.topics = (o) => cdsRead({ op: 'topics' }, o, getRuntime());
+        fn.messages = (p, o) => cdsRead({ ...(p || {}), op: 'messages' }, o, getRuntime());
+        fn.bookmarks = (p, o) => cdsRead({ ...(p || {}), op: 'bookmarks' }, o, getRuntime());
+        fn.memories = (a, b, c) => (typeof a === 'string' && typeof b === 'string') ? cdsRead({ op: 'memories', maid: a, query: b }, c, getRuntime()) : cdsRead({ ...(a || {}), op: 'memories' }, b, getRuntime());
+        return Object.freeze(fn);
+    }
 
-            const data = await response.json();
-
-            // 提取标准 OpenAI 格式的回复内容
-            const content = data.choices?.[0]?.message?.content || '';
-            const usage = data.usage || null;
-
-            return {
-                success: true,
-                content: content,
-                usage: usage,
-                raw: data,
-            };
-        } catch (err) {
-            return { success: false, error: err.message };
-        }
+    function createScopedVcpApi(getRuntime = () => ({})) {
+        const rt = () => (typeof getRuntime === 'function' ? getRuntime() : (getRuntime || {}));
+        return Object.freeze({ fetch: (ep, o) => proxyFetch(ep, o, rt()), post: (m, o) => vcpPost(m, o, rt()), weather: (o) => proxyFetch('/admin_api/weather', o, rt()), tool: (n, a, o) => toolExecute(n, a, o, rt()), workflow: (w, i, o) => workflowRun(w, i, o, rt()), schema: (n, o) => toolSchema(n, o), records: (q, o) => recordsQuery(q, o, rt()), cds: makeCdsApi(rt) });
     }
 
     /**
@@ -175,6 +184,10 @@
         return _vcpApiCredentials !== null;
     }
 
+    function hasToolCredentials() {
+        return Boolean(_vcpCredentials?.hasToolAuth);
+    }
+
     /**
      * 获取 API 基础 URL
      * @returns {string|null}
@@ -186,6 +199,7 @@
     // 挂载全局代理函数供 widget 脚本沙箱内调用
     window.__vcpProxyFetch = proxyFetch;
     window.__vcpProxyPost = vcpPost;
+    window.__vcpCreateScopedApi = createScopedVcpApi;
 
     // ============================================================
     // 导出
@@ -195,8 +209,15 @@
         init: initVcpApi,
         fetch: proxyFetch,
         post: vcpPost,
+        tool: (n, a, o) => toolExecute(n, a, o),
+        workflow: (w, i, o) => workflowRun(w, i, o),
+        schema: toolSchema,
+        records: (q, o) => recordsQuery(q, o),
+        cds: makeCdsApi(() => ({})),
+        createScoped: createScopedVcpApi,
         hasCredentials,
         hasChatCredentials,
+        hasToolCredentials,
         getBaseUrl,
     };
 

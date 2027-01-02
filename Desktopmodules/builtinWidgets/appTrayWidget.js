@@ -370,6 +370,7 @@ body.light-theme .at-refresh-btn:hover { background: rgba(0,0,0,0.08); color: rg
             y: CONSTANTS.TITLE_BAR_HEIGHT + 40,
             width: 340,
             height: 360,
+            trustedHost: true,
         });
 
         // 标记为固定尺寸挂件 —— 阻止 MutationObserver 触发的自动尺寸调整

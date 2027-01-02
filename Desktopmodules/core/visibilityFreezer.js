@@ -101,10 +101,17 @@
         const r = w.element.getBoundingClientRect();
         return window.VCPDesktop.residency.visibleRatio([Math.floor(r.left*scale),Math.floor(r.top*scale),Math.ceil(r.right*scale),Math.ceil(r.bottom*scale)],rects);
     }
+    function syncIframeClock(w, limited) {
+        if (w._sandboxFrame?.contentWindow && w._sandboxToken) {
+            try { w._sandboxFrame.contentWindow.postMessage({ __vcpHostCmd: 'clock', token: w._sandboxToken, paused: Boolean(w._pausedByHost), limited: Boolean(limited) }, '*'); } catch { /* ignore */ }
+        }
+    }
     function check(w) {
         if (isFrozen || !tracked.has(w)) return;
         const ratio = visibility(w);
-        w._clock?.limit(ratio > 0 && ratio < 0.35);
+        const limited = ratio > 0 && ratio < 0.35;
+        w._clock?.limit(limited);
+        syncIframeClock(w, limited);
         if (ratio > 0) {
             clearTimeout(w._freezeTimer); w._freezeTimer = null;
             unfreezeSingleWidget(w);
@@ -118,7 +125,7 @@
     function reconcile() { tracked.forEach(check); }
     function track(w) {
         if (tracked.has(w)) return;
-        if (!w.contentContainer.querySelector('script,canvas,video,svg') && !w.shadowRoot?.getAnimations?.().length) return;
+        if (!w._declarativeSpec && !w._sandboxFrame && !w.contentContainer.querySelector('script,canvas,video,svg,iframe') && !w.shadowRoot?.getAnimations?.().length) return;
         tracked.add(w);
         w._regionObserver = new ResizeObserver(()=>check(w));
         w._regionObserver.observe(w.element);
@@ -270,6 +277,7 @@
         if (widgetData._pausedByHost) return;
         widgetData._pausedByHost = true;
         widgetData._clock?.pause(true);
+        syncIframeClock(widgetData, false);
         const el = widgetData.element;
         if (!el) return;
 
@@ -315,6 +323,8 @@
         if (!widgetData._pausedByHost) return;
         widgetData._pausedByHost = false;
         widgetData._clock?.pause(false);
+        syncIframeClock(widgetData, false);
+        if (widgetData._dormant) window.VCPDesktop.dormancy?.evaluate?.();
         const el = widgetData.element;
         if (!el) return;
 

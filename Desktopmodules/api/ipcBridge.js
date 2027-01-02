@@ -279,10 +279,14 @@
                 const { action, widgetId, content, options } = data;
 
                 switch (action) {
-                    case 'create':
-                        widget.create(widgetId, options);
+                    case 'create': {
+                        const safeOpts = (options && typeof options === 'object')
+                            ? { x: options.x, y: options.y, width: options.width, height: options.height }
+                            : {};
+                        widget.create(widgetId, safeOpts);
                         status.update('streaming', `正在渲染挂件: ${widgetId}`);
                         break;
+                    }
                     case 'append':
                         widget.appendContent(widgetId, content);
                         break;

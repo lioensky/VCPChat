@@ -7,6 +7,7 @@ const { normalizeVcpServerUrl, vcpChatUrl } = require('../utils/vcpServerRoutes'
 
 const { BrowserWindow, ipcMain, app, screen, shell, dialog, nativeTheme } = require('electron');
 const path = require('path');
+const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('url');
 const fs = require('fs-extra');
 const desktopMetrics = require('./desktopMetrics');
@@ -14,6 +15,11 @@ const windowService = require('../services/windowService');
 const WINDOW_APP_IDS = require('../services/windowAppIds');
 const { PRELOAD_ROLES, resolveAppPreload } = require('../services/preloadPaths');
 const { resolvePreferredEnvTargetNameSync } = require('../../VCPDistributedServer/shared/envBootstrap');
+const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
+const { SenderTaskRegistry, REQUEST_ID_PATTERN } = require('../services/senderTaskRegistry');
+const { replaceFile } = require('../utils/atomicReplace');
+const { readBookmarkMarks } = require('../services/turnBookmarks');
+const humanToolboxHandlers = require('./humanToolboxHandlers');
 
 // --- 模块状态 ---
 let desktopWindow = null;
@@ -21,6 +27,11 @@ let mainWindow = null;
 let openChildWindows = [];
 let appSettingsManager = null;
 let appFeatures = null; // modules/appFeatures.js：插件管理器里一并列出应用功能模块
+let appDataRootPath = path.join(__dirname, '..', '..', 'AppData');
+let getChatDataService = () => null;
+let confirmWidgetCapabilityHook = null;
+let desktopTasks = null;
+let desktopTaskSeq = 0;
 let alwaysOnBottomEnabled = false;
 let alwaysOnBottomInterval = null;
 let pendingAutoSpawnQueue = []; // 🌟 开门迎客离线挂件待上屏队列
@@ -52,9 +63,146 @@ let DESKTOP_DATA_DIR = path.join(PROJECT_ROOT, 'AppData', 'DesktopData');
 let DOCK_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'dock.json');
 let LAYOUT_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'layout.json');
 let CATALOG_PATH = path.join(DESKTOP_WIDGETS_DIR, 'CATALOG.md');
+let WIDGET_GRANTS_PATH = path.join(DESKTOP_DATA_DIR, 'widget-grants.json');
+let layoutOpQueue = Promise.resolve(), catalogOpQueue = Promise.resolve(), grantsOpQueue = Promise.resolve(), grantsCache = null;
+const sessionGrants = new Map(), liveWidgetSources = new Map(), inflightPrompts = new Map();
+const RECORD_PROXY_TOOLS = new Set(['ToolCallRecordQuery', 'WorkflowManager']);
+const sha256Hex = (text) => createHash('sha256').update(String(text || ''), 'utf8').digest('hex');
+const isReservedBuiltinId = (v) => typeof v === 'string' && /^builtin-/i.test(v.trim());
 
-// --- 布局文件写锁/队列 ---
-let layoutOpQueue = Promise.resolve();
+const clearWidgetSessionGrants = (id) => { for (const k of sessionGrants.keys()) if (k === id || k.startsWith(`${id}::`)) sessionGrants.delete(k); };
+function noteLiveWidgetSource(widgetId, content, title = '') {
+    const id = typeof widgetId === 'string' ? widgetId.trim() : '';
+    if (!id || isReservedBuiltinId(id)) return null;
+    sessionGrants.delete(`${id}::ephemeral`);
+    if (content === null) { liveWidgetSources.delete(id); return null; }
+    const hash = sha256Hex(content);
+    liveWidgetSources.set(id, { hash, ...(title ? { title } : {}) });
+    return hash;
+}
+function resolveAsyncInnerCap(rawInner, inputs) {
+    let s = typeof rawInner === 'string' ? rawInner.trim() : '';
+    const m = /^\$inputs\.([a-zA-Z0-9_]+)$/.exec(s);
+    if (m && typeof inputs?.[m[1]] === 'string') s = inputs[m[1]].trim();
+    return (!s || /[$]|{{/.test(s)) ? 'AsyncToolRunner:*' : s;
+}
+function collectWorkflowTools(rawDef, depth = 0, inputs = null) {
+    const def = rawDef?.definition || rawDef?.workflow || rawDef;
+    const stepList = depth <= 16 && def && typeof def === 'object' && !Array.isArray(def)
+        ? (Array.isArray(def.steps) ? def.steps : (def.steps && typeof def.steps === 'object' ? Object.values(def.steps) : null))
+        : null;
+    if (!stepList) return { valid: false, tools: [] };
+    const tools = new Set();
+    for (const rawStep of stepList) {
+        let spec = rawStep, d = depth;
+        while (spec && spec.op === 'map' && d < 16) { spec = spec.iterator; d += 1; }
+        if (!spec || typeof spec !== 'object' || d >= 16) return { valid: false, tools: [] };
+        if (spec.op === 'llm') tools.add('workflow:llm');
+        const tName = typeof (spec.tool || spec.toolName) === 'string' ? (spec.tool || spec.toolName).trim() : '';
+        if (spec.op === 'tool' && !tName) return { valid: false, tools: [] };
+        if (tName) {
+            tools.add(tName);
+            if (tName === 'AsyncToolRunner') tools.add(resolveAsyncInnerCap(spec.args?.tool ?? spec.args?.toolName, inputs));
+        }
+        if (spec.steps) {
+            const sub = collectWorkflowTools(spec, d + 1, inputs);
+            if (!sub.valid) return { valid: false, tools: [] };
+            sub.tools.forEach(t => tools.add(t));
+        }
+    }
+    return { valid: true, tools: [...tools] };
+}
+
+async function loadWidgetGrantsMap() {
+    if (grantsCache) return grantsCache;
+    const doc = await fs.readJson(WIDGET_GRANTS_PATH).catch(() => null);
+    return (grantsCache = (doc?.version === 1 && doc.grants && typeof doc.grants === 'object' && !Array.isArray(doc.grants)) ? doc.grants : {});
+}
+
+function mutateWidgetGrants(mutator) {
+    const op = grantsOpQueue.then(async () => {
+        const grants = await loadWidgetGrantsMap();
+        if (mutator(grants) === false) return;
+        if (await fs.pathExists(DESKTOP_DATA_DIR)) await replaceFile(WIDGET_GRANTS_PATH, JSON.stringify({ version: 1, grants }, null, 2)).catch(() => {});
+    });
+    grantsOpQueue = op.catch(() => {});
+    return op;
+}
+
+const persistWidgetGrantEntry = (grantKey, sourceHash, caps = []) => (!grantKey || !sourceHash || !caps.length) ? Promise.resolve() : mutateWidgetGrants((grants) => {
+    const prev = grants[grantKey]?.sourceHash === sourceHash ? grants[grantKey].caps || [] : [];
+    grants[grantKey] = { sourceHash, caps: [...new Set([...prev, ...caps.filter(Boolean)])], updatedAt: Date.now() };
+});
+
+async function resolveAuthoritativeWidgetContext(rawWidgetId) {
+    const widgetId = typeof rawWidgetId === 'string' ? rawWidgetId.trim() : '';
+    const savedId = /^fav-(.+)-\d+$/.exec(widgetId)?.[1] || widgetId;
+    const widgetDir = savedId ? resolveWidgetDir(savedId) : null;
+    let diskHash = null, title = widgetId || '未命名桌面挂件';
+    if (widgetDir && await fs.pathExists(path.join(widgetDir, 'widget.html'))) {
+        try {
+            const files = (await fs.readdir(widgetDir)).filter(f => f === 'widget.html' || /\.(?:js|css)$/i.test(f)).sort();
+            const parts = await Promise.all(files.map(async f => (files.length === 1 ? fs.readFile(path.join(widgetDir, f), 'utf8') : `${f}\0${await fs.readFile(path.join(widgetDir, f), 'utf8')}`)));
+            diskHash = sha256Hex(parts.join('\n'));
+            const meta = await fs.readJson(path.join(widgetDir, 'meta.json')).catch(() => null);
+            if (meta?.name) title = meta.name;
+        } catch { /* ignore */ }
+    }
+    const live = widgetId ? liveWidgetSources.get(widgetId) : null;
+    if (live?.title && title === widgetId) title = live.title;
+    const sourceHash = (diskHash && live?.hash && diskHash !== live.hash) ? sha256Hex(`${diskHash}:${live.hash}`) : (diskHash || live?.hash || null);
+    const grantKey = diskHash ? savedId : (widgetId || '__anon__');
+    return { widgetId: widgetId || grantKey, grantKey, sourceHash, sessionKey: `${grantKey}::${sourceHash || 'ephemeral'}`, title };
+}
+
+async function getGrantedCapsForWidget(rawWidgetId, preCtx = null) {
+    const ctx = preCtx || await resolveAuthoritativeWidgetContext(rawWidgetId), out = new Set(sessionGrants.get(ctx.sessionKey) || []);
+    const p = ctx.sourceHash ? (await loadWidgetGrantsMap())[ctx.grantKey] : null;
+    if (p?.sourceHash === ctx.sourceHash && Array.isArray(p.caps)) p.caps.forEach(c => out.add(c));
+    return out;
+}
+
+async function ensureWidgetCapability(rawWidgetId, requiredTools = [], requiredWorkflow = null) {
+    const cleanTools = [...new Set(requiredTools.map(t => String(t || '').trim()).filter(Boolean))];
+    const cleanWf = typeof requiredWorkflow === 'string' && requiredWorkflow.trim() && requiredWorkflow !== '_inline' ? requiredWorkflow.trim() : null;
+    const reqCaps = [...cleanTools, ...(cleanWf ? [`wf:${cleanWf}`] : [])];
+    if (!reqCaps.length) return { allowed: true };
+    const ctx = await resolveAuthoritativeWidgetContext(rawWidgetId), granted = await getGrantedCapsForWidget(rawWidgetId, ctx);
+    if (reqCaps.every(c => granted.has(c))) return { allowed: true };
+    const promptKey = `${ctx.sessionKey}::${reqCaps.slice().sort().join(',')}`;
+    let pending = inflightPrompts.get(promptKey);
+    if (!pending) {
+        pending = (async () => {
+            if (typeof confirmWidgetCapabilityHook === 'function') return confirmWidgetCapabilityHook({ widgetId: ctx.widgetId, grantKey: ctx.grantKey, title: ctx.title, tools: cleanTools, workflowId: cleanWf });
+            const detail = [...(cleanWf ? [`工作流: ${cleanWf}`] : []), ...(cleanTools.length ? [`能力: ${cleanTools.join(', ')}`] : [])].join('\n');
+            const win = (desktopWindow && !desktopWindow.isDestroyed()) ? desktopWindow : mainWindow;
+            const box = { type: 'question', buttons: ['始终允许此挂件', '仅本次允许', '拒绝'], defaultId: 2, cancelId: 2, noLink: true, title: 'VCP 桌面挂件能力确认', message: `桌面挂件「${ctx.title}」请求调用受控能力`, detail };
+            const res = win && !win.isDestroyed() ? await dialog.showMessageBox(win, box) : await dialog.showMessageBox(box);
+            return res.response === 0 ? 'persist' : (res.response === 1 ? 'session' : 'deny');
+        })().finally(() => inflightPrompts.delete(promptKey));
+        inflightPrompts.set(promptKey, pending);
+    }
+    const verdict = await pending;
+    if (verdict === 'persist' && ctx.sourceHash) { await persistWidgetGrantEntry(ctx.grantKey, ctx.sourceHash, reqCaps); return { allowed: true }; }
+    if (verdict === 'persist' || verdict === 'session') { const s = sessionGrants.get(ctx.sessionKey) || new Set(); reqCaps.forEach(c => s.add(c)); sessionGrants.set(ctx.sessionKey, s); return { allowed: true }; }
+    return { allowed: false, code: 'WIDGET_CAPABILITY_DENIED', reason: `用户未授权挂件「${ctx.title}」调用: ${reqCaps.join(', ')}` };
+}
+
+function normalizeArgsWithCatalogRoute(toolName, rawArgs, catalog) {
+    const args = (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) ? { ...rawArgs } : {};
+    const tool = (catalog?.tools || catalog?.items || []).find(t => String(t?.name || '').toLowerCase() === String(toolName || '').toLowerCase());
+    if (!Array.isArray(tool?.commands)) return args;
+    const routeKeys = new Set(), map = new Map();
+    for (const cmd of tool.commands) {
+        const inv = cmd?.invocation, rk = inv?.routeKey || tool.routeKey, rv = inv?.routeValue || inv?.command || cmd?.commandIdentifier;
+        if ((inv ? inv.injectCommand : rv) && rk) { routeKeys.add(rk); if (rv) map.set(rv, rk); }
+    }
+    if (routeKeys.size && ![...routeKeys].some(rk => Object.hasOwn(args, rk)) && typeof args.command === 'string' && !routeKeys.has('command')) {
+        const target = map.get(args.command) || (routeKeys.size === 1 ? [...routeKeys][0] : null);
+        if (target) { args[target] = args.command; delete args.command; }
+    }
+    return args;
+}
 
 function removeFromOpenChildWindows(win) {
     if (!win || !openChildWindows) return;
@@ -63,7 +211,7 @@ function removeFromOpenChildWindows(win) {
 }
 
 function isSafeWidgetId(value) {
-    return typeof value === 'string' && /^[a-zA-Z0-9_-]+$/.test(value);
+    return typeof value === 'string' && /^[a-zA-Z0-9_-]+$/.test(value) && !isReservedBuiltinId(value);
 }
 
 /**
@@ -74,7 +222,7 @@ function isSafeWidgetId(value) {
  * @returns {string|null} 绝对路径；输入不安全时返回 null
  */
 function resolveWidgetDir(id) {
-    if (typeof id !== 'string' || !id || id === '.' || id === '..') return null;
+    if (typeof id !== 'string' || !id || id === '.' || id === '..' || isReservedBuiltinId(id)) return null;
     if (/[\\/]/.test(id) || id !== path.basename(id)) return null;
     const root = path.resolve(DESKTOP_WIDGETS_DIR);
     const dir = path.resolve(root, id);
@@ -268,9 +416,10 @@ function cleanupStandaloneAppProcesses() {
  *   - 删除收藏后 (desktop-delete-widget)
  *   - 初始化时 (initialize)
  */
-async function generateCatalog() {
+function generateCatalog() { return (catalogOpQueue = catalogOpQueue.then(runGenerateCatalog, runGenerateCatalog)); }
+async function runGenerateCatalog() {
     try {
-        await fs.ensureDir(DESKTOP_WIDGETS_DIR);
+        if (!await fs.pathExists(DESKTOP_WIDGETS_DIR)) return;
         const entries = await fs.readdir(DESKTOP_WIDGETS_DIR, { withFileTypes: true });
 
         // 收集所有 widget 信息
@@ -352,10 +501,11 @@ async function generateCatalog() {
             }
         }
 
-        await fs.writeFile(CATALOG_PATH, lines.join('\n'), 'utf-8');
+        if (!await fs.pathExists(DESKTOP_WIDGETS_DIR)) return;
+        await replaceFile(CATALOG_PATH, lines.join('\n')).catch((e) => { if (e?.code !== 'ENOENT') throw e; });
         console.log(`[DesktopHandlers] CATALOG.md updated (${widgets.length} widgets)`);
     } catch (err) {
-        console.error('[DesktopHandlers] Failed to generate CATALOG.md:', err);
+        if (err?.code !== 'ENOENT') console.error('[DesktopHandlers] Failed to generate CATALOG.md:', err);
     }
 }
 
@@ -1131,22 +1281,71 @@ function initialize(params) {
     openChildWindows = params.openChildWindows;
     appSettingsManager = params.settingsManager;
     appFeatures = params.appFeatures || null;
+    getChatDataService = typeof params.getChatDataService === 'function' ? params.getChatDataService : () => null;
+    confirmWidgetCapabilityHook = typeof params.confirmWidgetCapability === 'function' ? params.confirmWidgetCapability : null;
     const appDataRoot = params.APP_DATA_ROOT_IN_PROJECT
         || path.join(PROJECT_ROOT, 'AppData');
+    appDataRootPath = appDataRoot;
     DESKTOP_WIDGETS_DIR = path.join(appDataRoot, 'DesktopWidgets');
     DESKTOP_DATA_DIR = path.join(appDataRoot, 'DesktopData');
     DESKTOP_INBOX_DIR = path.join(DESKTOP_DATA_DIR, 'inbox');
     DOCK_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'dock.json');
     LAYOUT_CONFIG_PATH = path.join(DESKTOP_DATA_DIR, 'layout.json');
     CATALOG_PATH = path.join(DESKTOP_WIDGETS_DIR, 'CATALOG.md');
-    registerManagedWindows();
-    require('./humanToolboxHandlers').initialize({
-        app,
-        ipcMain,
+    WIDGET_GRANTS_PATH = path.join(DESKTOP_DATA_DIR, 'widget-grants.json');
+    grantsCache = null;
+    sessionGrants.clear();
+    liveWidgetSources.clear();
+    inflightPrompts.clear();
+    desktopTasks?.dispose('desktop-handlers-reinitialized');
+    desktopTasks = new SenderTaskRegistry({ label: 'desktop-widget-tasks' });
+    const isDesktopSender = createApplicationSenderGuard({
+        pages: ['Desktopmodules/desktop.html'],
         projectRoot: PROJECT_ROOT,
-        appDataRoot,
+        getWebContents: () => resolveWindowWebContents(() => desktopWindow),
+    });
+    const resolveTaskId = (id, p = 'dt') => (typeof id === 'string' && REQUEST_ID_PATTERN.test(id) ? id : `${p}_${Date.now()}_${++desktopTaskSeq}`);
+    registerManagedWindows();
+    humanToolboxHandlers.initialize({
+        app, ipcMain, projectRoot: PROJECT_ROOT, appDataRoot,
         getSettings: () => appSettingsManager?.getSettings?.(),
         getToolboxWindow: () => vchatHumanToolboxWindow || findWindowByUrl('VCPHumanToolBox/index.html'),
+        pinWidgetSpecToDesktop: (spec, opts) => spawnDeclarativeWidget(spec, opts),
+        desktopPolicy: {
+            isDesktopSender,
+            watchTask(sender, reqId, label, abortCtrl) {
+                let finish;
+                desktopTasks.run(sender, resolveTaskId(reqId), label, (sig) => new Promise((r) => {
+                    finish = r;
+                    if (sig.aborted) abortCtrl.abort(); else sig.addEventListener('abort', () => abortCtrl.abort(), { once: true });
+                }), { cancelOnNavigation: true }).catch(() => {});
+                return () => finish?.();
+            },
+            async beforeTool(payload, getCatalog) {
+                const toolName = typeof payload?.toolName === 'string' ? payload.toolName.trim() : '';
+                const rawArgs = (payload?.args && typeof payload.args === 'object' && !Array.isArray(payload.args)) ? payload.args : {};
+                if (!toolName) return { ok: true, payload };
+                const reqTools = toolName === 'AsyncToolRunner' ? [toolName, resolveAsyncInnerCap(rawArgs.tool ?? rawArgs.toolName)] : [toolName];
+                const cap = await ensureWidgetCapability(payload?.widgetId, reqTools);
+                if (!cap.allowed) return { ok: false, res: { success: false, code: cap.code, error: cap.reason, normalized: { ok: false, status: 'rejected', text: cap.reason, data: null, media: [], meta: { tcrId: null, maid: rawArgs.maid || null, timestamp: new Date().toISOString(), approvalFeedback: null, errorCode: cap.code, errorMessage: cap.reason } } } };
+                return { ok: true, payload: { ...payload, toolName, args: normalizeArgsWithCatalogRoute(toolName, rawArgs, await getCatalog()) } };
+            },
+            async beforeWorkflow(payload, workflowId, defOrLoader) {
+                let def = defOrLoader;
+                if (typeof defOrLoader === 'function') { try { def = await defOrLoader(); } catch (e) { return { ok: false, res: { success: false, status: e.status || 404, code: 'WORKFLOW_LOAD_FAILED', error: e.message } }; } }
+                const ex = collectWorkflowTools(def, 0, payload?.inputs);
+                if (!ex.valid) return { ok: false, res: { success: false, code: 'INVALID_WORKFLOW_DEFINITION', error: 'Invalid workflow definition' } };
+                const cap = await ensureWidgetCapability(payload?.widgetId, ex.tools, workflowId !== '_inline' ? workflowId : null);
+                return cap.allowed ? { ok: true } : { ok: false, res: { success: false, code: cap.code, error: cap.reason } };
+            },
+            async filterRecords(widgetId, data, isDetail) {
+                const granted = await getGrantedCapsForWidget(widgetId);
+                const allow = (r) => { const t = String(r?.toolName || r?.tool_name || r?.name || '').trim(); return Boolean(t && !RECORD_PROXY_TOOLS.has(t) && granted.has(t)); };
+                if (isDetail) return allow(data?.record || data) ? { success: true, data } : { success: false, code: 'WIDGET_CAPABILITY_DENIED', error: 'Record tool not granted' };
+                const raw = Array.isArray(data?.records) ? data.records : (Array.isArray(data) ? data : []), list = raw.filter(allow);
+                return { success: true, data: Array.isArray(data?.records) ? { ...data, total: list.length, records: list } : list };
+            },
+        },
     });
     registerGameWindow();
     windowService.register(WINDOW_APP_IDS.NEWS, {
@@ -1217,6 +1416,11 @@ function initialize(params) {
     // --- IPC: 主窗口 -> 桌面画布的流式推送 ---
     ipcMain.on('desktop-push', async (event, data) => {
         const { action, widgetId, content, offline } = data || {};
+        if (isReservedBuiltinId(widgetId)) return;
+        if (widgetId && (action === 'create' || typeof content === 'string')) {
+            const prev = action === 'append' ? (liveWidgetSources.get(widgetId)?.hash || '') : '';
+            noteLiveWidgetSource(widgetId, action === 'create' ? `__create_${Date.now()}` : (prev ? `${prev}:${content}` : content));
+        }
         // 关键：必须同时检查 isVisible()！如果窗口处于隐藏或未打开状态，物理视同离线！
         const isWindowVisible = desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible();
 
@@ -1254,12 +1458,16 @@ function initialize(params) {
                     const widgetDir = path.join(DESKTOP_WIDGETS_DIR, widgetId);
                     await fs.ensureDir(widgetDir);
 
-                    // 写入挂件源码
+                    // 写入挂件源码（磁盘即权威单真源）
                     await fs.writeFile(path.join(widgetDir, 'widget.html'), content, 'utf-8');
+                    noteLiveWidgetSource(widgetId, null);
 
-                    // 启发式提取友好名称
+                    // 启发式提取友好名称（兼容声明式 WidgetSpec JSON 与传统 HTML）
                     let detectedName = '';
-                    const titleMatch = content.match(/<title>([^<]+)<\/title>/i);
+                    if (content.trim().startsWith('{')) {
+                        try { const s = JSON.parse(content); if (s?.kind === 'vcp-widget') detectedName = String(s.title || s.tool || s.workflowId || '').trim(); } catch { /* html */ }
+                    }
+                    const titleMatch = !detectedName && content.match(/<title>([^<]+)<\/title>/i);
                     if (titleMatch && titleMatch[1].trim()) {
                         detectedName = titleMatch[1].trim();
                     } else {
@@ -1403,8 +1611,9 @@ function initialize(params) {
             }
             await fs.ensureDir(widgetDir);
 
-            // 保存 HTML 内容
+            // 保存 HTML 内容（磁盘为全目录单真源，清空未落盘内存覆写态）
             await fs.writeFile(path.join(widgetDir, 'widget.html'), html, 'utf-8');
+            noteLiveWidgetSource(id, null);
 
             // 保存元数据：用户主动收藏/更新，打上加星置顶标记 (pinned: true)
             const meta = {
@@ -1491,6 +1700,7 @@ function initialize(params) {
             const filePath = path.join(widgetDir, safeName);
             const enc = encoding === 'base64' ? 'base64' : 'utf-8';
             await fs.writeFile(filePath, content, enc);
+            noteLiveWidgetSource(widgetId, null);
 
             console.log(`[DesktopHandlers] Widget file saved: ${widgetId}/${safeName} (${enc})`);
             return { success: true, filePath: `${widgetId}/${safeName}` };
@@ -1631,6 +1841,9 @@ function initialize(params) {
                 await fs.remove(widgetDir);
                 console.log(`[DesktopHandlers] Widget deleted: ${id}`);
             }
+            noteLiveWidgetSource(id, null);
+            clearWidgetSessionGrants(id);
+            await mutateWidgetGrants((g) => { if (!Object.hasOwn(g, id)) return false; delete g[id]; });
 
             // 删除成功后异步更新 CATALOG.md（不阻塞返回）
             generateCatalog().catch(err => {
@@ -1749,11 +1962,12 @@ function initialize(params) {
     // 获取 VCP 后端凭据（供桌面 widget 的 vcpAPI 使用）：
     async function readDesktopCredentials() {
         try {
-            const settingsPath = path.join(PROJECT_ROOT, 'AppData', 'settings.json');
-            const forumConfigPath = path.join(PROJECT_ROOT, 'AppData', 'UserData', 'forum.config.json');
+            const settingsPath = path.join(appDataRootPath, 'settings.json');
+            const forumConfigPath = path.join(appDataRootPath, 'UserData', 'forum.config.json');
 
             let vcpServerUrl = '';
             let vcpApiKey = '';
+            let vcpToolKey = '';
             let desktopWidgetModel = '';
             let username = '';
             let password = '';
@@ -1764,6 +1978,7 @@ function initialize(params) {
             if (loadedSettings && typeof loadedSettings === 'object') {
                 vcpServerUrl = loadedSettings.vcpServerUrl || '';
                 vcpApiKey = loadedSettings.vcpApiKey || '';
+                vcpToolKey = loadedSettings.vcpToolKey || '';
                 if (typeof loadedSettings.desktopWidgetModel === 'string') {
                     desktopWidgetModel = loadedSettings.desktopWidgetModel.trim();
                 }
@@ -1784,6 +1999,7 @@ function initialize(params) {
                 apiBaseUrl,
                 vcpChatUrl: apiBaseUrl ? vcpChatUrl(apiBaseUrl) : '',
                 vcpApiKey,
+                vcpToolKey,
                 desktopWidgetModel,
                 username,
                 password,
@@ -1793,8 +2009,123 @@ function initialize(params) {
             return { success: false, error: err.message };
         }
     }
-    ipcMain.handle('desktop-get-credentials', readDesktopCredentials);
+    ipcMain.removeHandler('desktop-get-credentials');
+    ipcMain.handle('desktop-get-credentials', async () => {
+        const r = await readDesktopCredentials();
+        return r.success ? { success: true, apiBaseUrl: r.apiBaseUrl, vcpChatUrl: r.vcpChatUrl, desktopWidgetModel: r.desktopWidgetModel, hasAdminAuth: Boolean(r.username && r.password), hasChatAuth: Boolean(r.vcpApiKey), hasToolAuth: Boolean(r.vcpToolKey) } : r;
+    });
     const readNews = require('../services/newsFeed').createNewsFeed(app.getAppPath(), readDesktopCredentials);
+
+    const unauthSender = () => ({ success: false, code: 'UNAUTHORIZED_SENDER', error: '拒绝非桌面宿主顶层窗口调用受控桌面通道' });
+    const fail = (code, error, extra = {}) => ({ success: false, code, error, ...extra });
+    const isTrustedBuiltin = async (o) => Boolean(o?.trustedHost && isReservedBuiltinId(o?.widgetId) && !liveWidgetSources.has(o.widgetId) && !(await fs.pathExists(path.join(DESKTOP_WIDGETS_DIR, o.widgetId.trim()))));
+
+    ipcMain.removeHandler('desktop:proxy-fetch');
+    ipcMain.handle('desktop:proxy-fetch', async (event, endpoint, options = {}) => {
+        if (!isDesktopSender(event)) return unauthSender();
+        const rel = typeof endpoint === 'string' ? endpoint.trim() : '';
+        if (!rel.startsWith('/admin_api/') || rel.startsWith('//') || /[\\\0]/.test(rel)) return fail('INVALID_ENDPOINT', '仅允许同源 /admin_api/*');
+        let cur = rel;
+        for (let i = 0; i < 3; i++) {
+            if (cur.includes('..') || /[\\\0]/.test(cur)) return fail('INVALID_ENDPOINT', '非法路径穿越');
+            try { const next = decodeURIComponent(cur); if (next === cur) break; cur = next; } catch { return fail('INVALID_ENDPOINT', '非法 URL 编码'); }
+        }
+        if (cur.includes('..') || /[\\\0]/.test(cur) || !cur.startsWith('/admin_api/')) return fail('INVALID_ENDPOINT', '越出 /admin_api/* 边界');
+        const method = typeof options?.method === 'string' ? options.method.toUpperCase() : 'GET';
+        if (method !== 'GET' && method !== 'POST') return fail('INVALID_METHOD', '仅允许 GET 或 POST');
+        const creds = await readDesktopCredentials();
+        if (!creds.success || !creds.apiBaseUrl) return fail('MISSING_SERVER_URL', 'VCP 服务器未配置');
+        let targetUrl;
+        try {
+            const base = new URL(creds.apiBaseUrl); targetUrl = new URL(rel, base);
+            if (targetUrl.origin !== base.origin || !targetUrl.pathname.startsWith('/admin_api/') || targetUrl.pathname.includes('..')) return fail('INVALID_ENDPOINT_ORIGIN', '禁止越界访问');
+        } catch (err) { return fail('INVALID_URL', err.message); }
+        const isPublicFeed = method === 'GET' && (targetUrl.pathname === '/admin_api/weather' || targetUrl.pathname === '/admin_api/dailyhot');
+        if (!isPublicFeed && !(await isTrustedBuiltin(options))) {
+            const cap = await ensureWidgetCapability(options?.widgetId, ['admin:api']);
+            if (!cap.allowed) return fail(cap.code, cap.reason);
+        }
+
+        return desktopTasks.run(event.sender, resolveTaskId(options?.requestId, 'pf'), 'desktop:proxy-fetch', async (signal) => {
+            try {
+                const headers = { Accept: 'application/json' }, ct = options?.headers?.['Content-Type'] || options?.headers?.['content-type'];
+                if (typeof ct === 'string') headers['Content-Type'] = ct;
+                if (creds.username && creds.password) headers.Authorization = `Basic ${Buffer.from(`${creds.username}:${creds.password}`, 'utf8').toString('base64')}`;
+                let body;
+                if (method === 'POST' && options?.body !== undefined) {
+                    body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+                    if (typeof options.body !== 'string' && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+                }
+                const res = await fetch(targetUrl.href, { method, headers, body, redirect: 'error', signal });
+                const text = await res.text();
+                let data = text; try { data = text ? JSON.parse(text) : null; } catch { /* plain */ }
+                return res.ok ? { success: true, status: res.status, data } : { success: false, status: res.status, error: data?.error || data?.message || `HTTP ${res.status}`, data };
+            } catch (err) { return fail(signal.aborted ? 'CANCELLED' : 'NETWORK_ERROR', err.message); }
+        }, { cancelOnNavigation: true });
+    });
+
+    ipcMain.removeHandler('desktop:proxy-post');
+    ipcMain.handle('desktop:proxy-post', async (event, messages, options = {}) => {
+        if (!isDesktopSender(event)) return unauthSender();
+        if (!Array.isArray(messages) || !messages.length) return fail('INVALID_MESSAGES', 'messages 不能为空');
+        if (!(await isTrustedBuiltin(options))) {
+            const cap = await ensureWidgetCapability(options?.widgetId, ['llm:chat']);
+            if (!cap.allowed) return fail(cap.code, cap.reason);
+        }
+        const creds = await readDesktopCredentials();
+        if (!creds.success || !creds.vcpChatUrl || !creds.vcpApiKey) return fail('MISSING_CHAT_AUTH', 'Chat 凭据未配置');
+        const model = (typeof options?.model === 'string' && options.model.trim()) || creds.desktopWidgetModel || 'gemini-2.5-flash';
+        return desktopTasks.run(event.sender, resolveTaskId(options?.requestId, 'pp'), 'desktop:proxy-post', async (signal) => {
+            try {
+                const res = await fetch(creds.vcpChatUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${creds.vcpApiKey}` }, body: JSON.stringify({ model, messages, temperature: options?.temperature ?? 0.7, max_tokens: options?.max_tokens ?? 2000, stream: false }), signal });
+                const data = await res.json().catch(() => null);
+                return res.ok ? { success: true, content: data?.choices?.[0]?.message?.content || '', usage: data?.usage || null, raw: data } : { success: false, status: res.status, error: data?.error?.message || data?.error || `HTTP ${res.status}` };
+            } catch (err) { return fail(signal.aborted ? 'CANCELLED' : 'NETWORK_ERROR', err.message); }
+        }, { cancelOnNavigation: true });
+    });
+
+    ipcMain.removeHandler('desktop:task-cancel');
+    ipcMain.handle('desktop:task-cancel', (event, requestId) => isDesktopSender(event) ? { success: true, cancelled: Boolean(desktopTasks?.cancel(event.sender, requestId, 'widget-task-cancelled')) } : unauthSender());
+
+    const isValidCdsSeg = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128 && !/[<>:"/\\|?*\x00-\x1f]/.test(v) && v !== '.' && v !== '..' && !/[. ]$/.test(v) && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(v);
+
+    ipcMain.removeHandler('desktop:cds-read');
+    ipcMain.handle('desktop:cds-read', async (event, payload = {}) => {
+        if (!isDesktopSender(event)) return unauthSender();
+        const op = typeof payload?.op === 'string' ? payload.op.trim() : '';
+        if (!['topics', 'messages', 'memories', 'bookmarks'].includes(op)) return fail('UNSUPPORTED_CDS_OP', '不支持的 CDS 操作');
+        const cap = await ensureWidgetCapability(payload?.widgetId, ['cds:read']);
+        if (!cap.allowed) return fail(cap.code, cap.reason);
+
+        return desktopTasks.run(event.sender, resolveTaskId(payload?.requestId, 'cds'), 'desktop:cds-read', async (signal) => {
+            try {
+                if (op === 'bookmarks') {
+                    const ownerId = String(payload?.ownerId || payload?.itemId || '').trim(), topicId = String(payload?.topicId || '').trim();
+                    if (!isValidCdsSeg(ownerId) || !isValidCdsSeg(topicId)) return fail('INVALID_SCOPE', '无效的 ownerId 或 topicId');
+                    return { success: true, data: { marks: await readBookmarkMarks(path.join(appDataRootPath, 'UserData', ownerId, 'topics', topicId, 'bookmarks.json')) } };
+                }
+                const cds = getChatDataService?.();
+                if (!cds?.isAvailable || !cds.client) return fail('CDS_UNAVAILABLE', 'CDS 未就绪');
+                if (op === 'topics') return { success: true, data: await cds.client.request('GET', '/v1/hub/bootstrap', undefined, { signal }) };
+                if (op === 'messages') {
+                    const ownerType = payload?.ownerType === 'group' ? 'group' : 'agent', ownerId = String(payload?.ownerId || '').trim(), topicId = String(payload?.topicId || '').trim();
+                    if (!isValidCdsSeg(ownerId) || !isValidCdsSeg(topicId)) return fail('INVALID_SCOPE', '无效的 ownerId 或 topicId');
+                    const limit = Math.min(100, Math.max(1, Number.parseInt(payload?.limit, 10) || 20));
+                    return { success: true, data: await cds.client.request('GET', `/v1/hub/topics/${ownerType}/${encodeURIComponent(ownerId)}/${encodeURIComponent(topicId)}/messages?limit=${limit}`, undefined, { signal }) };
+                }
+                const query = String(payload?.query || '').trim(), keyword = String(payload?.keyword || '').trim();
+                if (!query && !keyword) return fail('MISSING_QUERY', '缺少 query');
+                const ownerId = String(payload?.ownerId || '').trim(), ownerName = String(payload?.ownerName || '').trim(), maid = String(payload?.maid || '').trim();
+                if (!ownerId && !ownerName && !maid) return fail('MISSING_OWNER', '必须指定 ownerId、ownerName 或 maid');
+                if (ownerId && !isValidCdsSeg(ownerId)) return fail('INVALID_SCOPE', '无效的 ownerId');
+                const memReq = { ownerType: payload?.ownerType === 'group' ? 'group' : 'agent', ...(ownerId ? { ownerId } : {}), ...(ownerName ? { ownerName } : {}), ...(maid ? { maid } : {}), ...(query ? { query } : {}), ...(keyword ? { keyword } : {}), resultLimit: Math.min(100, Math.max(1, Number.parseInt(payload?.resultLimit ?? payload?.limit, 10) || 8)) };
+                for (const k of ['candidateLimit', 'maxChars', 'windowBefore', 'windowAfter', 'windowSize']) if (Number.isFinite(Number(payload?.[k]))) memReq[k] = Number.parseInt(payload[k], 10);
+                if (typeof payload?.currentTopicId === 'string' && isValidCdsSeg(payload.currentTopicId)) memReq.currentTopicId = payload.currentTopicId;
+                if (typeof payload?.excludeCurrentTopic === 'boolean') memReq.excludeCurrentTopic = payload.excludeCurrentTopic;
+                return { success: true, data: await cds.client.searchMemories(memReq, { signal }) };
+            } catch (err) { return fail(signal.aborted ? 'CANCELLED' : (err.code || 'CDS_READ_ERROR'), err.message); }
+        }, { cancelOnNavigation: true });
+    });
     ipcMain.handle('news:dailyhot', event => readNews(event));
     ipcMain.handle('news:open-article', (event, raw) => {
         if (!vchatNewsWindow || vchatNewsWindow.isDestroyed() || event.sender !== vchatNewsWindow.webContents ||
@@ -2756,7 +3087,7 @@ function triggerAutoSpawnOnWindow(targetWin, delayMs = 350) {
             targetWin.webContents.send('desktop-push-to-canvas', {
                 action: 'create',
                 widgetId: item.widgetId,
-                options: { x, y, width: cardW, height: 220 }
+                options: { x: item.options?.x ?? x, y: item.options?.y ?? y, width: item.options?.width ?? cardW, height: item.options?.height ?? 220 }
             });
             targetWin.webContents.send('desktop-push-to-canvas', {
                 action: 'append',
@@ -3151,12 +3482,66 @@ function getDesktopWindow() {
     return desktopWindow;
 }
 
-module.exports = {
-    initialize,
-    openDesktopWindow,
-    pushToDesktop,
-    getDesktopWindow,
-    generateCatalog,
-    cleanupStandaloneAppProcesses,
-    launchVchatApp,
-};
+function normalizeDeclarativeWidgetSpec(rawSpec) {
+    const p = typeof rawSpec === 'string' ? JSON.parse(rawSpec) : rawSpec;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) throw new Error('WidgetSpec 必须是对象');
+    const tool = String(p.tool || p.toolName || '').trim(), workflowId = String(p.workflowId || '').trim();
+    const workflowDef = (p.workflowDef && typeof p.workflowDef === 'object' && !Array.isArray(p.workflowDef)) ? p.workflowDef : null;
+    const cdsOp = typeof p.cds?.op === 'string' ? p.cds.op.trim() : '';
+    if (!tool && !workflowId && !workflowDef && !cdsOp) throw new Error('WidgetSpec 必须指定 tool、workflowId、workflowDef 或 cds.op');
+    const args = (p.args && typeof p.args === 'object' && !Array.isArray(p.args)) ? { ...p.args } : {}, command = String(p.command || '').trim();
+    if (command && args.command === undefined) args.command = command;
+    const title = String(p.title || (tool ? `${tool}${command ? ` · ${command}` : ''}` : '') || workflowId || workflowDef?.name || `CDS · ${cdsOp}`).trim();
+    return {
+        kind: 'vcp-widget', version: 1, title, args, autoRun: p.autoRun !== false,
+        ...(tool ? { tool } : {}), ...(command ? { command } : {}), ...(workflowId ? { workflowId } : {}), ...(workflowDef ? { workflowDef } : {}), ...(cdsOp ? { cds: p.cds } : {}),
+        ...(Array.isArray(p.editable) ? { editable: p.editable.map(String) } : {}),
+        ...(Number(p.refreshSec) > 0 ? { refreshSec: Math.max(5, Math.round(Number(p.refreshSec))) } : {}),
+        ...(typeof p.pickPath === 'string' && p.pickPath.trim() ? { pickPath: p.pickPath.trim() } : {}),
+        ...(typeof p.dormancy === 'string' && ['keep', 'limit-only', 'detach'].includes(p.dormancy) ? { dormancy: p.dormancy } : {}),
+    };
+}
+
+async function spawnDeclarativeWidget(rawSpec, options = {}) {
+    const spec = normalizeDeclarativeWidgetSpec(rawSpec), content = JSON.stringify(spec, null, 2);
+    const cid = typeof options?.widgetId === 'string' ? options.widgetId.trim() : '';
+    const widgetId = isSafeWidgetId(cid) ? cid : `dw_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const widgetDir = path.join(DESKTOP_WIDGETS_DIR, widgetId), metaPath = path.join(widgetDir, 'meta.json'), now = Date.now();
+    await fs.ensureDir(widgetDir);
+    await fs.writeFile(path.join(widgetDir, 'widget.html'), content, 'utf-8');
+    noteLiveWidgetSource(widgetId, null);
+    const { sourceHash } = await resolveAuthoritativeWidgetContext(widgetId);
+    const prevMeta = await fs.readJson(metaPath).catch(() => null);
+    await fs.writeJson(metaPath, { id: widgetId, name: spec.title, kind: 'vcp-widget', origin: options?.origin || 'declarative-pin', pinned: options?.pinned !== undefined ? Boolean(options.pinned) : true, createdAt: prevMeta?.createdAt || now, updatedAt: now }, { spaces: 2 });
+    const thumbPath = path.join(widgetDir, 'thumbnail.png');
+    if (!await fs.pathExists(thumbPath)) {
+        const ch = (spec.tool || spec.workflowId || spec.title || 'V').replace(/[^A-Za-z0-9]/g, '').charAt(0).toUpperCase() || 'V';
+        await fs.writeFile(thumbPath, `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200"><rect width="320" height="200" fill="#0f172a" rx="10"/><circle cx="160" cy="95" r="36" fill="#0f766e" stroke="#14b8a6" stroke-width="2"/><text x="160" y="106" font-size="28" font-family="monospace" font-weight="bold" fill="#ccfbf1" text-anchor="middle">${ch}</text></svg>`);
+    }
+    if (options?.trustedPin === true) {
+        const caps = [...(spec.tool ? [spec.tool, ...(spec.tool === 'AsyncToolRunner' ? [resolveAsyncInnerCap(spec.args?.tool ?? spec.args?.toolName)] : [])] : []), ...(spec.cds?.op ? ['cds:read'] : [])];
+        if (spec.workflowDef) { const ex = collectWorkflowTools(spec.workflowDef, 0, spec.args); if (ex.valid) caps.push(...ex.tools); }
+        if (spec.workflowId) {
+            caps.push(`wf:${spec.workflowId}`);
+            const def = await humanToolboxHandlers.loadWorkflowDef(spec.workflowId).catch(() => null);
+            if (def) { const ex = collectWorkflowTools(def, 0, spec.args); if (ex.valid) caps.push(...ex.tools); }
+        }
+        await persistWidgetGrantEntry(widgetId, sourceHash, caps);
+    }
+    await generateCatalog();
+    const spawnOptions = { width: Number.isFinite(Number(options?.width)) ? Number(options.width) : 380, height: Number.isFinite(Number(options?.height)) ? Number(options.height) : 300, ...(Number.isFinite(Number(options?.x)) ? { x: Number(options.x) } : {}), ...(Number.isFinite(Number(options?.y)) ? { y: Number(options.y) } : {}) };
+    const dirUrl = pathToFileURL(widgetDir).href, isWindowVisible = Boolean(desktopWindow && !desktopWindow.isDestroyed() && desktopWindow.isVisible());
+    if (isWindowVisible) {
+        for (const msg of [{ action: 'create', widgetId, options: spawnOptions }, { action: 'append', widgetId, content }, { action: 'finalize', widgetId }, { action: 'archived', widgetId, savedId: widgetId, name: spec.title, dirUrl }]) desktopWindow.webContents.send('desktop-push-to-canvas', msg);
+    } else {
+        const idx = pendingAutoSpawnQueue.findIndex(item => item.widgetId === widgetId);
+        if (idx >= 0) pendingAutoSpawnQueue.splice(idx, 1);
+        if (pendingAutoSpawnQueue.length >= 5) pendingAutoSpawnQueue.shift();
+        pendingAutoSpawnQueue.push({ widgetId, content, name: spec.title, options: spawnOptions, createdAt: now });
+        if (options?.openWindow !== false) await openDesktopWindow();
+    }
+    return { success: true, widgetId, savedId: widgetId, title: spec.title, spec, dirUrl, spawnedImmediately: isWindowVisible };
+}
+
+const getWidgetsDir = () => DESKTOP_WIDGETS_DIR, flushPendingOps = () => Promise.all([layoutOpQueue, catalogOpQueue, grantsOpQueue]);
+module.exports = { initialize, openDesktopWindow, pushToDesktop, getDesktopWindow, getWidgetsDir, generateCatalog, flushPendingOps, collectWorkflowTools, noteLiveWidgetSource, cleanupStandaloneAppProcesses, launchVchatApp, normalizeDeclarativeWidgetSpec, spawnDeclarativeWidget };

@@ -226,6 +226,7 @@
             y: CONSTANTS.TITLE_BAR_HEIGHT + 20,
             width: 300,
             height: 440,
+            trustedHost: true,
         });
 
         widgetData.contentBuffer = NEWS_HTML;

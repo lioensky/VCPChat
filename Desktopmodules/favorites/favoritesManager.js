@@ -122,16 +122,8 @@
                     widgetData.savedId = favoriteId;
                     widgetData.savedName = result.name || favoriteId;
                     widgetData.savedDirUrl = result.dirUrl || null;
-                    widget.setSource(widgetData, result.html);
-                    widgetData.contentContainer.innerHTML = result.html;
-                    widget.processInlineStyles(widgetData);
-                    widgetData.isConstructing = false;
-                    widgetData.element.classList.remove('constructing');
-                    widget.autoResize(widgetData);
-                    // 延迟执行脚本，等DOM渲染完成
-                    setTimeout(() => {
-                        widget.processInlineScripts(widgetData);
-                    }, 100);
+                    widget.appendContent(widgetId, result.html);
+                    widget.finalize(widgetId);
                     status.update('connected', `已加载: ${result.name}`);
                 }
             } catch (err) {
@@ -159,15 +151,12 @@
             try {
                 const result = await desktopApi.desktopLoadWidget(widgetData.savedId);
                 if (result?.success && result.html) {
-                    // 先回收旧脚本的定时器与监听，再重新执行，避免刷新后叠加
+                    // 先回收旧脚本的定时器与监听，再统一经 appendContent + finalize 安全重建
                     widget.disposeRuntime(widgetData, { keepObserver: true });
-                    widget.setSource(widgetData, result.html);
+                    widget.setSource(widgetData, '');
                     if (result.dirUrl) widgetData.savedDirUrl = result.dirUrl;
-                    widgetData.contentContainer.innerHTML = result.html;
-                    widget.processInlineStyles(widgetData);
-                    widget.autoResize(widgetData);
-                    // 重新执行脚本
-                    widget.processInlineScripts(widgetData);
+                    widget.appendContent(widgetId, result.html);
+                    widget.finalize(widgetId);
                     status.update('connected', `已刷新: ${widgetData.savedName}`);
                 } else {
                     status.update('waiting', `刷新失败: ${result?.error || '未知错误'}`);

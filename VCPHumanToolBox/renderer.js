@@ -3,7 +3,7 @@
 
 import { createPreferencesStore } from './renderer_modules/preferences-store.js';
 import { buildSchemaForm } from './renderer_modules/schema-form-builder.js';
-import { createToolboxResultSurface, openRecordInspectorModal } from './renderer_modules/result-surface.js';
+import { createToolboxResultSurface, openRecordInspectorModal, createPinToDesktopAction } from './renderer_modules/result-surface.js';
 import { setMaxFilenameLength, showNotification } from './renderer_modules/ui/canvas-handler.js';
 import { formatDurationLabel } from '../modules/renderer/toolPayloadViewerCore.js';
 
@@ -478,7 +478,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         const draftKey = `${currentTool.name}#${currentCommand.id}`;
         const savedDraft = prefs.getDraft(draftKey);
 
-        const extraActions = [];
+        const cmdId = currentCommand?.commandIdentifier || '';
+        const extraActions = [...createPinToDesktopAction(api, () => activeFormController, () => ({ title: `${currentTool.displayName || currentTool.name}${cmdId ? ` · ${cmdId}` : ''}`, tool: currentTool.name, ...(cmdId ? { command: cmdId } : {}) }), showNotification)];
         // 珍珠 ⑤：ComfyUIGen 专属模板与连接配置抽屉
         if (currentTool.name === 'ComfyUIGen') {
             extraActions.push({

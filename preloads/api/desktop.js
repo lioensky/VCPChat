@@ -6,7 +6,7 @@
 const { invoke, send, on } = require('../core/define');
 
 module.exports = {
-    handlers: ['modules/ipc/desktopHandlers.js', 'modules/ipc/desktopMetrics.js', 'modules/ipc/desktopRemoteHandlers.js'],
+    handlers: ['modules/ipc/desktopHandlers.js', 'modules/ipc/desktopMetrics.js', 'modules/ipc/desktopRemoteHandlers.js', 'modules/ipc/humanToolboxHandlers.js'],
     roles: ['desktop'],
     api: {
         openDesktopWindow: invoke('open-desktop-window').roles('chat', 'utility', 'desktop'),
@@ -32,6 +32,16 @@ module.exports = {
         desktopListWidgetFiles: invoke('desktop-list-widget-files', 'widgetId'),
         desktopCaptureWidget: invoke('desktop-capture-widget', 'rect'),
         desktopGetCredentials: invoke('desktop-get-credentials'),
+        desktopProxyFetch: invoke('desktop:proxy-fetch', 'endpoint', 'options'),
+        desktopProxyPost: invoke('desktop:proxy-post', 'messages', 'options'),
+        desktopCdsRead: invoke('desktop:cds-read', 'payload'),
+        desktopTaskCancel: invoke('desktop:task-cancel', 'requestId'),
+        desktopToolCatalog: invoke('ht:fetch-catalog', 'forceRefresh'),
+        desktopToolExecute: invoke('ht:execute-tool', 'payload'),
+        desktopQueryRecords: invoke('ht:query-records', 'query'),
+        desktopGetRecordDetail: invoke('ht:get-record-detail', 'recordId', 'options'),
+        desktopWorkflowRun: invoke('ht:start-workflow-run', 'payload'),
+        onDesktopWorkflowEvent: on('ht:workflow-event'),
         newsDailyHot: invoke('news:dailyhot').roles('chat', 'utility'),
         newsOpenArticle: invoke('news:open-article', 'url').roles('utility'),
         onNewsOpenArticle: on('news:article').roles('chat'),

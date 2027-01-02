@@ -145,17 +145,20 @@ function openImageLightbox(doc, mediaUrl, caption = '') {
     const overlay = doc.createElement('div');
     overlay.id = 'ht-image-lightbox';
     overlay.className = 'ht-modal-backdrop';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.8);backdrop-filter:blur(6px);';
     overlay.addEventListener('click', (e) => {
         if (e.target === overlay) overlay.remove();
     });
 
     const box = doc.createElement('div');
     box.className = 'ht-lightbox-box';
+    box.style.cssText = 'position:relative;max-width:92vw;max-height:90vh;';
 
     const img = doc.createElement('img');
     img.src = mediaUrl;
     img.alt = caption || '预览大图';
     img.className = 'ht-lightbox-img';
+    img.style.cssText = 'max-width:92vw;max-height:88vh;object-fit:contain;border-radius:10px;box-shadow:0 20px 50px rgba(0,0,0,0.6);';
 
     const closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
@@ -171,6 +174,16 @@ function openImageLightbox(doc, mediaUrl, caption = '') {
 /**
  * 打开 SQLite tcr-* 原始执行账本检视模态框（全局供单工具甲板、执行账本页、工作流 SVG 拓扑节点共用）
  */
+export function createPinToDesktopAction(api, getForm, buildSpec, notify) {
+    if (typeof api?.htPinToDesktop !== 'function') return [];
+    return [{ label: '📌 钉到桌面', className: 'ht-btn ht-btn-secondary', onClick: async () => {
+        const f = getForm?.(); let args = {};
+        try { args = await f.collectArgs(); } catch { args = f?.getRawSnapshot?.() || {}; }
+        const res = await api.htPinToDesktop({ kind: 'vcp-widget', ...buildSpec(args), args });
+        notify?.(res?.success ? `已钉到 VCP 桌面: ${res.title}` : `钉到桌面失败: ${res?.error || '未知错误'}`, res?.success ? 'success' : 'error');
+    } }];
+}
+
 export async function openRecordInspectorModal(recordId, { api, onRefillArgs = null } = {}) {
     const doc = document;
     const cleanId = String(recordId || '').trim();
@@ -182,12 +195,14 @@ export async function openRecordInspectorModal(recordId, { api, onRefillArgs = n
     const backdrop = doc.createElement('div');
     backdrop.id = 'ht-record-inspector-modal';
     backdrop.className = 'ht-modal-backdrop';
+    backdrop.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,0.75);backdrop-filter:blur(6px);';
     backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop) backdrop.remove();
     });
 
     const dialog = doc.createElement('div');
     dialog.className = 'ht-modal-card ht-record-modal-card';
+    dialog.style.cssText = 'max-width:min(820px,92vw);max-height:85vh;overflow:auto;background:#0f172a;color:#e2e8f0;border:1px solid rgba(148,163,184,0.25);border-radius:12px;padding:16px;';
 
     const header = doc.createElement('div');
     header.className = 'ht-modal-header';
@@ -221,10 +236,11 @@ export async function openRecordInspectorModal(recordId, { api, onRefillArgs = n
     doc.addEventListener('keydown', onKeyDown);
 
     try {
-        if (typeof api?.htGetRecordDetail !== 'function') {
+        const fetchRecordDetail = api?.htGetRecordDetail || api?.getRecordDetail;
+        if (typeof fetchRecordDetail !== 'function') {
             throw new Error('当前环境未连接 htGetRecordDetail 接口');
         }
-        const resp = await api.htGetRecordDetail(cleanId);
+        const resp = await fetchRecordDetail(cleanId);
         if (!resp?.success || !resp.data) {
             throw new Error(resp?.error || '未找到该条记录');
         }

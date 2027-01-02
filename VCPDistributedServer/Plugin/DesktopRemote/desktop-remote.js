@@ -88,13 +88,21 @@ function buildCreateWidget(args) {
     const htmlContent = _pick(args, 'htmlContent', 'htmlcontent', 'HtmlContent', 'html', 'Html', 'content', 'Content');
     const builtinWidgetKey = _pick(args, 'builtinWidgetKey', 'builtinwidgetkey', 'BuiltinWidgetKey', 'builtin_widget_key', 'builtinKey');
     const metricComponent = _pick(args, 'metricComponent', 'metriccomponent', 'MetricComponent', 'metric_component');
-
-    if (!htmlContent && !builtinWidgetKey && !metricComponent) {
-        throw new Error("CreateWidget requires one of 'htmlContent', 'builtinWidgetKey' or 'metricComponent'.");
+    const shorthandTool = _pick(args, 'toolName', 'tool_name', 'pluginName', 'plugin_name'), shorthandWorkflow = _pick(args, 'workflowId', 'workflow_id');
+    let widgetSpec = _parseJsonLike(_pick(args, 'widgetSpec', 'widgetspec', 'WidgetSpec', 'widget_spec'), 'widgetSpec');
+    if (widgetSpec !== null && !_isPlainObject(widgetSpec)) throw new Error("The 'widgetSpec' parameter must be a JSON object.");
+    if (!widgetSpec && (shorthandTool || shorthandWorkflow)) {
+        const parsedArgs = _parseJsonLike(_pick(args, 'toolArgs', 'tool_args', 'widgetArgs', 'widget_args'), 'toolArgs');
+        if (parsedArgs !== null && !_isPlainObject(parsedArgs)) throw new Error("The 'toolArgs' parameter must be a JSON object.");
+        widgetSpec = { kind: 'vcp-widget', ...(shorthandTool ? { tool: String(shorthandTool).trim() } : {}), ...(shorthandWorkflow ? { workflowId: String(shorthandWorkflow).trim() } : {}), args: parsedArgs || {} };
+    }
+    if (!htmlContent && !widgetSpec && !builtinWidgetKey && !metricComponent) {
+        throw new Error("CreateWidget requires one of 'htmlContent', 'widgetSpec' (or 'toolName'/'workflowId'), 'builtinWidgetKey' or 'metricComponent'.");
     }
 
     const payload = { command: 'CreateWidget' };
     if (htmlContent) payload.htmlContent = htmlContent;
+    if (widgetSpec) payload.widgetSpec = widgetSpec;
     if (builtinWidgetKey) payload.builtinWidgetKey = String(builtinWidgetKey);
     if (metricComponent) payload.metricComponent = String(metricComponent);
 

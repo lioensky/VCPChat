@@ -8,6 +8,7 @@ const { createHash } = require('node:crypto');
 const { pathToFileURL, fileURLToPath } = require('node:url');
 const { BrowserWindow, clipboard, dialog, nativeImage } = require('electron');
 const { fetchHumanApi, postHumanTool, vcpChatUrl } = require('../utils/vcpServerRoutes');
+const { createApplicationSenderGuard, resolveWindowWebContents } = require('./applicationSender');
 const windowService = require('../services/windowService');
 const WINDOW_APP_IDS = require('../services/windowAppIds');
 const PathResolver = require('../../VCPHumanToolBox/ComfyUImodules/PathResolver');
@@ -109,7 +110,7 @@ async function readAppSettings() {
         const s = await state.getSettings();
         if (s && isPlainObject(s)) return s;
     }
-    const settingsPath = path.join(state.appDataRoot, 'settings.json');
+    const settingsPath = path.join(state.appDataRoot || path.join(__dirname, '..', '..', 'AppData'), 'settings.json');
     try {
         return await fs.readJson(settingsPath);
     } catch {
@@ -268,12 +269,21 @@ async function pumpSseResponse(response, onPacket) {
     }
 }
 
-function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getToolboxWindow }) {
+async function loadWorkflowDef(workflowId) {
+    const r = await fetchHumanApi(await readAppSettings(), `/v1/human/workflows/${encodeURIComponent(String(workflowId || ''))}`, { method: 'GET' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { status: r.status });
+    return j;
+}
+
+function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getToolboxWindow, pinWidgetSpecToDesktop = null, desktopPolicy = null }) {
     state.app = app;
     state.projectRoot = projectRoot;
     state.appDataRoot = appDataRoot || path.join(projectRoot, 'AppData');
     state.getSettings = getSettings;
     state.getToolboxWindow = getToolboxWindow;
+    state.pinWidgetSpecToDesktop = typeof pinWidgetSpecToDesktop === 'function' ? pinWidgetSpecToDesktop : null;
+    state.desktopPolicy = desktopPolicy || null;
 
     if (initialized && state.ipcMain === ipcMain) return;
     initialized = true;
@@ -320,8 +330,26 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
         }
     });
 
+    const isToolboxSender = createApplicationSenderGuard({
+        pages: ['VCPHumanToolBox/index.html'],
+        projectRoot: state.projectRoot || path.resolve(__dirname, '../..'),
+        getWebContents: () => resolveWindowWebContents(() => state.getToolboxWindow?.()),
+    });
+    const resolveCaller = (event) => {
+        if (!state.desktopPolicy) return { ok: true, desktop: false };
+        if (isToolboxSender(event)) return { ok: true, desktop: false };
+        if (state.desktopPolicy.isDesktopSender?.(event)) return { ok: true, desktop: true };
+        return { ok: false, err: { success: false, code: 'UNAUTHORIZED_SENDER', error: 'Unauthorized sender' } };
+    };
+    ipcMain.handle('ht:pin-to-desktop', async (event, spec) => {
+        if (!isToolboxSender(event)) return { success: false, code: 'UNAUTHORIZED_SENDER', error: '仅允许人类工具箱顶层主帧调用 ht:pin-to-desktop' };
+        try { return await (state.pinWidgetSpecToDesktop || require('./desktopHandlers').spawnDeclarativeWidget)(spec, { origin: 'declarative-pin', trustedPin: true, pinned: true }); }
+        catch (err) { return { success: false, error: err.message }; }
+    });
+
     // 2. Authoritative SSOT Catalog with ETag 304 caching
-    ipcMain.handle('ht:fetch-catalog', async (_event, forceRefresh = false) => {
+    const onFetchCatalog = async (event, forceRefresh = false) => {
+        const caller = resolveCaller(event); if (!caller.ok) return caller.err;
         try {
             const settings = await readAppSettings();
             const headers = {};
@@ -343,16 +371,26 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
         } catch (err) {
             return { success: false, error: err.message };
         }
-    });
+    };
+    ipcMain.handle('ht:fetch-catalog', onFetchCatalog);
 
     // 3. Single-tool execution with normalized envelope
-    ipcMain.handle('ht:execute-tool', async (_event, payload = {}) => {
+    ipcMain.handle('ht:execute-tool', async (event, payload = {}) => {
+        const caller = resolveCaller(event); if (!caller.ok) return caller.err;
+        if (caller.desktop) {
+            if (!state.catalogCache.data) await onFetchCatalog(event, false);
+            const auth = await state.desktopPolicy.beforeTool(payload, () => state.catalogCache.data);
+            if (!auth.ok) return auth.res;
+            payload = auth.payload;
+        }
         const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : '';
         const args = isPlainObject(payload.args) ? payload.args : {};
-        if (!toolName) return { success: false, error: 'Missing toolName' };
+        if (!toolName) return { success: false, code: 'MISSING_TOOL_NAME', error: 'Missing toolName' };
+        const execAbort = new AbortController();
+        const doneTask = caller.desktop ? state.desktopPolicy.watchTask(event.sender, payload.requestId, 'ht:execute-tool', execAbort) : null;
         try {
             const settings = await readAppSettings();
-            const res = await postHumanTool(settings, toolName, args, { normalized: true });
+            const res = await postHumanTool(settings, toolName, args, { signal: execAbort.signal, normalized: true });
             const text = await res.text();
             let parsed = null;
             try { parsed = JSON.parse(text); } catch { /* response body is plain text */ }
@@ -388,14 +426,17 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                     text: err.message,
                     data: null,
                     media: [],
-                    meta: { tcrId: null, maid: args.maid || null, timestamp: new Date().toISOString(), approvalFeedback: null, errorCode: 'NETWORK_ERROR', errorMessage: err.message }
+                    meta: { tcrId: null, maid: args.maid || null, timestamp: new Date().toISOString(), approvalFeedback: null, errorCode: execAbort.signal.aborted ? 'CANCELLED' : 'NETWORK_ERROR', errorMessage: err.message }
                 }
             };
+        } finally {
+            doneTask?.();
         }
     });
 
     // 4. ToolCallRecord history & detail
-    ipcMain.handle('ht:query-records', async (_event, query = {}) => {
+    ipcMain.handle('ht:query-records', async (event, query = {}) => {
+        const caller = resolveCaller(event); if (!caller.ok) return caller.err;
         try {
             const settings = await readAppSettings();
             const qs = new URLSearchParams();
@@ -414,19 +455,22 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
             qs.set('limit', String(query.limit || 25));
             const res = await fetchHumanApi(settings, `/v1/human/records?${qs.toString()}`, { method: 'GET' });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            return { success: true, data: await res.json() };
+            const data = await res.json();
+            return caller.desktop ? state.desktopPolicy.filterRecords(query.widgetId, data, false) : { success: true, data };
         } catch (err) {
             return { success: false, error: err.message };
         }
     });
 
-    ipcMain.handle('ht:get-record-detail', async (_event, recordId) => {
+    ipcMain.handle('ht:get-record-detail', async (event, recordId, opts = {}) => {
+        const caller = resolveCaller(event); if (!caller.ok) return caller.err;
         if (!recordId || typeof recordId !== 'string') return { success: false, error: 'Invalid recordId' };
         try {
             const settings = await readAppSettings();
             const res = await fetchHumanApi(settings, `/v1/human/records/${encodeURIComponent(recordId.trim())}`, { method: 'GET' });
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            return { success: true, data: await res.json() };
+            const data = await res.json();
+            return caller.desktop ? state.desktopPolicy.filterRecords(opts?.widgetId, data, true) : { success: true, data };
         } catch (err) {
             return { success: false, error: err.message };
         }
@@ -616,7 +660,8 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
         }
     });
 
-    ipcMain.handle('ht:cancel-workflow-run', async (_event, payload = {}) => {
+    ipcMain.handle('ht:cancel-workflow-run', async (event, payload = {}) => {
+        const caller = resolveCaller(event); if (!caller.ok) return caller.err;
         try {
             const settings = await readAppSettings();
             const runId = String(payload.runId || '').trim();
@@ -633,18 +678,33 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
     });
 
     ipcMain.handle('ht:start-workflow-run', async (event, payload = {}) => {
+        const caller = resolveCaller(event); if (!caller.ok) return caller.err;
         const sender = event?.sender;
-        const workflowId = String(payload.workflowId || '').trim();
-        if (!workflowId) return { success: false, error: 'Missing workflowId' };
+        const hasInline = isPlainObject(payload?.definition);
+        const workflowId = hasInline ? '_inline' : String(payload.workflowId || '').trim();
+        if (!workflowId) return { success: false, code: 'MISSING_WORKFLOW_ID', error: 'Missing workflowId' };
+        if (caller.desktop) {
+            const auth = await state.desktopPolicy.beforeWorkflow(payload, workflowId, hasInline ? payload.definition : () => loadWorkflowDef(workflowId));
+            if (!auth.ok) return auth.res;
+        }
 
         const sseAbort = new AbortController();
+        const doneTask = caller.desktop ? state.desktopPolicy.watchTask(sender, payload.requestId, 'ht:start-workflow-run', sseAbort) : null;
         const onDestroyed = () => sseAbort.abort();
         if (typeof sender?.once === 'function') {
             sender.once('destroyed', onDestroyed);
         }
+        let lastRunId = null, cancelSent = false, settingsRef = null;
+        const cancelBackendIfDesktop = () => {
+            if (!caller.desktop || cancelSent || !lastRunId || !settingsRef) return;
+            cancelSent = true;
+            fetchHumanApi(settingsRef, `/v1/human/workflows/runs/${encodeURIComponent(lastRunId)}/cancel`, { method: 'POST', body: { reason: '桌面挂件已关闭或取消' } }).catch(() => {});
+        };
+        if (caller.desktop) sseAbort.signal.addEventListener('abort', cancelBackendIfDesktop, { once: true });
 
         try {
             const settings = await readAppSettings();
+            settingsRef = settings;
 
             const res = await fetchHumanApi(settings, `/v1/human/workflows/${encodeURIComponent(workflowId)}/run`, {
                 method: 'POST',
@@ -665,11 +725,11 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
             }
 
             let finalPacket = null;
-            let lastRunId = null;
             let streamReadError = null;
             await pumpSseResponse(res, (rawPacket) => {
                 if (rawPacket?.runId && typeof rawPacket.runId === 'string') {
                     lastRunId = rawPacket.runId;
+                    if (sseAbort.signal.aborted) cancelBackendIfDesktop();
                 }
                 if (finalPacket) {
                     // First terminal frame wins; ignore duplicate trailing terminal packets
@@ -683,13 +743,14 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                     finalPacket = packet;
                 }
                 if (!sender?.isDestroyed?.()) {
-                    sender?.send?.('ht:workflow-event', packet);
+                    sender?.send?.('ht:workflow-event', payload?.requestId ? { ...packet, _requestId: payload.requestId } : packet);
                 }
             }).catch((err) => {
                 if (err?.name !== 'AbortError' && !sseAbort.signal.aborted) {
                     streamReadError = err;
                 }
             });
+            if (sseAbort.signal.aborted) cancelBackendIfDesktop();
 
             if (finalPacket) {
                 if (finalPacket.event === 'run.finished' && finalPacket.ok === true && finalPacket.status === 'succeeded') {
@@ -804,6 +865,7 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                 finalPacket: null
             };
         } catch (err) {
+            if (sseAbort.signal.aborted) cancelBackendIfDesktop();
             return {
                 success: false,
                 status: sseAbort.signal.aborted ? 'disconnected' : 'failed',
@@ -811,6 +873,7 @@ function initialize({ app, ipcMain, projectRoot, appDataRoot, getSettings, getTo
                 error: err.message
             };
         } finally {
+            doneTask?.();
             if (typeof sender?.removeListener === 'function') {
                 sender.removeListener('destroyed', onDestroyed);
             }
@@ -1006,6 +1069,7 @@ function normalizeTerminalWorkflowPacket(packet, fallbackRunId = null) {
 
 module.exports = {
     initialize,
+    loadWorkflowDef,
     fallbackNormalizeEnvelope,
     pumpSseResponse,
     normalizeTerminalWorkflowPacket

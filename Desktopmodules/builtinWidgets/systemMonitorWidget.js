@@ -395,6 +395,7 @@
             y: settings.y != null ? settings.y : position.y,
             width: settings.width || definition.width,
             height: settings.height || definition.height,
+            trustedHost: true,
         });
 
         const html = buildMetricWidgetHtml(definition);

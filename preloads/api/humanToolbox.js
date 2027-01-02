@@ -13,6 +13,7 @@ module.exports = {
         htLoadPrefs: invoke('ht:load-prefs'),
         htSavePrefs: invoke('ht:save-prefs', 'prefs'),
         htOpenPluginManager: invoke('ht:open-plugin-manager'),
+        htPinToDesktop: invoke('ht:pin-to-desktop', 'spec'),
 
         // 同源契约目录与工具执行
         htFetchCatalog: invoke('ht:fetch-catalog', 'forceRefresh'),

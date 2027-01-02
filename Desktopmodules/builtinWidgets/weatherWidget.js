@@ -160,6 +160,7 @@
             y: CONSTANTS.TITLE_BAR_HEIGHT + 20,
             width: 320,
             height: 280,
+            trustedHost: true,
         });
 
         widgetData.contentBuffer = WEATHER_HTML;

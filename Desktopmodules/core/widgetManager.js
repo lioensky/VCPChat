@@ -14,6 +14,40 @@
     // 但收藏与自动保存一律取这里的原文，挂件无法篡改写盘内容。
     const widgetSources = new WeakMap();
 
+    function extractDeclarativeSpec(rawContent) {
+        if (typeof rawContent !== 'string') return null;
+        const trimmed = rawContent.trim();
+        if (!trimmed) return null;
+        const jsonText = trimmed.startsWith('{')
+            ? trimmed
+            : trimmed.match(/<script[^>]*type=["']application\/vcp-widget\+json["'][^>]*>([\s\S]*?)<\/script>/i)?.[1]?.trim();
+        if (!jsonText) return null;
+        try { const p = JSON.parse(jsonText); return p?.kind === 'vcp-widget' ? p : null; } catch { return null; }
+    }
+
+    const looksLikeStreamingDeclarativeJson = (s) => typeof s === 'string' && s.trim().startsWith('{') && /"kind"\s*:\s*"vcp-widget/.test(s);
+
+    function ensureWidgetScope(widgetData, widgetId) {
+        if (!widgetData) return null;
+        if (!widgetData._scope?.active) {
+            const Ctor = (window.VCPLifecycle || globalThis.VCPLifecycle)?.LifecycleScope;
+            if (typeof Ctor === 'function') widgetData._scope = new Ctor(`desktop-widget:${widgetId}`);
+        }
+        return widgetData._scope || null;
+    }
+
+    function createWidgetVcpApi(widgetId) {
+        const factory = window.__vcpCreateScopedApi || window.VCPDesktop?.vcpApi?.createScoped;
+        if (typeof factory !== 'function') {
+            return { fetch: (e, o) => window.__vcpProxyFetch(e, o), post: (m, o) => window.__vcpProxyPost(m, o), weather: () => window.__vcpProxyFetch('/admin_api/weather') };
+        }
+        return factory(() => {
+            const wd = state.widgets.get(widgetId);
+            return wd ? { widgetId, trustedHost: Boolean(wd.trustedHost && !wd._sandboxFrame), scope: ensureWidgetScope(wd, widgetId), onBusyChange: (d) => { wd._inFlightCount = Math.max(0, (wd._inFlightCount || 0) + d); wd._lastActiveAt = Date.now(); } } : { widgetId };
+        });
+    }
+    window.__vcpCreateWidgetApi = createWidgetVcpApi;
+
     /**
      * 写入挂件源码（同时更新 contentBuffer 与私有原文）
      * @param {object} widgetData
@@ -194,8 +228,21 @@
             zIndex: z,
             savedName: null,
             savedId: null,
+            trustedHost: options.trustedHost === true,
+            strictSandbox: options.trustedHost !== true,
+            _sandboxFrame: null,
+            _sandboxToken: null,
             _resizeObserver: null,
             _clock: null,
+            _scope: null,
+            _declarativeInstance: null,
+            _declarativeSpec: null,
+            _dormancyMode: 'limit-only',
+            _dormant: false,
+            _inFlightCount: 0,
+            _openedAt: Date.now(),
+            _lastShownAt: Date.now(),
+            _hiddenSince: null,
             _windowListeners: [],
             _pixiApps: [],
         };
@@ -240,6 +287,17 @@
         if (getWidgetSource(widgetData) === fullContent) return;
 
         setWidgetSource(widgetData, fullContent);
+        if (extractDeclarativeSpec(fullContent) || looksLikeStreamingDeclarativeJson(fullContent)) {
+            widgetData.contentContainer.innerHTML = '<div class="vcp-decl-booting" style="padding:14px;font-size:12.5px;opacity:0.75;">正在装配声明式组件…</div>';
+            return;
+        }
+        if (!widgetData.trustedHost) {
+            if (window.DOMPurify?.isSupported && typeof window.DOMPurify.sanitize === 'function') {
+                widgetData.contentContainer.innerHTML = window.DOMPurify.sanitize(fullContent, { FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'meta', 'link', 'base', 'form'], FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onmouseenter', 'onfocus', 'onblur', 'onchange', 'onsubmit', 'oninput', 'onanimationstart', 'ontoggle'] });
+                processInlineStyles(widgetData); autoResizeWidget(widgetData);
+            } else widgetData.contentContainer.textContent = '正在准备安全沙箱容器…';
+            return;
+        }
         widgetData.contentContainer.innerHTML = fullContent;
         processInlineStyles(widgetData);
         autoResizeWidget(widgetData);
@@ -257,6 +315,15 @@
         const hits = [];
         for (const [widgetId, widgetData] of state.widgets) {
             if (scopeWidgetId && widgetId !== scopeWidgetId) continue;
+            if (widgetData._sandboxFrame?.contentWindow && widgetData._sandboxToken) {
+                if (!scopeWidgetId) {
+                    const s = getWidgetSource(widgetData);
+                    if (!s || (typeof DOMParser === 'function' && !(() => { try { return Boolean(new DOMParser().parseFromString(s, 'text/html').querySelector(targetSelector)); } catch { return false; } })())) continue;
+                }
+                hits.push(widgetId);
+                if (!found) { widgetData._sandboxFrame.contentWindow.postMessage({ __vcpHostCmd: 'replace', token: widgetData._sandboxToken, selector: targetSelector, html: newContent }, '*'); found = true; }
+                continue;
+            }
             const targetEl = widgetData.contentContainer.querySelector(targetSelector);
             if (!targetEl) continue;
             hits.push(widgetId);
@@ -319,6 +386,11 @@
         }
 
         window.VCPDesktop.visibilityFreezer?.forget?.(widgetData);
+        try { widgetData._declarativeInstance?.dispose?.(); } catch (e) { console.warn('[Desktop] Declarative dispose error:', e); }
+        widgetData._declarativeInstance = null;
+        if (widgetData._sandboxFrame) { try { widgetData._sandboxFrame.remove(); } catch { /* ignore */ } widgetData._sandboxFrame = null; widgetData._sandboxToken = null; }
+        if (widgetData._scope) { try { widgetData._scope.dispose('widget-runtime-disposed'); } catch { /* ignore */ } widgetData._scope = null; }
+        widgetData._inFlightCount = 0;
         widgetData._clock?.dispose();
         widgetData._clock = null;
         window.VCPDesktop.performanceManager?.widgetStats?.delete(widgetId);
@@ -670,7 +742,7 @@
                         documentElement: root,
                     };
                     
-                    var vcpAPI = {
+                    var vcpAPI = window.__vcpCreateWidgetApi ? window.__vcpCreateWidgetApi('${widgetId}') : {
                         fetch: function(endpoint, opts) { return window.__vcpProxyFetch(endpoint, opts); },
                         post: function(messages, opts) { return window.__vcpProxyPost(messages, opts); },
                         weather: function() { return window.__vcpProxyFetch('/admin_api/weather'); },
@@ -760,11 +832,147 @@
      *
      * @param {object} widgetData
      */
+    function resolveScopedAssetName(widgetData, rawUrl, extRe) {
+        const savedId = widgetData?.savedId;
+        if (!savedId || typeof rawUrl !== 'string') return null;
+        const clean = rawUrl.trim().split(/[?#]/)[0];
+        let rel = _isRelativeUrl(clean) ? clean.replace(/^(?:\.\/)+/, '') : '';
+        if (!rel && /^file:\/\//i.test(clean)) {
+            try {
+                const p = decodeURIComponent(new URL(clean).pathname).replace(/\\/g, '/'), m = `/DesktopWidgets/${savedId}/`, i = p.lastIndexOf(m);
+                if (i >= 0) rel = p.slice(i + m.length);
+            } catch { return null; }
+        }
+        return (!rel || rel.includes('..') || /[\\/]/.test(rel) || !extRe.test(rel)) ? null : rel;
+    }
+
+    async function prepareIframeUserHtml(widgetData, rawHtml) {
+        const bridge = window.desktopAPI || window.electronAPI, readAnimLib = bridge?.readDocumentAnimationLibrary, preloadLibs = [];
+        const loadScoped = async (url, extRe) => {
+            const f = resolveScopedAssetName(widgetData, url, extRe), r = (f && bridge?.desktopLoadWidgetFile) ? await bridge.desktopLoadWidgetFile({ widgetId: widgetData.savedId, fileName: f }).catch(() => null) : null;
+            return (r?.success && (!r.encoding || r.encoding === 'utf-8') && typeof r.content === 'string') ? r.content : null;
+        };
+        let workingHtml = String(rawHtml || '');
+        if (typeof DOMParser === 'function') {
+            try {
+                const doc = new DOMParser().parseFromString(workingHtml, 'text/html');
+                doc.querySelectorAll('meta[name="vcp-sandbox"],meta[http-equiv="Content-Security-Policy" i]').forEach(n => n.remove());
+                for (const link of [...doc.querySelectorAll('link[rel="stylesheet" i][href]')]) {
+                    const href = (link.getAttribute('href') || '').trim(), css = await loadScoped(href, /\.css$/i);
+                    if (css !== null) { const st = doc.createElement('style'); st.textContent = css.replace(/<\/style/gi, '<\\/style'); link.replaceWith(st); }
+                    else if (/^file:\/\//i.test(href) || _isRelativeUrl(href)) link.remove();
+                }
+                for (const sNode of [...doc.querySelectorAll('script[src]')]) {
+                    const rawSrc = (sNode.getAttribute('src') || '').trim();
+                    const libKey = /pixi/i.test(rawSrc) ? 'pixi' : (/three/i.test(rawSrc) ? 'three' : (/anime/i.test(rawSrc) ? 'anime' : ''));
+                    if (libKey && typeof readAnimLib === 'function') { const lib = readAnimLib(libKey); if (lib) { preloadLibs.push(lib); sNode.remove(); continue; } }
+                    const js = await loadScoped(rawSrc, /\.js$/i);
+                    if (js !== null) { const el = doc.createElement('script'); el.textContent = js.replace(/<\/script/gi, '<\\/script'); sNode.replaceWith(el); }
+                    else if (/^file:\/\//i.test(rawSrc) || _isRelativeUrl(rawSrc)) sNode.remove();
+                }
+                for (const sNode of doc.querySelectorAll('script:not([src])')) if (/<\/script/i.test(sNode.textContent)) sNode.textContent = sNode.textContent.replace(/<\/script/gi, '<\\/script');
+                workingHtml = doc.documentElement ? `<!DOCTYPE html>${doc.documentElement.outerHTML}` : workingHtml;
+            } catch { /* fallback */ }
+        }
+        if (typeof readAnimLib === 'function') {
+            for (const [re, key, sym] of [[/\bPIXI\b/, 'pixi', 'PIXI'], [/\bTHREE\b/, 'three', 'THREE'], [/\banime\b/, 'anime', 'anime']]) {
+                if (re.test(workingHtml) && !preloadLibs.some(c => c.includes(sym))) { const lib = readAnimLib(key); if (lib) preloadLibs.push(lib); }
+            }
+        }
+        return { workingHtml, libTags: preloadLibs.map(code => `<script>${code.replace(/<\/script/gi, '<\\/script')}<\/script>`).join('\n') };
+    }
+
+    function mountStrictIframeSandbox(widgetData, widgetId, rawHtml) {
+        const scope = ensureWidgetScope(widgetData, widgetId), scopedApi = createWidgetVcpApi(widgetId), hostBridge = window.desktopAPI || window.electronAPI;
+        const secretToken = `vcp_sbx_${widgetId}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`, iframe = document.createElement('iframe');
+        iframe.setAttribute('sandbox', 'allow-scripts'); iframe.setAttribute('referrerpolicy', 'no-referrer');
+        iframe.className = 'vcp-strict-sandbox-frame'; iframe.style.cssText = 'width:100%;height:100%;min-height:140px;border:0;display:block;background:transparent;';
+        widgetData._sandboxFrame = iframe; widgetData._sandboxToken = secretToken;
+        const clockSrc = window.VCPDesktop.residency.createClock.toString();
+        const bridgeScript = `<script>(function(){
+  const TOKEN=${JSON.stringify(secretToken)},clock=(${clockSrc})(window);
+  window.setTimeout=clock.setTimeout;window.setInterval=clock.setInterval;window.clearTimeout=clock.clear;window.clearInterval=clock.clear;window.requestAnimationFrame=clock.requestAnimationFrame;window.cancelAnimationFrame=clock.clear;
+  let seq=0;const pending=new Map(),streams=new Map();
+  const reportSize=()=>{const b=document.body;if(b)parent.postMessage({__vcpStrictSize:true,token:TOKEN,width:b.scrollWidth,height:Math.ceil(b.getBoundingClientRect().height||b.scrollHeight)},'*');};
+  window.addEventListener('message',(e)=>{
+    const d=e.data;if(!d)return;
+    if(d.__vcpStrictStream&&streams.has(d.id)){try{streams.get(d.id)(d.packet);}catch{}return;}
+    if(d.__vcpStrictReply&&pending.has(d.id)){const p=pending.get(d.id);pending.delete(d.id);streams.delete(d.id);return d.ok?p.resolve(d.result):p.reject(new Error(d.error||'Sandbox RPC failed'));}
+    if(d.token!==TOKEN)return;
+    if(d.__vcpHostCmd==='clock'){clock.limit(Boolean(d.limited));clock.pause(Boolean(d.paused));try{document.getAnimations?.().forEach(a=>d.paused?a.pause():a.play());}catch{}}
+    else if(d.__vcpHostCmd==='replace'&&typeof d.selector==='string'){const el=document.querySelector(d.selector);if(el){el.innerHTML=String(d.html??'');reportSize();}}
+  });
+  const rpc=(ns,method,args,onStream)=>new Promise((resolve,reject)=>{const id='rpc_'+(++seq);pending.set(id,{resolve,reject});if(typeof onStream==='function')streams.set(id,onStream);parent.postMessage({__vcpStrictRpc:true,token:TOKEN,id,ns,method,args},'*');});
+  const cdsFn=(p,o)=>rpc('vcp','cds',[p,o]);cdsFn.topics=(o)=>rpc('vcp','cds',[{op:'topics'},o]);cdsFn.messages=(p,o)=>rpc('vcp','cds',[{...(p||{}),op:'messages'},o]);cdsFn.bookmarks=(p,o)=>rpc('vcp','cds',[{...(p||{}),op:'bookmarks'},o]);
+  cdsFn.memories=(a,b)=>rpc('vcp','cds',[(typeof a==='string'&&typeof b==='string')?{op:'memories',maid:a,query:b}:{...(a||{}),op:'memories'},typeof b==='object'?b:undefined]);
+  window.vcpAPI=Object.freeze({fetch:(ep,o)=>rpc('vcp','fetch',[ep,o]),post:(m,o)=>rpc('vcp','post',[m,o]),weather:(o)=>rpc('vcp','weather',[o]),tool:(n,a,o)=>rpc('vcp','tool',[n,a,o]),schema:(n,o)=>rpc('vcp','schema',[n,o]),records:(q,o)=>rpc('vcp','records',[q,o]),cds:cdsFn,workflow:(w,i,o)=>rpc('vcp','workflow',[w,i,o?{pinnedSteps:o.pinnedSteps,maid:o.maid,__streamEvents:typeof o.onEvent==='function'}:undefined],o?.onEvent)});
+  window.musicAPI=Object.freeze({play:()=>rpc('music','play',[]),pause:()=>rpc('music','pause',[]),getState:()=>rpc('music','getState',[]),setVolume:(v)=>rpc('music','setVolume',[v]),seek:(p)=>rpc('music','seek',[p]),send:(c,m)=>rpc('music','send',[c,m])});
+  window.widgetFS=Object.freeze({saveFile:(n,c,e)=>rpc('fs','saveFile',[n,c,e]),loadFile:(n)=>rpc('fs','loadFile',[n]),listFiles:()=>rpc('fs','listFiles',[])});
+  window.addEventListener('load',reportSize);if(typeof ResizeObserver==='function')window.addEventListener('DOMContentLoaded',()=>{if(document.body)new ResizeObserver(reportSize).observe(document.body);});
+})();<\/script>`;
+
+        const allowedVcp = new Set(['fetch', 'post', 'weather', 'tool', 'workflow', 'schema', 'records', 'cds']);
+        const musicOps = {
+            play: () => hostBridge?.musicPlay?.(), pause: () => hostBridge?.musicPause?.(),
+            setVolume: (v) => hostBridge?.setMusicVolume?.(v), seek: (p) => hostBridge?.seekMusic?.(p),
+            send: (ch, m) => { if (ch !== 'music-remote-command') throw new Error('Unsupported channel'); hostBridge?.sendMusicRemoteCommand?.(m); return { ok: true }; },
+            getState: async () => { const r = await hostBridge?.getMusicState?.(), s = r?.state && typeof r.state === 'object' ? r.state : r, pos = s?.current_time ?? s?.position_secs ?? s?.position, dur = s?.duration ?? s?.duration_secs; return (s && typeof s === 'object' && (pos != null || dur != null)) ? { ...s, current_time: pos, position_secs: pos, position: pos, duration: dur, duration_secs: dur } : s; },
+        };
+        const fsOps = {
+            saveFile: (n, c, e) => hostBridge.desktopSaveWidgetFile({ widgetId: widgetData.savedId, fileName: n, content: c, encoding: e || 'utf-8' }),
+            loadFile: (n) => hostBridge.desktopLoadWidgetFile({ widgetId: widgetData.savedId, fileName: n }),
+            listFiles: () => hostBridge.desktopListWidgetFiles(widgetData.savedId),
+        };
+        const onMessage = async (event) => {
+            if (event.source !== iframe.contentWindow || !event.data || event.data.token !== secretToken) return;
+            const d = event.data;
+            if (d.__vcpStrictSize === true && !widgetData.fixedSize) {
+                if (typeof d.height === 'number' && Number.isFinite(d.height) && d.height > 20) iframe.style.height = `${Math.min(2400, Math.max(80, d.height))}px`;
+                return;
+            }
+            if (d.__vcpStrictRpc !== true) return;
+            try {
+                const args = Array.isArray(d.args) ? d.args.map(a => (a !== null && typeof a === 'object' ? JSON.parse(JSON.stringify(a)) : a)) : [];
+                let result;
+                if (d.ns === 'vcp' && allowedVcp.has(d.method)) {
+                    if (d.method === 'workflow' && args[2]?.__streamEvents) {
+                        const opts = { ...args[2], onEvent: (packet) => iframe.contentWindow?.postMessage({ __vcpStrictStream: true, id: d.id, packet }, '*') };
+                        delete opts.__streamEvents; result = await scopedApi.workflow(args[0], args[1], opts);
+                    } else result = await scopedApi[d.method](...args);
+                } else if (d.ns === 'music' && Object.hasOwn(musicOps, d.method)) result = await musicOps[d.method](...args);
+                else if (d.ns === 'fs' && Object.hasOwn(fsOps, d.method)) { if (!widgetData.savedId) throw new Error('Widget not saved yet.'); result = await fsOps[d.method](...args); }
+                else throw new Error(`Unsupported RPC ${d.ns}.${d.method}`);
+                iframe.contentWindow?.postMessage({ __vcpStrictReply: true, id: d.id, ok: true, result }, '*');
+            } catch (err) { iframe.contentWindow?.postMessage({ __vcpStrictReply: true, id: d.id, ok: false, error: err?.message || String(err) }, '*'); }
+        };
+
+        if (scope?.listen) scope.listen(window, 'message', onMessage, undefined, 'strict-sandbox-rpc');
+        else { window.addEventListener('message', onMessage); (widgetData._windowListeners ||= []).push({ type: 'message', listener: onMessage }); }
+        widgetData.contentContainer.innerHTML = ''; widgetData.contentContainer.appendChild(iframe);
+        const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob: file: https: http:; media-src data: blob: file: https: http:; font-src data: https: http:; connect-src 'none'; form-action 'none'; base-uri 'none'">`;
+        const baseStyle = '<style data-vcp-sandbox-base="1">:root{color-scheme:dark;}body{margin:0;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;}</style>';
+        void prepareIframeUserHtml(widgetData, rawHtml).then(({ workingHtml, libTags }) => {
+            if (widgetData._sandboxFrame !== iframe) return;
+            const headInsert = `<meta charset="utf-8">${cspMeta}${baseStyle}${bridgeScript}${libTags}`;
+            iframe.srcdoc = /<head[\s>]/i.test(workingHtml) ? workingHtml.replace(/<head([^>]*)>/i, (_m, attrs) => `<head${attrs}>${headInsert}`) : `<!DOCTYPE html><html><head>${headInsert}</head><body>${workingHtml}</body></html>`;
+        });
+    }
+
     function processInlineScripts(widgetData) {
+        const widgetId = widgetData.element.dataset.widgetId;
         const clock = widgetData._clock ||= window.VCPDesktop.residency.createClock(window);
+        ensureWidgetScope(widgetData, widgetId);
+        const rawSource = getWidgetSource(widgetData), declSpec = extractDeclarativeSpec(rawSource);
+        if (declSpec) {
+            widgetData._declarativeSpec = declSpec; widgetData._dormancyMode = declSpec.dormancy || 'detach'; widgetData._dormant = false;
+            const mountNow = () => { if (!widgetData.isRemoving && state.widgets.has(widgetId) && window.VCPDesktop?.declarativeWidget?.mount) widgetData._declarativeInstance = window.VCPDesktop.declarativeWidget.mount(widgetData, declSpec, createWidgetVcpApi(widgetId)); };
+            if (window.VCPDesktop?.declarativeWidget?.mount) mountNow(); else window.addEventListener('vcp-declarative-widget-ready', mountNow, { once: true });
+            window.VCPDesktop.visibilityFreezer?.track?.(widgetData);
+            return;
+        }
+        if (!widgetData.trustedHost) { mountStrictIframeSandbox(widgetData, widgetId, rawSource); window.VCPDesktop.visibilityFreezer?.track?.(widgetData); return; }
         window.VCPDesktop.visibilityFreezer?.track?.(widgetData);
         const scriptElements = widgetData.contentContainer.querySelectorAll('script');
-        const widgetId = widgetData.element.dataset.widgetId;
 
         scriptElements.forEach(oldScript => {
             const rawSrc = oldScript.getAttribute('src');
@@ -904,6 +1112,7 @@
         disposeRuntime: disposeWidgetRuntime,
         getSource: getWidgetSource,
         setSource: setWidgetSource,
+        createVcpApi: createWidgetVcpApi,
     };
 
 })();
