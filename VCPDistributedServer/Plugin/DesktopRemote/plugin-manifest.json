@@ -104,7 +104,23 @@
           "properties": {
             "htmlContent": {
               "type": "string",
-              "description": "自定义挂件完整 HTML 代码（与 builtinWidgetKey/metricComponent 三选一）"
+              "description": "自定义挂件完整 HTML 代码（与 widgetSpec/builtinWidgetKey/metricComponent 多选一）"
+            },
+            "widgetSpec": {
+              "type": ["object", "string"],
+              "description": "声明式微应用规范 JSON（形如 {\"kind\":\"vcp-widget\",\"title\":\"...\",\"tool\":\"PluginName\",\"args\":{},\"refreshSec\":60}，零手写 HTML 直接调用后端插件或工作流并在 V6 表面渲染）"
+            },
+            "toolName": {
+              "type": "string",
+              "description": "声明式快捷创建：直接指定要挂载到桌面的后端插件名（配合 toolArgs）"
+            },
+            "toolArgs": {
+              "type": ["object", "string"],
+              "description": "声明式快捷创建：传给 toolName 或 workflowId 的预设键值参数 JSON"
+            },
+            "workflowId": {
+              "type": "string",
+              "description": "声明式快捷创建：直接指定要挂载到桌面的无头工作流 ID"
             },
             "builtinWidgetKey": {
               "type": "string",
@@ -242,5 +258,5 @@
       }
     ]
   },
-  "infDescription": "核心契约: 操作 VCPdesktop 桌面挂件前先调 `QueryDesktop` 与 `QueryDock` 感知活跃挂件 ID、收藏目录及可用应用；`CreateWidget` 支持传入自定义 `htmlContent`（复杂逻辑放入 `scriptFiles` 自动生成持久化 `app.js`）或 `builtinWidgetKey` 内置监控组件；`SetWallpaper` 支持 HTTP URL、`file://` 本地媒体及完整 `<!DOCTYPE html>` 动态壁纸源码。"
+  "infDescription": "核心契约: 操作 VCPdesktop 桌面挂件前先调 `QueryDesktop` 与 `QueryDock` 感知活跃挂件 ID、收藏目录及可用应用；`CreateWidget` 支持传入声明式 `widgetSpec`（或简写 `toolName`+`toolArgs` / `workflowId` 零手写 HTML 直连后端插件与工作流）、自定义 `htmlContent`（复杂逻辑放入 `scriptFiles` 自动生成持久化 `app.js`）或 `builtinWidgetKey` 内置监控组件；`SetWallpaper` 支持 HTTP URL、`file://` 本地媒体及完整 `<!DOCTYPE html>` 动态壁纸源码。"
 }

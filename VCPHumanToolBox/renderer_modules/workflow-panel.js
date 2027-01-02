@@ -3,7 +3,7 @@
 // 严格遵循 View Projection 原则：渲染进程零拓扑调度计算，仅经 SSE 流与 wfr-* 快照做确定性视图投影。
 
 import { buildSchemaForm } from './schema-form-builder.js';
-import { createToolboxResultSurface, openRecordInspectorModal } from './result-surface.js';
+import { createToolboxResultSurface, openRecordInspectorModal, createPinToDesktopAction } from './result-surface.js';
 import { createWorkflowLens, STATUS_LABELS } from './workflow-lens.js';
 import { showNotification } from './ui/canvas-handler.js';
 import { formatDurationLabel } from '../../modules/renderer/toolPayloadViewerCore.js';
@@ -1122,6 +1122,8 @@ export function mountWorkflowWorkspace(container, {
                 : { type: 'object', properties: {} }
         };
 
+        const pinWorkflowAction = createPinToDesktopAction(api, () => activeFormCtrl, () => ({ title: def.name || def.id, workflowId: def.id }), showNotification);
+
         if (viewMode === 'app') {
             const split = doc.createElement('div');
             split.className = 'ht-workbench-split ht-wf-app-split';
@@ -1139,7 +1141,7 @@ export function mountWorkflowWorkspace(container, {
                 initialDraft: savedInputs,
                 api,
                 submitLabel: '▶ 一键并发运行工作流',
-                extraActions: [{
+                extraActions: [...pinWorkflowAction, {
                     label: '🔬 展开 SVG 拓扑镜',
                     alignRight: true,
                     onClick: () => {
@@ -1182,6 +1184,7 @@ export function mountWorkflowWorkspace(container, {
                 initialDraft: savedInputs,
                 api,
                 submitLabel: Object.keys(pinnedSteps).length > 0 ? '⚡ 携断点增量运行' : '▶ 运行并实时观测拓扑',
+                extraActions: pinWorkflowAction,
                 onDraftChange: (snap) => prefs?.setDraft?.(draftKey, snap),
                 onSubmit: async (compiledInputs) => triggerRun(compiledInputs)
             });

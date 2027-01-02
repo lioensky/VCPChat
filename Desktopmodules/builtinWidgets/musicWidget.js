@@ -156,6 +156,7 @@
             y: window.innerHeight - 100,
             width: 360,
             height: 60,
+            trustedHost: true,
         });
 
         widgetData.contentBuffer = MUSIC_HTML;

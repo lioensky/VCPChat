@@ -9,7 +9,7 @@ const isRecord = value => value !== null && typeof value === 'object' && !Array.
 
 async function readDocument(file) {
     try {
-        if (!(await fs.lstat(file)).isFile()) throw new Error('书签路径不是普通文件');
+        if (!(await fs.lstat(file)).isFile()) throw Object.assign(new Error('书签路径不是普通文件'), { code: 'INVALID_BOOKMARK_FILE' });
         const doc = JSON.parse(await fs.readFile(file, 'utf8'));
         if (doc?.version !== 1 || !isRecord(doc.marks) ||
             !Object.values(doc.marks).every(mark => isRecord(mark) && validColor(mark.color))) {
@@ -79,4 +79,6 @@ function createTurnBookmarks(queue) {
     };
 }
 
-module.exports = { createTurnBookmarks };
+const readBookmarkMarks = async file => Object.fromEntries(Object.entries((await readDocument(file)).marks).map(([id, m]) => [id, m.color.toLowerCase()]));
+
+module.exports = { createTurnBookmarks, readBookmarkMarks };

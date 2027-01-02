@@ -1429,6 +1429,7 @@ if (!gotTheLock) {
             settingsManager: appSettingsManager,
             APP_DATA_ROOT_IN_PROJECT,
             appFeatures,
+            getChatDataService: () => chatDataService,
         });
         await embeddedAppSessions?.closeAll();
         embeddedAppTasks?.dispose('main-window-reinitialized');

@@ -290,6 +290,7 @@
             y: CONSTANTS.TITLE_BAR_HEIGHT + 40,
             width: 380,
             height: 520,
+            trustedHost: true,
         });
 
         widgetData.contentBuffer = TRANSLATE_HTML;

@@ -628,6 +628,7 @@ async function _handleGetStyleAutomationStatus(desktopWin) {
 async function _handleCreateWidget(commandPayload, desktopWin) {
     const {
         htmlContent,
+        widgetSpec,
         x,
         y,
         width,
@@ -642,8 +643,15 @@ async function _handleCreateWidget(commandPayload, desktopWin) {
         options: rawOptions,
     } = commandPayload;
 
+    if (widgetSpec) {
+        if (typeof desktopHandlersRef?.spawnDeclarativeWidget !== 'function') throw new Error('Declarative widget host (spawnDeclarativeWidget) is not available.');
+        const specInput = (typeof widgetSpec === 'object' && widgetSpec !== null && saveName && !widgetSpec.title) ? { ...widgetSpec, title: saveName } : widgetSpec;
+        const spawned = await desktopHandlersRef.spawnDeclarativeWidget(specInput, { widgetId, x, y, width, height, pinned: Boolean(autoSave), origin: 'desktop-remote' });
+        return { status: 'success', result: { content: [{ type: 'text', text: `### Declarative Widget Created\n\n- widgetId: \`${spawned.widgetId}\`\n- title: ${spawned.title}\n- kind: \`vcp-widget\`\n- savedDir: \`AppData/DesktopWidgets/${spawned.savedId}\`\n` }] } };
+    }
+
     if (!htmlContent && !builtinWidgetKey && !metricComponent) {
-        throw new Error("CreateWidget requires one of 'htmlContent', 'builtinWidgetKey' or 'metricComponent'.");
+        throw new Error("CreateWidget requires one of 'htmlContent', 'widgetSpec', 'builtinWidgetKey' or 'metricComponent'.");
     }
 
     const targetWin = await ensureDesktopWindow(desktopWin, {
@@ -651,7 +659,8 @@ async function _handleCreateWidget(commandPayload, desktopWin) {
         errorMessage: 'Unable to open desktop window for widget creation.',
     });
 
-    const finalWidgetId = widgetId || `remote-widget-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+    const callerId = typeof widgetId === 'string' && widgetId.trim() && !/^builtin-/i.test(widgetId.trim()) ? widgetId.trim() : '';
+    const cleanPreSavedId = typeof preSavedId === 'string' && preSavedId.trim() && !/^builtin-/i.test(preSavedId.trim()) ? preSavedId.trim() : null;
     // 调用方 options 为底（内置挂件 spawn 会用到），显式坐标与尺寸覆盖其上
     const options = (rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions))
         ? { ...rawOptions }
@@ -661,13 +670,13 @@ async function _handleCreateWidget(commandPayload, desktopWin) {
     if (typeof width === 'number') options.width = width;
     if (typeof height === 'number') options.height = height;
 
-    let savedId = null;
-    let finalHtmlContent = htmlContent;
     const hasScriptCode = typeof scriptCode === 'string' && scriptCode.trim().length > 0;
+    const savedId = hasScriptCode ? `saved-${Date.now()}-${Math.random().toString(36).substring(2, 8)}` : null;
+    const finalWidgetId = callerId || savedId || `remote-widget-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
+    let finalHtmlContent = htmlContent;
 
     if (hasScriptCode) {
-        savedId = `saved-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-        const widgetDir = path.join(PROJECT_ROOT, 'AppData', 'DesktopWidgets', savedId);
+        const widgetDir = path.join(desktopHandlersRef?.getWidgetsDir?.() || path.join(PROJECT_ROOT, 'AppData', 'DesktopWidgets'), savedId);
         await fs.ensureDir(widgetDir);
         await fs.writeFile(path.join(widgetDir, 'app.js'), scriptCode, 'utf-8');
         await fs.writeFile(path.join(widgetDir, 'widget.html'), htmlContent, 'utf-8');
@@ -698,13 +707,19 @@ async function _handleCreateWidget(commandPayload, desktopWin) {
         }
     }
 
+    if (finalHtmlContent) {
+        if (savedId) desktopHandlersRef?.noteLiveWidgetSource?.(savedId, null);
+        if (finalWidgetId !== savedId) desktopHandlersRef?.noteLiveWidgetSource?.(finalWidgetId, hasScriptCode ? `${finalHtmlContent}\0${scriptCode}` : finalHtmlContent, saveName || '');
+        if (!savedId && cleanPreSavedId && cleanPreSavedId !== finalWidgetId) desktopHandlersRef?.noteLiveWidgetSource?.(cleanPreSavedId, finalHtmlContent, saveName || '');
+    }
+
     const responseData = await requestDesktopRemote(targetWin, 'CreateWidget', {
         widgetId: finalWidgetId,
         htmlContent: finalHtmlContent,
         options,
         autoSave: hasScriptCode ? true : !!autoSave,
         saveName: saveName || (hasScriptCode ? 'AI Widget' : null),
-        preSavedId: savedId || (typeof preSavedId === 'string' && preSavedId ? preSavedId : null),
+        preSavedId: savedId || cleanPreSavedId,
         builtinWidgetKey: builtinWidgetKey || null,
         metricComponent: metricComponent || null,
     }, {

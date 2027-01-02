@@ -3,7 +3,7 @@ import { TOOL_RESULT_START_MARKER, TOOL_RESULT_END_MARKER } from './toolResultRe
 
 const START_TAG = '<<<[DESKTOP_PUSH]>>>';
 const END_TAG = '<<<[DESKTOP_PUSH_END]>>>';
-const VALID_PREFIXES = ['<!doctype', '<div', '<section', '<article', '<main', '<header', '<nav', '<aside', '<canvas', '<svg', '<style', 'target:', '<!--'];
+const VALID_PREFIXES = ['<!doctype', '<div', '<section', '<article', '<main', '<header', '<nav', '<aside', '<canvas', '<svg', '<style', '<script', 'target:', '<!--'];
 const TOOL_RESULT_WINDOW_LENGTH = Math.max(TOOL_RESULT_START_MARKER.length, TOOL_RESULT_END_MARKER.length);
 
 /**
@@ -192,7 +192,7 @@ export function createDesktopPushConsumer({
 
             if (!state.validated && state.buffer.trim().length >= 5) {
                 const trimmedBuffer = state.buffer.trim().toLowerCase();
-                const isValid = VALID_PREFIXES.some(prefix => trimmedBuffer.startsWith(prefix));
+                const isValid = (trimmedBuffer.startsWith('{') && /"kind"\s*:\s*"vcp-widget"/.test(trimmedBuffer)) || VALID_PREFIXES.some(prefix => trimmedBuffer.startsWith(prefix));
                 if (isValid) {
                     state.validated = true;
                     state.isReplaceMode = trimmedBuffer.startsWith('target:');
@@ -223,7 +223,7 @@ export function createDesktopPushConsumer({
                             resetState(state);
                         }, interval);
                     }
-                } else if (state.buffer.trim().length >= 30) {
+                } else if (state.buffer.trim().length >= (trimmedBuffer.startsWith('{') ? 512 : 30)) {
                     logger.warn?.(`[DesktopPush] Invalid content prefix, discarding push block: "${trimmedBuffer.substring(0, 30)}..."`);
                     stopTimer(state);
                     resetState(state);

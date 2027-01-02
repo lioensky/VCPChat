@@ -26,6 +26,11 @@
     <script src="../vendor/pixi.min.js"></script>
     <script src="../vendor/pixi-unsafe-eval.min.js"></script>
     <script src="../vendor/morphdom.min.js"></script>
+    <script src="../vendor/purify.min.js"></script>
+    <script src="../vendor/pele.global.js"></script>
+    <script defer src="../vendor/katex.min.js"></script>
+    <script defer src="../vendor/auto-render.min.js"></script>
+    <script src="../modules/ui-system/lifecycle-scope.js"></script>
 </head>
 <body>
     <!-- 沉浸式标题栏 -->
@@ -427,6 +432,8 @@
     <script src="favorites/favoritesManager.js"></script>
     <!-- 12. API层：vcpAPI 代理 -->
     <script src="api/vcpProxy.js"></script>
+    <!-- 12.5. 核心层：声明式微应用与多挂件休眠治理 -->
+    <script type="module" src="core/declarativeWidget.js"></script>
     <!-- 13. API层：IPC 桥接（依赖 state, status, widget） -->
     <script src="api/ipcBridge.js"></script>
     <!-- 13.5. API层：桌面指标服务 -->

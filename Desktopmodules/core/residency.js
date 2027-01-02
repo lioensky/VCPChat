@@ -2,13 +2,15 @@
 (() => {
     // Unlike SurfaceTaskOwner's promise API, legacy widgets cancel numeric handles.
     function createClock(env) {
-        const tasks = new Map(), now = () => env.performance.now();
+        const perf = env.performance || Date, st = env.setTimeout.bind(env), ct = env.clearTimeout.bind(env);
+        const raf = env.requestAnimationFrame ? env.requestAnimationFrame.bind(env) : (fn => st(() => fn(perf.now()), 16));
+        const caf = env.cancelAnimationFrame ? env.cancelAnimationFrame.bind(env) : ct;
+        const tasks = new Map(), now = () => perf.now();
         let seq = 0, paused = false, dead = false, stoppedAt = 0, offset = 0, limited = false;
         function disarm(t) {
             ++t.version;
             if (t.handle == null) return;
-            if (t.frame && !t.waiting) env.cancelAnimationFrame(t.handle);
-            else env.clearTimeout(t.handle);
+            if (t.frame && !t.waiting) caf(t.handle); else ct(t.handle);
             t.handle = null;
         }
         function arm(t) {
@@ -23,11 +25,8 @@
             };
             t.waiting = t.frame && limited;
             if (t.waiting) {
-                t.handle = env.setTimeout(() => {
-                    if (version !== t.version || dead || paused) return;
-                    t.waiting = false; t.handle = env.requestAnimationFrame(fire);
-                }, 60);
-            } else t.handle = t.frame ? env.requestAnimationFrame(fire) : env.setTimeout(fire, Math.max(0, t.due - now()));
+                t.handle = st(() => { if (version === t.version && !dead && !paused) { t.waiting = false; t.handle = raf(fire); } }, 60);
+            } else t.handle = t.frame ? raf(fire) : st(fire, Math.max(0, t.due - now()));
         }
         function add(frame, repeat, fn, delay, args) {
             if (dead) return 0;

@@ -41,7 +41,7 @@ export function mountDocumentAnimationIsland(placeholder, source, sanitize) {
         const name = /^https:\/\/cdn\.jsdelivr\.net\/npm\/(animejs|pixi\.js|three)@[^/]+\/(?:lib|dist|build)\/[^/]+\.js$/.exec(src)?.[1];
         if (!name) return [];
         try {
-            const api = win.utilityAPI || win.electronAPI;
+            const api = win.utilityAPI || win.desktopAPI || win.electronAPI;
             const local = api?.readDocumentAnimationLibrary?.({ animejs: 'anime', 'pixi.js': 'pixi', three: 'three' }[name]);
             return local ? [local] : [];
         } catch (error) { console.warn('[VCP animation] Local library unavailable', error); return []; }

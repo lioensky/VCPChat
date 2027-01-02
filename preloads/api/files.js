@@ -42,7 +42,7 @@ module.exports = {
                 }
                 return cache.get(name);
             };
-        }).roles('utility'),
+        }).roles('utility', 'desktop'),
 
         sendOpenExternalLink: send('open-external-link', 'url').roles('chat', 'utility', 'desktop'),
 

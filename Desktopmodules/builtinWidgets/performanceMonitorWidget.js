@@ -214,6 +214,7 @@
             y: CONSTANTS.TITLE_BAR_HEIGHT + 20,
             width: 320,
             height: 480,
+            trustedHost: true,
         });
 
         // 2. 注入 HTML 内容
