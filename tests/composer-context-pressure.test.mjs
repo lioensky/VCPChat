@@ -364,6 +364,7 @@ test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天�
     const mainHtml = fs.readFileSync(path.join(REPO_ROOT, 'main.html'), 'utf8');
     const css = fs.readFileSync(path.join(REPO_ROOT, 'styles/ui-system/chat-input.css'), 'utf8');
     const renderer = fs.readFileSync(path.join(REPO_ROOT, 'renderer.js'), 'utf8');
+    const coreSub = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/mainChatCoreSubscription.js'), 'utf8');
     const authority = fs.readFileSync(path.join(REPO_ROOT, 'modules/chat/mainChatStateAuthority.js'), 'utf8');
     const composition = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/mainChatComposition.js'), 'utf8');
     const effects = fs.readFileSync(path.join(REPO_ROOT, 'modules/renderer/chatCoreFinishEffects.js'), 'utf8');
@@ -372,7 +373,8 @@ test('源码接线守卫：main.html / chat-input.css / renderer.js / 主聊天�
     assert.match(css, /\.chat-context-pressure-button/);
     assert.match(css, /\.vcp-context-pressure-popover/);
     assert.match(renderer, /mountComposerContextPressure/);
-    assert.match(renderer, /getPressure: \(\) => composerContextPressureController/);
+    assert.match(renderer, /mountMainChatCore/);
+    assert.match(coreSub, /getPressure: \(\) => composerContextPressureController/);
     assert.match(renderer, /getContextCompactionBlockReason/);
     assert.match(authority, /onSelectionChange/);
     assert.doesNotMatch(composition, /onLiveStreamPressure/, '流式读数改由聊天核心的回复事件驱动');
