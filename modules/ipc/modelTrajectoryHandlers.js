@@ -183,7 +183,6 @@ function initialize({ rootDir, getMainWindow: getWindow = null, ipcMain: injecte
             const data = await reader.getRecords({
                 sessionKey,
                 ids: cleanIds,
-                view: options?.view === 'summary' ? 'summary' : 'detail',
                 forceRefresh: Boolean(options?.forceRefresh)
             });
             return { success: true, data };

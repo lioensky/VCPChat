@@ -210,6 +210,59 @@ export function formatToolPayloadText(value, { rawJson = false } = {}) {
         return value;
     }
     if (!rawJson && typeof value === 'object') {
+        // ToolCallRecordQuery 纯指针单层展开结果：按人类可读分段展示，避免外层 JSON 二次转义 \n / \"
+        if (value.queryRef && typeof value.queryRef === 'object' && Array.isArray(value.expandedRecords)) {
+            const qr = value.queryRef;
+            const total = Number.isFinite(qr.total) ? qr.total : value.expandedRecords.length;
+            const summaryParts = [
+                qr.mode ? `模式: ${qr.mode}` : '',
+                qr.format ? `格式: ${qr.format}` : '',
+                `命中: ${total} 条`,
+                `已展开: ${value.expandedRecords.length} 条`
+            ].filter(Boolean);
+            const extraParts = [];
+            if (Array.isArray(qr.missingIds) && qr.missingIds.length) {
+                extraParts.push(`缺失: ${qr.missingIds.join(', ')}`);
+            }
+            if (Array.isArray(value.deletedIds) && value.deletedIds.length) {
+                extraParts.push(`已删除: ${value.deletedIds.join(', ')}`);
+            }
+            if (Array.isArray(value.unexpandedIds) && value.unexpandedIds.length) {
+                extraParts.push(`未展开(${value.unexpandedIds.length}): ${value.unexpandedIds.join(', ')}`);
+            }
+            const blocks = [`[查询引用 | ${summaryParts.join(' | ')}]${extraParts.length ? `\n${extraParts.join(' | ')}` : ''}`];
+            for (let i = 0; i < value.expandedRecords.length; i++) {
+                const item = value.expandedRecords[i] || {};
+                const statusLabel = item.status === 'timeout'
+                    ? '超时'
+                    : (item.success === false || item.status === 'error' || item.status === 'failed' ? '失败' : '成功');
+                const dur = formatDurationLabel(item.durationMs);
+                const flags = [
+                    item.truncated === true ? '已截断' : '',
+                    item.sanitized === true ? '已精简' : ''
+                ].filter(Boolean).join('/');
+                const header = `[${i + 1}] ${[
+                    item.toolName || '未知工具',
+                    statusLabel,
+                    dur,
+                    item.id || '',
+                    flags
+                ].filter(Boolean).join(' | ')}`;
+                const childRet = item.returnContent;
+                let body = '';
+                if (childRet && typeof childRet === 'object' && childRet.queryRef && typeof childRet.queryRef === 'object' && !Array.isArray(childRet.expandedRecords)) {
+                    const nested = childRet.queryRef;
+                    const ids = Array.isArray(nested.matchedIds) ? nested.matchedIds : [];
+                    body = `(单层展开到此为止) mode=${nested.mode || '-'}, format=${nested.format || '-'}, matchedIds=[${ids.join(', ')}]`;
+                } else {
+                    body = formatToolPayloadText(childRet);
+                    if (!body && item.errorText) body = String(item.errorText);
+                    if (!body) body = '（无输出）';
+                }
+                blocks.push(`${header}\n${body}`);
+            }
+            return blocks.join('\n\n────────────────────\n\n');
+        }
         // 如 LinuxShellExecutor：content[] 含给 AI 的 100 行截断摘要，而 results[].output 保存完整未截断终端输出
         if (Array.isArray(value.results) && value.results.some(r => r && typeof r === 'object' && (
             typeof r.output === 'string'

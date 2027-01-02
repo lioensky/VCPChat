@@ -901,7 +901,7 @@ export function createMessageSummaryViewer(refs = {}) {
             outputText = step.rawSummary || '（无输出摘要）';
         }
 
-        state.ui.copyBtn.title = record?.truncated ? '复制当前预览' : '复制完整输出';
+        state.ui.copyBtn.title = record?.truncated ? '复制当前截断内容' : '复制完整输出';
         state.currentOutputText = outputText;
         const chunkInfo = splitTextIntoChunks(outputText, {
             initialMaxLines: MICROCARD_FIRST_MAX_LINES,
@@ -920,7 +920,7 @@ export function createMessageSummaryViewer(refs = {}) {
             noticeText.textContent = '正在查询工具摘要...';
             retryBtn.hidden = true;
         } else {
-            const msg = record?.truncated ? '当前为截断预览，打开大屏查看详情' : buildNoticeText(step, state.lastFetchResp);
+            const msg = record?.truncated ? '内容超过展示上限，已按头尾截断显示' : buildNoticeText(step, state.lastFetchResp);
             noticeBar.hidden = !msg;
             noticeText.textContent = msg;
             retryBtn.hidden = !(
@@ -932,7 +932,7 @@ export function createMessageSummaryViewer(refs = {}) {
         }
     }
 
-    async function queryRecord(sessionKey, ids, view, forceRefresh) {
+    async function queryRecord(sessionKey, ids, forceRefresh) {
         if (!sessionKey || typeof refs.electronAPI?.modelTrajectoryGetToolRecords !== 'function') {
             return {
                 ok: false,
@@ -942,7 +942,7 @@ export function createMessageSummaryViewer(refs = {}) {
                 errorMessage: '当前窗口未绑定聊天会话，仅显示本地摘要'
             };
         }
-        const res = await refs.electronAPI.modelTrajectoryGetToolRecords(sessionKey, ids, {view, forceRefresh});
+        const res = await refs.electronAPI.modelTrajectoryGetToolRecords(sessionKey, ids, { forceRefresh });
         if (!res?.success) throw Error(res?.error || '查询工具记录失败');
         return {...res.data, ok: res.data?.authStatus === 'ok'};
     }
@@ -968,7 +968,7 @@ export function createMessageSummaryViewer(refs = {}) {
         renderMicrocardContent(state);
 
         try {
-            const resp = await queryRecord(state.sessionKey, [step.tcrId], 'summary', forceRefresh);
+            const resp = await queryRecord(state.sessionKey, [step.tcrId], forceRefresh);
             if (!activeCard || activeCard !== state || state.requestSeq !== seq || state.activeIndex !== targetIdx) return;
             state.isLoading = false;
             state.lastFetchResp = resp;
@@ -1031,7 +1031,7 @@ export function createMessageSummaryViewer(refs = {}) {
             initialRowKey,
             sessionKey: state.sessionKey,
             viewMode: 'message',
-            fetchRecords: ({ sessionKey, ids, forceRefresh }) => queryRecord(sessionKey, ids, 'detail', forceRefresh),
+            fetchRecords: ({ sessionKey, ids, forceRefresh }) => queryRecord(sessionKey, ids, forceRefresh),
             win,
             doc,
             VCPIcons,

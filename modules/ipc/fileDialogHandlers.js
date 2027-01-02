@@ -1020,10 +1020,7 @@ function initialize(mainWindow, context) {
                     },
                 };
             }
-            const data = await reader.getRecords({
-                ids,
-                view: payload?.view === 'summary' ? 'summary' : 'detail',
-            });
+            const data = await reader.getRecords({ ids });
             return { success: true, data };
         } catch (error) {
             console.error('[Main Process] text-viewer:get-tool-records failed:', error);

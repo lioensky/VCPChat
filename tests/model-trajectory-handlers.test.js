@@ -162,7 +162,7 @@ test('model-trajectory:get-tool-records enforces sender guard, validates inputs,
         const ok = await call('model-trajectory:get-tool-records', sender, 'a__t', ['tcr-1', 'tcr-1', ''], { forceRefresh: true });
         assert.equal(ok.success, true);
         assert.equal(ok.data.records['tcr-1'].returnContent, 'ok');
-        assert.deepEqual(calls, [{ sessionKey: 'a__t', ids: ['tcr-1'], view: 'detail', forceRefresh: true }]);
+        assert.deepEqual(calls, [{ sessionKey: 'a__t', ids: ['tcr-1'], forceRefresh: true }]);
 
         const badIds = await call('model-trajectory:get-tool-records', sender, 'a__t', 'not-array');
         assert.equal(badIds.success, false);

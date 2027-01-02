@@ -865,7 +865,9 @@ export function openToolRecordViewerModal({
         refreshBtn.disabled = isTurnLoading || !entry.tcrId;
 
         if (remote) {
-            sourceChip.textContent = remote.sanitized ? '来源: 服务端详情（已精简）' : '来源: 完整记录';
+            sourceChip.textContent = remote.truncated
+                ? '来源: 服务端详情（已截断）'
+                : (remote.sanitized ? '来源: 服务端详情（已精简）' : '来源: 完整记录');
         } else if (!entry.tcrId) {
             sourceChip.textContent = '来源: 本地轨迹摘要（无 tcrId）';
         } else {

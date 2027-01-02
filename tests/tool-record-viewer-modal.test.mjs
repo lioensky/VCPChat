@@ -1289,3 +1289,99 @@ test('pending revisits reuse the request and search keeps the step rail intact',
         win.close();
     }
 });
+
+test('sourceChip displays truncated status ahead of sanitized and full record', async () => {
+    const { window: win } = new JSDOM('<body></body>', { pretendToBeVisual: true });
+    const doc = win.document;
+    const items = [{ key: 'a', outputRows: [0, 1, 2, 3].map(i => ({
+        key: `r${i}`, visualRole: 'tool-result',
+        message: { parts: [{ kind: 'tool-result', toolName: 'Demo', status: 'success',
+            tcrId: `tcr-${i}`, text: 'sample' }] }
+    })) }];
+    const fixture = {
+        'tcr-0': { toolName: 'Demo', success: true, callContent: '{}', returnContent: 'truncated only', truncated: true, sanitized: false },
+        'tcr-1': { toolName: 'Demo', success: true, callContent: '{}', returnContent: 'truncated + sanitized', truncated: true, sanitized: true },
+        'tcr-2': { toolName: 'Demo', success: true, callContent: '{}', returnContent: 'sanitized only', truncated: false, sanitized: true },
+        'tcr-3': { toolName: 'Demo', success: true, callContent: '{}', returnContent: 'full record', truncated: false, sanitized: false }
+    };
+    const modal = openToolRecordViewerModal({
+        items, win, doc, sessionKey: 'source-chip',
+        fetchRecords: async ({ ids: [id] }) => ({ records: { [id]: fixture[id] } })
+    });
+    const rail = i => doc.querySelectorAll('.tcr-viewer-rail-item')[i];
+    const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+    try {
+        await tick();
+        const headerText = () => doc.querySelector('.tcr-viewer-title-left')?.textContent || '';
+        assert.match(headerText(), /来源: 服务端详情（已截断）/);
+
+        rail(1).click();
+        await tick();
+        assert.match(headerText(), /来源: 服务端详情（已截断）/);
+
+        rail(2).click();
+        await tick();
+        assert.match(headerText(), /来源: 服务端详情（已精简）/);
+
+        rail(3).click();
+        await tick();
+        assert.match(headerText(), /来源: 完整记录/);
+    } finally {
+        modal.close();
+        win.close();
+    }
+});
+
+test('formatToolPayloadText renders ToolCallRecordQuery expandedRecords cleanly and preserves raw JSON mode', () => {
+    const hydrated = {
+        queryRef: {
+            version: 1,
+            mode: 'detail',
+            format: 'markdown',
+            requestedIds: ['tcr-a', 'tcr-b', 'tcr-gone'],
+            matchedIds: ['tcr-a', 'tcr-b'],
+            missingIds: ['tcr-gone'],
+            total: 2
+        },
+        expandedCount: 2,
+        deletedIds: ['tcr-del'],
+        unexpandedIds: ['tcr-extra'],
+        expandedRecords: [
+            {
+                id: 'tcr-a',
+                toolName: 'FileOperator',
+                status: 'success',
+                success: true,
+                durationMs: 120,
+                truncated: true,
+                sanitized: true,
+                returnContent: '第一行\n第二行 "引号"'
+            },
+            {
+                id: 'tcr-b',
+                toolName: 'ToolCallRecordQuery',
+                status: 'success',
+                success: true,
+                durationMs: 5,
+                returnContent: {
+                    queryRef: {
+                        mode: 'list',
+                        format: 'markdown',
+                        matchedIds: ['tcr-0']
+                    }
+                }
+            }
+        ]
+    };
+    const formatted = formatToolPayloadText(hydrated);
+    assert.match(formatted, /\[查询引用 \| 模式: detail \| 格式: markdown \| 命中: 2 条 \| 已展开: 2 条\]/);
+    assert.match(formatted, /缺失: tcr-gone/);
+    assert.match(formatted, /已删除: tcr-del/);
+    assert.match(formatted, /未展开\(1\): tcr-extra/);
+    assert.match(formatted, /\[1\] FileOperator \| 成功 \| 120ms \| tcr-a \| 已截断\/已精简\n第一行\n第二行 "引号"/);
+    assert.match(formatted, /\[2\] ToolCallRecordQuery \| 成功 \| 5ms \| tcr-b\n\(单层展开到此为止\) mode=list, format=markdown, matchedIds=\[tcr-0\]/);
+    assert.ok(!formatted.includes('\\n'), 'should not double-escape newlines');
+
+    const raw = formatToolPayloadText(hydrated, { rawJson: true });
+    assert.match(raw, /"expandedRecords": \[/);
+});
