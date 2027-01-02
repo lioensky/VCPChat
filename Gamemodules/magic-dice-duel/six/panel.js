@@ -41,12 +41,18 @@ export function mountSix({api,dlg,body,note,open,add,button}) {
       box.style.flex='1 1 260px';
       add(box,'b',`${names[i]} · ${p.hp} HP ${s.locked[i]?'已锁定':''}`);
       p.roles.forEach((r,j)=>{
-        const label = `${j===p.active?'◆':'◇'} ${j+1} ${r.name} · ${r.pair}　${r.hp}/${s.maxHp/2}`;
+        const label = `${j===p.active?'◆':'◇'} ${j+1} ${r.name} · ${r.pair}　${r.hp}/${s.maxHp/2}${r.ghostMark?' 〔鬼印〕':''}`;
         add(box,'div',label);
         const bar = add(box,'progress');
         bar.max=s.maxHp/2; bar.value=r.hp; bar.setAttribute('aria-label',label);
       });
       add(box,'small',`侵蚀 ×${p.dots.length}　${p.field?`${p.field.name} ${p.field.left}轮 · ${p.field.text}`:'无场地'}`);
+      const status = [];
+      for (const d of p.preDots || []) status.push(`暗伏 · 投前 ${d.damage} × ${d.left}轮`);
+      if (p.pact) status.push(`悯心 ${p.pact}轮`);
+      if (p.sanction) status.push(`圣裁 +${Math.round(100*p.sanction.boost)}% · ${p.sanction.left}轮`);
+      if (p.extraNext) status.push(`镜甲 · 下次攻击 +${p.extraNext}骰`);
+      if (status.length) add(box,'div',status.join(' ｜ '));
       const detail = add(box,'details');
       add(detail,'summary',p.build.map(c=>c.name).join(' · '));
       for (const c of p.build) add(detail,'div',`${c.name}〔${c.left??'常驻'}〕${c.text}`);
@@ -77,8 +83,12 @@ export function mountSix({api,dlg,body,note,open,add,button}) {
     for (const h of [...s.history].reverse()) {
       add(body,'b',`第 ${h.round} 轮 · ${h.sky}`);
       h.rows.forEach((r,i)=>{
+        if (!r.dice.length) {
+          add(body,'div',`${names[i]} ${r.role}　投前终局 · 未投骰　${r.notes.join(' · ')}`);
+          return;
+        }
         const dice = [...r.order].map((x,j)=>x+'⚀⚁⚂⚃⚄⚅'[r.dice[j]-1]).join(' ');
-        add(body,'div',`${names[i]} ${r.role}　${dice}　主${r.main}辅${r.aux} ${r.stance}　承伤 ${r.direct} + 侵蚀 ${r.dot}　回复 ${r.heal}　${r.notes.join(' · ')}`);
+        add(body,'div',`${names[i]} ${r.role}　${dice}　主${r.main}辅${r.aux} ${r.stance}　承伤 ${r.direct} + 轮末侵蚀 ${r.dot-(r.preDot||0)}　回复 ${r.heal}　${r.notes.join(' · ')}`);
       });
     }
   }

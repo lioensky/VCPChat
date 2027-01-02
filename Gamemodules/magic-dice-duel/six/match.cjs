@@ -1,6 +1,6 @@
 'use strict';
 const {randomUUID, randomInt} = require('node:crypto');
-const {deal,field,axes,table,describe} = require('./content.cjs');
+const {deal,field,axes,table,describe,catalog,cardText} = require('./content.cjs');
 const {facts,check,roll,effects,select,plan,survive} = require('./rules.cjs');
 const {balance} = table;
 function start(hp = 10000, agent = null, rng = randomInt) {
@@ -13,12 +13,15 @@ function view(s,seat) {
   if (!s) return null;
   const {orders,agent,...state} = s;
   return {...state,seat,opponent:agent || '陪练',locked:orders.map(Boolean),own:orders[seat],
-    players:s.players.map(p => ({...p,hp:total(p),fields:p.roles.map((to,i) => field(p.roles[1-i],to))}))};
+    players:s.players.map(p => ({...p,hp:total(p),
+      build:p.build.map(c => ({...c,text:cardText(catalog.get(c.name))})),
+      fields:p.roles.map((to,i) => field(p.roles[1-i],to))}))};
 }
 const stance = f => f.attack ? '攻击' : '防御';
 function preview(p,order) {
   const {f,target,candidates} = plan(p,order);
-  const labels = candidates.map(({name,pending}) =>
+  const labels = candidates.map(({name,pending,effect}) =>
+    effect.cleanse ? `${name}候选 · ${describe(effect)}` :
     Object.keys(pending).length ? `${name}候选 · ${describe(pending)}` : name);
   const next = p.roles[target];
   if (next) labels.push(!next.hp ? '目标已阵亡' : target===p.active ? '留场' : `换至${next.name} · ${field(p.roles[p.active],next).name}`);
@@ -43,7 +46,7 @@ function bot(p,rng) {
     let score = rng(100) + (preferAttack===f.attack ? 90 : 0);
     if (swap && target===1-p.active) score += 240;
     for (const {effect} of candidates) {
-      if (effect.clear && p.dots.length) score += 200;
+      if ((effect.clear || effect.cleanse) && (p.dots.length || p.preDots?.length)) score += 200;
       if (effect.state || effect.dot || effect.weaken) score += 35;
     }
     if (score>best) { best=score; choice=order; }
@@ -67,17 +70,56 @@ function submit(state,seat,a,rng = randomInt) {
   if (s.orders.every(Boolean)) resolve(s,rng);
   return s;
 }
+function applyFatal(p,f,notes) {
+  const res = survive(p,f,notes);
+  if (!res) return false;
+  p.roles[p.active].hp = res.hp;
+  if (res.retreat) {
+    const next = 1 - p.active;
+    if (select(p, next)) notes.push(`归途退场·${p.field.name}`);
+  }
+  return true;
+}
 function resolve(s,rng) {
   const {players,orders,round} = s;
+  const sky = table.weather[(round-1)%table.weather.length];
+  // Pre-roll ambush dots settle before dice are rolled.
+  const preRoles = players.map(p => p.roles[p.active]);
+  const preDotTaken = [0,0], preNotes = [[],[]];
+  players.forEach((p,i) => {
+    const list = p.preDots || [];
+    if (!list.length) return;
+    const dmg = list.reduce((t,d) => t + d.damage, 0);
+    p.preDots = list.map(d => ({...d, left:d.left - 1})).filter(d => d.left > 0);
+    preDotTaken[i] = dmg;
+    const role = p.roles[p.active];
+    role.hp = Math.max(0, role.hp - dmg);
+    preNotes[i].push(`${role.name}投前暗伏侵蚀${dmg}`);
+    if (!role.hp) {
+      applyFatal(p, {front:[], dice:[]}, preNotes[i]);
+      if (!p.roles[p.active].hp && total(p)) p.active = 1 - p.active;
+    }
+  });
+  const [preA, preB] = players.map(total);
+  if (!preA || !preB) {
+    const rows = players.map((p,i) => {
+      const role = preRoles[i];
+      return {order:orders[i],dice:[],main:null,aux:null,role:role.name,preDot:preDotTaken[i],preRole:preRoles[i].name,changed:false,
+        stance:'未投骰',direct:0,dot:preDotTaken[i],heal:0,hp:role.hp,notes:preNotes[i]};
+    });
+    s.history.push({round,sky:sky.name,states:{...s.states},rows});
+    s.orders = [null,null];
+    s.result = preA===preB ? -1 : Number(preB>preA);
+    return;
+  }
   const plans = players.map((p,i) => plan(p,orders[i]));
   const turns = players.map((p,i) => {
-    const order = orders[i], changed = select(p,plans[i].target);
-    return {...facts(order,roll(p,order,rng)),changed,against:plans[1-i].f.attack,states:s.states};
+    const order = orders[i], wasFullHp = total(p) >= s.maxHp, changed = select(p,plans[i].target);
+    return {...facts(order,roll(p,order,rng)),changed,wasFullHp,against:plans[1-i].f.attack,states:s.states};
   });
   const mods = turns.map((f,i) => effects(players[i],f,rng));
   for (const m of mods) for (const key of m.states) s.states[key] = table.states[key].rounds;
   const directScale = Object.keys(s.states).reduce((n,key) => n*table.states[key].direct,1);
-  const sky = table.weather[(round-1)%table.weather.length];
   const shots = turns.map((f,i) => {
     const p = players[i], m = mods[i];
     const weather = sky.attack===f.attack ? sky.boost*(1+sky.gain*f.share(sky.amplifier)) : 0;
@@ -95,20 +137,46 @@ function resolve(s,rng) {
   // Both outgoing hits are final before either seat loses HP.
   const rows = players.map((p,i) => {
     const f = turns[i], m = mods[i], shot = shots[1-i], role = p.roles[p.active];
+    const hadField = p.field;
     const heal = Math.min(s.maxHp/2-role.hp,m.heal);
     role.hp += heal;
+    if (p.pact > 0) {
+      const enemyAttack = turns[1-i].attack && shot.direct > 0;
+      const back = p.roles[1-p.active];
+      if (enemyAttack && back.hp > 0) {
+        const backHeal = Math.min(s.maxHp/2-back.hp, Math.ceil(shot.direct*p.pactRatio));
+        if (backHeal > 0) {
+          back.hp += backHeal;
+          m.notes.push(`悯心后台+${backHeal}`);
+        }
+      }
+      if (--p.pact <= 0) p.pact = 0;
+    }
     const direct = Math.max(0,Math.round(shot.direct*(f.attack?1:balance.defend)*directScale)-m.guard);
     if (shot.dot) p.dots.push(shot.dot);
     if (m.clear) p.dots = [];
     const dot = Math.max(0,p.dots.reduce((t,d) => t+d.damage,0)-m.ward);
     p.dots = p.dots.filter(d => --d.left>0);
     role.hp = Math.max(0,role.hp-direct-dot);
-    if (!role.hp) role.hp = survive(p,f,m.notes);
+    if (hadField && !--hadField.left && p.field === hadField) p.field = null;
+    const notes = [...preNotes[i], ...m.notes];
+    if (!role.hp) applyFatal(p,f,notes);
     if (!role.hp && total(p)) p.active = 1-p.active;
-    if (p.field && !--p.field.left) p.field = null;
+    if (m.ambush) {
+      const ambushDmg = Math.round(s.maxHp / 2 * m.ambush.ratio);
+      if (ambushDmg > 0) {
+        players[1-i].preDots = players[1-i].preDots || [];
+        players[1-i].preDots.push({left:m.ambush.rounds, damage:ambushDmg});
+        notes.push(`暗伏埋毒${ambushDmg}×${m.ambush.rounds}`);
+      }
+    }
+    if (p.sanction && --p.sanction.left <= 0) p.sanction = null;
     return {order:f.order,dice:f.dice,main:f.main,aux:f.aux,role:role.name,changed:f.changed,
-      stance:stance(f),direct,dot,heal,hp:role.hp,notes:m.notes};
+      preDot:preDotTaken[i],preRole:preRoles[i].name,
+      stance:stance(f),direct,dot:dot+preDotTaken[i],heal,hp:role.hp,notes};
   });
+  // Both seats must finish planting before either clears pending pre-roll damage.
+  players.forEach((p,i) => { if (mods[i].clear) p.preDots = []; });
   s.history.push({round,sky:sky.name,states:{...s.states},rows});
   for (const key of Object.keys(s.states)) if (--s.states[key]===0) delete s.states[key];
   s.orders = [null,null];

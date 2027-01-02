@@ -34,17 +34,33 @@ const tests = {...early,
   top:(f,v) => f.top.includes(v), any:(f,v) => f.dice.some(d => v.includes(d)),
   frontFace:(f,v) => f.dice.slice(0,3).includes(v), firstMin:(f,v) => f.dice[0]>=v,
   lastMax:(f,v) => f.dice[5]<=v, backMin:(f,v) => sum(f.back)>=v,
-  axisMin:(f,[x,n]) => f.dice[f.order.indexOf(x)]>=n
+  axisMin:(f,[x,n]) => f.dice[f.order.indexOf(x)]>=n,
+  frontFaceOrSum:(f,{face,axes:pair,min}) => {
+    const indices = [...pair].map(x => f.front.indexOf(x));
+    return f.dice.slice(0,3).includes(face) ||
+      (indices.every(i => i>=0) && sum(indices.map(i => f.dice[i]))>=min);
+  }
 };
 for (const key of ['main','aux','against','changed','repeat','run','mainAttack','distinct','balanced','middleEqual'])
   tests[key] = (f,v) => f[key]===v;
 const modifiers = ['boost','guard','counter','ward','heal'];
-const phases = {order:['target'],roll:['axis','weights'],fatal:['survive'],
-  battle:[...modifiers,'state','extraDie','amplifier','bonus','unlock','chance','dot','ticks','clear','weaken','share']};
+const phases = {order:['target'],roll:['axis','weights'],fatal:['survive','ghostMark','retreat'],
+  battle:[...modifiers,'state','extraDie','amplifier','bonus','unlock','chance','dot','ticks','clear','cleanse','weaken','share','pact','ambush','sanction','mirrorCounter','mirrorDie']};
 function validate(rule) {
   const {phase='battle',when={},effect:e,name} = rule;
   const known = phase==='battle' ? tests : early;
   const keys = Object.keys(e);
+  const c = e.cleanse;
+  if (c !== undefined && (typeof c?.axes !== 'string' || c.axes.length !== 2 || new Set(c.axes).size !== 2 ||
+      ![...c.axes].every(x => when.set?.includes(x)) || !Number.isInteger(c.min) || c.min<2 || c.min>12 ||
+      !Number.isSafeInteger(c.halfWard) || c.halfWard<0)) throw Error(`无效规则: ${name}`);
+  const alt = when.frontFaceOrSum;
+  const validRate = v => Number.isSafeInteger(v.rounds) && v.rounds>0 && Number.isFinite(v.ratio) && v.ratio>=0;
+  if ((alt!==undefined && (!Number.isInteger(alt?.face) || alt.face<1 || alt.face>6 ||
+      typeof alt.axes!=='string' || new Set(alt.axes).size!==2 || alt.axes.length!==2 ||
+      ![...alt.axes].every(x => axes.includes(x)) || !Number.isInteger(alt.min))) ||
+      (e.pact && !validRate(e.pact)) || (e.ambush && (!validRate(e.ambush) || ![...axes].includes(e.ambush.axis))))
+    throw Error(`无效规则: ${name}`);
   if (!Object.hasOwn(phases,phase) || !keys.length || keys.some(k => !phases[phase].includes(k)) ||
       Object.keys(when).some(k => !Object.hasOwn(known,k)) ||
       (when.set && (when.set.length!==3 || new Set(when.set).size!==3 || [...when.set].some(x => !axes.includes(x)))) ||
@@ -105,7 +121,16 @@ function consume(card) {
   if (card && card.left!==null) card.left--;
 }
 function effects(p,f,rng) {
-  const out = {boost:0,guard:0,counter:0,ward:0,heal:0,notes:[],extra:0,states:[],weaken:0};
+  const out = {boost:0,guard:0,counter:0,ward:0,heal:0,notes:[],extra:0,states:[],weaken:0,ambush:null};
+  if (f.attack && p.extraNext>0) {
+    for (let n=0;n<p.extraNext;n++) out.extra += rng(6)+1;
+    out.notes.push(`镜甲追骰+${p.extraNext}`);
+    p.extraNext = 0;
+  }
+  if (p.sanction && p.sanction.left>0) {
+    out.boost += p.sanction.boost;
+    out.notes.push(`圣裁+${Math.round(p.sanction.boost*100)}%`);
+  }
   for (const {rule,card} of entries(p,'battle')) {
     const e = rule.effect;
     const share = e.amplifier && f.attack ? f.share(e.amplifier) : 0;
@@ -115,6 +140,7 @@ function effects(p,f,rng) {
       card.left += e.unlock;
       out.notes.push(`${rule.name}上限+${e.unlock}`);
     }
+    if (e.sanction && p.sanction && p.sanction.left>0) continue;
     if (card?.left===0 || !matches(rule,f) || (e.state && f.states?.[e.state])) continue;
     if (e.chance!==undefined) {
       const chance = Math.round(e.chance+(e.bonus||0)*share);
@@ -122,7 +148,46 @@ function effects(p,f,rng) {
       if (rng(100)>=chance) continue;
     }
     consume(card);
-    out.notes.push(rule.name);
+    if (e.sanction) {
+      const step = p.sanctionStep || 0;
+      if (step < e.sanction.length) {
+        const boost = e.sanction[step], rounds = e.sanction.length - step;
+        p.sanctionStep = step + 1;
+        p.sanction = {boost, left:rounds};
+        out.boost += boost;
+        out.notes.push(`${rule.name}+${Math.round(boost*100)}%`);
+      }
+      continue;
+    }
+    if (e.mirrorCounter || e.mirrorDie) {
+      if (f.against) {
+        out.counter += e.mirrorCounter || 0;
+        out.notes.push(rule.name);
+      } else {
+        p.extraNext = Math.min(1, (p.extraNext || 0) + (e.mirrorDie || 0));
+        out.notes.push(`${rule.name}蓄骰`);
+      }
+      continue;
+    }
+    if (e.pact || e.ambush) {
+      add(out,e);
+      if (f.wasFullHp && e.ambush && f.front.includes(e.ambush.axis)) {
+        out.ambush = e.ambush;
+        out.notes.push(`${rule.name}·暗伏`);
+      } else if (!f.wasFullHp && !f.attack && e.pact) {
+        p.pact = Math.max(p.pact || 0, e.pact.rounds);
+        p.pactRatio = e.pact.ratio;
+        out.notes.push(`${rule.name}·悯心`);
+      } else out.notes.push(rule.name);
+      continue;
+    }
+    if (e.cleanse) {
+      const {axes:pair,min,halfWard} = e.cleanse;
+      const full = sum([...pair].map(x => f.dice[f.front.indexOf(x)])) >= min;
+      if (full) out.clear = true;
+      else out.ward += halfWard;
+      out.notes.push(`${full?'全':'半'}${rule.name}`);
+    } else out.notes.push(rule.name);
     add(out,e);
     if (e.state) out.states.push(e.state);
     if (e.dot) out.dot = {ratio:e.dot,left:e.ticks};
@@ -139,12 +204,18 @@ function effects(p,f,rng) {
   return out;
 }
 function survive(p,f,notes) {
+  const role = p.roles[p.active];
   for (const {rule,card} of entries(p,'fatal')) {
     if (card?.left===0 || !matches(rule,f)) continue;
+    if (rule.effect.ghostMark && role.ghostMark) continue;
     consume(card);
     notes.push(rule.name);
-    return rule.effect.survive;
+    if (rule.effect.ghostMark) {
+      role.ghostMark = true;
+      notes.push('鬼印');
+    }
+    return {hp:rule.effect.survive, retreat:!!rule.effect.retreat};
   }
-  return 0;
+  return null;
 }
 module.exports = {formation,facts,check,roll,effects,select,plan,survive,validate};
