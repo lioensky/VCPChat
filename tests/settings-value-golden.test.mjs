@@ -260,7 +260,7 @@ function fillFormRandomly(form, rng) {
     const inputs = form.querySelectorAll('input, textarea, select');
     for (const control of inputs) {
         // The new fields are covered separately; preserve the historical seed sequence.
-        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'enableInputOptimization', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference', 'enableDesktopTaskNotification', 'mobileHubEnabled', 'mobileHubBindHost', 'mobileHubPort', 'mobileHubToken'].includes(control.id)) continue;
+        if (['contextCompactionFallbackModel', 'mermaidRepairModel', 'enableInputOptimization', 'inputOptimizationModel', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'gpuPreference', 'enableDesktopTaskNotification', 'mobileHubEnabled', 'mobileHubBindHost', 'mobileHubPort', 'mobileHubToken', 'stopRetractSeconds', 'terminalFontSize', 'terminalColorScheme', 'terminalPromptLine'].includes(control.id)) continue;
         const type = control.type;
         if (type === 'file' || type === 'button' || type === 'submit' || control.disabled) continue;
         if (type === 'checkbox') {
@@ -328,7 +328,7 @@ function historicalPayload(payload) {
     delete historical.gpuPreference;
     delete historical.showTopbarWeather;
     delete historical.showComposerContextPressure;
-    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt', 'enableDesktopTaskNotification', 'mobileHubEnabled', 'mobileHubBindHost', 'mobileHubPort', 'mobileHubToken']) {
+    for (const key of ['mermaidRepairModel', 'enableInputOptimization', 'musicLyricsTranslateModel', 'desktopWidgetModel', 'enableContextCompaction', 'contextCompactionModel', 'contextCompactionFallbackModel', 'contextCompactionPrompt', 'contextCompactionSendPrompt', 'contextCompactionMainPrompt', 'enableDesktopTaskNotification', 'mobileHubEnabled', 'mobileHubBindHost', 'mobileHubPort', 'mobileHubToken', 'stopRetractSeconds', 'terminalFontSize', 'terminalColorScheme', 'terminalPromptLine']) {
         delete historical[key];
     }
     return historical;
@@ -650,4 +650,57 @@ test('VCP Mobile 中枢设置支持开关、地址与端口归一化且不暴露
     freshForm.querySelector('#mobileHubPort').value = 'abc';
     assert.equal(collect().mobileHubPort, 5976);
     freshDom.window.close();
+});
+
+test('发出后撤回时限 stopRetractSeconds 对齐默认真源、0 值不撤回、浮点钳位及保存重开 (#613)', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { createRequire } = await import('node:module');
+    const requireCjs = createRequire(import.meta.url);
+    const SettingsManager = requireCjs('../modules/utils/appSettingsManager');
+
+    const sections = schemaSurfaceSections().filter(section => section.key === 'advanced-features');
+    const freshDom = new JSDOM('<!doctype html><html><body></body></html>');
+    const freshForm = freshDom.window.document.createElement('form');
+    freshForm.replaceChildren(...renderSchemaSection(sections[0], freshDom.window.document));
+    const collect = () => collectSettings(sections, { form: freshForm, ...makeScope(baseCurrentSettings()) });
+
+    // 1. 未配置：Schema 初值与 SettingsManager 默认真源均为 3 秒
+    assert.equal(freshForm.querySelector('#stopRetractSeconds').value, '3');
+    assert.equal(collect().stopRetractSeconds, 3);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcp-retract-default-'));
+    try {
+        const settingsFile = path.join(tmpDir, 'settings.json');
+        const manager = new SettingsManager(settingsFile);
+        const initialDisk = await manager.readSettings();
+        assert.equal(initialDisk.stopRetractSeconds, 3);
+
+        // 2. 显式配置 0（不撤回）与 1.5（浮点）：保存后重开不被 fallback 3 覆盖
+        applySettings(sections, freshForm, { stopRetractSeconds: 0 });
+        assert.equal(freshForm.querySelector('#stopRetractSeconds').value, '0');
+        assert.equal(collect().stopRetractSeconds, 0);
+        await manager.updateSettings({ stopRetractSeconds: 0 });
+        const reopenedZero = await new SettingsManager(settingsFile).readSettings();
+        assert.equal(reopenedZero.stopRetractSeconds, 0);
+
+        applySettings(sections, freshForm, { stopRetractSeconds: 1.5 });
+        assert.equal(collect().stopRetractSeconds, 1.5);
+        await manager.updateSettings({ stopRetractSeconds: 1.5 });
+        assert.equal((await new SettingsManager(settingsFile).readSettings()).stopRetractSeconds, 1.5);
+
+        // 3. 边界钳位、清空即不撤回（0）与磁盘损坏值自愈回退 3
+        freshForm.querySelector('#stopRetractSeconds').value = '99';
+        assert.equal(collect().stopRetractSeconds, 30);
+        freshForm.querySelector('#stopRetractSeconds').value = '-5';
+        assert.equal(collect().stopRetractSeconds, 0);
+        freshForm.querySelector('#stopRetractSeconds').value = '';
+        assert.equal(collect().stopRetractSeconds, 0);
+        await manager.updateSettings({ stopRetractSeconds: 'abc' });
+        assert.equal((await new SettingsManager(settingsFile).readSettings()).stopRetractSeconds, 3);
+    } finally {
+        freshDom.window.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 });
